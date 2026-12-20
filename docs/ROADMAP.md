@@ -12,7 +12,7 @@ so it can be shown with a link.
 
 ## Phase 0 — Foundation
 
-- [ ] **M0 Window.** Workspace with `hive`, `hive-platform`, `hive-render`, `examples/sandbox`; a test that checks the layer rule of ARCHITECTURE.md; the main loop with a fixed simulation tick apart from frames, and input turned into commands (ADR 0004).
+- [x] **M0 Window.** Workspace with `hive`, `hive-platform`, `hive-render`, `examples/sandbox`; a test that checks the layer rule of ARCHITECTURE.md; the main loop with a fixed simulation tick apart from frames, and input turned into commands (ADR 0004).
   *You see:* a window cleared to a color, on desktop and in a browser.
 - [ ] **M1 Diagnostics and debug UI.** `hive-diagnostics`, the quality-settings pattern, an egui debug panel, and the sandbox's screenshot mode (render a fixed scene, save a PNG, exit).
   *You see:* live FPS, frame time and per-scope timings; a slider that changes the clear color.
