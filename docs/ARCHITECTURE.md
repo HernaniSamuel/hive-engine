@@ -20,7 +20,7 @@ A crate is created by the milestone that first needs it, not before.
 
 | Layer | Crate | Owns | Status |
 |---|---|---|---|
-| 0 Foundation | `hive-diagnostics` | timers, per-module metrics, debug overlay data | planned (M1) |
+| 0 Foundation | `hive-diagnostics` | metric names, the stopwatch, per-frame statistics, settings types | skeleton |
 | 0 Foundation | `hive-jobs` | background work on threads (native) or time-sliced (web) | planned (M7) |
 | 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | planned (M3) |
 | 1 Data | `hive-assets` | textures, block models, shader sources, hot reload | planned (M5) |
@@ -71,8 +71,11 @@ Each is defined (in code, with docs) by the milestone listed.
    (off/low/medium/high/ultra) and a time budget. One settings struct per crate,
    gathered by `hive`.
 5. **Metrics** (`hive-diagnostics`, M1). Every system reports its time per frame
-   under a stable name (`mesh`, `render.shadows`, ...). Optimization claims are
-   backed by these numbers or by benchmarks.
+   under a stable name (`mesh`, `render.shadows`, ...): a `Metric` constant,
+   checked at compile time, recorded into the `Metrics` that the caller passes
+   (no global recorder, ADR 0008), which keeps the mean and maximum over the
+   last second. Optimization claims are backed by these numbers or by
+   benchmarks.
 6. **Game API** (`hive::Game`, from M0; `hive-api`, M12). What games may do, shaped
    so it can cross a WebAssembly boundary (ADR 0003): handles instead of
    references, fixed entry points instead of callbacks, plain data, batch

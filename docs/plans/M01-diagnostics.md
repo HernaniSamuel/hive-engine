@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0006, 0007, 0008
 Implementer model: sonnet
+Base: 563ede47a1ef2ed4bd322f7c44fe68939e094b6a
 Goal: `hive-diagnostics`, the quality-settings pattern, an egui debug panel,
 and the sandbox's screenshot mode (render a fixed scene, save a PNG, exit).
 
@@ -285,7 +286,7 @@ Dependencies:
   for the GPU tests.
 
 ## 1. feat(diagnostics): add metric names, the stopwatch and per-frame statistics
-- Status: todo
+- Status: done
 - Changes: `crates/hive-diagnostics` (new: `Cargo.toml`, `lib.rs` with its
   `//!` docs, `metric.rs`, `metrics.rs`); ARCHITECTURE.md (crate map,
   contract 5).
@@ -293,6 +294,56 @@ Dependencies:
   `Metrics` statistics at constructed instants (mean, max, sum within a
   frame, the 1 s window, the 1024-frame cap, absent frames); `Stopwatch`
   advances across a sleep.
+- Decisions:
+  - `Stopwatch` lives in `metrics.rs`, not a file of its own: the plan lists
+    only `metric.rs` and `metrics.rs`, and it is twenty lines used for
+    recording.
+  - `Metrics::frames()` (frames in the window) is added beyond the plan's
+    list: the panel of step 9 needs it to tell "no frames yet" from a window
+    in which only some metrics are absent, and it cannot be derived from
+    `timings()`. Its tests are those of the window.
+  - Timings and gauges are two stores with their own namespaces (one name may
+    be both): a store is a `Vec` of series sorted by metric, found by binary
+    search, so iterating in name order costs nothing. A series holds the open
+    frame's pending value (`record` sums into it, `gauge` overwrites it) and a
+    `VecDeque<(frame number, value)>` of closed frames; `end_frame` moves
+    pending values into the deque, so a frame in which a metric was not
+    recorded leaves no sample (absent, not zero).
+  - The window is a deque of `(frame number, instant)` kept by `end_frame`:
+    only the front can leave it (instants only grow), by age (`>= 1 s`
+    before the newest, so strictly less stays) or by length (> 1024). Then
+    every series drops samples older than the oldest remaining frame number.
+    If `now` goes back, `saturating_duration_since` keeps the frame instead of
+    panicking.
+  - The sample deques are not preallocated to 1024: at 60 FPS that would waste
+    about 24 KB per metric. They grow to the window's size once, then reuse
+    their storage; the crate docs claim "no allocation once grown", not "once
+    seen".
+  - `TimingStats::last` is the value of the newest frame that recorded the
+    metric, not of the newest frame. `GaugeStats` has `last` and `max` as in
+    the plan. A metric with no sample left in the window disappears from
+    `timings()`, `gauges()` and `timing()` instead of showing zeros.
+  - Sums use `Duration::saturating_add`, so an absurd duration cannot panic
+    the panel; the mean is `Duration / u32` (truncated to the nanosecond, as
+    the plan says), the `u32` being at most 1024.
+  - `Metric` derives `Ord` on its `&'static str`, which compares the text, so
+    "name order" is byte order: `frame` < `frame.work` < `present`.
+  - Name validation is a `while` loop over bytes with `assert!` (usable in
+    `const fn` since Rust 1.57); the `compile_fail` doctest declares a
+    `const` with `"Render.UI"`. The runtime rejection test uses
+    `catch_unwind` over the plan's six bad names plus `.`, a space and a
+    non-ASCII letter.
+  - `Instant` is re-exported (`pub use web_time::Instant`) so callers of
+    `end_frame` need no `web-time` dependency of their own. The crate has no
+    `cfg`, as ADR 0008 asks.
+  - The stopwatch test sleeps 5 ms and asserts at least that much elapsed;
+    it runs on desktop only (the web has no test runner in the gate), and
+    does not assert an upper bound, which would be flaky on a loaded machine.
+  - ARCHITECTURE.md: the crate map row now reads "metric names, the
+    stopwatch, per-frame statistics, settings types" and `skeleton`
+    (settings types arrive in step 2), and contract 5 says where names and
+    the recorder live. The layer test passes with no change to its table,
+    which already had `hive-diagnostics` at layer 0.
 
 ## 2. feat(diagnostics): add the quality-settings pattern
 - Status: todo

@@ -688,6 +688,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hive-diagnostics"
+version = "0.1.0"
+dependencies = [
+ "web-time",
+]
+
+[[package]]
 name = "hive-platform"
 version = "0.1.0"
 dependencies = [
