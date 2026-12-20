@@ -5,16 +5,22 @@
 //! render read back to the CPU. Agents and the sandbox's `--screenshot` use it
 //! to see what a step draws. Desktop only: reading pixels back blocks the
 //! thread, which the web does not allow.
+//!
+//! Each tick is recorded as a frame of the loop, with its real timings, so
+//! that the debug panel of a screenshot lists numbers that mean something.
 
 use std::error::Error;
 use std::fmt;
 use std::io;
 
-use hive_diagnostics::Metrics;
+use hive_diagnostics::{Instant, Metrics, Stopwatch};
 use hive_platform::IS_WEB;
 use hive_platform::window::block_on;
-use hive_render::{Offscreen, RenderError};
+use hive_render::egui::{Pos2, RawInput, Rect, Vec2};
+use hive_render::{Offscreen, RenderError, RenderSettings};
 
+use super::debug::{DebugPanel, FrameTimer, PanelFrame};
+use super::panel::{PRESENT, RENDER, SIM};
 use crate::{Frame, Game, Runner, SetupError, TickRate};
 
 /// What [`screenshot`] renders: the picture's size and how far the game runs
@@ -31,8 +37,10 @@ pub struct Screenshot {
     /// any tick rate. The picture is drawn with `alpha` 0, so `present` shows
     /// the state of the last tick.
     pub ticks: u32,
-    /// Draw the debug panel over the picture. Not used yet: the panel arrives
-    /// in a later step, and until then this is ignored.
+    /// Draw the debug panel over the picture, as the window shows it. The
+    /// scene is then rendered three times and the last picture kept, so that
+    /// the panel lists the `ui` and `render.*` timings of the earlier renders
+    /// as well as the ticks', in a window egui has had time to size.
     pub debug_panel: bool,
 }
 
@@ -148,7 +156,10 @@ impl From<RenderError> for ScreenshotError {
 /// exact at any tick rate (a clock clamps a frame to 250 ms, which is shorter
 /// than a tick below 4 Hz). The game is presented with `alpha` 0, and its
 /// clear color is what the picture shows, drawn by the same code as the
-/// window's frame.
+/// window's frame. With `spec.debug_panel` the debug panel is drawn over it,
+/// listing the timings of the ticks and of the first two of its three renders
+/// (the last render's own are not yet recorded when the panel is built), and
+/// the game's parameters at their defaults.
 ///
 /// Native only: it blocks until the GPU is done.
 ///
@@ -168,21 +179,72 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
     let mut offscreen =
         block_on(Offscreen::new(spec.width, spec.height)).ok_or(ScreenshotError::Unsupported)??;
 
-    for _ in 0..spec.ticks {
-        runner.step();
-    }
-    let mut frame = Frame::default();
-    runner.present(&mut frame);
-    let color = frame.clear_color;
-    // The frame's timings have no reader yet; the debug panel shows them.
+    // Every tick is a frame of the loop, as in the window, so the panel's
+    // table has real numbers.
     let mut metrics = Metrics::new();
-    offscreen.render([color.r, color.g, color.b], None, &mut metrics)?;
+    let mut timer = FrameTimer::new();
+    for _ in 0..spec.ticks {
+        timer.begin(&mut metrics, Instant::now());
+        let stopwatch = Stopwatch::start();
+        runner.step();
+        metrics.record(SIM, stopwatch.elapsed());
+        timer.end(&mut metrics, 1, true);
+    }
+
+    let mut panel = spec.debug_panel.then(|| DebugPanel::new(spec.tick_rate));
+    let mut settings = RenderSettings::default();
+    let (width, height) = offscreen.size();
+    let max_texture_side = offscreen.max_texture_side();
+    let renders = if spec.debug_panel { PANEL_RENDERS } else { 1 };
+    let mut frame = Frame::default();
+    for render in 0..renders {
+        timer.begin(&mut metrics, Instant::now());
+        let stopwatch = Stopwatch::start();
+        runner.present(&mut frame);
+        metrics.record(PRESENT, stopwatch.elapsed());
+        let ui = panel.as_mut().map(|panel| {
+            // A second between runs, as a clock would give egui.
+            let input = raw_input(width, height, max_texture_side, f64::from(render));
+            panel.run(input, &mut runner, &mut metrics, &mut [&mut settings])
+        });
+        let color = frame.clear_color;
+        let stopwatch = Stopwatch::start();
+        offscreen.render(
+            [color.r, color.g, color.b],
+            ui.as_ref().map(PanelFrame::ui),
+            &mut metrics,
+        )?;
+        metrics.record(RENDER, stopwatch.elapsed());
+        timer.end(&mut metrics, 0, true);
+    }
     let rgba = block_on(offscreen.read_rgba8()).ok_or(ScreenshotError::Unsupported)??;
     Ok(Image {
         width: spec.width,
         height: spec.height,
         rgba,
     })
+}
+
+/// How many times a screenshot with the panel renders, keeping the last. egui
+/// sizes a new window and the columns of a table from the frame before, so
+/// the first run is only a layout; the second lists the timings of the first
+/// render (`ui`, `render.*`) with columns sized for fewer rows; the third has
+/// the finished panel.
+const PANEL_RENDERS: u32 = 3;
+
+/// What egui is given for a screenshot's frame: a screen of the picture's
+/// size at scale 1, in focus, at `time` seconds.
+fn raw_input(width: u32, height: u32, max_texture_side: u32, time: f64) -> RawInput {
+    RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            Pos2::ZERO,
+            Vec2::new(width as f32, height as f32),
+        )),
+        max_texture_side: Some(max_texture_side as usize),
+        time: Some(time),
+        focused: true,
+        ..RawInput::default()
+    }
 }
 
 #[cfg(test)]
@@ -267,6 +329,44 @@ mod tests {
                 assert_eq!((b, a), (0, 255), "{hz} Hz");
             }
         }
+    }
+
+    /// A screenshot of an 800x500 picture, with or without the panel: big
+    /// enough to leave room around it (it is about 300x400 points).
+    fn panel_spec(debug_panel: bool) -> Screenshot {
+        Screenshot {
+            width: 800,
+            height: 500,
+            debug_panel,
+            ..spec(7, 30)
+        }
+    }
+
+    #[test]
+    fn the_debug_panel_is_drawn_over_the_picture_in_its_top_left_corner() {
+        let plain = shoot(Ticker::default(), &panel_spec(false)).unwrap();
+        let panel = shoot(Ticker::default(), &panel_spec(true)).unwrap();
+        assert_eq!((panel.width, panel.height), (800, 500));
+        assert_ne!(plain, panel);
+
+        let differing = plain
+            .rgba
+            .chunks_exact(4)
+            .zip(panel.rgba.chunks_exact(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(differing > 800 * 500 / 20, "only {differing} pixels differ");
+        // The panel is a window in the corner, not the whole picture.
+        assert_eq!(panel.pixel(799, 499), plain.pixel(799, 499));
+        assert_ne!(panel.pixel(30, 15), plain.pixel(30, 15), "the title bar");
+    }
+
+    #[test]
+    fn the_picture_without_the_panel_is_what_it_was() {
+        // The metrics frames of the loop must not touch the picture.
+        let image = shoot(Ticker::default(), &spec(7, 30)).unwrap();
+        assert_eq!(image.pixel(0, 0)[3], 255);
+        assert!(image.pixel(0, 0)[0].abs_diff(70) <= 1);
     }
 
     #[test]

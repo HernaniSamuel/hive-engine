@@ -4,9 +4,16 @@
 //! Only built with the Cargo feature `client` (on by default). Everything
 //! that touches winit, the GPU or the clock is here; the loop's decisions
 //! that can be tested without them live in [`Runner`](crate::Runner).
+//!
+//! The window shows the debug panel (ADR 0006): [`panel`] draws it from
+//! plain data, [`debug`] runs it, records the loop's metrics and routes input
+//! between the panel and the game, and [`app`] connects them to the window.
+//! The key left of `1` hides and shows it.
 
 mod app;
 mod buttons;
+mod debug;
+mod panel;
 mod screenshot;
 mod stats;
 
@@ -82,7 +89,11 @@ enum UserEvent {
 ///
 /// Logging is set up first (`hive_platform::init_logging`). The simulation
 /// ticks at `config.tick_rate`, independent of the frame rate, and each frame
-/// draws the game's `present` interpolated between ticks. While the window is
+/// draws the game's `present` interpolated between ticks, with the debug panel
+/// over it (FPS, timings, the renderer's settings and the game's parameters;
+/// the key left of `1`, `Backquote` physically, hides and shows it). While the
+/// pointer is over the panel, or a text field of it has the keyboard focus,
+/// the game does not receive that input. While the window is
 /// minimized or hidden the loop sleeps and the simulation pauses; a long
 /// stall drops time instead of catching up (see [`FixedClock`](crate::FixedClock)).
 ///
@@ -114,6 +125,7 @@ pub fn run<G: Game>(game: G, config: Config) -> Result<(), RunError> {
         config.title,
         event_loop.create_proxy(),
         Rc::clone(&failure),
+        config.tick_rate,
     );
     run_event_loop(event_loop, app).map_err(|e| fatal(RunError::Window(Box::new(e))))?;
     // The binding ends the borrow before `failure` is dropped.

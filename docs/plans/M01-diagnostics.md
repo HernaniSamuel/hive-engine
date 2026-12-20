@@ -814,7 +814,7 @@ Dependencies:
     orange: nothing drawn changes in this step.
 
 ## 9. feat(hive): show the debug panel
-- Status: todo
+- Status: done
 - Changes: `crates/hive/src/client/{panel,debug}.rs`, `app.rs` (metrics,
   routing, toggle, settings), `screenshot.rs` (`debug_panel` takes
   effect); `egui-winit`; ARCHITECTURE.md.
@@ -827,6 +827,155 @@ Dependencies:
   press is dropped, a release always passes, a key passes unless a text
   field has the focus, Tab never reaches egui, the toggle key reaches
   neither.
+- Decisions:
+  - Where code lives: `panel.rs` is the panel (`show`, `PanelData`, the
+    visitors, and the loop's metric constants `FRAME`, `FRAME_WORK`, `SIM`,
+    `SIM_TICKS`, `PRESENT`, `UI`, `RENDER`, since the panel is their reader);
+    `debug.rs` is what runs it (`DebugPanel`: the `egui::Context`, visibility,
+    one run; `PanelFrame`; `FrameTimer`; the four pure routing functions).
+    `app.rs` connects them to winit, `screenshot.rs` to the offscreen target.
+    The window and the screenshot share `DebugPanel::run` and `FrameTimer`, so
+    they cannot measure or draw differently.
+  - Dependency: `egui-winit` 0.38.1 with `default-features = false` is added to
+    `[workspace.dependencies]` and, optional under `client`, to `hive`, as the
+    plan lists. `Cargo.lock` gains it and its few dependencies (`profiling`,
+    `raw-window-handle`, ...); the `headless` gate still passes.
+  - The panel is an `egui::Window` titled "HIVE debug", anchored top left with
+    an 8-point offset, not resizable, not collapsible. Contents: FPS and the
+    mean and max of `frame`; a grid of every timing (mean and max, in ms with
+    three decimals, in name order, the over-budget row red); a grid of the
+    gauges (last, max); `tick N at R Hz`; a "Settings" header with each
+    settings group's name and its fields; a "Game" header with a slider per
+    parameter. A header is left out when it would be empty. The window has a
+    minimum width of 300 points so changing digits do not make it jitter.
+  - `PanelData` has two lifetimes (`'a` for the borrows, `'s` for the
+    `&mut dyn Settings` it holds): with one, a caller's local array of settings
+    references would stay borrowed for as long as the array's own lifetime.
+  - Budgets are read in a pre-pass over the settings (`Budgets`, a visitor that
+    only collects), because the table that marks them is drawn above the
+    settings that hold them. A metric is red when its mean (not its last or its
+    max) exceeds the budget, as the plan says. The red is `OVER_BUDGET`
+    (255, 96, 96): visible at a glance on the dark panel and still readable.
+  - Widgets: a `toggle` is a checkbox; a `quality` is a label and five
+    `selectable_value`s (not a combo box, so all five levels are drawn and
+    testable); a `budget` is a `DragValue` in milliseconds (0 to 1000, two
+    decimals, suffix " ms") and the label `<metric> budget`. A budget is written
+    back only when the field's `f64` changed bit for bit, so the round trip
+    through milliseconds never drifts an untouched value, and a NaN typed into
+    the field (`"nan"` parses) is refused by `Duration::try_from_secs_f64`
+    instead of panicking.
+  - "No frames yet" is `Metrics::frames() == 0`. A window that has frames but
+    no `frame` yet (the first one has no predecessor) shows "FPS: no frame time
+    yet" and the table without the `frame` row; the plan's text says only the
+    first case.
+  - Parameters: `DebugPanel::run` reads each value from `Runner::param_value`
+    into a buffer, the panel edits a copy, and every value that differs bit for
+    bit goes to `Runner::input_param` after the panel ran (`changed`, a pure
+    function with a test). So a slider that was not touched sends nothing, and
+    the collector's own clamp and "same value is no change" rule apply.
+    `ParamId::new(index as u8)` is used for the index: a game has at most 32.
+  - The tick rate shown (`tick N at R Hz`) is given to `DebugPanel::new`
+    (`run` passes `config.tick_rate` to `App::new`) instead of adding
+    `Runner::tick_rate()` to the headless API for a display.
+  - Animations are off (`animation_time = 0` on every style): a debug panel
+    that fades in would be half-drawn in a screenshot taken a few frames in.
+  - Metrics of the loop, as the plan says, with these precisions. `FrameTimer`
+    records `frame` (gap between two redraw starts, not on the first frame, nor
+    on the first after `forget`) in `begin`, and `frame.work` (start of the
+    redraw to now, taken after `render` returns), the gauge `sim.ticks` and
+    `end_frame` in `end`. `sim` is recorded only when a tick ran. `ui` is
+    recorded inside `DebugPanel::run` (build, parameter delivery and
+    tessellation), so the window and the screenshot time it the same way. A
+    redraw that does not show the panel records no `ui` and no `render.ui`
+    (absent, not zero).
+  - Redraws with no renderer (the web, for its first frames) and hidden ones
+    (occluded, polled every 100 ms) are still frames: `end_frame` is called as
+    before, since `Metrics` has no way to drop a frame's pending values, and
+    dropping the call would add the next frame's values to them. What changes
+    is that `frame` is not recorded for a hidden redraw nor for the first one
+    after (the timer keeps no start when the redraw ended hidden, and
+    `refresh_sleep` calls `forget` when the loop sleeps), so the FPS never
+    shows a 100 ms hidden interval. Hidden frames do record their other metrics
+    (cheap, and they age out of the window within a second of the window
+    coming back). The panel does not run while hidden or before the renderer
+    exists (the first texture upload, sent once, then meets a renderer).
+  - Input routing: the window gives every event to `egui_winit::State` first
+    while the panel is shown and a renderer exists, except Tab and the toggle
+    key (`key_to_egui`). Whether a key press reaches the game is
+    `key_to_game(code, down, text_field_focused)`, with
+    `Context::text_edit_focused` (not `egui_wants_keyboard_input`, which is true
+    for any focused widget, so a clicked slider or checkbox would take Space
+    from the game, against the manual test in "Done when"). A mouse press
+    reaches the game unless egui `consumed` it. Releases always pass. Synthetic
+    key events still never reach the game (as before) but do reach egui, which
+    ignores synthetic presses itself.
+  - Toggle: a non-repeat press of the physical `Backquote` flips visibility.
+    Hiding clears egui's focus (`Memory::stop_text_input`), drops the events egui
+    has not read, and sets the window's cursor back to the default (egui is no
+    longer there to set it). Showing sets egui's `focused` from
+    `Window::has_focus`, since it received no `Focused` event while hidden. The
+    same is done when the renderer arrives, because events before it are not
+    given to egui; the egui state is made in `resumed`, with the window, and
+    given `max_texture_side` when the renderer arrives.
+  - The platform output goes to `State::handle_platform_output` (cursor), as the
+    plan says; with clipboard and links off the rest does nothing.
+  - `RenderSettings` is owned by `App`; a changed value is applied with
+    `Renderer::apply_settings` right after the panel ran and before `render`,
+    and once when the renderer arrives. The app's `panel_visible` flag lives in
+    `DebugPanel` (a fourth `bool` in `App` trips clippy's `struct_excessive_bools`).
+  - `PanelFrame` holds what `render` takes (`ui()` gives the `UiFrame`) and
+    clears its `TexturesDelta` on drop. `render` applies the deltas on every
+    call, so the clear only matters on the fatal path, where an unapplied
+    delta would turn egui's debug assertion into a panic that hides the real
+    error.
+  - Screenshot: the plan's "each tick recorded as a frame of the loop" (which
+    step 5 did not do) is here: each tick is a frame with `frame`, `sim`,
+    `frame.work` and `sim.ticks` 1; then the render frames record `present`,
+    `ui`, `render`, `render.*`, `frame.work` and `sim.ticks` 0. The metrics
+    exist whether or not `debug_panel` is set; without it there is one render
+    and the picture is as before (tested).
+  - Deviation: with `debug_panel` the picture is rendered three times, not
+    twice. egui sizes a new window, and a table's columns, from the previous
+    frame, so the first run is only a layout and the second, which first lists
+    the `ui` and `render.*` rows, is drawn with columns sized for fewer rows
+    (visible in the first screenshot: `render.submit` overlapped its value).
+    The third is the finished panel. `PANEL_RENDERS` says so; the `Screenshot`
+    docs and ARCHITECTURE.md follow. Rendering is about a millisecond.
+  - Screenshot input for egui: a screen of the picture's size in points at
+    scale 1, `focused`, `max_texture_side` of the device and `time` equal to the
+    render number in seconds. The settings shown are `RenderSettings::default()`
+    (the offscreen has no present mode, so nothing applies them).
+  - The frame rate in a screenshot is that of its own frames (thousands of FPS,
+    since ticks cost nothing): real, as the plan says, not a stand-in.
+  - Tests: `panel.rs` runs the panel on a fixed `RawInput` (640x480, after one
+    layout run, since egui draws a new window from its second frame) and reads
+    the text it drew from `FullOutput.shapes` (egui text is shapes, not
+    widgets): every metric and gauge listed with its numbers; "no frames yet";
+    FPS with no `frame`; a slider per parameter with its value; a checkbox, the
+    five levels and a budget field for a test settings struct; red for a metric
+    over its budget and not for one within, nor one with no budget; a click on
+    the checkbox (found by the label's position) flips the setting and
+    nothing else; an untouched budget of 123 457 ns survives three frames.
+    `debug.rs`: the routing functions (each rule of the plan), `changed`, and
+    `FrameTimer` (no gap before the first frame, gap measured, `keep = false`
+    and `forget` drop it, `end` without `begin`). `screenshot.rs`: a GPU test
+    (through the `shoot` guard) that an 800x500 picture with the panel differs
+    from one without in more than 5% of its pixels, in the title bar, and not at
+    the opposite corner; and that the picture without the panel keeps its
+    color. The `Window::show` of egui is not run by any test of `app.rs`: it
+    needs a window, so the event routing is tested as pure functions and the
+    wiring was checked by running the sandbox for 20 s (frames at the monitor's
+    rate, no error) and by the manual checks of "Done when".
+  - Looked at: a temporary test (removed) rendered a game with two parameters
+    at 1280x720 and 26 ticks with the panel. The picture (opened) shows the
+    window in the top-left corner over the orange clear color with the title,
+    "3525 FPS / frame 0.284 ms mean, 7.364 ms max", the table of eight timings
+    (`frame`, `frame.work`, `present`, `render`, `render.submit`, `render.ui`,
+    `sim`, `ui`) in name order with aligned columns, the gauge `sim.ticks`,
+    `tick 26 at 30 Hz`, the `Settings` header with `render` and a checked
+    `vsync`, and the `Game` header with two sliders (0.60 and 0.80) named
+    `tuned:saturation` and `tuned:value`. `render.acquire` is absent, as
+    offscreen has none.
 
 ## 10. feat(sandbox): tune the clear color from the debug panel
 - Status: todo

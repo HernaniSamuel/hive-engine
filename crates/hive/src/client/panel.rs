@@ -1,0 +1,618 @@
+//! The debug panel: what the window and the screenshot show, as a function of
+//! egui and plain data.
+//!
+//! [`show`] takes an `egui::Context` and a [`PanelData`] (the metrics, the
+//! settings, the parameter definitions and their values, the tick rate and the
+//! tick) and draws one window in the top-left corner. It owns nothing and
+//! reads no clock, so a test runs it on a fixed `RawInput` and reads back what
+//! it drew, and the window and [`screenshot`](super::screenshot) share it
+//! (ADR 0006). The loop's own metric names are here too, because the panel is
+//! their reader.
+
+use std::time::Duration;
+
+use hive_diagnostics::{Metric, Metrics, Quality, Settings, SettingsVisitor};
+use hive_render::egui::{self, Align2, Color32, RichText};
+
+use crate::{ParamDef, Tick, TickRate};
+
+/// The time from the previous redraw's start to this one's: the frame rate is
+/// its inverse.
+pub(super) const FRAME: Metric = Metric::new("frame");
+/// From the start of a redraw to the return of `render`: the work of a frame,
+/// including the wait of a vsynced present.
+pub(super) const FRAME_WORK: Metric = Metric::new("frame.work");
+/// The time in `Runner::frame` (or `Runner::step`), in the frames that ran a
+/// tick.
+pub(super) const SIM: Metric = Metric::new("sim");
+/// A gauge: the ticks run in the frame.
+pub(super) const SIM_TICKS: Metric = Metric::new("sim.ticks");
+/// `Game::present`.
+pub(super) const PRESENT: Metric = Metric::new("present");
+/// Building and tessellating the panel.
+pub(super) const UI: Metric = Metric::new("ui");
+/// The whole call of `Renderer::render`, which also records `render.*`.
+pub(super) const RENDER: Metric = Metric::new("render");
+
+/// The color of a metric whose mean is over its budget. Red enough to see at
+/// a glance on the dark panel, light enough to read.
+pub(super) const OVER_BUDGET: Color32 = Color32::from_rgb(255, 96, 96);
+
+/// The panel's width in points at least, so that numbers changing from frame
+/// to frame do not make the window jitter.
+const MIN_WIDTH: f32 = 300.0;
+
+/// Everything the panel shows and may change.
+pub(super) struct PanelData<'a, 's> {
+    /// The loop's and the crates' timings of the last second.
+    pub(super) metrics: &'a Metrics,
+    /// The settings structs of every crate that has one, in display order.
+    /// The panel changes them in place.
+    pub(super) settings: &'a mut [&'s mut dyn Settings],
+    /// The game's parameters as declared.
+    pub(super) params: &'a [ParamDef],
+    /// The current value of each parameter, in the order of `params`. The
+    /// panel changes them in place; the caller delivers what changed.
+    pub(super) values: &'a mut [f32],
+    /// The simulation's rate.
+    pub(super) tick_rate: TickRate,
+    /// The number of the next tick.
+    pub(super) tick: Tick,
+}
+
+/// Draws the panel into `ctx`, in the top-left corner.
+///
+/// With no frame in the metrics' window it says "no frames yet" instead of the
+/// frame rate and the timings.
+pub(super) fn show(ctx: &egui::Context, data: &mut PanelData<'_, '_>) {
+    // The budgets come before the table that marks them, which is above the
+    // settings that hold them, so they are read in a pass of their own.
+    let mut budgets = Budgets::default();
+    for group in data.settings.iter_mut() {
+        group.visit(&mut budgets);
+    }
+
+    egui::Window::new("HIVE debug")
+        .anchor(Align2::LEFT_TOP, [8.0, 8.0])
+        .resizable(false)
+        .collapsible(false)
+        .show(ctx, |ui| {
+            ui.set_min_width(MIN_WIDTH);
+            if data.metrics.frames() == 0 {
+                ui.label("no frames yet");
+            } else {
+                frame_summary(ui, data.metrics);
+                ui.separator();
+                timing_table(ui, data.metrics, &budgets);
+                gauge_table(ui, data.metrics);
+            }
+            ui.label(format!(
+                "tick {} at {} Hz",
+                data.tick.0,
+                data.tick_rate.hz()
+            ));
+
+            if !data.settings.is_empty() {
+                egui::CollapsingHeader::new("Settings")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        for group in data.settings.iter_mut() {
+                            ui.label(RichText::new(group.name()).strong());
+                            group.visit(&mut PanelVisitor { ui });
+                        }
+                    });
+            }
+            if !data.params.is_empty() {
+                egui::CollapsingHeader::new("Game")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        for (def, value) in data.params.iter().zip(data.values.iter_mut()) {
+                            ui.add(egui::Slider::new(value, def.min..=def.max).text(&def.name));
+                        }
+                    });
+            }
+        });
+}
+
+/// The frame rate and the frame time, from the `frame` metric.
+fn frame_summary(ui: &mut egui::Ui, metrics: &Metrics) {
+    match metrics.timing(FRAME) {
+        Some(stats) if !stats.mean.is_zero() => {
+            ui.label(format!("{:.0} FPS", 1.0 / stats.mean.as_secs_f64()));
+            ui.label(format!(
+                "frame {} mean, {} max",
+                millis(stats.mean),
+                millis(stats.max)
+            ));
+        }
+        // The first frame of a window, or of a screenshot with one tick, has
+        // no predecessor to measure from.
+        _ => {
+            ui.label("FPS: no frame time yet");
+        }
+    }
+}
+
+/// One row per timing metric, in name order, with the over-budget ones red.
+fn timing_table(ui: &mut egui::Ui, metrics: &Metrics, budgets: &Budgets) {
+    egui::Grid::new("timings").striped(true).show(ui, |ui| {
+        ui.label(RichText::new("timing").weak());
+        ui.label(RichText::new("mean").weak());
+        ui.label(RichText::new("max").weak());
+        ui.end_row();
+        for (metric, stats) in metrics.timings() {
+            let over = budgets.over(metric, stats.mean);
+            let cell = |text: String| {
+                let text = RichText::new(text).monospace();
+                if over { text.color(OVER_BUDGET) } else { text }
+            };
+            ui.label(cell(metric.name().to_owned()));
+            ui.label(cell(millis(stats.mean)));
+            ui.label(cell(millis(stats.max)));
+            ui.end_row();
+        }
+    });
+}
+
+/// One row per gauge, in name order.
+fn gauge_table(ui: &mut egui::Ui, metrics: &Metrics) {
+    let mut gauges = metrics.gauges().peekable();
+    if gauges.peek().is_none() {
+        return;
+    }
+    egui::Grid::new("gauges").striped(true).show(ui, |ui| {
+        ui.label(RichText::new("gauge").weak());
+        ui.label(RichText::new("last").weak());
+        ui.label(RichText::new("max").weak());
+        ui.end_row();
+        for (metric, stats) in gauges {
+            ui.label(RichText::new(metric.name()).monospace());
+            ui.label(RichText::new(stats.last.to_string()).monospace());
+            ui.label(RichText::new(stats.max.to_string()).monospace());
+            ui.end_row();
+        }
+    });
+}
+
+/// A time as milliseconds with three decimals (microseconds), for the table.
+fn millis(time: Duration) -> String {
+    format!("{:.3} ms", time.as_secs_f64() * 1000.0)
+}
+
+/// The budgets that the settings declare, by metric.
+#[derive(Default)]
+struct Budgets(Vec<(Metric, Duration)>);
+
+impl Budgets {
+    /// Whether `mean` exceeds the budget of `metric`, if it has one.
+    fn over(&self, metric: Metric, mean: Duration) -> bool {
+        self.0
+            .iter()
+            .any(|&(budgeted, limit)| budgeted == metric && mean > limit)
+    }
+}
+
+impl SettingsVisitor for Budgets {
+    fn toggle(&mut self, _: &'static str, _: &mut bool) {}
+
+    fn quality(&mut self, _: &'static str, _: &mut Quality) {}
+
+    fn budget(&mut self, metric: Metric, value: &mut Duration) {
+        self.0.push((metric, *value));
+    }
+}
+
+/// Draws each settings field as the widget of its kind.
+struct PanelVisitor<'a> {
+    ui: &'a mut egui::Ui,
+}
+
+impl SettingsVisitor for PanelVisitor<'_> {
+    fn toggle(&mut self, label: &'static str, value: &mut bool) {
+        self.ui.checkbox(value, label);
+    }
+
+    fn quality(&mut self, label: &'static str, value: &mut Quality) {
+        self.ui.horizontal(|ui| {
+            ui.label(label);
+            for level in Quality::ALL {
+                ui.selectable_value(value, level, level.name());
+            }
+        });
+    }
+
+    fn budget(&mut self, metric: Metric, value: &mut Duration) {
+        self.ui.horizontal(|ui| {
+            let mut ms = value.as_secs_f64() * 1000.0;
+            let before = ms;
+            ui.add(
+                egui::DragValue::new(&mut ms)
+                    .speed(0.05)
+                    .range(0.0..=1000.0)
+                    .fixed_decimals(2)
+                    .suffix(" ms"),
+            );
+            ui.label(format!("{} budget", metric.name()));
+            // Only a real edit writes back, so the round trip through `f64`
+            // milliseconds never drifts a budget that nobody touched. Text
+            // typed into the field can parse to NaN, which is not a time.
+            if ms.to_bits() != before.to_bits()
+                && let Ok(time) = Duration::try_from_secs_f64(ms / 1000.0)
+            {
+                *value = time;
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hive_diagnostics::Instant;
+    use hive_render::egui::{Event, PointerButton, Pos2, RawInput, Rect, Shape, Vec2};
+
+    use super::*;
+
+    const SHADOWS: Metric = Metric::new("render.shadows");
+
+    /// One field of each kind, with the budget on a metric `metrics()` fills.
+    struct TestSettings {
+        enabled: bool,
+        quality: Quality,
+        budget: Duration,
+    }
+
+    impl Settings for TestSettings {
+        fn name(&self) -> &'static str {
+            "shadows"
+        }
+
+        fn visit(&mut self, visitor: &mut dyn SettingsVisitor) {
+            visitor.toggle("enabled", &mut self.enabled);
+            visitor.quality("detail", &mut self.quality);
+            visitor.budget(SHADOWS, &mut self.budget);
+        }
+    }
+
+    fn test_settings() -> TestSettings {
+        TestSettings {
+            enabled: true,
+            quality: Quality::Medium,
+            budget: Duration::from_millis(2),
+        }
+    }
+
+    fn def(name: &str) -> ParamDef {
+        ParamDef {
+            name: name.to_owned(),
+            min: 0.0,
+            max: 1.0,
+            default: 0.5,
+        }
+    }
+
+    /// Ten frames 10 ms apart: `frame` 10 ms, `render.shadows` 3 ms, `ui`
+    /// 1 ms, and a `sim.ticks` gauge of 2.
+    fn metrics() -> Metrics {
+        let start = Instant::now();
+        let mut metrics = Metrics::new();
+        for i in 0..10_u32 {
+            metrics.record(FRAME, Duration::from_millis(10));
+            metrics.record(SHADOWS, Duration::from_millis(3));
+            metrics.record(UI, Duration::from_millis(1));
+            metrics.gauge(SIM_TICKS, 2);
+            metrics.end_frame(start + Duration::from_millis(10) * i);
+        }
+        metrics
+    }
+
+    fn input(events: Vec<Event>) -> RawInput {
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0))),
+            events,
+            ..RawInput::default()
+        }
+    }
+
+    /// Every piece of text a frame drew, with the color of its first section.
+    fn drawn(output: &egui::FullOutput) -> Vec<(String, Pos2, Color32)> {
+        fn walk(shape: &Shape, out: &mut Vec<(String, Pos2, Color32)>) {
+            match shape {
+                Shape::Text(text) => {
+                    let color = text
+                        .galley
+                        .job
+                        .sections
+                        .first()
+                        .map_or(Color32::PLACEHOLDER, |section| section.format.color);
+                    out.push((text.galley.text().to_owned(), text.pos, color));
+                }
+                Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    fn has(texts: &[(String, Pos2, Color32)], wanted: &str) -> bool {
+        texts.iter().any(|(text, ..)| text == wanted)
+    }
+
+    /// Runs the panel for one frame, after one that only lays the window out:
+    /// egui draws a new window from its second frame, once it knows its size.
+    fn frame(
+        ctx: &egui::Context,
+        events: Vec<Event>,
+        data: &mut PanelData<'_, '_>,
+    ) -> egui::FullOutput {
+        if ctx.cumulative_pass_nr() == 0 {
+            ctx.run_ui(input(vec![]), |ui| show(ui.ctx(), data))
+                .textures_delta
+                .clear();
+        }
+        let mut output = ctx.run_ui(input(events), |ui| show(ui.ctx(), data));
+        // Nothing paints it here; clearing is what egui's debug check asks.
+        output.textures_delta.clear();
+        output
+    }
+
+    #[test]
+    fn every_metric_and_gauge_it_is_given_is_listed() {
+        let metrics = metrics();
+        let ctx = egui::Context::default();
+        let output = frame(
+            &ctx,
+            vec![],
+            &mut PanelData {
+                metrics: &metrics,
+                settings: &mut [],
+                params: &[],
+                values: &mut [],
+                tick_rate: TickRate::DEFAULT,
+                tick: Tick(7),
+            },
+        );
+        let texts = drawn(&output);
+        for name in ["frame", "render.shadows", "ui", "sim.ticks"] {
+            assert!(has(&texts, name), "{name} is missing from {texts:?}");
+        }
+        // Mean and max of `frame`, and the FPS they give.
+        assert!(has(&texts, "100 FPS"), "{texts:?}");
+        assert!(has(&texts, "frame 10.000 ms mean, 10.000 ms max"));
+        assert!(has(&texts, "3.000 ms"));
+        assert!(has(&texts, "tick 7 at 30 Hz"));
+        assert!(!has(&texts, "no frames yet"));
+        // No settings and no parameters: no headers for them.
+        assert!(!has(&texts, "Settings") && !has(&texts, "Game"));
+    }
+
+    #[test]
+    fn no_frames_say_so_instead_of_numbers() {
+        let metrics = Metrics::new();
+        let ctx = egui::Context::default();
+        let output = frame(
+            &ctx,
+            vec![],
+            &mut PanelData {
+                metrics: &metrics,
+                settings: &mut [],
+                params: &[],
+                values: &mut [],
+                tick_rate: TickRate::DEFAULT,
+                tick: Tick(0),
+            },
+        );
+        let texts = drawn(&output);
+        assert!(has(&texts, "no frames yet"), "{texts:?}");
+        assert!(!texts.iter().any(|(text, ..)| text.contains("FPS")));
+        assert!(!has(&texts, "timing"));
+    }
+
+    #[test]
+    fn frames_without_a_frame_time_say_so() {
+        // The first frame of a loop has `ui` but no `frame`.
+        let mut metrics = Metrics::new();
+        metrics.record(UI, Duration::from_millis(1));
+        metrics.end_frame(Instant::now());
+        let ctx = egui::Context::default();
+        let output = frame(
+            &ctx,
+            vec![],
+            &mut PanelData {
+                metrics: &metrics,
+                settings: &mut [],
+                params: &[],
+                values: &mut [],
+                tick_rate: TickRate::DEFAULT,
+                tick: Tick(0),
+            },
+        );
+        let texts = drawn(&output);
+        assert!(has(&texts, "FPS: no frame time yet"), "{texts:?}");
+        assert!(has(&texts, "ui"));
+    }
+
+    #[test]
+    fn a_slider_per_parameter_shows_its_name() {
+        let metrics = Metrics::new();
+        let params = [def("test:a"), def("test:b")];
+        let mut values = [0.25, 0.75];
+        let ctx = egui::Context::default();
+        let output = frame(
+            &ctx,
+            vec![],
+            &mut PanelData {
+                metrics: &metrics,
+                settings: &mut [],
+                params: &params,
+                values: &mut values,
+                tick_rate: TickRate::DEFAULT,
+                tick: Tick(0),
+            },
+        );
+        let texts = drawn(&output);
+        assert!(has(&texts, "Game"));
+        assert!(has(&texts, "test:a") && has(&texts, "test:b"), "{texts:?}");
+        // The number field of each slider shows its value.
+        assert!(has(&texts, "0.25") && has(&texts, "0.75"), "{texts:?}");
+    }
+
+    #[test]
+    fn settings_get_a_checkbox_the_five_levels_and_a_budget_field() {
+        let metrics = metrics();
+        let mut settings = test_settings();
+        let ctx = egui::Context::default();
+        let output = frame(
+            &ctx,
+            vec![],
+            &mut PanelData {
+                metrics: &metrics,
+                settings: &mut [&mut settings],
+                params: &[],
+                values: &mut [],
+                tick_rate: TickRate::DEFAULT,
+                tick: Tick(0),
+            },
+        );
+        let texts = drawn(&output);
+        assert!(
+            has(&texts, "Settings") && has(&texts, "shadows"),
+            "{texts:?}"
+        );
+        assert!(has(&texts, "enabled"), "{texts:?}");
+        assert!(has(&texts, "detail"));
+        for level in Quality::ALL {
+            assert!(has(&texts, level.name()), "{} in {texts:?}", level.name());
+        }
+        assert!(has(&texts, "render.shadows budget"), "{texts:?}");
+        assert!(
+            has(&texts, "2.00") && has(&texts, " ms"),
+            "the budget's field: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn a_metric_over_its_budget_is_red_and_one_within_is_not() {
+        let metrics = metrics();
+        let color_of = |texts: &[(String, Pos2, Color32)], name: &str| {
+            texts
+                .iter()
+                .find(|(text, ..)| text == name)
+                .map_or_else(|| panic!("{name} is missing"), |&(.., color)| color)
+        };
+
+        // 3 ms mean over a 2 ms budget.
+        let mut over = test_settings();
+        let ctx = egui::Context::default();
+        let output = frame(
+            &ctx,
+            vec![],
+            &mut PanelData {
+                metrics: &metrics,
+                settings: &mut [&mut over],
+                params: &[],
+                values: &mut [],
+                tick_rate: TickRate::DEFAULT,
+                tick: Tick(0),
+            },
+        );
+        let texts = drawn(&output);
+        assert_eq!(color_of(&texts, "render.shadows"), OVER_BUDGET);
+        assert_ne!(color_of(&texts, "ui"), OVER_BUDGET, "no budget on `ui`");
+        assert_ne!(color_of(&texts, "frame"), OVER_BUDGET);
+
+        // The same 3 ms mean within a 5 ms budget.
+        let mut within = test_settings();
+        within.budget = Duration::from_millis(5);
+        let ctx = egui::Context::default();
+        let output = frame(
+            &ctx,
+            vec![],
+            &mut PanelData {
+                metrics: &metrics,
+                settings: &mut [&mut within],
+                params: &[],
+                values: &mut [],
+                tick_rate: TickRate::DEFAULT,
+                tick: Tick(0),
+            },
+        );
+        let texts = drawn(&output);
+        assert_ne!(color_of(&texts, "render.shadows"), OVER_BUDGET);
+    }
+
+    #[test]
+    fn a_click_on_the_checkbox_changes_the_setting_and_nothing_else() {
+        let metrics = Metrics::new();
+        let mut settings = test_settings();
+        let ctx = egui::Context::default();
+        let run = |events: Vec<Event>, settings: &mut TestSettings| {
+            frame(
+                &ctx,
+                events,
+                &mut PanelData {
+                    metrics: &metrics,
+                    settings: &mut [settings],
+                    params: &[],
+                    values: &mut [],
+                    tick_rate: TickRate::DEFAULT,
+                    tick: Tick(0),
+                },
+            )
+        };
+        let output = run(vec![], &mut settings);
+        let label = drawn(&output)
+            .into_iter()
+            .find(|(text, ..)| text == "enabled")
+            .expect("the checkbox's label");
+        // A point inside the label: the whole widget is the click target.
+        let at = label.1 + Vec2::new(4.0, 4.0);
+        let click = vec![
+            Event::PointerMoved(at),
+            Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        run(click, &mut settings);
+        assert!(!settings.enabled, "the click toggles the checkbox");
+        assert_eq!(settings.quality, Quality::Medium);
+        assert_eq!(settings.budget, Duration::from_millis(2));
+    }
+
+    #[test]
+    fn an_untouched_budget_does_not_drift() {
+        // 0.1 ms is not exact in f64 milliseconds; a frame with no edit must
+        // leave the `Duration` as it was.
+        let metrics = Metrics::new();
+        let mut settings = test_settings();
+        settings.budget = Duration::from_nanos(123_457);
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(
+                &ctx,
+                vec![],
+                &mut PanelData {
+                    metrics: &metrics,
+                    settings: &mut [&mut settings],
+                    params: &[],
+                    values: &mut [],
+                    tick_rate: TickRate::DEFAULT,
+                    tick: Tick(0),
+                },
+            );
+        }
+        assert_eq!(settings.budget, Duration::from_nanos(123_457));
+    }
+}

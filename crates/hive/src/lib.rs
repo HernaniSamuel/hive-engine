@@ -22,9 +22,11 @@
 //!   [`TickInput::param`] on the next tick.
 //! - With the feature `client` (on by default): [`run`] opens a window on
 //!   desktop or in the browser, starts the renderer, and drives a [`Runner`]
-//!   with the window's keyboard and mouse events, configured by [`Config`];
-//!   and [`screenshot`] runs a game for a number of ticks and renders it to an
-//!   [`Image`] with no window (desktop only).
+//!   with the window's keyboard and mouse events, configured by [`Config`],
+//!   and draws a debug panel over the game (frame rate, timings, settings, the
+//!   game's parameters as sliders); and [`screenshot`] runs a game for a
+//!   number of ticks and renders it to an [`Image`], with or without the
+//!   panel, with no window (desktop only).
 //!
 //! # What it deliberately does not do
 //!
