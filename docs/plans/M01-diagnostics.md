@@ -498,7 +498,7 @@ Dependencies:
     still "skeleton").
 
 ## 5. feat(hive): render a game to an image
-- Status: todo
+- Status: done
 - Changes: `crates/hive-platform/src/window.rs` (`block_on`);
   `crates/hive/src/client/screenshot.rs` (`Screenshot` with
   `debug_panel`, ignored until step 9 so the sandbox's literal of step 6
@@ -507,6 +507,48 @@ Dependencies:
 - Tests: a test game's clear color after N ticks is the image's color; a
   zero size is `ScreenshotError::Size`; `to_png` decodes back (`png`'s
   decoder) to the same size and pixels.
+- Decisions:
+  - `block_on` lives in `hive-platform`'s `window.rs` next to `spawn`, under the
+    existing `window` feature (which already enables `pollster` on desktop). On
+    the web it drops the future unpolled and returns `None`; `screenshot` maps
+    `None` to `Unsupported`, though the `IS_WEB` check at its top returns that
+    first, before any device is requested, so the `None` arms are only a second
+    line of defence.
+  - `png` 0.18.1 is added to `[workspace.dependencies]` with its default
+    features, and to `hive` as an optional dependency enabled by `client`, so
+    the `headless` gate still sees no new crate in the headless tree.
+  - The public types are exported from `hive`'s `lib.rs` under `client`:
+    `screenshot`, `Screenshot`, `Image`, `ScreenshotError`. `Screenshot` is
+    `Copy` with public fields (the sandbox builds it as a literal, as the plan
+    says); `debug_panel` is documented as ignored until step 9.
+  - `Image::to_png` returns `io::Result<Vec<u8>>`, not `png::EncodingError`, so
+    the `png` crate stays out of `hive`'s public API (`png` converts its error
+    into `io::Error`); the sandbox writes the file with `std::fs` anyway. The
+    PNG is 8-bit RGBA with no colour-space chunk: a viewer assumes sRGB, which
+    is what the bytes are.
+  - `Image::pixel(x, y) -> [u8; 4]` panics outside the image (documented), like
+    slice indexing, since a wrong coordinate is a bug of the caller.
+  - `ScreenshotError::Size` carries `{ width, height, max }` as
+    `RenderError::Size` does; a `From<RenderError>` sends `Size` there and every
+    other error to `Render`, so the zero-size and over-limit checks stay in
+    `Offscreen::new` (one place, with the device's real limit).
+  - Order inside `screenshot`: `Unsupported` check, `Runner::new` (setup
+    errors), `Offscreen::new` (size errors), then the ticks. The device is made
+    before the ticks so a bad size fails at once instead of after a long run of
+    ticks.
+  - Tests are GPU tests (`cargo test`, through `Offscreen`, hence the software
+    adapter fallback of step 4), in the module's `tests`: a test game that
+    clears to an sRGB grey growing 10 levels per tick, checked at 1, 30 and 240
+    Hz (1 Hz is the case a clock-driven loop would get wrong) and at three
+    pixels; zero ticks; zero sides and `u32::MAX` as `Size`; a refused `init`
+    (a duplicate name) as `Setup`; `pixel`'s row-major order and its panic; and
+    the PNG round trip over 7x5 pixels whose every byte differs, so a swapped
+    channel or row shows. The game asserts `alpha` is 0 in `present`.
+  - Not tested: `Unsupported` on the web (the gate has no web test runner) and
+    `Render` (needs a machine with no adapter).
+  - ARCHITECTURE.md: a "Screenshots" paragraph after the `client` feature one in
+    "Simulation and presentation". "Where to start reading" waits for step 9,
+    as the plan says.
 
 ## 6. feat(sandbox): add the screenshot mode
 - Status: todo

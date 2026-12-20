@@ -147,6 +147,16 @@ depends on no other crate, so a dedicated server can use the simulation and
 `Runner`. The gate `headless` in `scripts/check.sh` builds `hive` that way and
 fails if winit or wgpu show up in its dependency tree.
 
+**Screenshots.** `hive::screenshot(game, &Screenshot)` (`client` feature, desktop
+only) runs a game for exactly `ticks` ticks (`Runner::step`, so the count does
+not depend on the tick rate), presents it with `alpha` 0, renders it into a
+`hive_render::Offscreen` (a device with no window) and returns an `Image`
+(RGBA8, sRGB, rows top to bottom; `to_png()` encodes it). It blocks on the GPU
+through `hive_platform::window::block_on`, which does not run futures on the
+web, where `screenshot` returns `ScreenshotError::Unsupported`. Tests with no
+display, and the sandbox's `--screenshot`, use it. A machine without a GPU
+needs a software adapter (`Offscreen` falls back to one).
+
 Simulation code is deterministic where clients must agree: world generation
 gives the same result for the same seed on native and web, so it avoids
 float math whose result differs between platforms and iteration over

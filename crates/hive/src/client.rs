@@ -7,6 +7,7 @@
 
 mod app;
 mod buttons;
+mod screenshot;
 mod stats;
 
 use std::cell::RefCell;
@@ -17,6 +18,8 @@ use std::rc::Rc;
 use hive_platform::window::winit::event_loop::{ControlFlow, EventLoop};
 use hive_platform::window::{run_event_loop, show_fatal_error};
 use hive_render::{RenderError, Renderer};
+
+pub use screenshot::{Image, Screenshot, ScreenshotError, screenshot};
 
 use crate::{Game, Runner, SetupError, TickRate};
 

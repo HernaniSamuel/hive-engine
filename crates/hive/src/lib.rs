@@ -22,7 +22,9 @@
 //!   [`TickInput::param`] on the next tick.
 //! - With the feature `client` (on by default): [`run`] opens a window on
 //!   desktop or in the browser, starts the renderer, and drives a [`Runner`]
-//!   with the window's keyboard and mouse events, configured by [`Config`].
+//!   with the window's keyboard and mouse events, configured by [`Config`];
+//!   and [`screenshot`] runs a game for a number of ticks and renders it to an
+//!   [`Image`] with no window (desktop only).
 //!
 //! # What it deliberately does not do
 //!
@@ -55,7 +57,7 @@ mod setup;
 mod simulation;
 
 #[cfg(feature = "client")]
-pub use client::{Config, RunError, run};
+pub use client::{Config, Image, RunError, Screenshot, ScreenshotError, run, screenshot};
 pub use clock::{FixedClock, TickRate};
 pub use collector::InputCollector;
 pub use frame::{Color, Frame};

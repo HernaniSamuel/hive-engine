@@ -72,6 +72,30 @@ where
     wasm_bindgen_futures::spawn_local(future);
 }
 
+/// Runs a future to completion and returns its output, where the thread may
+/// block.
+///
+/// Native: blocks the calling thread until the future completes
+/// (`pollster`) and returns `Some(output)`. Web: returns `None` without
+/// polling the future, which is dropped, because the page's thread cannot
+/// block and the browser would never get to finish what the future waits for.
+/// Callers that need a result and have no web path (a screenshot) treat `None`
+/// as "unsupported here".
+pub fn block_on<F>(future: F) -> Option<F::Output>
+where
+    F: Future,
+{
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Some(pollster::block_on(future))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        drop(future);
+        None
+    }
+}
+
 /// Tells the user that the program cannot go on.
 ///
 /// Always logs `message` as an error. On the web it also writes it into the
