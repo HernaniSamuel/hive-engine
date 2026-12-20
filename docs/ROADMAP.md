@@ -35,8 +35,8 @@ so it can be shown with a link.
   *You see:* the targeted block outlined; blocks break and appear, the chunk remeshed within one frame.
 - [ ] **M9 Player.** AABB collision, gravity, walking; movement as a pure function of state and input (ADR 0004).
   *You see:* walk and jump on the terrain without falling through; collision boxes in a debug view.
-- [ ] **M10 Sound.** `hive-audio`: footsteps, block break.
-  *You hear:* positional sound that follows the camera, desktop and web.
+- [ ] **M10 Sound.** `hive-audio`: footsteps, block break; reverb from the surroundings (how enclosed the listener is, from raycasts); microphone capture, off by default, played back as the echo only, with its loudness given to the game per tick like any other input.
+  *You hear:* positional sound that follows the camera, desktop and web; your own voice echoing in a closed room or cave.
 - [ ] **M11 Saves.** `hive-persistence`: a versioned format, every field encoded explicitly, little-endian, with the block name table (ADR 0004).
   *You see:* edits still there after a restart.
 - [ ] **M12 Game modules.** `hive-api`; the sandbox's game logic (editing, walking) moved into a WebAssembly module the engine hosts, on desktop and web (ADR 0003). The web bridge is researched first.
