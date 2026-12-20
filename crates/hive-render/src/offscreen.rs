@@ -15,6 +15,7 @@ use crate::device::Gpu;
 use crate::frame::{FrameTarget, encode_frame};
 use crate::metrics::{RENDER_SUBMIT, RENDER_UI};
 use crate::scene::Scene;
+use crate::shaders::{ShaderError, reload};
 use crate::ui::{UiFrame, UiPainter};
 
 /// The format of the offscreen texture and of the bytes
@@ -178,6 +179,32 @@ impl Offscreen {
             metrics.record(RENDER_UI, stopwatch.elapsed());
         }
         Ok(Presented::Yes)
+    }
+
+    /// Replaces the shader called `name` (`cube` or `ui`, see
+    /// [`SHADER_FILES`](crate::SHADER_FILES)) with `source`, WGSL text, for
+    /// the frames after this call. The new source is built inside a
+    /// validation error scope and swapped in only if that made no error; the
+    /// egui pass is checked with the pipeline for the format it draws in.
+    ///
+    /// The scope belongs to the thread that polls the future, so await it on
+    /// the thread that made the call (it is not `Send`).
+    ///
+    /// # Errors
+    ///
+    /// [`ShaderError::Unknown`] when no shader has that name, and
+    /// [`ShaderError::Invalid`] when `source` does not make a working shader;
+    /// either way the old shader stays.
+    pub async fn reload_shader(&mut self, name: &str, source: &str) -> Result<(), ShaderError> {
+        reload(
+            &self.gpu,
+            &mut self.cubes,
+            &mut self.painter,
+            self.ui_format,
+            name,
+            source,
+        )
+        .await
     }
 
     /// Copies the texture to the CPU: `width * height * 4` bytes, RGBA, sRGB

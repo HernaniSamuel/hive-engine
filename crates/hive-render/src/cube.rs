@@ -6,6 +6,7 @@
 
 use crate::depth::DEPTH_FORMAT;
 use crate::scene::{CubeInstance, SceneCamera, view_projection};
+use crate::shaders::{CUBE_SOURCE, create_module};
 use crate::ui::GrowBuffer;
 
 /// Vertices of a cube: six faces of two triangles, generated in the shader
@@ -20,10 +21,13 @@ const INITIAL_CUBES: u64 = 64;
 /// The size of the camera uniform: one `mat4x4<f32>`.
 const CAMERA_BYTES: u64 = 64;
 
-/// The cube shader's state on one device: module, pipeline, the camera
-/// uniform and the instance buffer.
+/// The cube shader's state on one device: pipeline, the camera uniform and the
+/// instance buffer.
 pub(crate) struct CubePainter {
     pipeline: wgpu::RenderPipeline,
+    /// Kept so a reloaded shader gets a pipeline of the same shape.
+    layout: wgpu::PipelineLayout,
+    color_format: wgpu::TextureFormat,
     camera: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
     instances: GrowBuffer,
@@ -35,10 +39,6 @@ impl CubePainter {
     /// Builds the pipeline for a target viewed as `color_format` (the sRGB
     /// form the 3D passes draw through).
     pub(crate) fn new(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("hive cube"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("cube.wgsl").into()),
-        });
         let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("hive cube camera"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -57,7 +57,12 @@ impl CubePainter {
             bind_group_layouts: &[Some(&camera_layout)],
             immediate_size: 0,
         });
-        let pipeline = create_pipeline(device, &shader, &layout, color_format);
+        let pipeline = create_pipeline(
+            device,
+            &create_module(device, "hive cube", CUBE_SOURCE),
+            &layout,
+            color_format,
+        );
 
         let camera = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hive cube camera"),
@@ -81,11 +86,33 @@ impl CubePainter {
         );
         Self {
             pipeline,
+            layout,
+            color_format,
             camera,
             camera_group,
             instances,
             count: 0,
         }
+    }
+
+    /// A module for the cube shader `source` and a pipeline with it, with the
+    /// layout and target format of the one in use. Errors in `source` go to
+    /// the device's error scope, not to the caller: build it inside one
+    /// (`shaders::checked`).
+    pub(crate) fn build_pipeline(
+        &self,
+        device: &wgpu::Device,
+        source: &str,
+    ) -> (wgpu::ShaderModule, wgpu::RenderPipeline) {
+        let module = create_module(device, "hive cube", source);
+        let pipeline = create_pipeline(device, &module, &self.layout, self.color_format);
+        (module, pipeline)
+    }
+
+    /// Draws with `pipeline` from now on (one made by
+    /// [`build_pipeline`](Self::build_pipeline) that had no error).
+    pub(crate) fn set_pipeline(&mut self, pipeline: wgpu::RenderPipeline) {
+        self.pipeline = pipeline;
     }
 
     /// Uploads the camera for a target of `size` pixels and the `cubes`; what

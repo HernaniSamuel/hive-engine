@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use naga::valid::{Capabilities, ValidationFlags, Validator};
 
+use crate::SHADER_FILES;
+
 /// What naga lets a shader use on a device created with no optional wgpu
 /// features, which is what the renderer asks for and what a browser grants.
 /// wgpu derives it in `wgpu-naga-bridge` 31.0.1 (`features_to_naga_capabilities`):
@@ -76,6 +78,26 @@ fn every_wgsl_file_under_crates_validates() {
         failures.len(),
         failures.join("\n")
     );
+}
+
+#[test]
+fn shader_files_lists_every_wgsl_file_of_this_crate() {
+    // The reload and the watcher only know the shaders in `SHADER_FILES`: one
+    // added to the crate and forgotten there would never be reloaded.
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut on_disk = Vec::new();
+    wgsl_files(manifest, &mut on_disk);
+    let canonical = |path: &Path| {
+        fs::canonicalize(path).unwrap_or_else(|e| panic!("cannot find {path:?}: {e}"))
+    };
+    let mut on_disk: Vec<PathBuf> = on_disk.iter().map(|p| canonical(p)).collect();
+    let mut listed: Vec<PathBuf> = SHADER_FILES
+        .iter()
+        .map(|file| canonical(Path::new(file.path)))
+        .collect();
+    on_disk.sort();
+    listed.sort();
+    assert_eq!(on_disk, listed);
 }
 
 #[test]

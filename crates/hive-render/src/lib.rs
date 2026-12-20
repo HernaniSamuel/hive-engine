@@ -42,6 +42,13 @@
 //!   (native only). It is what screenshots and the GPU tests use; both
 //!   targets encode the frame through one private function, so they cannot
 //!   draw differently.
+//! - Shader reload: [`Renderer::reload_shader`] and [`Offscreen::reload_shader`]
+//!   replace the `cube` or the `ui` shader with a new source while running
+//!   (hot reload). The new source is built inside a validation error scope
+//!   and swapped in only if it made no error, so a bad edit returns a
+//!   [`ShaderError`] and the old shader keeps drawing. [`SHADER_FILES`] lists
+//!   the shaders' names and source paths for a caller that watches them; the
+//!   crate does not watch files itself.
 //! - Pure helpers, tested without a GPU: [`surface_formats`], [`clamp_size`],
 //!   [`surface_action`] and [`view_projection`].
 //!
@@ -96,6 +103,7 @@ mod scene;
 mod settings;
 #[cfg(test)]
 mod shader_validation;
+mod shaders;
 mod surface;
 #[cfg(test)]
 mod test_support;
@@ -107,5 +115,6 @@ pub use offscreen::Offscreen;
 pub use renderer::{Presented, RenderError, Renderer};
 pub use scene::{CubeInstance, Scene, SceneCamera, view_projection};
 pub use settings::RenderSettings;
+pub use shaders::{SHADER_FILES, ShaderError, ShaderFile};
 pub use surface::{SurfaceAction, SurfaceStatus, clamp_size, surface_action, surface_formats};
 pub use ui::UiFrame;

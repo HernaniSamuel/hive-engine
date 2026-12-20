@@ -19,6 +19,7 @@ use egui::epaint::{Primitive, Vertex};
 use egui::{ClippedPrimitive, ImageData, TextureId, TextureOptions, TexturesDelta};
 
 use crate::device::Gpu;
+use crate::shaders::{UI_SOURCE, create_module};
 
 /// What egui produced for one frame, for [`Renderer::render`](crate::Renderer::render)
 /// and [`Offscreen::render`](crate::Offscreen::render) to draw over the
@@ -164,10 +165,7 @@ pub(crate) struct UiPainter {
 
 impl UiPainter {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("hive ui"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("ui.wgsl").into()),
-        });
+        let shader = create_module(device, "hive ui", UI_SOURCE);
 
         let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("hive ui uniform"),
@@ -250,6 +248,36 @@ impl UiPainter {
             draws: Vec::new(),
             warned: Warned::default(),
         }
+    }
+
+    /// A shader module for `source` and a pipeline with it for a view of
+    /// `format`, in the shape the painter draws with. Errors in `source` go to
+    /// the device's error scope, not to the caller: build it inside one
+    /// (`shaders::checked`).
+    pub(crate) fn build(
+        &self,
+        device: &wgpu::Device,
+        source: &str,
+        format: wgpu::TextureFormat,
+    ) -> (wgpu::ShaderModule, wgpu::RenderPipeline) {
+        let module = create_module(device, "hive ui", source);
+        let pipeline = create_pipeline(device, &module, &self.pipeline_layout, format);
+        (module, pipeline)
+    }
+
+    /// Draws with the shader `built` made by [`build`](Self::build) from now
+    /// on. The pipelines of every format are dropped, since each was made from
+    /// the old module; `built`'s own is kept for `format`, the one in use, and
+    /// the others are made again by `prepare` when a frame needs them.
+    pub(crate) fn replace(
+        &mut self,
+        format: wgpu::TextureFormat,
+        built: (wgpu::ShaderModule, wgpu::RenderPipeline),
+    ) {
+        let (shader, pipeline) = built;
+        self.shader = shader;
+        self.pipelines.clear();
+        self.pipelines.insert(format, pipeline);
     }
 
     /// Creates and updates the textures egui asks for. Before drawing, and on

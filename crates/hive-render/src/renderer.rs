@@ -13,6 +13,7 @@ use crate::frame::{FrameTarget, encode_frame};
 use crate::metrics::{RENDER_ACQUIRE, RENDER_SUBMIT, RENDER_UI};
 use crate::scene::Scene;
 use crate::settings::{RenderSettings, present_mode};
+use crate::shaders::{ShaderError, reload};
 use crate::surface::{
     SurfaceAction, SurfaceStatus, clamp_size, surface_action, surface_formats, surface_view_formats,
 };
@@ -258,6 +259,32 @@ impl Renderer {
             self.present_mode = mode;
             self.configure();
         }
+    }
+
+    /// Replaces the shader called `name` (`cube` or `ui`, see
+    /// [`SHADER_FILES`](crate::SHADER_FILES)) with `source`, WGSL text, for
+    /// the frames after this call. The new source is built inside a
+    /// validation error scope and swapped in only if that made no error; the
+    /// egui pass is checked with the pipeline for the format it draws in.
+    ///
+    /// The scope belongs to the thread that polls the future, so await it on
+    /// the thread that made the call (it is not `Send`).
+    ///
+    /// # Errors
+    ///
+    /// [`ShaderError::Unknown`] when no shader has that name, and
+    /// [`ShaderError::Invalid`] when `source` does not make a working shader;
+    /// either way the old shader stays.
+    pub async fn reload_shader(&mut self, name: &str, source: &str) -> Result<(), ShaderError> {
+        reload(
+            &self.gpu,
+            &mut self.cubes,
+            &mut self.painter,
+            self.ui_format,
+            name,
+            source,
+        )
+        .await
     }
 
     /// Draws one frame: the scene (the whole window cleared to its color,

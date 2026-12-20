@@ -647,7 +647,7 @@ Dependencies:
     lists "file access" for this crate; its hot-reload text is step 9's.
 
 ## 8. feat(render): reload shaders while running
-- Status: todo
+- Status: done
 - Changes: `crates/hive-render` (`shaders.rs`: `ShaderFile`, `SHADER_FILES`,
   `ShaderError`; `reload_shader` on `Renderer` and `Offscreen`; the `ui`
   painter's module swap and cache clear); the naga test also checks that
@@ -655,6 +655,62 @@ Dependencies:
 - Tests: the reload cases of "Done when" (a `cube` source that outputs a
   constant red; a `ui` source that does the same, after a frame has cached
   the pipeline; a source with a type error; an unknown name).
+- Decisions:
+  - The code lives in one new file, `shaders.rs`, which the plan names for
+    `ShaderFile`, `SHADER_FILES` and `ShaderError`, and which also holds the
+    embedded sources (`CUBE_SOURCE`, `UI_SOURCE`, `include_str!` moved out of
+    `cube.rs` and `ui.rs`), `create_module`, `checked` (the error scope) and
+    `reload` (the one function `Renderer::reload_shader` and
+    `Offscreen::reload_shader` both call, so they cannot differ).
+  - `reload_shader` is an `async fn` on both types, not a function returning
+    `impl Future`: same thing to callers, and the bodies are the same one-line
+    call to `shaders::reload`.
+  - `SHADER_FILES` is `&[ShaderFile]` (a slice constant), so adding a shader
+    is one entry. Paths are `concat!(env!("CARGO_MANIFEST_DIR"), "/src/x.wgsl")`:
+    absolute, the source path at compile time as the plan says; a test reads
+    each and checks it equals the embedded source.
+  - The error message is not wgpu's error text: for a bad module wgpu's scope
+    says only "Concrete error is available via `get_compilation_info`". So
+    `checked` reads the module's compilation info and `ShaderError::Invalid`
+    carries one `line:column: text` per error (lines of the source given, from
+    1); an error with no place in the source (a pipeline that needs an entry
+    point the module lacks) has no such message and falls back to the scope's
+    own text. `build_pipeline` and `UiPainter::build` therefore return the
+    module with the pipeline, so `checked` can ask it.
+  - `ShaderError` has two variants, `Unknown(name)` and `Invalid(message)`;
+    derives `Clone, Debug, PartialEq, Eq` so the app can keep the last error
+    per shader and the panel test can compare. It implements `Display` and
+    `Error`. The unknown name is decided by the `match` on the name in
+    `reload`, before the device is touched.
+  - `CubePainter` keeps its pipeline layout and color format (new fields) so a
+    reloaded shader gets a pipeline of the same shape; `build_pipeline` makes
+    it and `set_pipeline` swaps it, in two calls because the error scope sits
+    between them. The camera uniform, bind group and instance buffer are kept.
+  - `UiPainter::replace` clears the pipeline cache as the plan says and then
+    inserts the pipeline that was built to validate the module, for the format
+    in use: it is a pipeline for that format from the new module anyway, and
+    dropping it would only compile it a second time on the next frame. Other
+    formats come back through `prepare`, as before. The ui module is validated
+    with the format the egui pass draws in (`ui_format`, which on the web may
+    be the sRGB fallback; the entry point differs by format).
+  - Only validation errors are scoped (`ErrorFilter::Validation`); an out of
+    memory error is the device's to report, as at every other allocation.
+  - The "every `.wgsl` of the crate is in `SHADER_FILES`" check is a second
+    test in `shader_validation.rs` (it already walks the files), over the
+    files under `hive-render`, comparing canonical paths so the separators
+    `concat!` mixes on Windows do not matter.
+  - Tests are in `shaders.rs` on `Offscreen`: the red sources are the shipped
+    sources with one `return` replaced (`edited` fails if the text is gone, so
+    a shader edit cannot turn them into no-ops). Beyond the plan's four cases:
+    the shipped source reloads to an identical picture; a source that is valid
+    WGSL but has no `fs_main` is refused (proves the pipeline is inside the
+    scope, not just the module); a refused `ui` source leaves the old
+    rectangle; a good reload right after a refused one works (no error leaks
+    out of the scope); the type error's message starts with the line of the
+    mistake. The `ui` tests pass the textures to the first frame and an empty
+    delta to the second, as egui sends them once.
+  - `lib.rs` docs gain a "Shader reload" bullet. `docs/ARCHITECTURE.md` waits
+    for step 9, which the plan assigns the hot reload text.
 
 ## 9. feat(hive): hot-reload shaders on desktop
 - Status: todo

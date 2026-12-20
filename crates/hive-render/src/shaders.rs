@@ -1,0 +1,426 @@
+//! The engine's shaders: where their sources are, and how a running renderer
+//! swaps one for a new source (hot reload).
+//!
+//! Each shader is embedded in the binary with `include_str!`, so a build
+//! needs no file at run time and the web has the same sources. The path of
+//! each file is also listed, for a watcher on a machine that has the source
+//! tree ([`SHADER_FILES`]).
+//!
+//! Until M5 the engine's shaders and their reload live here; whether they move
+//! to `hive-assets`, which the crate map says owns them, is that plan's
+//! decision.
+
+use std::fmt;
+
+use crate::cube::CubePainter;
+use crate::device::Gpu;
+use crate::ui::UiPainter;
+
+/// The cube shader as it was built into the binary.
+pub(crate) const CUBE_SOURCE: &str = include_str!("cube.wgsl");
+
+/// The egui painter's shader as it was built into the binary.
+pub(crate) const UI_SOURCE: &str = include_str!("ui.wgsl");
+
+/// One engine shader that [`Renderer::reload_shader`](crate::Renderer::reload_shader)
+/// can replace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShaderFile {
+    /// The name `reload_shader` takes.
+    pub name: &'static str,
+    /// Where the source file was when this crate was compiled: the absolute
+    /// path in the source tree. It exists only on the machine that built it,
+    /// so a caller that watches it must expect it to be missing.
+    pub path: &'static str,
+}
+
+/// Every shader file of this crate, so a file watcher knows what to watch and
+/// a test that this list is complete (every `.wgsl` of the crate is in it)
+/// catches a shader added and forgotten.
+pub const SHADER_FILES: &[ShaderFile] = &[
+    ShaderFile {
+        name: "cube",
+        path: concat!(env!("CARGO_MANIFEST_DIR"), "/src/cube.wgsl"),
+    },
+    ShaderFile {
+        name: "ui",
+        path: concat!(env!("CARGO_MANIFEST_DIR"), "/src/ui.wgsl"),
+    },
+];
+
+/// Why a shader was not reloaded. The shader that was running keeps running.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShaderError {
+    /// No shader has this name; the names are those of [`SHADER_FILES`].
+    Unknown(String),
+    /// The source did not become a working shader. The message is the
+    /// compiler's: one `line:column: text` per error, lines counted from 1 in
+    /// the source given.
+    Invalid(String),
+}
+
+impl fmt::Display for ShaderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unknown(name) => write!(f, "no shader is named {name:?}"),
+            Self::Invalid(message) => write!(f, "invalid shader: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for ShaderError {}
+
+/// Compiles `source` for `device`. Errors are not returned here: wgpu reports
+/// them to the device's error scope (see [`checked`]).
+pub(crate) fn create_module(
+    device: &wgpu::Device,
+    label: &str,
+    source: &str,
+) -> wgpu::ShaderModule {
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    })
+}
+
+/// Runs `build`, which makes a shader module and something from it (a
+/// pipeline), inside a validation error scope: both when it made no error,
+/// [`ShaderError::Invalid`] when it did.
+///
+/// The message is the compiler's, `line:column: text` for each error, read
+/// from the module's compilation info: the error wgpu puts in the scope for a
+/// bad module says only that the module failed. An error with no place in the
+/// source (a pipeline that needs an entry point the module lacks) has no such
+/// message, and the scope's own text is used instead.
+///
+/// wgpu's error scopes belong to one thread, so the push and the pop happen on
+/// the thread that awaits this; the compiler keeps the future there (the
+/// guard is not `Send`).
+pub(crate) async fn checked<T>(
+    device: &wgpu::Device,
+    build: impl FnOnce() -> (wgpu::ShaderModule, T),
+) -> Result<(wgpu::ShaderModule, T), ShaderError> {
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let (module, made) = build();
+    let Some(error) = scope.pop().await else {
+        return Ok((module, made));
+    };
+    let located: Vec<String> = module
+        .get_compilation_info()
+        .await
+        .messages
+        .iter()
+        .filter(|message| message.message_type == wgpu::CompilationMessageType::Error)
+        .map(|message| match message.location {
+            Some(at) => format!(
+                "{}:{}: {}",
+                at.line_number, at.line_position, message.message
+            ),
+            None => message.message.clone(),
+        })
+        .collect();
+    Err(ShaderError::Invalid(if located.is_empty() {
+        error.to_string()
+    } else {
+        located.join("\n")
+    }))
+}
+
+/// Replaces the shader called `name` with `source`, if `source` works.
+///
+/// For `cube`, builds the module and the pipeline with it; for `ui`, the
+/// module and the pipeline for `ui_format`, the format its pass draws in.
+/// Nothing is swapped in unless both are made without a validation error, so
+/// a bad source leaves the old shader drawing.
+pub(crate) async fn reload(
+    gpu: &Gpu,
+    cubes: &mut CubePainter,
+    ui: &mut UiPainter,
+    ui_format: wgpu::TextureFormat,
+    name: &str,
+    source: &str,
+) -> Result<(), ShaderError> {
+    match name {
+        "cube" => {
+            let (_, pipeline) =
+                checked(&gpu.device, || cubes.build_pipeline(&gpu.device, source)).await?;
+            cubes.set_pipeline(pipeline);
+        }
+        "ui" => {
+            let built = checked(&gpu.device, || ui.build(&gpu.device, source, ui_format)).await?;
+            ui.replace(ui_format, built);
+        }
+        _ => return Err(ShaderError::Unknown(name.to_owned())),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use egui::epaint::ClippedPrimitive;
+    use egui::{Color32, Pos2, Rect};
+    use hive_diagnostics::Metrics;
+
+    use super::*;
+    use crate::test_support::{
+        CLEAR_BYTES, assert_all_pixels_near, clear_color, clear_scene, offscreen, origin_camera,
+        read,
+    };
+    use crate::{CubeInstance, Offscreen, Scene, UiFrame};
+
+    const WIDTH: u32 = 64;
+    const HEIGHT: u32 = 64;
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+
+    /// `source` with `from` replaced by `to`; fails if `from` is not there, so
+    /// a shader edit cannot silently turn these tests into no-ops.
+    fn edited(source: &str, from: &str, to: &str) -> String {
+        assert!(source.contains(from), "{from:?} is not in the shader");
+        source.replace(from, to)
+    }
+
+    /// The cube shader with a fragment stage that outputs constant red.
+    fn red_cube_source() -> String {
+        edited(
+            CUBE_SOURCE,
+            "return vec4<f32>(in.color * light, 1.0);",
+            "return vec4<f32>(1.0, 0.0, 0.0, 1.0);",
+        )
+    }
+
+    /// The egui shader with a gamma-target fragment stage that outputs red.
+    fn red_ui_source() -> String {
+        edited(
+            UI_SOURCE,
+            "return in.color * tex_gamma;",
+            "return vec4<f32>(1.0, 0.0, 0.0, 1.0);",
+        )
+    }
+
+    fn block_reload(target: &mut Offscreen, name: &str, source: &str) -> Result<(), ShaderError> {
+        pollster::block_on(target.reload_shader(name, source))
+    }
+
+    fn cube_scene(cubes: &[CubeInstance]) -> Scene<'_> {
+        Scene {
+            clear: clear_color(),
+            camera: origin_camera(),
+            cubes,
+        }
+    }
+
+    fn centre(rgba: &[u8]) -> [u8; 4] {
+        let i = (((HEIGHT / 2) * WIDTH + WIDTH / 2) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+    }
+
+    /// One cube straight ahead of the camera, so it covers the centre pixel.
+    fn a_cube() -> [CubeInstance; 1] {
+        [CubeInstance {
+            center: [0.0, 0.0, -3.0],
+            size: 1.0,
+            color: [0.5, 0.5, 0.5, 1.0],
+        }]
+    }
+
+    fn draw_cube(target: &mut Offscreen) -> Vec<u8> {
+        let cubes = a_cube();
+        target
+            .render(&cube_scene(&cubes), None, &mut Metrics::new())
+            .expect("render");
+        read(target)
+    }
+
+    /// An egui frame that paints a rectangle over the whole target, and the
+    /// textures it needs the first time.
+    fn full_rect_frame() -> (Vec<ClippedPrimitive>, egui::TexturesDelta, f32) {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_max(
+                Pos2::ZERO,
+                Pos2::new(WIDTH as f32, HEIGHT as f32),
+            )),
+            ..egui::RawInput::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            ui.painter().rect_filled(
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(WIDTH as f32, HEIGHT as f32)),
+                egui::CornerRadius::ZERO,
+                Color32::from_rgb(10, 200, 30),
+            );
+        });
+        let primitives =
+            ctx.tessellate(std::mem::take(&mut output.shapes), output.pixels_per_point);
+        (
+            primitives,
+            std::mem::take(&mut output.textures_delta),
+            output.pixels_per_point,
+        )
+    }
+
+    fn draw_ui(
+        target: &mut Offscreen,
+        primitives: &[ClippedPrimitive],
+        mut textures: egui::TexturesDelta,
+        pixels_per_point: f32,
+    ) -> Vec<u8> {
+        target
+            .render(
+                &clear_scene(clear_color()),
+                Some(UiFrame {
+                    primitives,
+                    textures: &textures,
+                    pixels_per_point,
+                }),
+                &mut Metrics::new(),
+            )
+            .expect("render");
+        // The renderer applied them; egui panics if they are dropped unread.
+        textures.clear();
+        read(target)
+    }
+
+    #[test]
+    fn the_listed_files_are_the_embedded_sources() {
+        for (name, embedded) in [("cube", CUBE_SOURCE), ("ui", UI_SOURCE)] {
+            let file = SHADER_FILES
+                .iter()
+                .find(|file| file.name == name)
+                .expect("listed");
+            assert_eq!(fs::read_to_string(file.path).expect("readable"), embedded);
+        }
+    }
+
+    #[test]
+    fn a_valid_cube_source_changes_the_picture() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let before = draw_cube(&mut target);
+        assert_ne!(centre(&before), RED);
+
+        block_reload(&mut target, "cube", &red_cube_source()).expect("valid source");
+        let after = draw_cube(&mut target);
+        assert_eq!(centre(&after), RED);
+        // Only the cube changed: the background is still the clear color.
+        assert_eq!(&after[..4], &CLEAR_BYTES);
+    }
+
+    #[test]
+    fn reloading_the_embedded_cube_source_changes_nothing() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let before = draw_cube(&mut target);
+        block_reload(&mut target, "cube", CUBE_SOURCE).expect("the shipped source");
+        assert_eq!(draw_cube(&mut target), before);
+    }
+
+    #[test]
+    fn a_cube_source_with_a_type_error_is_refused_and_the_old_one_draws() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let before = draw_cube(&mut target);
+
+        let broken = edited(
+            CUBE_SOURCE,
+            "return vec4<f32>(in.color * light, 1.0);",
+            "return 1.0;",
+        );
+        let error = block_reload(&mut target, "cube", &broken).expect_err("type error");
+        let ShaderError::Invalid(message) = &error else {
+            panic!("expected Invalid, got {error:?}");
+        };
+        // The message says where: the compiler's own text.
+        let line = 1 + broken
+            .lines()
+            .position(|l| l.contains("return 1.0;"))
+            .unwrap();
+        assert!(message.starts_with(&format!("{line}:")), "{message}");
+
+        assert_eq!(draw_cube(&mut target), before);
+    }
+
+    #[test]
+    fn a_cube_source_that_is_valid_wgsl_but_not_a_cube_shader_is_refused() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let before = draw_cube(&mut target);
+
+        // A module with no `fs_main`: the module is fine, the pipeline is not.
+        let no_fragment = edited(CUBE_SOURCE, "fn fs_main", "fn fragment_main");
+        let error = block_reload(&mut target, "cube", &no_fragment).expect_err("no fs_main");
+        assert!(matches!(error, ShaderError::Invalid(_)), "{error:?}");
+
+        assert_eq!(draw_cube(&mut target), before);
+    }
+
+    #[test]
+    fn a_valid_ui_source_changes_how_a_cached_pipeline_draws() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let (primitives, textures, ppp) = full_rect_frame();
+        // The first frame builds and caches the pipeline for the format.
+        let green = draw_ui(&mut target, &primitives, textures, ppp);
+        assert_all_pixels_near(&green, [10, 200, 30, 255], 2);
+
+        block_reload(&mut target, "ui", &red_ui_source()).expect("valid source");
+        // The textures were set by the first frame and live in the painter;
+        // egui sends them once.
+        let red = draw_ui(
+            &mut target,
+            &primitives,
+            egui::TexturesDelta::default(),
+            ppp,
+        );
+        assert_all_pixels_near(&red, RED, 1);
+    }
+
+    #[test]
+    fn a_ui_source_with_a_type_error_is_refused_and_the_old_one_draws() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let (primitives, textures, ppp) = full_rect_frame();
+        draw_ui(&mut target, &primitives, textures, ppp);
+
+        let broken = edited(UI_SOURCE, "return in.color * tex_gamma;", "return 1.0;");
+        let error = block_reload(&mut target, "ui", &broken).expect_err("type error");
+        assert!(matches!(error, ShaderError::Invalid(_)), "{error:?}");
+
+        let still = draw_ui(
+            &mut target,
+            &primitives,
+            egui::TexturesDelta::default(),
+            ppp,
+        );
+        assert_all_pixels_near(&still, [10, 200, 30, 255], 2);
+    }
+
+    #[test]
+    fn an_unknown_name_is_an_error() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let error = block_reload(&mut target, "sky", CUBE_SOURCE).expect_err("no such shader");
+        assert_eq!(error, ShaderError::Unknown("sky".to_owned()));
+        assert!(error.to_string().contains("sky"));
+    }
+
+    #[test]
+    fn an_error_scope_does_not_leak_out_of_a_failed_reload() {
+        // After a refused source the device must still be usable and report no
+        // stale error: a good reload right after succeeds.
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let broken = edited(CUBE_SOURCE, "fn fs_main", "fn fragment_main");
+        block_reload(&mut target, "cube", &broken).expect_err("refused");
+        block_reload(&mut target, "cube", &red_cube_source()).expect("then accepted");
+        assert_eq!(centre(&draw_cube(&mut target)), RED);
+    }
+
+    #[test]
+    fn display_names_the_cause() {
+        assert!(
+            ShaderError::Unknown("x".into())
+                .to_string()
+                .contains("\"x\"")
+        );
+        assert!(
+            ShaderError::Invalid("bad".into())
+                .to_string()
+                .contains("bad")
+        );
+    }
+}
