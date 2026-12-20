@@ -482,7 +482,7 @@ Dependencies (in `[workspace.dependencies]`; all checked to build for
     (clippy and clippy-wasm).
 
 ## 5. feat(hive): collect input into tick commands and run frames headless
-- Status: todo
+- Status: done
 - Changes: `crates/hive` (`InputCollector`, `Runner`), `docs/ARCHITECTURE.md`.
 - Tests: `InputCollector`: a press and a release before one `take` give
   `pressed` and `released` but not `down`; a key repeat, and an unbound
@@ -492,6 +492,36 @@ Dependencies (in `[workspace.dependencies]`; all checked to build for
   press during a frame of 0 ticks reaches the next frame's first tick; tick
   numbers in `TickInput` match `Simulation::tick()`; `present` gets the
   clock's `alpha`.
+- Decisions:
+  - Two new files, `collector.rs` (`InputCollector`) and `runner.rs`
+    (`Runner`), both re-exported at the crate root: one concept per file, as
+    in step 1. Both are headless and need no feature.
+  - `InputCollector::new(&[ActionDef])` stores a `HashMap<Button, ActionId>`
+    built from the default buttons; the id of action `i` is `ActionId::new(i)`,
+    matching `Setup::action`'s declaration order (an `as u8` cast, safe because
+    `Setup` caps actions at 256). No rebinding, as ADR 0005 puts it out of M0.
+  - `button` records only real transitions: a press of an action already down,
+    or a release of one not down, changes nothing. The plan says repeats and
+    unbound buttons are ignored; this extends it to a duplicate press without
+    `repeat` (a window that re-sends a press) and a stray release (a key held
+    when the window got the focus), so `pressed`/`released` are never spurious.
+  - `focus_lost` walks the 256 bits for those in `down`; it runs on a window
+    event, not per frame, so it needs no faster path.
+  - `Runner::new` returns `Result<Self, SetupError>` (the error of `init`).
+    Beyond the plan, `Runner` exposes `tick()` and `simulation()` (read-only):
+    the tests need the recorded inputs, and the step-6 log and the sandbox
+    tests need the tick count. `alpha` is not exposed: the test compares with a
+    `FixedClock` fed the same time instead.
+  - The test game of `runner.rs` sets `clear_color.r += 1.0` and
+    `clear_color.g = alpha`, so a single call shows both whether the frame was
+    reset (`r` is 1, not 6, from a dirty frame) and the alpha passed.
+  - Tests added beyond the plan: a tap inside one frame survives the runner,
+    `focus_lost` reaches the next tick through the runner, `Runner::new` passes
+    on the error of `init`, and for the collector a held button, a duplicate
+    press or stray release, `take` forgetting its sets, and `focus_lost` with
+    nothing held.
+  - ARCHITECTURE.md: the "Simulation and presentation" paragraph names
+    `Runner` and `InputCollector`, as the plan's list says for step 5.
 
 ## 6. feat(hive): run games in a window on desktop and web
 - Status: todo

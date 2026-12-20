@@ -121,6 +121,9 @@ The default tick rate is 30 Hz (`hive::TickRate`, 1 to 240 Hz). A game
 implements `hive::Game`: `tick` advances the simulation, `present` (which
 takes `&self`) describes the current frame, interpolated by the fraction of a
 tick that has passed. `hive::FixedClock` turns frame times into tick counts.
+`hive::Runner` is the loop without a window: it takes frame times and button
+events (`InputCollector` folds them into one `TickInput` per tick), runs the
+ticks the clock owes, and fills the `Frame` to draw.
 
 Simulation code is deterministic where clients must agree: world generation
 gives the same result for the same seed on native and web, so it avoids

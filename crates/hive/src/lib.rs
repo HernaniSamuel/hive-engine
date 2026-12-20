@@ -11,6 +11,10 @@
 //! - The **fixed-tick simulation**: [`TickRate`], [`FixedClock`] (turns elapsed
 //!   time into a number of ticks, and the interpolation factor between ticks)
 //!   and [`Simulation`] (a game plus its tick counter).
+//! - **Input as commands**: [`InputCollector`] folds button events into one
+//!   [`TickInput`] per tick, and [`Runner`] is the loop without a window: it
+//!   takes frame times and button events, runs the ticks they owe, and
+//!   produces the [`Frame`] to draw.
 //!
 //! # What it deliberately does not do
 //!
@@ -28,15 +32,19 @@
 //! - A game has at most 256 actions, all declared in [`Game::init`].
 
 mod clock;
+mod collector;
 mod frame;
 mod game;
 mod input;
+mod runner;
 mod setup;
 mod simulation;
 
 pub use clock::{FixedClock, TickRate};
+pub use collector::InputCollector;
 pub use frame::{Color, Frame};
 pub use game::Game;
 pub use input::{ActionId, ActionSet, Button, Tick, TickInput};
+pub use runner::Runner;
 pub use setup::{ActionDef, Setup, SetupError};
 pub use simulation::Simulation;
