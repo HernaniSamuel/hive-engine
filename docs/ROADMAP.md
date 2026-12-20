@@ -39,6 +39,8 @@ so it can be shown with a link.
   *You hear:* positional sound that follows the camera, desktop and web.
 - [ ] **M11 Saves.** `hive-persistence`.
   *You see:* edits still there after a restart.
+- [ ] **M12 Game modules.** `hive-api`; the sandbox's game logic (editing, walking) moved into a WebAssembly module the engine hosts, on desktop and web (ADR 0003). The web bridge is researched first.
+  *You see:* change the game's code and rebuild while it runs; the open game picks up the change, with the world and the player where they were.
 
 ## Phase 2 — Performance (any order; one module per milestone)
 
@@ -71,4 +73,5 @@ only, ...) and its quality levels to the panel.
 - Water: reflection, refraction, waves
 - Volumetric clouds and light shafts
 
-Later phases (networking, modding, tools) are added when phase 1 is done.
+Later phases (networking, modding beyond M12, tools) are added when phase 1
+is done.

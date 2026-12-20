@@ -32,8 +32,9 @@ A crate is created by the milestone that first needs it, not before.
 | 2 Systems | `hive-persistence` | saving and loading worlds | planned (M11) |
 | 3 Presentation | `hive-platform` | window, input, file access, native/web differences | planned (M0) |
 | 3 Presentation | `hive-render` | wgpu device, render graph, passes, materials | planned (M0) |
-| 4 Facade | `hive` | app loop, wiring, public API games use | planned (M0) |
-| — | `examples/sandbox` | test game, native and web | planned (M0) |
+| 4 Facade | `hive` | app loop, wiring, public API games use; hosts game modules from M12 | planned (M0) |
+| 5 Games | `examples/sandbox` | test game, native and web | planned (M0) |
+| Boundary | `hive-api` | the Game API: the only crate game modules see (contract 6) | planned (M12) |
 
 ### Dependency rule
 
@@ -42,7 +43,8 @@ never depend on each other; layer 2 systems talk only through layer 1 data.
 This rule is what makes local optimization possible: `hive-mesh` can be
 rewritten without `hive-physics` noticing.
 
-A test checks the rule from M0 on. Breaking it needs an ADR, never a change
+Games (layer 5) use only `hive`, and from M12 only `hive-api`, which depends
+on no other HIVE crate. A test checks the rule from M0 on. Breaking it needs an ADR, never a change
 to the test's tables alone.
 
 ## Contracts
@@ -65,6 +67,12 @@ Each is defined (in code, with docs) by the milestone listed.
 5. **Metrics** (`hive-diagnostics`, M1). Every system reports its time per frame
    under a stable name (`mesh`, `render.shadows`, ...). Optimization claims are
    backed by these numbers or by benchmarks.
+6. **Game API** (`hive`, from M0; `hive-api`, M12). What games may do, shaped
+   so it can cross a WebAssembly boundary (ADR 0003): handles instead of
+   references, fixed entry points instead of callbacks, plain data, batch
+   calls, and game state kept outside the game's code. These rules hold for
+   everything `hive` offers games from M0 on, so that moving games into
+   hot-reloadable modules at M12 changes no engine system.
 
 ### Swappable implementations
 

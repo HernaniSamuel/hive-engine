@@ -43,7 +43,9 @@ checking less: every changed line is read.
 2. **Architecture:** the layer rule; systems use contracts, not other
    crates' internals; no threads outside `hive-jobs`; no
    `cfg(target_arch)` outside `hive-platform` and `hive-jobs`; new
-   dependencies listed in the plan.
+   dependencies listed in the plan. What `hive` offers games follows
+   contract 6 (ADR 0003): handles, fixed entry points, plain data, batch
+   calls, game state outside the game's code; the sandbox uses only `hive`.
 3. **Local reasoning:** could someone understand each file from the file
    alone? Crate and module `//!` docs present and true; invariants stated;
    constants explained; `# Panics`, `# Errors`, `# Safety` where needed;
