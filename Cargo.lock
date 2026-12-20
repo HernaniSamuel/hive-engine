@@ -714,6 +714,7 @@ name = "hive-render"
 version = "0.1.0"
 dependencies = [
  "log",
+ "pollster",
  "wgpu",
 ]
 

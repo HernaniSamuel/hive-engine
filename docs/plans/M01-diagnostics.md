@@ -431,12 +431,71 @@ Dependencies:
     depends on no crate is unchanged.
 
 ## 4. feat(render): render offscreen and read the pixels back
-- Status: todo
+- Status: done
 - Changes: `crates/hive-render` (device/target split, `Offscreen`,
   `RenderError` gains what readback needs, `//!` docs), dev-dependency
   `pollster`.
 - Tests: the clear-color readback of "Done when"; a size of 1×1 and an odd
   width (row padding) read back whole.
+- Decisions:
+  - Where code lives: `device.rs` holds `Gpu` (instance, device, queue,
+    device-lost flag, `check_lost`), the part split from the target;
+    `frame.rs` holds `encode_frame(device, view, clear)`, the one private
+    function that encodes a frame into any view (step 7 adds the egui pass
+    there); `offscreen.rs` holds `Offscreen`. `Renderer` keeps its surface and
+    formats and owns a `Gpu`; its field order keeps the old drop order (surface,
+    then instance, device, queue). Both are `pub(crate)`.
+  - `Offscreen::render(&mut self, clear)` returns `Result<Presented,
+    RenderError>` like `Renderer`'s (always `Presented::Yes`), so step 8 can
+    give both the same signature. It takes `&mut self` although it does not
+    need it, for the same reason. It only submits; `read_rgba8` waits.
+  - `Offscreen::size()` is added beyond the plan: step 5 needs the size to
+    check the image it builds.
+  - `RenderError` gains `Size { width, height, max }` (a zero side or one over
+    the device's `max_texture_dimension_2d`; step 5 maps it to
+    `ScreenshotError::Size`, so the check is not clamping as `clamp_size`
+    does), `Readback(BufferAsyncError)` and `Poll(PollError)`. `Offscreen::new`
+    checks the size after creating the device, since the limit comes from it.
+  - Adapter: the default adapter, then `force_fallback_adapter`; with neither,
+    `RenderError::Adapter` carries the first error, and both are logged.
+    Checked on the owner's machine: the default is the NVIDIA GeForce RTX 3060
+    (Vulkan), the fallback is "Microsoft Basic Render Driver" (WARP, DX12,
+    `DeviceType::Cpu`). All the new tests were run with the fallback forced (a
+    temporary edit, reverted) and pass, so a machine with no GPU runs them.
+  - Texture: `Rgba8UnormSrgb`, usage `RENDER_ATTACHMENT | COPY_SRC`,
+    `view_formats` listing `Rgba8Unorm` (the plain view the egui pass of step 7
+    draws through); `texture_binding_view_dimension: None`, a field wgpu 31
+    requires, inferred from the texture. The 3D clear draws through the sRGB view.
+  - Readback: rows are copied at `width * 4` rounded up to 256 bytes
+    (`COPY_BYTES_PER_ROW_ALIGNMENT`), then the padding is stripped. The
+    buffer is created per call and not kept: a screenshot reads once or twice,
+    and it keeps `Offscreen` without mutable state.
+  - `read_rgba8` is `async` as the plan says, so it needs a way to await
+    wgpu's mapping callback without a dependency: a small private one-value
+    channel (`oneshot`, a `Mutex` slot and a `Waker`, about 40 lines) whose
+    receiver is the future. After `map_async` it calls
+    `Device::poll(wait_indefinitely)`, which runs the callback on native, so
+    the await is ready at once. A `PollError::CantWait` (the browser) is
+    ignored, since awaiting then waits for the browser; that path is untested
+    and documented as native only. Other poll errors are `RenderError::Poll`.
+    A mapped range that cannot be read is logged and reported as `Readback`
+    (`BufferAsyncError` has no fields), which cannot happen after a successful map.
+  - Tests compute the linear clear value from `(0.2, 0.4, 0.6)` with a local
+    `srgb_to_linear`, since `Color::from_srgb` lives in `hive`, which this
+    crate cannot depend on. They are `#[cfg(test)]` unit tests of
+    `offscreen.rs` using `pollster::block_on` (dev-dependency, already in the
+    workspace). With no adapter at all they panic naming it, as the plan says.
+  - Beyond the plan's two tests (the clear-color readback; 1×1 and odd width),
+    the tests are: every pixel is checked, not one (a stripped-padding bug
+    leaves zero pixels); a width of 101 (404-byte rows, padded to 512) with 7
+    rows; a second frame replaces the first (white then black, exact);
+    zero and over-limit sizes are `Size`; `size()`; and `padded_row_bytes`
+    as a pure function.
+  - The crate's `//!` docs gain `Offscreen` and say it never skips and blocks
+    on readback; "depends on no HIVE crate" and "one `render(clear)` per
+    frame" stay true until steps 7 and 8, which change them. ARCHITECTURE.md
+    is not touched (the plan lists no change for this step; `hive-render` is
+    still "skeleton").
 
 ## 5. feat(hive): render a game to an image
 - Status: todo
