@@ -16,6 +16,10 @@
 //!   fatal error to the user, and `pointer_lock_lost`, which tells the web's
 //!   pointer lock events (winit reports none) to a caller that captures the
 //!   mouse.
+//! - [`watch`]: a polling [`watch::FileWatcher`] that reports which files of a
+//!   list changed, and [`watch::read_to_string`], for shader hot reload. On the
+//!   web there are no files: it watches nothing and reading fails with
+//!   `Unsupported`.
 //!
 //! # What it deliberately does not do
 //!
@@ -23,7 +27,8 @@
 //!   mapping to game actions belongs to `hive`, because actions are Game API
 //!   (ADR 0005) and this crate sits below it.
 //! - It does not touch the GPU: that is `hive-render`.
-//! - No file access yet: it arrives with the first milestone that reads files.
+//! - It does not load assets: reading and watching files is all it offers
+//!   (decoding and caching them is `hive-assets`, M5).
 //!
 //! # Invariants
 //!
@@ -32,6 +37,7 @@
 //!   server, ADR 0004) never compiles winit.
 //! - [`init_logging`] may be called any number of times, from any thread.
 
+pub mod watch;
 #[cfg(feature = "window")]
 pub mod window;
 

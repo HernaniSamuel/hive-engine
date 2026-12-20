@@ -603,11 +603,48 @@ Dependencies:
     sliders and a `render.scene` row (0.019 ms).
 
 ## 7. feat(platform): watch files for changes
-- Status: todo
+- Status: done
 - Changes: `crates/hive-platform` (`watch.rs`, `lib.rs` docs, which drop "no
   file access yet").
 - Tests: the watcher cases of "Done when", on temporary files, with
   `File::set_modified` and explicit `Instant`s instead of sleeping.
+- Decisions:
+  - `read_to_string` is a free function of `watch`, not a method: it needs no
+    watcher state, and the app reads a file after `poll` named its index.
+    `FileWatcher::new` takes `impl IntoIterator<Item = impl AsRef<Path>>`, so
+    the app can pass `SHADER_FILES` paths (`&str`) and tests `&PathBuf`.
+  - Polling `std::fs::metadata`, no notification crate (`notify`): the same
+    code on every OS, no new dependency, and four checks a second on a few
+    files costs nothing. `POLL_INTERVAL` (250 ms, the plan's value) is a
+    public constant so the app and the tests share it.
+  - A file's version is its modification time and its size together (`Stamp`),
+    so an edit that keeps one of them is still seen; a file system that
+    reports no modification time falls back to the size alone.
+  - Per file the watcher keeps `reported` (version last reported, or present
+    at `new`), `candidate` (a new version seen once) and `was_missing`. A
+    version is reported when it is seen twice in a row at two checks; a
+    different one in between restarts the wait. A change undone before it is
+    reported (back to `reported`) is never reported. `was_missing` makes a
+    file deleted and recreated with the same time and size (possible on a
+    file system with coarse timestamps) still count as one change; while
+    missing, the last known version stays the reference and nothing is
+    reported. A file missing at `new` is reported once when it appears.
+  - The throttle uses `saturating_duration_since`, and a call that is too
+    early does not move `last_check`, so a caller polling every frame still
+    checks every 250 ms and not later. The first call always checks.
+  - On the web `new` creates no entries and `poll` returns an empty list;
+    `stamp` returns `None` there (never called) so `poll` has no `cfg`. The
+    watcher is not behind the `window` feature (the plan says no feature):
+    a headless tool may want it too.
+  - Tests use a directory of their own under `std::env::temp_dir()` named by
+    process id and test, removed on drop, instead of adding `tempfile` (not in
+    the plan's dependency list). The tests are `cfg(not(wasm32))`, as they
+    need files. Modification times are set with `File::set_modified` and the
+    `Instant`s are `start + POLL_INTERVAL * n`, so no test sleeps.
+  - `lib.rs` docs: the "no file access yet" line is replaced by what the
+    crate still leaves out (decoding and caching assets, `hive-assets`, M5),
+    and `watch` is added to "What it does". `docs/ARCHITECTURE.md` already
+    lists "file access" for this crate; its hot-reload text is step 9's.
 
 ## 8. feat(render): reload shaders while running
 - Status: todo
