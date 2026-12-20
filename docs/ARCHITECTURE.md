@@ -157,6 +157,18 @@ web, where `screenshot` returns `ScreenshotError::Unsupported`. Tests with no
 display, and the sandbox's `--screenshot`, use it. A machine without a GPU
 needs a software adapter (`Offscreen` falls back to one).
 
+**Debug UI.** The debug panel is egui (ADR 0006). `hive-render` does not run
+egui; it only paints what egui produced: `hive_render::UiFrame` (meshes,
+texture changes, scale) goes to `Renderer::render` or `Offscreen::render`, which
+draw it in a second pass over the cleared frame, with a painter of our own
+instead of `egui-wgpu` (which pins the wgpu version). egui is designed for
+blending in gamma space, so that pass draws through the plain (non-sRGB) view
+of the frame's texture while the 3D pass keeps its sRGB view; the surface lists
+both forms in its `view_formats`, and where that is refused the pass falls back
+to the sRGB view and logs it. egui sends each texture change once, so every
+`render` call applies them, even for a frame it skips. Games never see egui:
+what they show on the panel they declare as plain data (parameters, ADR 0007).
+
 Simulation code is deterministic where clients must agree: world generation
 gives the same result for the same seed on native and web, so it avoids
 float math whose result differs between platforms and iteration over

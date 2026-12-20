@@ -10,9 +10,11 @@ rust-version = "1.95"
 # Every external dependency is declared here, once, with its version.
 # Crates opt in with `name.workspace = true`. Adding one is a plan-level decision.
 [workspace.dependencies]
+bytemuck = "1.25.2"
 cargo_metadata = "0.23.1"
 console_error_panic_hook = "0.1.7"
 console_log = "1.1.0"
+egui = { version = "0.38.1", default-features = false, features = ["default_fonts", "bytemuck"] }
 env_logger = "0.11.13"
 log = "0.4.35"
 png = "0.18.1"

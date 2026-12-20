@@ -6,8 +6,11 @@ use std::sync::Arc;
 use wgpu::rwh::HasDisplayHandle;
 
 use crate::device::Gpu;
-use crate::frame::encode_frame;
-use crate::surface::{SurfaceAction, SurfaceStatus, clamp_size, surface_action, surface_formats};
+use crate::frame::{FrameTarget, encode_frame};
+use crate::surface::{
+    SurfaceAction, SurfaceStatus, clamp_size, surface_action, surface_formats, surface_view_formats,
+};
+use crate::ui::{UiFrame, UiPainter};
 
 /// Creates a surface from the instance; kept to create it again when lost.
 type SurfaceFactory =
@@ -98,20 +101,30 @@ pub struct Renderer {
     // Declared first: the surface must drop before the device and the instance.
     surface: wgpu::Surface<'static>,
     create_surface: SurfaceFactory,
+    painter: UiPainter,
     gpu: Gpu,
     /// Format of the surface texture.
     format: wgpu::TextureFormat,
     /// Format the frame is drawn in: an sRGB view of `format`.
     view_format: wgpu::TextureFormat,
+    /// Format the egui pass draws in: the plain (non-sRGB) form of
+    /// `view_format`, or `view_format` itself where the surface cannot be
+    /// viewed as plain (ADR 0006's fallback, found out in [`Renderer::new`]).
+    ui_format: wgpu::TextureFormat,
     /// The size the surface is configured with; `None` while the window has a
-    /// zero size, when nothing is configured and nothing is drawn.
+    /// zero size, when nothing is drawn (the surface was configured once at
+    /// 1x1 by [`Renderer::new`]'s probe, and is configured again by
+    /// [`Renderer::resize`] when a real size arrives).
     size: Option<(u32, u32)>,
 }
 
 impl Renderer {
     /// Creates the instance, the surface of `window`, the adapter and the
     /// device, and configures the surface for `width` by `height` physical
-    /// pixels (zero leaves it unconfigured until [`resize`](Self::resize)).
+    /// pixels. A zero `width` or `height` (a window with no size yet) is
+    /// probed once with a 1x1 configuration, since the surface's view formats
+    /// are found out by configuring it; [`render`](Self::render) then draws
+    /// nothing until [`resize`](Self::resize) brings a real size.
     ///
     /// The window is kept alive by the renderer for as long as the surface
     /// exists. Call it on the thread that owns the window (the main thread on
@@ -151,16 +164,62 @@ impl Renderer {
             .ok_or(RenderError::NoSurfaceFormat)?;
         log::info!("surface format {format:?}, drawn as {view_format:?}");
 
+        let painter = UiPainter::new(&gpu.device);
         let mut renderer = Self {
             surface,
             create_surface,
+            painter,
             gpu,
             format,
             view_format,
+            ui_format: view_format.remove_srgb_suffix(),
             size: None,
         };
-        renderer.resize(width, height);
+        let max = renderer.max_texture_side();
+        renderer.size = clamp_size(width, height, max);
+        renderer.choose_ui_format().await;
         Ok(renderer)
+    }
+
+    /// The largest texture side the device accepts: what to tell egui as
+    /// `RawInput::max_texture_side`.
+    pub fn max_texture_side(&self) -> u32 {
+        self.gpu.device.limits().max_texture_dimension_2d
+    }
+
+    /// Finds out whether the surface can be viewed as plain, which the egui
+    /// pass wants, by configuring it that way inside an error scope: wgpu
+    /// reports a refused configuration as a validation error, and the scope
+    /// catches it instead of the default handler (which panics). On a refusal
+    /// the egui pass uses the sRGB view and its linear shader.
+    ///
+    /// This is the one place the answer is known: wgpu lists no view formats
+    /// in the surface's capabilities. The refusal itself could not be provoked
+    /// on any machine at hand (wgpu checks only that the view differs from the
+    /// format by sRGB-ness, which the plain form always does), so that branch
+    /// is covered by the offscreen test of the sRGB view, not by this probe.
+    async fn choose_ui_format(&mut self) {
+        // Configured even when the window has no size yet, at 1x1: the probe
+        // needs a configuration to be refused, and `render` draws nothing
+        // until a real size arrives.
+        let (width, height) = self.size.unwrap_or((1, 1));
+        if self.ui_format != self.view_format {
+            let scope = self
+                .gpu
+                .device
+                .push_error_scope(wgpu::ErrorFilter::Validation);
+            self.configure_to(width, height);
+            if let Some(error) = scope.pop().await {
+                log::warn!(
+                    "the surface cannot be viewed as {:?} ({error}); the debug UI will be \
+                     drawn through {:?}",
+                    self.ui_format,
+                    self.view_format
+                );
+                self.ui_format = self.view_format;
+            }
+        }
+        self.configure_to(width, height);
     }
 
     /// Follows a change of the window's size, in physical pixels. A zero width
@@ -173,18 +232,46 @@ impl Renderer {
         self.configure();
     }
 
-    /// Draws one frame: the whole window cleared to `clear`, linear RGB.
+    /// Draws one frame: the whole window cleared to `clear`, linear RGB, then
+    /// `ui` over it if there is any.
     ///
     /// An outdated or lost surface is recovered here, and that frame is
     /// skipped; the caller keeps calling once per frame.
+    ///
+    /// The texture changes of `ui` are applied on every call, before anything
+    /// else and whether or not the frame is drawn, and its frees before the
+    /// call returns: egui sends each once, so a skipped frame must not lose
+    /// them.
     ///
     /// # Errors
     ///
     /// [`RenderError::DeviceLost`] once the device is lost, and
     /// [`RenderError::Surface`] if a lost surface cannot be created again.
     /// Both are fatal.
-    pub fn render(&mut self, clear: [f32; 3]) -> Result<Presented, RenderError> {
+    pub fn render(
+        &mut self,
+        clear: [f32; 3],
+        ui: Option<UiFrame<'_>>,
+    ) -> Result<Presented, RenderError> {
         self.gpu.check_lost()?;
+        if let Some(ui) = &ui {
+            self.painter.apply_sets(&self.gpu, ui.textures);
+        }
+        // One exit path for every outcome of the frame, so no early return
+        // of `draw_frame` can skip the frees.
+        let result = self.draw_frame(clear, ui.as_ref());
+        if let Some(ui) = &ui {
+            self.painter.apply_frees(ui.textures);
+        }
+        result
+    }
+
+    /// The frame of [`render`](Self::render), without the texture changes.
+    fn draw_frame(
+        &mut self,
+        clear: [f32; 3],
+        ui: Option<&UiFrame<'_>>,
+    ) -> Result<Presented, RenderError> {
         if self.size.is_none() {
             return Ok(Presented::Skipped);
         }
@@ -204,7 +291,7 @@ impl Renderer {
             SurfaceAction::Draw | SurfaceAction::DrawThenReconfigure => {
                 // Both actions come only from statuses that carry a texture.
                 if let Some(texture) = texture {
-                    self.draw(texture, clear);
+                    self.draw(texture, clear, ui);
                 }
                 if action == SurfaceAction::DrawThenReconfigure {
                     self.configure();
@@ -233,9 +320,12 @@ impl Renderer {
 
     /// Configures the surface for `self.size`, if there is one.
     fn configure(&self) {
-        let Some((width, height)) = self.size else {
-            return;
-        };
+        if let Some((width, height)) = self.size {
+            self.configure_to(width, height);
+        }
+    }
+
+    fn configure_to(&self, width: u32, height: u32) {
         self.surface.configure(
             &self.gpu.device,
             &wgpu::SurfaceConfiguration {
@@ -249,23 +339,31 @@ impl Renderer {
                 // 2 is wgpu's own default: one frame of CPU work ahead.
                 desired_maximum_frame_latency: 2,
                 alpha_mode: wgpu::CompositeAlphaMode::Auto,
-                // Only a plain format drawn through its sRGB view lists it.
-                view_formats: if self.view_format == self.format {
-                    vec![]
-                } else {
-                    vec![self.view_format]
-                },
+                // Every form the frame is drawn through that is not the
+                // format itself: the sRGB view of a plain format (web), the
+                // plain view of an sRGB one (desktop, for egui).
+                view_formats: surface_view_formats(self.format, self.view_format, self.ui_format),
             },
         );
     }
 
     /// Draws the frame into the surface texture, submits it and presents.
-    fn draw(&self, texture: wgpu::SurfaceTexture, clear: [f32; 3]) {
+    fn draw(&mut self, texture: wgpu::SurfaceTexture, clear: [f32; 3], ui: Option<&UiFrame<'_>>) {
         let view = texture.texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.view_format),
             ..wgpu::TextureViewDescriptor::default()
         });
-        let commands = encode_frame(&self.gpu.device, &view, clear);
+        let ui_view = texture.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(self.ui_format),
+            ..wgpu::TextureViewDescriptor::default()
+        });
+        let target = FrameTarget {
+            view: &view,
+            ui_view: &ui_view,
+            ui_format: self.ui_format,
+            size: (texture.texture.width(), texture.texture.height()),
+        };
+        let commands = encode_frame(&self.gpu, &mut self.painter, &target, clear, ui);
         self.gpu.queue.submit([commands]);
         self.gpu.queue.present(texture);
     }

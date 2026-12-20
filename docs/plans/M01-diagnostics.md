@@ -598,7 +598,7 @@ Dependencies:
     scene".
 
 ## 7. feat(render): paint egui over the frame
-- Status: todo
+- Status: done
 - Changes: `crates/hive-render/src/ui.rs` and `ui.wgsl` (credited to
   `egui-wgpu`), `UiFrame`, `render` gains `ui` (`hive` passes `None` until
   step 9), surface `view_formats` with both forms, `//!` docs; `egui`,
@@ -607,6 +607,145 @@ Dependencies:
   opaque and the half-transparent rectangles, the clipped mesh, and the
   skipped frame of "Done when"; a texture freed and set again in a later
   frame draws.
+- Decisions:
+  - Where code lives: `ui.rs` (the painter, `UiFrame`, its unit and GPU tests)
+    and `ui.wgsl` in `hive-render`; `frame.rs` gains `FrameTarget` (the sRGB
+    view for the clear, the view and format for the egui pass, the size) and
+    `encode_frame(gpu, painter, target, clear, ui)`, which now runs the clear
+    pass and then, only when `prepare` found something to draw, a `Load` pass
+    for egui (two passes, since the two views have different formats). Each
+    of `Renderer` and `Offscreen` owns one `UiPainter` (`pub(crate)`).
+  - Dependencies: `egui` 0.38.1 (`default-features = false`, `default_fonts`,
+    `bytemuck`) and `bytemuck` 1.25.2 are added to `[workspace.dependencies]`
+    and to `hive-render`, as the plan lists. `pub use egui` is in `lib.rs`.
+    `Cargo.lock` gains egui, epaint and their dependencies.
+  - Shader: `ui.wgsl` is `egui.wgsl` of egui-wgpu 0.38.1 without the dithering
+    and the software texture filtering (flags that make the output depend on a
+    setting, not needed by a debug panel), so the uniform is the screen size in
+    points padded to 16 bytes and the texture bind group is a texture and a
+    sampler. Both fragment entry points are kept: `fs_main_gamma_framebuffer`
+    for a plain target, `fs_main_linear_framebuffer` for the fallback, chosen
+    by `TextureFormat::has_srgb_suffix` of the view format when a pipeline is
+    built (which is also where the fallback is logged, once per format).
+    Blending is egui-wgpu's (premultiplied color; alpha `OneMinusDstAlpha`,
+    `One`, so an opaque target stays opaque).
+  - Meshes: every mesh's vertices and indices are gathered into two reusable
+    `Vec<u8>` (so each buffer is written once with `write_buffer`, as the plan
+    says) and each draw binds its own byte range of the buffers
+    (`set_vertex_buffer`/`set_index_buffer` on a slice, indices stay relative
+    to their mesh), not `base_vertex`. The buffers start at 16 KiB and grow to
+    the next power of two (`grown_capacity`, a pure function), never shrink.
+    A mesh with no indices, a clip rectangle with nothing left, or a texture
+    egui never set is skipped before upload (the missing texture is logged
+    once). Paint callbacks and `Primitive::Clear` (which egui 0.38 has and the
+    plan does not mention) are skipped with one warning; `Clear` needs a second
+    pipeline and no widget of the panel produces it.
+  - Scissor: a pure `scissor_rect(clip, pixels_per_point, target)` rounds each
+    edge to the nearest pixel (egui-wgpu does), clamps to the target and gives
+    `None` when empty or NaN. A `pixels_per_point` that is not positive and
+    finite draws nothing.
+  - Textures: one `Rgba8Unorm` texture per `TextureId` (usage
+    `TEXTURE_BINDING | COPY_DST`), one sampler per `TextureOptions`, a bind
+    group per texture rebuilt when a patch changes the options. A patch of a
+    texture never set, or past its edges, is logged and ignored instead of
+    reaching wgpu (whose validation error panics by default); a zero-sized
+    image is ignored. Frees drop the texture (no `destroy()`, so wgpu keeps it
+    until the GPU is done with it).
+  - Texture changes and early returns: instead of one function called from every
+    early return, `Renderer::render` is a thin wrapper: `check_lost`, then
+    `apply_sets`, then `draw_frame` (the old body, with all its early returns),
+    then `apply_frees`, whatever `draw_frame` returned. No path can skip the
+    frees, and the sets are applied before any surface work. The plan's
+    "before anything else" is thus only preceded by `check_lost`, a flag test:
+    on a lost device wgpu calls would only raise errors, and the loss is fatal.
+    `Offscreen::render` does the same around its (never skipped) frame. The
+    skipped-frame test calls `apply_sets` and `apply_frees` on the offscreen's
+    painter with no drawing, which is exactly what the wrapper does for a
+    `Skipped` or `Occluded` result. `UiFrame::textures` is a shared reference
+    as the plan says, so the caller clears the `TexturesDelta` afterwards (egui
+    asserts in debug builds that none is dropped unapplied); the docs say so.
+  - Plain-view fallback detection: `Renderer::new` (async) sets the egui format
+    to the plain form of the sRGB view (`remove_srgb_suffix`) and, when that
+    differs from the view format, configures the surface once inside
+    `push_error_scope(Validation)`; a refusal, which wgpu reports as a
+    validation error from `Surface::configure`, makes the egui pass use the
+    sRGB view and logs it. The surface capabilities list no view formats, so
+    this is the only way to know. The configuration the surface ends up with
+    comes from a pure `surface_view_formats(format, view_format, ui_format)`
+    (desktop: the plain form; web: the sRGB form; fallback: nothing extra),
+    tested for each. With a window of no size at creation the probe configures
+    at 1x1 (`render` still draws nothing until a real size arrives); the crate
+    docs say so, since they claimed a zero-size surface is never configured.
+    On the NVIDIA/Vulkan machine the plain view is accepted (the sandbox logs
+    no warning). Not tested: the refusal itself, which I could not provoke
+    (wgpu only checks that the views differ from the format by sRGB-ness, which
+    the plain form always does); the offscreen test of the sRGB view covers the
+    fallback's drawing, not its detection.
+  - `max_texture_side()` is on both `Renderer` and `Offscreen`, as `u32` (the
+    device's `max_texture_dimension_2d`); the caller converts for egui.
+  - `Offscreen` has an `ui_format` field (the plain form), `pub(crate)` with
+    `gpu`, `painter` and `FORMAT`, so the tests can force the sRGB fallback and
+    reach the painter, with no test-only API. `Renderer` gets `painter` and
+    `ui_format` fields; `hive` passes `None` as `ui` in its two calls (app.rs,
+    screenshot.rs), as the plan says.
+  - Tests: GPU tests in `ui.rs` against `Offscreen`, with egui's own `Context`
+    on a `RawInput` of fixed size, tessellated by egui, so they check what
+    `hive` will send. They are: the opaque rectangle (inside and outside, away
+    from the antialiased edge, orange within 2 and clear within 1); the
+    half-transparent white over black reads 128 +-2 (and 188 would fail); the
+    opaque rectangle through the sRGB view; a clip rectangle off the target and
+    an empty one leave every pixel at the clear color, and a clip rectangle cuts
+    a mesh; the skipped frame, with its control (the same later frame with the
+    textures never applied draws nothing); a texture freed and set again (draws,
+    freed: nothing, mesh still naming it: nothing, set again: draws); a patch of
+    a texture (left red, right green); a patch of an unknown texture; a frame of
+    3000 rectangles that grows the buffers, then a smaller one that reuses them;
+    a scale of 2 (points to pixels, in mesh and clip); a scale of 0. Pure tests:
+    `grown_capacity`, `scissor_rect` (rounding, clamping, empty, NaN), the
+    vertex size 20, `surface_view_formats`. The clip test's second half (an empty
+    rectangle) shows the second frame with no texture delta, since the first
+    already applied it.
+  - Shared test helpers moved from `offscreen.rs` to a `#[cfg(test)]`
+    `test_support.rs` (`offscreen`, `read`, `srgb_to_linear`, the clear-color
+    constants, `assert_all_pixels_near`), since both test modules need them;
+    the offscreen tests only changed their imports and `render`'s new argument.
+  - GPU tests create devices one at a time: with 16 test threads, about 15-40%
+    of the runs of `hive-render`'s tests hung forever (every test thread stuck
+    before its first frame, including ones that only create a device), where
+    the 8 offscreen tests of step 4 alone never did in 20 runs. A static mutex
+    in `test_support` serializes `Offscreen::new` in tests (`try_offscreen`);
+    with it, 40 runs of the `ui` tests and 25 of the whole crate at 16 threads
+    passed. This is an empirical workaround, not a fix: the cause is not found.
+    It looks like concurrent instance and device creation in the Windows
+    graphics stack, but it may as well be concurrent shader or pipeline creation
+    (`Offscreen::new` also builds the egui pipeline, so the mutex covers that
+    too) or something in the first frame (which the mutex does not cover); 40 and
+    25 clean runs cannot prove a 15-40% failure rate, let alone a rarer one, is
+    gone, and it may differ on other machines. From the review: `hive`'s
+    screenshot tests (5 tests, each creating a device) take the same kind of
+    turn, with a static mutex held for the whole `screenshot` call, device and
+    first frame included (the `shoot` helper in `screenshot.rs`'s tests): cheap,
+    and the same approach, though they were never seen to hang.
+  - From the review: the doc of `Renderer::new` and of the `size` field now say
+    that a zero-size window is probed once at 1x1 and that `render` draws
+    nothing until a real size arrives, as `lib.rs` already did. The probe of
+    the plain view (an error scope with `ErrorFilter::Validation` around
+    `Surface::configure`) stays as it is and is untested on DX12, Metal, GL and
+    the web canvas: a backend that refuses with another error kind, or panics,
+    would not be caught, and adding scopes for kinds no backend is known to
+    produce would be speculation. The web run at the end of M1 (the plan's manual
+    check) is where this gets confirmed.
+  - Looked at, not committed: a temporary test (removed) rendered an egui window
+    with a label, a checkbox and a slider over the clear color to a 320x120
+    image: the window, its title, the text, the check mark and the slider's
+    number field are drawn, with legible antialiased text, so the font atlas
+    upload and the uv sampling work end to end, not only the white pixel of
+    the rectangle tests. The sandbox window was also started for 20 s: the
+    surface is configured with the plain view on NVIDIA/Vulkan, no warning or
+    validation error, frames run.
+  - The plan's "Changes" says `hive` passes `None` until step 9; this step's
+    diff to `hive` is only those two arguments, so nothing the sandbox draws
+    changes (its `clear` screenshot is still the flat orange).
 
 ## 8. feat(render): report frame timings and take render settings
 - Status: todo

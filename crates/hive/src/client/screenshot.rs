@@ -173,7 +173,7 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
     let mut frame = Frame::default();
     runner.present(&mut frame);
     let color = frame.clear_color;
-    offscreen.render([color.r, color.g, color.b])?;
+    offscreen.render([color.r, color.g, color.b], None)?;
     let rgba = block_on(offscreen.read_rgba8()).ok_or(ScreenshotError::Unsupported)??;
     Ok(Image {
         width: spec.width,
@@ -224,6 +224,19 @@ mod tests {
         fn present(&self, _alpha: f32, _frame: &mut Frame) {}
     }
 
+    /// Held for the whole of a screenshot in a test, device creation included.
+    /// Many wgpu devices created at once intermittently deadlock in the
+    /// graphics stack on some machines (found in `hive-render`'s tests, cause
+    /// unknown), so these tests take turns: an empirical guard, as there.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn shoot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, ScreenshotError> {
+        let _turn = ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        screenshot(game, spec)
+    }
+
     fn spec(ticks: u32, hz: u32) -> Screenshot {
         Screenshot {
             width: 5,
@@ -239,7 +252,7 @@ mod tests {
         // 1 Hz is the case a clock-driven loop gets wrong: a tick is longer
         // than the 250 ms a frame is clamped to.
         for hz in [1, 30, 240] {
-            let image = screenshot(Ticker::default(), &spec(7, hz)).unwrap();
+            let image = shoot(Ticker::default(), &spec(7, hz)).unwrap();
             assert_eq!((image.width, image.height), (5, 3));
             assert_eq!(image.rgba.len(), 5 * 3 * 4);
             for (x, y) in [(0, 0), (4, 2), (2, 1)] {
@@ -255,7 +268,7 @@ mod tests {
 
     #[test]
     fn zero_ticks_show_the_game_as_it_starts() {
-        let image = screenshot(Ticker::default(), &spec(0, 30)).unwrap();
+        let image = shoot(Ticker::default(), &spec(0, 30)).unwrap();
         assert_eq!(image.pixel(0, 0), [0, 0, 0, 255]);
     }
 
@@ -267,7 +280,7 @@ mod tests {
                 height,
                 ..spec(1, 30)
             };
-            match screenshot(Ticker::default(), &spec) {
+            match shoot(Ticker::default(), &spec) {
                 Err(ScreenshotError::Size {
                     width: w,
                     height: h,
@@ -288,7 +301,7 @@ mod tests {
             ..spec(1, 30)
         };
         assert!(matches!(
-            screenshot(Ticker::default(), &spec),
+            shoot(Ticker::default(), &spec),
             Err(ScreenshotError::Size { .. })
         ));
     }
@@ -296,7 +309,7 @@ mod tests {
     #[test]
     fn a_refused_init_is_a_setup_error() {
         assert!(matches!(
-            screenshot(Failing, &spec(1, 30)),
+            shoot(Failing, &spec(1, 30)),
             Err(ScreenshotError::Setup(SetupError::DuplicateName(_)))
         ));
     }

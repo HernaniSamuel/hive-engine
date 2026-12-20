@@ -153,7 +153,7 @@ impl<G: Game> App<G> {
 
         if let Some(renderer) = &mut self.renderer {
             let color = self.frame.clear_color;
-            match renderer.render([color.r, color.g, color.b]) {
+            match renderer.render([color.r, color.g, color.b], None) {
                 Ok(presented) => {
                     self.hidden = presented == Presented::Occluded;
                 }

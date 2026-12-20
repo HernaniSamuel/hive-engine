@@ -8,16 +8,17 @@ use std::task::{Context, Poll, Waker};
 use crate::Presented;
 use crate::RenderError;
 use crate::device::Gpu;
-use crate::frame::encode_frame;
+use crate::frame::{FrameTarget, encode_frame};
+use crate::ui::{UiFrame, UiPainter};
 
 /// The format of the offscreen texture and of the bytes
 /// [`Offscreen::read_rgba8`] returns: 8 bits per channel, sRGB encoded, the
 /// same look as the window's surface (`surface_formats` prefers sRGB too).
-const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+pub(crate) const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 /// The plain (non-sRGB) form of [`FORMAT`], listed in the texture's
 /// `view_formats` so a pass may write it without the hardware's sRGB encoding
-/// (the egui pass of a later step).
+/// (the egui pass).
 const PLAIN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// A device with no window, and a texture the size of a screenshot.
@@ -26,8 +27,13 @@ const PLAIN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// code, so what [`read_rgba8`](Self::read_rgba8) returns is what the window
 /// would show. Used for screenshots, and by tests, which have no display.
 pub struct Offscreen {
-    gpu: Gpu,
+    // `pub(crate)`: the tests of the egui painter reach for them.
+    pub(crate) gpu: Gpu,
+    pub(crate) painter: UiPainter,
     texture: wgpu::Texture,
+    /// The format the egui pass draws through: [`PLAIN_FORMAT`], or [`FORMAT`]
+    /// (sRGB) to exercise the fallback of ADR 0006, which a test sets.
+    pub(crate) ui_format: wgpu::TextureFormat,
     width: u32,
     height: u32,
 }
@@ -73,9 +79,12 @@ impl Offscreen {
             view_formats: &[PLAIN_FORMAT],
             texture_binding_view_dimension: None,
         });
+        let painter = UiPainter::new(&gpu.device);
         Ok(Self {
             gpu,
+            painter,
             texture,
+            ui_format: PLAIN_FORMAT,
             width,
             height,
         })
@@ -86,23 +95,52 @@ impl Offscreen {
         (self.width, self.height)
     }
 
-    /// Draws one frame: the whole texture cleared to `clear`, linear RGB, as
-    /// [`Renderer::render`](crate::Renderer::render) does. It never skips: the
-    /// result is [`Presented::Yes`] and the pixels are ready for
-    /// [`read_rgba8`](Self::read_rgba8) once the work finishes (reading waits
-    /// for it).
+    /// The largest texture side the device accepts: what to tell egui as
+    /// `RawInput::max_texture_side`.
+    pub fn max_texture_side(&self) -> u32 {
+        self.gpu.device.limits().max_texture_dimension_2d
+    }
+
+    /// Draws one frame: the whole texture cleared to `clear`, linear RGB, then
+    /// `ui` over it, as [`Renderer::render`](crate::Renderer::render) does. It
+    /// never skips: the result is [`Presented::Yes`] and the pixels are ready
+    /// for [`read_rgba8`](Self::read_rgba8) once the work finishes (reading
+    /// waits for it).
+    ///
+    /// The texture changes of `ui` are applied before drawing and the frees
+    /// after it, as `Renderer::render` does.
     ///
     /// # Errors
     ///
     /// [`RenderError::DeviceLost`] once the device is lost.
-    pub fn render(&mut self, clear: [f32; 3]) -> Result<Presented, RenderError> {
+    pub fn render(
+        &mut self,
+        clear: [f32; 3],
+        ui: Option<UiFrame<'_>>,
+    ) -> Result<Presented, RenderError> {
         self.gpu.check_lost()?;
+        if let Some(ui) = &ui {
+            self.painter.apply_sets(&self.gpu, ui.textures);
+        }
         let view = self.texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(FORMAT),
             ..wgpu::TextureViewDescriptor::default()
         });
-        let commands = encode_frame(&self.gpu.device, &view, clear);
+        let ui_view = self.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(self.ui_format),
+            ..wgpu::TextureViewDescriptor::default()
+        });
+        let target = FrameTarget {
+            view: &view,
+            ui_view: &ui_view,
+            ui_format: self.ui_format,
+            size: (self.width, self.height),
+        };
+        let commands = encode_frame(&self.gpu, &mut self.painter, &target, clear, ui.as_ref());
         self.gpu.queue.submit([commands]);
+        if let Some(ui) = &ui {
+            self.painter.apply_frees(ui.textures);
+        }
         Ok(Presented::Yes)
     }
 
@@ -259,56 +297,15 @@ impl Future for Receiver {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The linear value of an sRGB channel in 0..=1 (IEC 61966-2-1); the same
-    /// curve as `hive::Color::from_srgb`, repeated here because this crate
-    /// cannot depend on `hive`.
-    fn srgb_to_linear(c: f32) -> f32 {
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    }
-
-    /// An offscreen target. With no adapter at all, default or fallback, the
-    /// test fails naming it, instead of passing without testing anything.
-    fn offscreen(width: u32, height: u32) -> Offscreen {
-        pollster::block_on(Offscreen::new(width, height)).unwrap_or_else(|e| {
-            panic!(
-                "GPU tests need a graphics adapter, or a software one (WARP on \
-                 Windows, lavapipe on Linux): {e}"
-            )
-        })
-    }
-
-    fn read(target: &Offscreen) -> Vec<u8> {
-        pollster::block_on(target.read_rgba8()).expect("readback")
-    }
-
-    /// The bytes of `Color::from_srgb(0.2, 0.4, 0.6)`.
-    const CLEAR_BYTES: [u8; 4] = [51, 102, 153, 255];
-
-    fn clear_color() -> [f32; 3] {
-        [0.2, 0.4, 0.6].map(srgb_to_linear)
-    }
-
-    fn assert_all_pixels_near(rgba: &[u8], expected: [u8; 4], tolerance: u8) {
-        for (i, pixel) in rgba.chunks_exact(4).enumerate() {
-            for (channel, (&got, &want)) in pixel.iter().zip(&expected).enumerate() {
-                assert!(
-                    got.abs_diff(want) <= tolerance,
-                    "pixel {i}, channel {channel}: got {got}, expected {want} +-{tolerance}"
-                );
-            }
-        }
-    }
+    use crate::test_support::{
+        CLEAR_BYTES, assert_all_pixels_near, clear_color, offscreen, read, try_offscreen,
+    };
 
     #[test]
     fn a_cleared_frame_reads_back_as_the_srgb_color() {
         let mut target = offscreen(64, 48);
         assert_eq!(
-            target.render(clear_color()).expect("render"),
+            target.render(clear_color(), None).expect("render"),
             Presented::Yes
         );
         let rgba = read(&target);
@@ -319,7 +316,7 @@ mod tests {
     #[test]
     fn a_one_by_one_target_reads_back_whole() {
         let mut target = offscreen(1, 1);
-        target.render(clear_color()).expect("render");
+        target.render(clear_color(), None).expect("render");
         let rgba = read(&target);
         assert_eq!(rgba.len(), 4);
         assert_all_pixels_near(&rgba, CLEAR_BYTES, 1);
@@ -330,7 +327,7 @@ mod tests {
         // 101 * 4 = 404 bytes a row, padded to 512 in the staging buffer. Left
         // in, the zeroed padding would show as transparent black pixels.
         let mut target = offscreen(101, 7);
-        target.render(clear_color()).expect("render");
+        target.render(clear_color(), None).expect("render");
         let rgba = read(&target);
         assert_eq!(rgba.len(), 101 * 7 * 4);
         assert_all_pixels_near(&rgba, CLEAR_BYTES, 1);
@@ -339,9 +336,9 @@ mod tests {
     #[test]
     fn a_later_frame_replaces_the_earlier_one() {
         let mut target = offscreen(8, 8);
-        target.render([1.0, 1.0, 1.0]).expect("render");
+        target.render([1.0, 1.0, 1.0], None).expect("render");
         assert_all_pixels_near(&read(&target), [255, 255, 255, 255], 0);
-        target.render([0.0, 0.0, 0.0]).expect("render");
+        target.render([0.0, 0.0, 0.0], None).expect("render");
         assert_all_pixels_near(&read(&target), [0, 0, 0, 255], 0);
     }
 
@@ -353,7 +350,7 @@ mod tests {
     #[test]
     fn a_zero_side_is_a_size_error() {
         for (w, h) in [(0, 16), (16, 0), (0, 0)] {
-            let err = pollster::block_on(Offscreen::new(w, h)).err();
+            let err = try_offscreen(w, h).err();
             assert!(
                 matches!(err, Some(RenderError::Size { width, height, .. }) if (width, height) == (w, h)),
                 "{w}x{h}: {err:?}"
@@ -363,7 +360,7 @@ mod tests {
 
     #[test]
     fn a_side_over_the_device_limit_is_a_size_error() {
-        let err = pollster::block_on(Offscreen::new(u32::MAX, 16)).err();
+        let err = try_offscreen(u32::MAX, 16).err();
         assert!(matches!(err, Some(RenderError::Size { .. })), "{err:?}");
     }
 

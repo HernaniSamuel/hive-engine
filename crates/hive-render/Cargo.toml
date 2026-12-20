@@ -9,6 +9,8 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+bytemuck.workspace = true
+egui.workspace = true
 log.workspace = true
 wgpu.workspace = true
 
