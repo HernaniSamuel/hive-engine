@@ -346,12 +346,36 @@ Dependencies:
     which already had `hive-diagnostics` at layer 0.
 
 ## 2. feat(diagnostics): add the quality-settings pattern
-- Status: todo
+- Status: done
 - Changes: `crates/hive-diagnostics/src/settings.rs`; ARCHITECTURE.md
   (contract 4).
 - Tests: a test settings struct with one field of each kind, visited by a
   recording visitor: labels, order, and a change made by the visitor lands
   in the struct; `Quality::ALL` is in order.
+- Decisions:
+  - Everything lives in one `settings.rs` (types, traits), re-exported from
+    `lib.rs`: it is about 60 lines of code and the plan names that file.
+  - `Quality::name()` (a `const fn` returning `"off"`, `"low"`, ...) is added
+    beyond the plan: the panel's choice of five levels needs a label, and it
+    is better defined once next to the enum than in the UI crate.
+  - `Quality` derives `Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord,
+    Hash` (declaration order is the quality order, so `Off < Ultra`) and has
+    no `Default`: the right default is each feature's own choice.
+  - The trait methods are exactly the plan's signatures (`name(&self)`,
+    `visit(&mut self, &mut dyn SettingsVisitor)`, `toggle`, `quality`,
+    `budget(Metric, &mut Duration)`), with the docs stating that a change made
+    through the reference lands in the struct and that a budget has no label
+    because the metric it limits names it.
+  - Beyond the plan's test list, two tests: a second visit sees the first
+    visit's changes (the visitor writes through the reference, not a copy),
+    and `Quality::name` values. The recording visitor changes every value it
+    sees (flips the toggle, sets `Ultra`, doubles the budget), so one visit
+    proves both the order and the write-back.
+  - ARCHITECTURE.md: contract 4 says where the pattern lives and how the panel
+    uses it. The crate map row is unchanged ("settings types" was already
+    there from step 1) and stays `skeleton`, like every other crate until its
+    milestone finishes; the `lib.rs` docs no longer say "from the
+    quality-settings step on".
 
 ## 3. feat(hive): let games declare parameters, changed on ticks
 - Status: todo

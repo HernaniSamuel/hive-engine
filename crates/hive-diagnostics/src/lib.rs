@@ -2,8 +2,8 @@
 //! it took: metric names, a stopwatch and per-frame statistics.
 //!
 //! This crate implements contract 5 of `docs/ARCHITECTURE.md` (metrics) and
-//! ADR 0008; from the quality-settings step on it also holds the settings
-//! types of contract 4. It is layer 0, so it depends on no HIVE crate.
+//! ADR 0008, and the types of contract 4 (quality settings). It is layer 0, so
+//! it depends on no HIVE crate.
 //!
 //! # What it does
 //!
@@ -16,6 +16,10 @@
 //!   [`Metrics::end_frame`] closes the frame, and [`Metrics::timings`] and
 //!   [`Metrics::gauges`] give the mean and maximum of each name over the last
 //!   second ([`TimingStats`], [`GaugeStats`]).
+//! - [`Settings`], [`SettingsVisitor`] and [`Quality`]: the pattern a crate
+//!   follows to expose its quality levels and time budgets. The crate's
+//!   settings struct lists its fields to a visitor; whoever draws them (the
+//!   debug panel) implements the visitor, so no crate knows the UI.
 //!
 //! # What it deliberately does not do
 //!
@@ -39,7 +43,9 @@
 
 mod metric;
 mod metrics;
+mod settings;
 
 pub use metric::Metric;
 pub use metrics::{GaugeStats, Metrics, Stopwatch, TimingStats};
+pub use settings::{Quality, Settings, SettingsVisitor};
 pub use web_time::Instant;
