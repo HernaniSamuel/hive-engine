@@ -9,10 +9,9 @@ use glam::camera::rh::proj::directx as proj;
 use glam::{Mat4, Quat, Vec3};
 
 /// The distance of the near plane, in metres. Everything closer to the camera
-/// is clipped; the plan's choice for M2, small enough that a cube one block
-/// away from the face shows whole and large enough that the depth buffer
-/// keeps its precision (reverse-Z with an infinite far plane has none to lose
-/// at the far end).
+/// is clipped. Small enough that a cube one block away from the face shows
+/// whole and large enough that the depth buffer keeps its precision
+/// (reverse-Z with an infinite far plane has none to lose at the far end).
 pub(crate) const NEAR_PLANE: f32 = 0.05;
 
 /// The camera of a [`Scene`]: where it is and which way it looks.
@@ -70,8 +69,8 @@ pub fn view_projection(camera: &SceneCamera, aspect: f32) -> Mat4 {
     let inverse = rotation.inverse();
     let view = Mat4::from_rotation_translation(inverse, inverse * -camera.position);
     // glam 0.34 keeps its projections in `camera::rh::proj`, by clip-space
-    // convention; `directx` is WebGPU's (the plan's `Mat4::perspective_*_rh`
-    // no longer exist).
+    // convention; `directx` is WebGPU's (the older `Mat4::perspective_*_rh`
+    // constructors no longer exist).
     proj::perspective_infinite_reverse(camera.fov_y, aspect, NEAR_PLANE) * view
 }
 

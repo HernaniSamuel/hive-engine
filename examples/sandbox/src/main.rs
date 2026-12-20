@@ -783,8 +783,7 @@ mod tests {
     /// The corners of the `cube` scene are the orange of the middle of the
     /// first hue sector, the background of M1's `clear`; its centre is the
     /// cube, which is not orange. A GPU test: it renders offscreen, so it
-    /// needs an adapter (ADR 0004, step 4 of the M1 plan: the software one
-    /// will do).
+    /// needs an adapter (ADR 0004: a software adapter will do).
     #[test]
     fn the_cube_scene_has_a_cube_on_an_orange_background() {
         let image = shoot(Scene::Cube);
@@ -807,7 +806,8 @@ mod tests {
     }
 
     /// The `panel` scene is the `cube` one with the panel over it: the same
-    /// size, and at least 1% of the pixels differ (the plan's "Done when").
+    /// size, and at least 1% of the pixels differ (enough that the panel is
+    /// visibly there, not a rounding difference).
     #[test]
     fn the_panel_scene_differs_from_cube() {
         let cube = shoot(Scene::Cube);

@@ -107,9 +107,9 @@ pub(crate) fn clear_scene(clear: [f32; 3]) -> Scene<'static> {
 const GOLDEN_MAX_BYTES: u64 = 50 * 1024;
 
 /// A pixel differs from the reference when one of its channels differs by more
-/// than this. Chosen (plan, "Reference comparison") to absorb the rounding of
-/// the shading and the blend on different adapters (a count here and there),
-/// not a different light or shape.
+/// than this. Chosen to absorb the rounding of the shading and the blend on
+/// different adapters (a count here and there), not a different light or
+/// shape.
 const GOLDEN_CHANNEL_TOLERANCE: u8 = 3;
 
 /// The picture fails when more than `pixels / GOLDEN_DIFFERING_DIVISOR` pixels

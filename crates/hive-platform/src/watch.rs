@@ -20,9 +20,9 @@ use web_time::Instant;
 
 /// How often [`FileWatcher::poll`] looks at the disk at most.
 ///
-/// Four checks a second: a saved shader shows within a second (the plan's
-/// bar for hot reload) once it has stayed the same for one more check, and
-/// the cost is a few `metadata` calls.
+/// Four checks a second: a saved shader shows within a second (the bar
+/// for hot reload: an edit must feel immediate) once it has stayed the same
+/// for one more check, and the cost is a few `metadata` calls.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 /// What identifies a version of a file without reading it.

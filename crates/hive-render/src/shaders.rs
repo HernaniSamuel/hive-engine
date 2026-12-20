@@ -7,8 +7,8 @@
 //! tree ([`SHADER_FILES`]).
 //!
 //! Until M5 the engine's shaders and their reload live here; whether they move
-//! to `hive-assets`, which the crate map says owns them, is that plan's
-//! decision.
+//! to `hive-assets`, which the crate map says owns them, is left to M5, when
+//! assets get their own loading.
 
 use std::fmt;
 

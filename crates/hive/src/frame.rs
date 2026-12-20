@@ -49,8 +49,8 @@ pub struct Camera {
 
 impl Camera {
     /// The vertical field of view of [`Camera::default`]: 70 degrees, in
-    /// radians. The plan's choice for M2: wide enough to see the ground
-    /// while looking ahead, not so wide that the edges stretch.
+    /// radians: wide enough to see the ground while looking ahead, not
+    /// so wide that the edges stretch.
     pub const DEFAULT_FOV_Y: f32 = 70.0_f32.to_radians();
 
     /// A camera at `position` looking at `target`, with +Y up and no roll

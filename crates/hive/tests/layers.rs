@@ -325,7 +325,7 @@ fn table_matches_the_crate_map_of_architecture_md() {
     );
 }
 
-// The violating inputs of the plan's "Done when". Each test gives `check` one
+// The violating inputs the layering rule must reject. Each test gives `check` one
 // bad workspace and expects exactly the violation that names the crates.
 #[cfg(test)]
 mod violations {
