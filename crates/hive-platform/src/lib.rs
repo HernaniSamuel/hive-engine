@@ -12,8 +12,10 @@
 //! - [`init_logging`]: sends the `log` facade to stderr (native) or the
 //!   browser console (web), and on the web turns panics into console errors.
 //! - With the feature `window` (the module `window`): the winit window, the event
-//!   loop, a way to run an async function to completion, and a way to show a
-//!   fatal error to the user.
+//!   loop, a way to run an async function to completion, a way to show a
+//!   fatal error to the user, and `pointer_lock_lost`, which tells the web's
+//!   pointer lock events (winit reports none) to a caller that captures the
+//!   mouse.
 //!
 //! # What it deliberately does not do
 //!

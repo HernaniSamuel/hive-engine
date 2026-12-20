@@ -332,13 +332,72 @@ Dependencies:
     conventions, rather than inside them, since it is about input.
 
 ## 3. feat(hive): capture the cursor for mouse look
-- Status: todo
+- Status: done
 - Changes: workspace `Cargo.toml` (`web-sys` features, if needed);
   `crates/hive-platform/src/window.rs` (`pointer_lock_lost`);
   `crates/hive/src/client` (`capture.rs`, `app.rs`, `debug.rs`);
   `docs/ARCHITECTURE.md` (capture rules beside the panel's input rules).
 - Tests: the `CursorCapture` cases of "Done when". The web path is checked
   by hand (owner).
+- Decisions:
+  - `hive-platform` gains `wasm-bindgen` (already in `[workspace.dependencies]`,
+    unused until now; no new crate in the lockfile) as an optional wasm32
+    dependency behind the `window` feature: `Closure` for the two document
+    listeners cannot be had through `web-sys` alone. `web-sys` gains `Event`
+    and `EventTarget`, as the plan allowed.
+  - `pointer_lock_lost` installs its listeners on its first call (lazily),
+    instead of an init function nobody would have to remember; the app calls
+    it at the start of every frame and window or motion event, which is before
+    any lock request. State is three thread-local `Cell<bool>`s (`LOST`,
+    `WATCHING`, `LOCKED`): the page has one thread, and the closures are
+    leaked on purpose since they live as long as the page. `LOCKED` is how
+    "set to none" is told from "none to set" on `pointerlockchange`.
+  - The lock ending because the engine asked for it (our own release calls
+    `exit_pointer_lock`) also sets the flag; `on_lock_lost` while uncaptured
+    changes nothing, so the echo is harmless. One residual race, not handled:
+    a click that captures again before that echo arrives is released by it,
+    and the user clicks once more.
+  - `CursorCapture` has the plan's methods, with `Grab` as `Capture | None`
+    (the click was the engine's, or it goes on to the usual rules).
+    `on_escape`, `on_focus_lost` and `on_lock_lost` return a `bool`: whether it
+    was captured (for Escape: the engine took the key). `on_grab_failed`
+    returns whether it is the first refusal, so the log says it once without
+    a fourth `bool` in `App` (clippy `struct_excessive_bools`); `CursorCapture`
+    is `Copy`, and `is_captured` takes `self`.
+  - A press is optimistic: `on_left_press` already counts as captured, and
+    `on_grab_failed` undoes it. On the web `Locked` always returns `Ok` (the
+    answer comes later as `pointerlockerror`, which `on_lock_lost` handles).
+  - The pointer-event filter `hidden_from_egui` lives in `capture.rs` with the
+    rules, though it names winit's `WindowEvent` (the state machine itself does
+    not). While captured egui gets no cursor, wheel, touch, gesture or button
+    press events, but does get button releases: egui saw the capturing press
+    (the app cannot know before egui answers that it is not egui's), and
+    without the release it would think the button still down. Not asked by the
+    plan; `app.rs` also pushes `egui::Event::PointerGone` on capture so the
+    panel stops showing a hover.
+  - Escape is handled at the top of `window_event`, before `feed_panel`: a
+    non-synthetic press while captured releases and returns, so it reaches
+    neither egui nor the game. Its release, and key repeats, reach the game
+    afterwards, where the collector ignores them (a release of a button not
+    held, a repeat). A synthetic Escape (Windows sends them on focus change)
+    never releases.
+  - Only the left button captures, and it is checked before the existing
+    button routing, so the capturing click is dropped for the game and its
+    release still passes (the collector ignores it).
+  - Motion goes through `ApplicationHandler::device_event`
+    (`DeviceEvent::MouseMotion`, `f64` pair to `Vec2` of `f32`), which the app
+    did not implement before.
+  - Cursor visibility: egui-winit sets the cursor only when its icon changes,
+    and while captured the icon does not, so it does not unhide the cursor. A
+    release sets `CursorGrabMode::None` and visible, ignoring the grab result
+    (a lock the browser already left has nothing to report).
+  - The tests are the `CursorCapture` cases of "Done when" (press taken or
+    not by egui, press while captured, Escape both ways, focus loss, lock
+    loss and its echo, both grab modes refused and the later retry, motion
+    never counted outside the captured state across every way out) plus the
+    event filter, built with `DeviceId::dummy()` (safe in winit 0.30.13). The
+    app glue (`app.rs`) and `pointer_lock_lost` have no test: they need a
+    window or a browser.
 
 ## 4. test(render): validate every wgsl file with naga
 - Status: todo

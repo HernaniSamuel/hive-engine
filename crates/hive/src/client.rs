@@ -9,9 +9,13 @@
 //! plain data, [`debug`] runs it, records the loop's metrics and routes input
 //! between the panel and the game, and [`app`] connects them to the window.
 //! The key left of `1` hides and shows it.
+//!
+//! A left click outside the panel captures the mouse for mouse look and Escape
+//! releases it ([`capture`] holds the rules, [`app`] applies them).
 
 mod app;
 mod buttons;
+mod capture;
 mod debug;
 mod panel;
 mod screenshot;

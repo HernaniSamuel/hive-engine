@@ -170,6 +170,24 @@ the frame the mouse moves at any tick rate. Position is still interpolated.
 Losing the focus drops the pending motion. `Look` stores its two `f32` as bits
 so that `TickInput` stays `Eq`.
 
+**Mouse capture.** In the window, a left click that egui does not take (outside
+the panel, or with the panel hidden) captures the cursor: it is locked
+(`CursorGrabMode::Locked`, else `Confined`) and hidden, and mouse motion
+(`DeviceEvent::MouseMotion`, which winit's web backend sends for every pointer
+move, locked or not) reaches `Runner::input_look` only while captured. The
+capturing click and the Escape that releases are the engine's: neither reaches
+the game. Losing the focus releases. On the web the browser leaves pointer lock
+by itself on Escape, and refuses a request it does not like, and winit reports
+neither, so `hive_platform::window::pointer_lock_lost()` (the document's
+`pointerlockchange` and `pointerlockerror`; its `cfg` lives in `hive-platform`) is
+asked each frame and event, and a loss releases the capture: the engine is never
+"captured" without a lock. Toggling the panel does not release. While captured
+the panel gets no pointer events, except button releases, so that egui does not
+keep a button it saw go down. The rules are `CursorCapture`
+(`crates/hive/src/client/capture.rs`), a state machine with no window that
+`app.rs` applies to the window. If the window refuses both grab modes the click
+does nothing and the log says so once.
+
 **Screenshots.** `hive::screenshot(game, &Screenshot)` (`client` feature, desktop
 only) runs a game for exactly `ticks` ticks (`Runner::step`, so the count does
 not depend on the tick rate), presents it with `alpha` 0 and no look, renders it into a
