@@ -9,7 +9,7 @@ a test that checks the layer rule; the main loop with a fixed simulation tick
 apart from frames, and input turned into commands (ADR 0004).
 
 You see:
-`cargo run -p sandbox` opens a window; `trunk serve examples/sandbox/index.html`
+`cargo run -p sandbox` opens a window; `trunk -C examples/sandbox serve`
 shows the same in a browser (click the canvas once to give it the keyboard).
 The window is cleared to a color whose hue turns once every 10 s, computed by
 the simulation at 30 Hz and interpolated between ticks. Space pauses and
@@ -33,7 +33,7 @@ Done when:
   exactly 30 ticks; 7 frames of 143 ms (1001 ms) also give 30; a single 5 s
   frame gives 7 from an empty accumulator (the 250 ms clamp), and 8 with
   20 ms left over from earlier frames: 8 is the most one frame can run.
-- `trunk build --release examples/sandbox/index.html` succeeds (qa runs it
+- `trunk -C examples/sandbox build --release` succeeds (qa runs it
   if `trunk` is installed, otherwise lists it as a manual check).
 - Manual, desktop (owner): the "You see" above; resizing and maximizing give
   no error in the log; while minimized the log stops (the loop sleeps), and
@@ -63,7 +63,8 @@ Defaults taken without asking:
 - wgpu with default features: Vulkan, DX12, Metal and GLES on desktop;
   WebGPU only on the web, since the `webgl` feature stays off (ADR 0002).
 - Trunk 0.22 builds and serves the web sandbox. It is a tool the owner
-  installs (`cargo install trunk --locked`), not a dependency.
+  installs (a prebuilt binary, or `cargo +stable install trunk --locked`; the
+  pinned 1.95.0 is too old to compile it), not a dependency.
 - Fixed timestep with an accumulator (Glenn Fiedler, "Fix Your Timestep"),
   frame time clamped to 250 ms, as that article does, so a stall or a hidden
   tab drops time instead of running hundreds of ticks.

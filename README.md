@@ -20,12 +20,19 @@ cargo run -p sandbox -- --tick-rate 2   # 2 ticks/s: the steps show
 ```
 
 Web, in a browser with WebGPU (a current Chrome or Edge; Firefox and Safari
-when WebGPU is on). Install [Trunk](https://trunkrs.dev) once, then serve:
+when WebGPU is on). Install [Trunk](https://trunkrs.dev) once, then serve from
+the repository root:
 
 ```sh
-cargo install trunk --locked
-trunk serve examples/sandbox/index.html
+trunk -C examples/sandbox serve
 ```
+
+This repository pins Rust 1.95.0 (`rust-toolchain.toml`), older than the Rust
+that current Trunk releases need to compile, so `cargo install trunk` run
+inside it fails. Install Trunk instead from its prebuilt binary (the
+[GitHub releases](https://github.com/trunk-rs/trunk/releases), put on your
+`PATH`), or build it with a newer toolchain:
+`cargo +stable install trunk --locked`.
 
 Click the canvas once to give it the keyboard. Once a second the log (the
 browser console on the web) prints ticks, frames and the most ticks run in
