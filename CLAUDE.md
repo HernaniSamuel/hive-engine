@@ -53,9 +53,11 @@ tools below arrive with the milestones named; until then, the rule that
 uses them does not apply.
 
 - **Screenshots (M1).** The sandbox renders a named scene, saves a PNG and
-  exits. Agents use it whenever a step changes what is drawn, and open the
-  image to look at it. Screenshots go to `target/screenshots/`: never
-  committed.
+  exits: `cargo run -p sandbox -- --screenshot <scene>` (alone, no window,
+  desktop only) writes `target/screenshots/<scene>.png` and prints the path.
+  Scenes: `clear`. Agents use it whenever a step changes what is drawn, and
+  open the image to look at it. Screenshots go to `target/screenshots/`:
+  never committed.
 - **Shader validation (M2).** `cargo test` parses and validates every WGSL
   file with naga, so a shader error fails the gate, not the window.
 - **Reference images (M2).** A scene is rendered and compared, within a

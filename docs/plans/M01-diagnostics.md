@@ -551,11 +551,51 @@ Dependencies:
     as the plan says.
 
 ## 6. feat(sandbox): add the screenshot mode
-- Status: todo
+- Status: done
 - Changes: `examples/sandbox/src/main.rs` (scene `clear`, argument
   parsing); CLAUDE.md, "Seeing the result" (the command line).
 - Tests: argument parsing (scene, unknown scene, mixed arguments); the
   `clear` scene's pixel of "Done when".
+- Decisions:
+  - Only the scene `clear` exists in this step; `panel` needs the debug panel
+    and arrives with step 10 (the plan's step 10 already lists it). The
+    sandbox's `Scene` enum has `ALL`, `name`, `from_name`, `spec`, so a scene
+    is one variant and one `spec` arm. The "You see" and CLAUDE.md name `clear`
+    only, for now.
+  - `parse_command` returns `Command::{Run(TickRate), Screenshot(Scene)}` and
+    delegates to the existing `parse_tick_rate` when `--screenshot` is absent,
+    so `--tick-rate` behaves as before. When `--screenshot` appears it must be
+    the only flag and be followed by exactly one scene; anything else is a
+    usage error ("takes only a scene and no other argument"), also when
+    `--screenshot` comes after `--tick-rate`. A missing or unknown scene names
+    the scenes.
+  - Scene constants: 1280x720 and 30 Hz as the plan's defaults say; the rate is
+    written as `SCREENSHOT_HZ` rather than `TickRate::DEFAULT`, so a scene's
+    picture does not move if the default does. `CLEAR_TICKS` is 26, with the
+    arithmetic in its docs: `alpha` 0 shows the hue of tick 25, the middle of
+    the first sector.
+  - The path is printed with `writeln!(io::stdout(), ..)`, not logged: the
+    sandbox has no `log` dependency (a new dependency is not in the plan) and
+    no logger is installed on this path (`hive::run` installs it, `screenshot`
+    does not); `println!` is linted against, and the path is the command's
+    result, which a caller reads from stdout. The path is relative
+    (`target/screenshots\clear.png` on Windows, since `Path::join` uses the
+    platform separator).
+  - `take_screenshot` returns `Box<dyn Error>` and `main` propagates it, so a
+    failure (no adapter, no write access) prints through the existing `Debug`
+    path of `main`'s `Result` and exits non-zero, like a usage error. On the
+    web `screenshot` returns `Unsupported` before the file system is touched,
+    as the plan says; the web has no arguments, so the branch is unreachable
+    there and carries no `cfg`.
+  - Tests: parsing is pure (window, scene, unknown, missing, four mixed
+    forms, case sensitivity). The pixel test is a GPU test through
+    `hive::screenshot` and checks three pixels (corner, centre, opposite
+    corner, ±1) and the size, so a picture that is not one flat color shows.
+    It does not write a file: `take_screenshot` is covered by the manual run,
+    whose image was opened (flat orange, as expected).
+  - CLAUDE.md, "Seeing the result": the command, that it prints the path, and
+    the scene list, replacing the sentence that said only "renders a named
+    scene".
 
 ## 7. feat(render): paint egui over the frame
 - Status: todo

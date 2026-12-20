@@ -7,13 +7,24 @@
 //! see. Space pauses and resumes the turning, and I switches interpolation
 //! off and on: both are actions, applied on a tick (ADR 0004, 0005).
 //!
+//! `cargo run -p sandbox -- --screenshot clear` renders the scene `clear` (the
+//! clear color after a fixed number of ticks) to `target/screenshots/clear.png`
+//! without opening a window, and exits: how agents see what a step draws. It
+//! is desktop only and takes no other argument.
+//!
 //! It depends only on `hive` (layer 5 of `docs/ARCHITECTURE.md`) and has no
-//! `cfg` for the platform: `hive::run` does that work.
+//! `cfg` for the platform: `hive::run` and `hive::screenshot` do that work.
 
 use std::error::Error;
 use std::fmt;
+use std::fs;
+use std::io::Write as _;
+use std::path::PathBuf;
 
-use hive::{ActionId, Button, Color, Config, Frame, Game, Setup, SetupError, TickInput, TickRate};
+use hive::{
+    ActionId, Button, Color, Config, Frame, Game, Screenshot, Setup, SetupError, TickInput,
+    TickRate,
+};
 
 /// Seconds the hue takes to turn once, at any tick rate.
 const TURN_SECONDS: u32 = 10;
@@ -160,15 +171,129 @@ fn parse_tick_rate(args: impl IntoIterator<Item = String>) -> Result<TickRate, U
     Ok(rate)
 }
 
+/// A picture `--screenshot` can take: a fixed state of the game, so the same
+/// scene is the same image on every run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scene {
+    /// The clear color after `CLEAR_TICKS` ticks, nothing else.
+    Clear,
+}
+
+/// Ticks of the `clear` scene, at `SCREENSHOT_HZ`. The picture is drawn with
+/// `alpha` 0, so it shows the hue of the tick before the last: 25 of a turn of
+/// 300, the middle of the first sector (`sector` = 0.5 in `hue_color`), whose
+/// color is orange, sRGB (0.8, 0.56, 0.32). A hue in the middle of a sector
+/// keeps one ulp of float error from flipping the color into the next sector.
+const CLEAR_TICKS: u32 = 26;
+
+/// Tick rate of the scenes: the default, written out so that a scene does not
+/// change if the default does.
+const SCREENSHOT_HZ: u32 = 30;
+
+/// Size of a screenshot: large enough to read a panel, small enough to open
+/// quickly.
+const SCREENSHOT_SIZE: (u32, u32) = (1280, 720);
+
+/// Where screenshots go, relative to the current directory (agents run from
+/// the repository root). `target/` is not committed.
+const SCREENSHOT_DIR: &str = "target/screenshots";
+
+impl Scene {
+    const ALL: [Self; 1] = [Self::Clear];
+
+    /// The name on the command line and in the file name.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Clear => "clear",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|scene| scene.name() == name)
+    }
+
+    /// The names of every scene, for messages.
+    fn names() -> String {
+        Self::ALL.map(Self::name).join(", ")
+    }
+
+    fn spec(self) -> Screenshot {
+        let (width, height) = SCREENSHOT_SIZE;
+        let tick_rate = TickRate::new(SCREENSHOT_HZ).unwrap_or(TickRate::DEFAULT);
+        match self {
+            Self::Clear => Screenshot {
+                width,
+                height,
+                tick_rate,
+                ticks: CLEAR_TICKS,
+                debug_panel: false,
+            },
+        }
+    }
+}
+
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    /// Open the window at this tick rate.
+    Run(TickRate),
+    /// Render a scene to a file and exit.
+    Screenshot(Scene),
+}
+
+/// Reads the command line: `--tick-rate <hz>` for the window, or
+/// `--screenshot <scene>` alone.
+fn parse_command(args: impl IntoIterator<Item = String>) -> Result<Command, UsageError> {
+    let args: Vec<String> = args.into_iter().collect();
+    if !args.iter().any(|arg| arg == "--screenshot") {
+        return parse_tick_rate(args).map(Command::Run);
+    }
+    match args.as_slice() {
+        [flag, name] if flag == "--screenshot" => Scene::from_name(name)
+            .map(Command::Screenshot)
+            .ok_or_else(|| {
+                UsageError(format!(
+                    "unknown scene {name:?}; the scenes are: {}",
+                    Scene::names()
+                ))
+            }),
+        [flag] if flag == "--screenshot" => Err(UsageError(format!(
+            "--screenshot expects a scene: {}",
+            Scene::names()
+        ))),
+        _ => Err(UsageError(
+            "--screenshot takes only a scene and no other argument".to_owned(),
+        )),
+    }
+}
+
+/// Renders `scene` and writes it to `SCREENSHOT_DIR/<scene>.png`, returning
+/// the path.
+fn take_screenshot(scene: Scene) -> Result<PathBuf, Box<dyn Error>> {
+    let image = hive::screenshot(Sandbox::new(), &scene.spec())?;
+    let png = image.to_png()?;
+    fs::create_dir_all(SCREENSHOT_DIR)?;
+    let path = PathBuf::from(SCREENSHOT_DIR).join(format!("{}.png", scene.name()));
+    fs::write(&path, png)?;
+    Ok(path)
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
-    let tick_rate = parse_tick_rate(std::env::args().skip(1))?;
-    hive::run(
-        Sandbox::new(),
-        Config {
-            title: "HIVE sandbox".to_owned(),
-            tick_rate,
-        },
-    )?;
+    match parse_command(std::env::args().skip(1))? {
+        Command::Run(tick_rate) => hive::run(
+            Sandbox::new(),
+            Config {
+                title: "HIVE sandbox".to_owned(),
+                tick_rate,
+            },
+        )?,
+        Command::Screenshot(scene) => {
+            let path = take_screenshot(scene)?;
+            // The result of the command, on stdout for whoever runs it (an
+            // agent opens this file); `println!` is linted against.
+            writeln!(std::io::stdout(), "{}", path.display())?;
+        }
+    }
     Ok(())
 }
 
@@ -298,5 +423,79 @@ mod tests {
             assert_eq!(message, "--tick-rate expects 1 to 240");
         }
         assert!(parse_tick_rate(args(&["--bogus"])).is_err());
+    }
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn command_line_picks_the_window_or_a_scene() {
+        assert_eq!(
+            parse_command(args(&[])).unwrap(),
+            Command::Run(TickRate::DEFAULT)
+        );
+        assert_eq!(
+            parse_command(args(&["--tick-rate", "2"])).unwrap(),
+            Command::Run(TickRate::new(2).unwrap())
+        );
+        assert_eq!(
+            parse_command(args(&["--screenshot", "clear"])).unwrap(),
+            Command::Screenshot(Scene::Clear)
+        );
+    }
+
+    #[test]
+    fn an_unknown_or_missing_scene_names_the_scenes() {
+        let message = |a: &[&str]| parse_command(args(a)).unwrap_err().to_string();
+        let unknown = message(&["--screenshot", "nope"]);
+        assert!(
+            unknown.contains("\"nope\"") && unknown.contains("clear"),
+            "{unknown}"
+        );
+        let missing = message(&["--screenshot"]);
+        assert!(
+            missing.contains("expects a scene") && missing.contains("clear"),
+            "{missing}"
+        );
+    }
+
+    #[test]
+    fn a_screenshot_takes_no_other_argument() {
+        for mixed in [
+            &["--screenshot", "clear", "--tick-rate", "2"][..],
+            &["--tick-rate", "2", "--screenshot", "clear"],
+            &["--screenshot", "clear", "extra"],
+            &["--screenshot", "--tick-rate", "2"],
+        ] {
+            let message = parse_command(args(mixed)).unwrap_err().to_string();
+            assert!(message.contains("no other argument"), "{message}");
+        }
+        // Without `--screenshot`, an unknown argument is still refused.
+        assert!(parse_command(args(&["clear"])).is_err());
+    }
+
+    #[test]
+    fn scene_names_round_trip() {
+        for scene in Scene::ALL {
+            assert_eq!(Scene::from_name(scene.name()), Some(scene));
+        }
+        assert_eq!(Scene::from_name("Clear"), None);
+    }
+
+    /// The `clear` scene is the orange of the middle of the first hue sector.
+    /// A GPU test: it renders offscreen, so it needs an adapter (ADR 0004,
+    /// step 4 of the M1 plan: the software one will do).
+    #[test]
+    fn the_clear_scene_is_orange() {
+        let spec = Scene::Clear.spec();
+        let image = hive::screenshot(Sandbox::new(), &spec).unwrap();
+        assert_eq!((image.width, image.height), (1280, 720));
+        for (x, y) in [(0, 0), (640, 360), (1279, 719)] {
+            let pixel = image.pixel(x, y);
+            for (got, want) in pixel.into_iter().zip([204, 143, 82, 255]) {
+                assert!(got.abs_diff(want) <= 1, "pixel ({x}, {y}) is {pixel:?}");
+            }
+        }
     }
 }
