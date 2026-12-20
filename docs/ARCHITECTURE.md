@@ -1,0 +1,105 @@
+# HIVE architecture
+
+A map, not an atlas. This file says *what exists, where it lives, and which rules
+hold between parts*. *How* each part works is in that crate's own `//!` docs;
+*why* a decision was made is in [`adr/`](adr/).
+
+If this file and the code disagree, the code wins and this file gets fixed in the same change.
+
+## Goal
+
+A voxel engine in Rust for native and web (WebAssembly) games, with graphics on
+par with top shaderpacks (path-traced GI, PBR, volumetrics) as built-in features.
+Every subsystem must be optimizable **in isolation**: changing how lighting or
+meshing works must never require changing the rest of the engine.
+
+## Crate map
+
+Status: **planned** (named here, no code yet) · **skeleton** (basic version works) · **optimized**.
+A crate is created by the milestone that first needs it, not before.
+
+| Layer | Crate | Owns | Status |
+|---|---|---|---|
+| 0 Foundation | `hive-diagnostics` | timers, per-module metrics, debug overlay data | planned (M1) |
+| 0 Foundation | `hive-jobs` | background work on threads (native) or time-sliced (web) | planned (M7) |
+| 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | planned (M3) |
+| 1 Data | `hive-assets` | textures, block models, shader sources, hot reload | planned (M5) |
+| 2 Systems | `hive-worldgen` | terrain, biomes, structures | planned (M6) |
+| 2 Systems | `hive-mesh` | chunk → GPU-ready geometry | planned (M4) |
+| 2 Systems | `hive-lighting` | CPU light propagation (block light, skylight) | planned (phase 3) |
+| 2 Systems | `hive-physics` | AABB collision, voxel raycast | planned (M8) |
+| 2 Systems | `hive-audio` | sound playback, 3D positioning, voxel occlusion | planned (M10) |
+| 2 Systems | `hive-persistence` | saving and loading worlds | planned (M11) |
+| 3 Presentation | `hive-platform` | window, input, file access, native/web differences | planned (M0) |
+| 3 Presentation | `hive-render` | wgpu device, render graph, passes, materials | planned (M0) |
+| 4 Facade | `hive` | app loop, wiring, public API games use | planned (M0) |
+| — | `examples/sandbox` | test game, native and web | planned (M0) |
+
+### Dependency rule
+
+A crate may depend only on crates in **lower** layers. Crates in the same layer
+never depend on each other; layer 2 systems talk only through layer 1 data.
+This rule is what makes local optimization possible: `hive-mesh` can be
+rewritten without `hive-physics` noticing.
+
+Breaking the rule needs an ADR.
+
+## Contracts
+
+The interfaces that stay stable while implementations behind them change.
+Each is defined (in code, with docs) by the milestone listed.
+
+1. **World access** (`hive-world`, M3). Read and write blocks, iterate a chunk,
+   learn which chunks changed. No system reads chunk storage directly, so the
+   storage format can change (flat array → palette → octree) freely.
+2. **Jobs** (`hive-jobs`, M7). Heavy work (generation, meshing, light
+   propagation) is submitted as jobs. Systems never spawn threads, so the same
+   code runs on native (thread pool) and web (time-sliced).
+3. **Render graph** (`hive-render`, phase 3; a fixed pass list until then).
+   Every visual feature is a pass that declares what it reads and writes. A
+   feature can be turned off, replaced or measured on its own.
+4. **Quality settings** (each crate, M1). Each feature exposes its levels
+   (off/low/medium/high/ultra) and a time budget. One settings struct per crate,
+   gathered by `hive`.
+5. **Metrics** (`hive-diagnostics`, M1). Every system reports its time per frame
+   under a stable name (`mesh`, `render.shadows`, ...). Optimization claims are
+   backed by these numbers or by benchmarks.
+
+### Swappable implementations
+
+Inside a crate, algorithms that will be optimized sit behind a trait, with
+tests and a benchmark that every implementation shares:
+
+```rust
+pub trait Mesher {
+    fn mesh(&self, chunk: &ChunkView) -> ChunkMesh;
+}
+// NaiveMesher → CullingMesher → BinaryGreedyMesher: same tests, same benchmark.
+```
+
+The old implementation stays as long as it is useful as a reference in tests.
+
+## Cross-cutting rules
+
+### Coordinates
+
+Each coordinate space is its own type: `WorldPos` (block in the world),
+`ChunkPos` (which chunk), `LocalPos` (block inside a chunk). Conversions are
+explicit functions. Mixing spaces is a compile error, not a visual bug.
+
+### Native and web
+
+Every milestone builds for `wasm32-unknown-unknown`. On the web there are no
+threads by default, no `std::fs`, no `std::time::Instant`, and GPU setup is
+async. Code that differs per platform lives in `hive-platform` or `hive-jobs`,
+behind `cfg(target_arch = "wasm32")`, never scattered through systems.
+
+### `unsafe`
+
+Allowed where it buys measured performance. Every block has a `// SAFETY:`
+comment; every `unsafe fn` has a `# Safety` doc section; crates with `unsafe`
+run their tests under Miri.
+
+## Where to start reading
+
+Nothing to read yet: this section lists the entry points as code appears.

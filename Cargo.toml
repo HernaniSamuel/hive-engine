@@ -1,0 +1,58 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "examples/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+
+# Every external dependency is declared here, once, with its version.
+# Crates opt in with `name.workspace = true`. Adding one is a plan-level decision.
+[workspace.dependencies]
+
+# Lints are the rules a machine can check: they replace prose in CLAUDE.md.
+# Every crate must have `[lints] workspace = true`.
+# The quality gate runs clippy with `-D warnings`, so every `warn` below blocks a merge.
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Pedantic lints that cost more than they catch in engine code:
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+# Voxel math casts constantly between integer widths; coordinate newtypes guard
+# those conversions instead (see docs/ARCHITECTURE.md, "Coordinates").
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+
+# Engine code must not crash on bad input, and must explain unsafe code.
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+dbg_macro = "warn"
+todo = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+
+[profile.dev]
+# Voxel code is unusable at opt-level 0; optimize dependencies, keep ours debuggable.
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# Release build with symbols, for profilers (tracy, perf, Superluminal).
+[profile.profiling]
+inherits = "release"
+debug = true

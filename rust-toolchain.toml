@@ -1,0 +1,6 @@
+# Pinned so every machine (and every agent) builds with the same compiler.
+# Bumping it is a deliberate change: do it in its own commit.
+[toolchain]
+channel = "1.95.0"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]
