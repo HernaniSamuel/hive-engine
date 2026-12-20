@@ -57,8 +57,8 @@ uses them does not apply.
 - **Screenshots (M1).** The sandbox renders a named scene, saves a PNG and
   exits: `cargo run -p sandbox -- --screenshot <scene>` (alone, no window,
   desktop only) writes `target/screenshots/<scene>.png` and prints the path.
-  Scenes: `clear` (the clear color, no panel), `panel` (the same with the
-  debug panel and its timings). Agents use it whenever a step changes what
+  Scenes: `cube` (the lit cube from the start view, no panel), `panel` (the
+  same with the debug panel and its timings). Agents use it whenever a step changes what
   is drawn, and open the image to look at it. Screenshots go to
   `target/screenshots/`: never committed.
 - **Shader validation (M2).** `cargo test` parses and validates every WGSL

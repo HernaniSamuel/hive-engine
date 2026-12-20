@@ -535,7 +535,7 @@ Dependencies:
     panel.
 
 ## 6. feat(sandbox): fly around a lit cube
-- Status: todo
+- Status: done
 - Changes: `examples/sandbox/src/main.rs` (camera state: position, previous
   position, yaw, pitch; the actions and parameters of the defaults; Space →
   P for pause; scene `clear` → `cube`); `CLAUDE.md` (scene names).
@@ -543,6 +543,64 @@ Dependencies:
   and pitch plus the pending look through the same clamp (not
   interpolated) and interpolates position; existing tests renamed with the
   scene.
+- Decisions:
+  - `README.md` is also edited (not in the plan's list): its sandbox
+    paragraph said Space pauses, which this step makes false, and it now
+    names the flight keys.
+  - The sandbox imports glam only through `hive::math` (`Vec3`, `Quat`,
+    `EulerRot`), so its `Cargo.toml` is unchanged and it still depends on
+    `hive` alone.
+  - Actions, in the order `init` declares them: `sandbox:pause` (P),
+    `interpolate` (I), `forward` (W), `back` (S), `left` (A), `right` (D),
+    `up` (Space), `down` (Left Shift), `fast` (Left Control). Parameters are
+    declared after the two existing ones (`saturation`, `value`, then `speed`
+    `1..=50`, default 5, and `sensitivity` `0.0001..=0.01`, default 0.002), so
+    the existing indices hold.
+  - Two free functions hold the view maths so the tick and `present` cannot
+    differ: `turned(yaw, pitch, look, sensitivity)` (yaw minus `x *
+    sensitivity`, pitch minus `y * sensitivity` clamped to `MAX_PITCH`, 89
+    degrees) and `orientation(yaw, pitch)` (`Quat::from_euler(YXZ, yaw,
+    pitch, 0)`); a third, `wish_direction`, sums the held keys and calls
+    `normalize_or_zero`. Opposite keys cancel exactly (the two vectors are
+    negatives), so W with S is a zero vector, not a rounding residue.
+  - `yaw` is wrapped to `0..TAU` by `rem_euclid` on every turn, so a long
+    session does not lose `f32` precision; the rotation is the same. Pitch
+    needs no wrap.
+  - The start yaw and pitch are computed in `Sandbox::new` from the
+    direction to the origin (`atan2` and `asin`, inverting the view vector of
+    `orientation`) instead of written as numbers, so the start position is
+    the one constant; a test checks the start view looks at the cube.
+  - The tick order is: previous values saved, actions, parameters, hue, then
+    turn, then move (the plan's "turn before it moves"); the speed and
+    sensitivity of a tick are the ones that tick's parameters just set.
+    `present` uses the sensitivity as of the last tick, so the one frame
+    between a slider change and the next tick shows pending motion at the old
+    sensitivity.
+  - The `I` toggle also switches off the position interpolation, not only the
+    hue's: the plan says only "interpolates position", but a toggle named
+    interpolation that left the camera smooth would hide, at a low tick rate,
+    what it is for. Orientation is never interpolated, either way.
+  - Speed of a tick is `speed * fast / tick_hz`, with `tick_hz` stored from
+    `setup.tick_rate()` in `init` (a `u32` like the rate, converted to `f32`
+    at use); `FAST_FACTOR = 4`, from the plan.
+  - The screenshot scenes keep M1's 26 ticks, renamed `SCENE_TICKS`, so the
+    background of `cube` is exactly the background of M1's `clear`
+    (`(204, 143, 82)`), as "Done when" asks.
+  - Tests: the two scene tests keep their corner and 1% checks, plus the
+    centre pixel of `cube` differing by more than 30 from the background; the
+    movement tests drive a `Runner` (button events and `input_look`, one
+    `step` per tick), so they go through the collector as the window does,
+    and read the camera through `present`. The clamp test pushes 200 radians
+    of motion both ways and checks `present`'s view, the tick's pitch, and
+    that the view after the tick equals the view shown before it.
+  - Rotations are compared by `abs(dot) > 1 - 1e-6`, not by
+    `Quat::angle_between`, whose `acos` turns a rounding error of 1e-7 into
+    5e-4 near equality (found when the first version failed); turn sizes use
+    `angle_between` with a 1e-3 tolerance, where it is well-conditioned.
+  - Screenshots, looked at: `cube` shows the cube in the middle of the orange
+    background with three shades (top lightest, front mid, right darkest) and
+    correct perspective; `panel` is the same with the panel, now with the four
+    sliders and a `render.scene` row (0.019 ms).
 
 ## 7. feat(platform): watch files for changes
 - Status: todo
