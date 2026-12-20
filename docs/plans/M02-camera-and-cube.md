@@ -1,0 +1,338 @@
+# Plan: M2 Camera and cube
+
+Status: Approved
+ADRs: 0009, 0010, 0011
+Implementer model: sonnet
+Goal: Fly camera, one lit cube, WGSL hot reload on desktop, shaders validated
+with naga in `cargo test`, the first reference-image test.
+
+You see:
+`cargo run -p sandbox` opens a window with a grey cube, lit by a fixed sun,
+on the hue-turning background of M0. A left click in the window (outside the
+debug panel) captures the mouse: moving it turns the view at once, W/A/S/D
+fly along the view, Space and Left Shift fly up and down, Left Control
+flies four times faster; Escape releases the mouse. P pauses the hue (Space
+did before), I toggles interpolation as before. The panel gains the sliders
+`sandbox:speed` and `sandbox:sensitivity`. Editing
+`crates/hive-render/src/cube.wgsl` (say, its ambient constant) and saving
+changes the picture within a second, without a restart; a typo shows the
+error on the panel and in the log while the last good shader keeps drawing,
+and fixing it clears the error. `trunk serve examples/sandbox/index.html`
+flies the same way in a browser (pointer lock on click), with no hot reload.
+`cargo run -p sandbox -- --screenshot <scene>`: `cube` (the start view, no
+panel; it replaces `clear`) and `panel` (the same with the debug panel).
+
+Done when:
+- `sh scripts/check.sh` passes; the `headless` gate passes with `hive`
+  depending on glam (and still on no winit or wgpu).
+- Every `.wgsl` file under `crates/` parses and validates with naga in
+  `cargo test`; a source with a type error is rejected with a message that
+  names its line; every `.wgsl` file of `hive-render` is in `SHADER_FILES`.
+- Mouse look: the collector sums motion between `take`s; `take` puts the sum
+  in `TickInput::look` and starts from zero; `pending_look` is the sum since
+  the last `take`; `focus_lost` drops it. A test game shows that `present`
+  receives the pending motion and the next tick receives the same motion.
+- Capture rules, as a pure state machine with tests: a left press egui does
+  not take captures and does not reach the game; Escape while captured
+  releases and does not reach the game; losing focus releases; a reported
+  loss or refusal of pointer lock releases; motion while not captured is dropped; when
+  the window refuses both grab modes the state stays uncaptured.
+- Projection (pure, no GPU): with the identity rotation a point on −Z at
+  the near plane has depth 1, one far away tends to 0, a point to the right
+  has positive x, one above has positive y.
+- GPU tests: a cube in front of the camera covers the centre pixel with the
+  shade the shader's constants give, ±2; a cube behind the camera draws
+  nothing; of two overlapping cubes the nearer one wins; a camera inside a
+  cube sees none of it (back faces culled); with no cubes the M1 clear tests
+  pass unchanged.
+- Shader reload (GPU, `Offscreen`): a valid new `cube` source changes the
+  picture; a valid new `ui` source changes how an egui rectangle is drawn,
+  for a texture format whose pipeline was already cached; an invalid source
+  returns `ShaderError` and the next frame is drawn by the old pipeline; an
+  unknown name is an error.
+- File watcher: an unchanged file is never reported; a changed file is
+  reported once, after its modification time and size stayed the same for
+  one poll; a file deleted and created again (how some editors save) is
+  reported once, after it reappears and is stable; while missing it is not
+  reported.
+- Sandbox: the `cube` scene's pixel (0, 0) is `(204, 143, 82, 255)` ±1 (the
+  background of M1's `clear`), its centre pixel differs from it by more than
+  30 in some channel (the cube); `panel` differs from `cube` in at least 1%
+  of its pixels. Camera tests: W held for one tick moves `speed / tick rate`
+  along the view; W and D together move the same distance (diagonals
+  normalised); W and S together do not move; look motion to the right (+x) turns the view right and
+  motion down (+y) turns it down, by `sensitivity` radians per unit; pitch
+  stops at ±89°, in `tick` and in `present` alike, so pending motion past the
+  clamp does not jump when the tick absorbs it; `tick` turns before it
+  moves.
+- Reference image (last step): `lit_cube` (320×180) matches
+  `tests/golden/lit_cube.png`, which the owner accepted; the comparison's
+  own tests: an identical image passes, 288 pixels (0.5%) off by 4 pass, 289
+  fail, a size mismatch fails, a missing reference writes
+  `lit_cube.new.png` and fails.
+- Manual, desktop (owner), debug build: the "You see" above, hot reload of
+  `cube.wgsl` and `ui.wgsl` included. Release build with the panel's `vsync`
+  setting off: FPS on the panel above the monitor's refresh rate.
+- Manual, web (owner): the flight in Chrome or Edge; capture on click;
+  Escape releases and the next click captures again (not a game click);
+  `trunk build --release examples/sandbox/index.html` succeeds (qa runs it
+  if `trunk` is installed).
+
+Out of scope:
+- Shadows, specular light, more than one light, sky: phase 3.
+- Textures: M5. Whether engine shaders and their hot reload move into
+  `hive-assets`, which the crate map says owns them: M5's plan.
+- Anti-aliasing (MSAA, TAA): phase 3.
+- Hot reload on the web (no file system): not planned. Hot reload of game
+  code: M12.
+- Frustum culling: phase 2. Keeping cube instances on the GPU between
+  frames instead of converting and uploading the list each frame (about
+  1 MB per frame for M3's 32³ chunk): M3 or M4, if measured.
+- Mouse wheel, gamepads, analog input other than look: the milestone that
+  needs them. Unaccelerated pointer motion on the web (winit 0.30 does not
+  request `unadjustedMovement`): not planned.
+- Movement as a deterministic pure function (ADR 0004, item 8): M9.
+- Camera-relative rendering for worlds far from the origin: the ADR that
+  extends 0010 when worlds get that large.
+- Reference-image tests on CI: once there is a remote.
+
+Defaults taken without asking:
+- Fixed light in `cube.wgsl` as constants, so hot reload can tune them: sun
+  direction (towards the sun) `normalize(0.3, 1.0, 0.5)`, ambient 0.25,
+  diffuse 0.75, flat per-face normals, all in linear RGB. The GPU shade test
+  mirrors them in Rust constants, commented as copies: changing the shader's
+  constants for good updates that test (and the reference image).
+- Field of view 70° vertical, near plane 0.05 m; `Depth32Float`, reverse-Z,
+  infinite far plane (ADR 0010); no MSAA.
+- Cubes are instanced with generated vertices: the 36 corners come from
+  `vertex_index` in the shader (no vertex buffer), and one instance per cube
+  comes from an instance vertex buffer, grown to the next power of two.
+  Counter-clockwise front faces, back faces culled: the cheap choice for
+  M3's many cubes; a camera inside a cube sees nothing of it.
+- `CubeInstance` is 32 bytes with no padding: `center: [f32; 3]`,
+  `size: f32`, `color: [f32; 4]` linear, alpha always 1 and unused in M2.
+- Look conventions (ADR 0009, 0010): yaw turns about +Y, pitch about the
+  camera's X, no roll; `rotation = Quat::from_euler(EulerRot::YXZ, yaw,
+  pitch, 0.0)`; motion +x decreases yaw (turns right), +y decreases pitch
+  (looks down); pitch clamped to ±89°.
+- Sandbox: the cube at the origin, size 1, sRGB grey 0.8; the camera starts
+  at `(2.5, 2.0, 4.0)` looking at it. Speed `1..=50` m/s, default 5;
+  sensitivity `0.0001..=0.01` radians per unit, default 0.002. W/S along the
+  full view (pitch included), A/D along the camera's X, Space/Left Shift
+  along world Y; the sum of the held directions is normalised, then scaled,
+  and a zero sum (W with S, Space with Left Shift) means no movement
+  (`normalize_or_zero`).
+- Capture: `CursorGrabMode::Locked`, falling back to `Confined`, cursor
+  hidden; if both fail, stay uncaptured and log once. The capturing click
+  and the releasing Escape are the engine's, never the game's. Toggling the
+  panel does not release; the panel gets no pointer events while captured.
+- Hot reload: on by default in debug builds (`Config::shader_reload`, default
+  `cfg!(debug_assertions)`); each shader's path is its source path at compile
+  time (`CARGO_MANIFEST_DIR`), and a path that does not exist is logged once
+  and not watched. The watcher polls every 250 ms. An error stays on the
+  panel until the next successful reload of that shader.
+- naga validation uses the capabilities wgpu grants a device created with
+  no optional features (what the renderer and the browser give), not
+  `Capabilities::all()`; the implementer reads them from wgpu and records
+  the set under Decisions.
+- Reference comparison: a pixel differs when a channel differs by more than
+  3; the test fails when more than 288 of the 57 600 pixels (0.5%) differ.
+  The reference is rendered and checked on the adapter the gate uses on the
+  owner's machine.
+- New metric `render.scene`: preparing and encoding the cubes.
+
+## Design
+
+**`hive` (layer 4), headless (ADR 0010).** Depends on `glam` in every build,
+re-exported as `pub use glam as math`. `frame.rs`:
+`Camera { position: Vec3, rotation: Quat, fov_y: f32 }` (default: origin,
+identity, 70° in radians), `Camera::look_at(position, target) -> Camera`
+(+Y up), `Camera::forward()`; `Cube { center: Vec3, size: f32, color: Color
+}`; `Frame { clear_color, camera, cubes: Vec<Cube> }`, no longer `Copy`;
+`Frame::reset()` restores the defaults and keeps the `Vec`'s capacity, and
+`Runner::present` calls it instead of assigning `Frame::default()`.
+
+Mouse look (ADR 0009): `Look`, `Copy + Eq + Default`, storing two `f32` as
+bits; `Look::new(Vec2)`, `Look::delta() -> Vec2`, `Look::ZERO`.
+`TickInput::look: Look`. `PresentInput { alpha: f32, look: Look }`;
+`Game::present(&self, input: &PresentInput, frame: &mut Frame)`.
+`InputCollector::look(delta: Vec2)` adds, `pending_look()`, `take` moves the
+sum into the `TickInput`, `focus_lost` clears it. `Runner::input_look` and
+`Runner::present` passes `PresentInput { alpha, look: pending }`;
+`screenshot` presents with alpha 0 and no look.
+
+**`hive`, client.** `capture.rs`: `CursorCapture`, a state machine with no
+window (`on_left_press(egui_took) -> Grab`, `on_grab_failed`, `on_escape`,
+`on_focus_lost`, `on_lock_lost`, `is_captured`), which `app.rs` applies with
+`set_cursor_grab` and `set_cursor_visible`, and which decides whether a
+motion event (`DeviceEvent::MouseMotion`, which winit's web backend sends
+for every pointer move, locked or not) reaches `Runner::input_look`. On the
+web the browser leaves pointer lock by itself on Escape and winit reports
+nothing, so the app asks `hive_platform::window::pointer_lock_lost()` each
+frame (below) and calls `on_lock_lost`; this is how the engine's state
+follows the real lock. The app converts `Frame` into a `hive_render::Scene`,
+reusing one `Vec<CubeInstance>`. Hot reload: the app keeps a
+`hive_platform::watch::FileWatcher` over `hive_render::SHADER_FILES` when
+`Config::shader_reload` is on, and on a change reads the file, calls
+`Renderer::reload_shader` through `hive_platform::window::block_on` (wgpu's
+error scopes are per thread; this keeps push and pop on one), logs the
+outcome, and hands the last error per shader to the panel, which shows it
+in red under "Shaders".
+
+**`hive-render` (layer 3).** Depends on `glam` too. `scene.rs`:
+`Scene<'a> { clear: [f32; 3], camera: SceneCamera, cubes: &'a [CubeInstance]
+}`, `SceneCamera { position, rotation, fov_y }`, `CubeInstance`
+(`#[repr(C)]`, derives `Pod`), and `view_projection(&SceneCamera, aspect:
+f32) -> Mat4` (`Mat4::perspective_infinite_reverse_rh` times the inverse of
+the camera's transform). `Renderer::render` and `Offscreen::render` take
+`&Scene` in place of `clear`. `frame.rs`'s pass list becomes: the scene pass
+(clear color and depth to 0, then the cubes with depth test `Greater`),
+then the egui pass. The depth texture lives beside the target and follows
+its size. `cube.wgsl` is the cube pipeline's shader. Step 5 builds the cube
+pipeline in one private constructor shared by `Renderer` and `Offscreen`,
+so they cannot draw differently and step 8 has one place to rebuild.
+Shaders (step 8): `ShaderFile { name, path }` and `SHADER_FILES` (`cube`,
+`ui`), embedded with `include_str!` as now;
+`reload_shader(&mut self, name, source) -> impl Future<Output = Result<(),
+ShaderError>>` on `Renderer` and `Offscreen`: inside a
+`push_error_scope(Validation)` it builds the new module and, for `cube`,
+the cube pipeline, and swaps them in only if the scope pops with no error.
+For `ui` it validates the module the same way (with a pipeline for the
+format in use), then replaces the painter's module and clears its
+per-format pipeline cache, which `prepare` refills as before.
+
+**`hive-platform` (layer 3).** `watch.rs`, no feature:
+`FileWatcher::new(paths)`, `poll(now: Instant) -> Vec<usize>` (indices of
+files changed and stable since the last report; checks at most every
+250 ms; a missing file keeps its last known state and is reported once it
+reappears and is stable) and `read_to_string(path)`. On native it reads
+`std::fs::metadata`; on the web `new` watches nothing and `read_to_string`
+returns `io::ErrorKind::Unsupported`. In `window.rs`:
+`pointer_lock_lost() -> bool`, defined from what the document reports
+alone: true once after each `pointerlockchange` in which
+`pointerLockElement` went from set to none, and once after each
+`pointerlockerror` (the browser refused a request, which winit does not
+report); always false on native. Both release the capture, so the engine
+is never left "captured" without a lock. The `cfg` lives here only.
+
+**Contracts.** Contract 6 (Game API) changes: `present`'s signature,
+`TickInput::look`, `Frame`'s camera and cubes, `hive::math`. Contract 5 gains
+`render.scene`. ARCHITECTURE.md also gains the space and look conventions
+(ADR 0010, 0009), the capture rules, the fixed pass list, and a note in the
+crate map that until M5 shader hot reload lives in `hive-platform` (the
+watcher), `hive-render` (the reload) and `hive` (the wiring).
+
+Dependencies:
+- `glam` 0.34.3, default features (`std`); pure Rust, no `cfg`-gated
+  platform code. Used by `hive` (every build) and `hive-render`. Why: ADR
+  0001, 0010. Step 1 confirms the `wasm32-unknown-unknown` build through
+  the gate's `clippy-wasm`.
+- `bytemuck` gains the feature `derive` (already compiled through egui's
+  dependency, now declared): `CubeInstance` derives `Pod` and `Zeroable`.
+- `web-sys` gains the features `Event` and `EventTarget` if the
+  `pointerlockchange` and `pointerlockerror` listeners need them (no new
+  crate).
+- `naga` 31.0.1, feature `wgsl-in`: a dev-dependency of `hive-render`, the
+  version wgpu 31.0.1 already locks, so nothing new is built. Why: the
+  shader validation test (roadmap).
+- `png` (already a workspace dependency): a dev-dependency of `hive-render`,
+  to read and write reference images.
+
+## 1. feat(hive): put a camera and cubes in the frame
+- Status: todo
+- Changes: workspace `Cargo.toml` (glam); `crates/hive` (`Cargo.toml`,
+  `frame.rs`, `lib.rs`, `runner.rs`, `client/app.rs`, `client/screenshot.rs`);
+  `docs/ARCHITECTURE.md` (headless `hive` depends on glam only; space
+  conventions).
+- Tests: `Camera::default` looks along −Z; `look_at` from `(0, 0, 5)` to
+  the origin is the identity rotation, and from above looks down;
+  `Frame::reset` restores every default and keeps the cubes' capacity.
+
+## 2. feat(hive): carry mouse motion to ticks and to present
+- Status: todo
+- Changes: `crates/hive` (`input.rs`, `collector.rs`, `game.rs`,
+  `runner.rs`, `simulation.rs`, `lib.rs`, the test games in `client/`);
+  `examples/sandbox` (the new `present` signature only);
+  `docs/ARCHITECTURE.md` ("Simulation and presentation", look conventions).
+- Tests: the collector's sum, `take`, `pending_look` and `focus_lost`; a
+  test game recording what `present` and `tick` receive (pending motion,
+  then the same motion on the next tick); `Look` round-trips its values and
+  `TickInput` stays `Eq`.
+
+## 3. feat(hive): capture the cursor for mouse look
+- Status: todo
+- Changes: workspace `Cargo.toml` (`web-sys` features, if needed);
+  `crates/hive-platform/src/window.rs` (`pointer_lock_lost`);
+  `crates/hive/src/client` (`capture.rs`, `app.rs`, `debug.rs`);
+  `docs/ARCHITECTURE.md` (capture rules beside the panel's input rules).
+- Tests: the `CursorCapture` cases of "Done when". The web path is checked
+  by hand (owner).
+
+## 4. test(render): validate every wgsl file with naga
+- Status: todo
+- Changes: workspace `Cargo.toml` (naga); `crates/hive-render`
+  (`Cargo.toml`, a test module).
+- Tests: walks `crates/` from the workspace root, parses and validates each
+  `.wgsl` (`ui.wgsl` today) with the capabilities of the defaults; a broken
+  source fails with its line in the message.
+
+## 5. feat(render): draw lit cubes with a depth buffer
+- Status: todo
+- Changes: workspace `Cargo.toml` (bytemuck `derive`); `crates/hive-render`
+  (`Cargo.toml`, `scene.rs`, `cube.wgsl`, `frame.rs`, `renderer.rs`,
+  `offscreen.rs`, `metrics.rs`, `lib.rs`); `crates/hive/src/client`
+  (Frame → Scene); `docs/ARCHITECTURE.md` (pass list, `render.scene`).
+- Tests: the projection cases; the GPU cases of "Done when" (centre shade
+  from the mirrored constants, behind the camera, depth order, inside a
+  cube, no cubes).
+
+## 6. feat(sandbox): fly around a lit cube
+- Status: todo
+- Changes: `examples/sandbox/src/main.rs` (camera state: position, previous
+  position, yaw, pitch; the actions and parameters of the defaults; Space →
+  P for pause; scene `clear` → `cube`); `CLAUDE.md` (scene names).
+- Tests: the sandbox cases of "Done when"; `present` shows the latest yaw
+  and pitch plus the pending look through the same clamp (not
+  interpolated) and interpolates position; existing tests renamed with the
+  scene.
+
+## 7. feat(platform): watch files for changes
+- Status: todo
+- Changes: `crates/hive-platform` (`watch.rs`, `lib.rs` docs, which drop "no
+  file access yet").
+- Tests: the watcher cases of "Done when", on temporary files, with
+  `File::set_modified` and explicit `Instant`s instead of sleeping.
+
+## 8. feat(render): reload shaders while running
+- Status: todo
+- Changes: `crates/hive-render` (`shaders.rs`: `ShaderFile`, `SHADER_FILES`,
+  `ShaderError`; `reload_shader` on `Renderer` and `Offscreen`; the `ui`
+  painter's module swap and cache clear); the naga test also checks that
+  `SHADER_FILES` lists every `.wgsl` of the crate.
+- Tests: the reload cases of "Done when" (a `cube` source that outputs a
+  constant red; a `ui` source that does the same, after a frame has cached
+  the pipeline; a source with a type error; an unknown name).
+
+## 9. feat(hive): hot-reload shaders on desktop
+- Status: todo
+- Changes: `crates/hive` (`Config::shader_reload`, `client/app.rs`,
+  `client/panel.rs`); `examples/sandbox/src/main.rs` (its `Config` literal
+  gains `..Config::default()`, so the new field takes its default);
+  `docs/ARCHITECTURE.md` (hot reload, and where it goes at M5).
+- Tests: the panel shows a shader error and hides it after a success (panel
+  function on plain data). The reload itself is checked by hand (owner).
+
+## 10. test(render): compare the lit cube with a reference image
+- Status: todo
+- Changes: `crates/hive-render` (`Cargo.toml`: `png` dev-dependency;
+  `test_support.rs`: `assert_matches_golden`, the `lit_cube` test);
+  `tests/golden/lit_cube.png`; `CLAUDE.md` (reference images are plain
+  PNGs, ADR 0011) and `docs/ROADMAP.md` (M5 decides LFS for assets only).
+- Tests: the comparison's own cases; `lit_cube`: 320×180, the cube of size 1
+  at the origin seen from `(1.8, 1.4, 2.4)` so three faces show three shades,
+  clear sRGB `(0.1, 0.1, 0.12)`.
+- Owner stop: the implementer never writes the reference. The first run
+  writes `lit_cube.new.png` and fails; the step is last so that nothing
+  depends on it, and `/build-milestone` stops after its review to show the
+  image to the owner, who accepts it by moving it over `lit_cube.png`. Only
+  then does the gate pass and the step get committed.
