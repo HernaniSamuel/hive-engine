@@ -19,6 +19,7 @@ egui-winit = { version = "0.38.1", default-features = false }
 env_logger = "0.11.13"
 glam = "0.34.3"
 log = "0.4.35"
+naga = { version = "31.0.1", features = ["wgsl-in"] }
 png = "0.18.1"
 pollster = "1.0.3"
 wasm-bindgen = "0.2.130"

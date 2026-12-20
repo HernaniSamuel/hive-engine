@@ -16,4 +16,5 @@ log.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]
+naga.workspace = true
 pollster.workspace = true

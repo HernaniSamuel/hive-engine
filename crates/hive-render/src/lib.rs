@@ -77,6 +77,8 @@ mod metrics;
 mod offscreen;
 mod renderer;
 mod settings;
+#[cfg(test)]
+mod shader_validation;
 mod surface;
 #[cfg(test)]
 mod test_support;

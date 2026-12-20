@@ -400,12 +400,41 @@ Dependencies:
     window or a browser.
 
 ## 4. test(render): validate every wgsl file with naga
-- Status: todo
+- Status: done
 - Changes: workspace `Cargo.toml` (naga); `crates/hive-render`
   (`Cargo.toml`, a test module).
 - Tests: walks `crates/` from the workspace root, parses and validates each
   `.wgsl` (`ui.wgsl` today) with the capabilities of the defaults; a broken
   source fails with its line in the message.
+- Decisions:
+  - The module is `crates/hive-render/src/shader_validation.rs`, declared
+    `#[cfg(test)]` in `lib.rs`, and inside the crate (not an integration test)
+    so that step 8 can check `SHADER_FILES` against the same walk.
+  - Capabilities: `MULTISAMPLED_SHADING | CUBE_ARRAY_TEXTURES |
+    LINEAR_INTERPOLATION`, read from `wgpu-naga-bridge` 31.0.1
+    (`features_to_naga_capabilities`): with no optional feature requested,
+    every capability comes from a feature and is off, except these three,
+    which come from downlevel flags that a WebGPU-compliant adapter
+    (`DownlevelFlags::compliant()`) has. Not `Capabilities::default()`, which
+    lacks `LINEAR_INTERPOLATION`. Validation uses `ValidationFlags::all()`,
+    as wgpu does when it creates a shader module.
+  - `naga` is declared with `features = ["wgsl-in"]` only (its default is
+    empty); wgpu already builds it that way, so the lockfile gains no package,
+    only the edge from `hive-render`.
+  - The walk starts at `CARGO_MANIFEST_DIR/..` (the `crates/` directory), so a
+    shader added to any crate is covered with no list to update. It asserts
+    that `hive-render/src/ui.wgsl` was found, so an empty or misrooted walk
+    cannot pass silently; `examples/` has no shader and is not walked (the
+    plan says `crates/`).
+  - Messages come from naga's `emit_to_string_with_path` with the file's
+    path, which carries `path:line:col` and the source excerpt, for parse and
+    validation errors alike; all failing files are reported in one failure.
+  - Tests of the checker itself: a valid source; a syntax error, a type
+    error (caught by the parser's lowering) and a validation error (an
+    unsized `uniform` array, which has a span; a vertex shader without
+    `@builtin(position)` also fails validation but without a line, so it
+    does not prove the message) each name their file and line; and `enable
+    f16` is refused, which proves the capability set is not `all()`.
 
 ## 5. feat(render): draw lit cubes with a depth buffer
 - Status: todo
