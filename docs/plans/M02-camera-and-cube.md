@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0009, 0010, 0011
 Implementer model: sonnet
+Base: 6e6dbc2
 Goal: Fly camera, one lit cube, WGSL hot reload on desktop, shaders validated
 with naga in `cargo test`, the first reference-image test.
 
@@ -239,7 +240,7 @@ Dependencies:
   to read and write reference images.
 
 ## 1. feat(hive): put a camera and cubes in the frame
-- Status: todo
+- Status: done
 - Changes: workspace `Cargo.toml` (glam); `crates/hive` (`Cargo.toml`,
   `frame.rs`, `lib.rs`, `runner.rs`, `client/app.rs`, `client/screenshot.rs`);
   `docs/ARCHITECTURE.md` (headless `hive` depends on glam only; space
@@ -247,6 +248,35 @@ Dependencies:
 - Tests: `Camera::default` looks along −Z; `look_at` from `(0, 0, 5)` to
   the origin is the identity rotation, and from above looks down;
   `Frame::reset` restores every default and keeps the cubes' capacity.
+- Decisions:
+  - `client/app.rs` and `client/screenshot.rs` are unchanged: they read only
+    `frame.clear_color`, which stays `Copy`, and `Frame::default()` still
+    exists, so losing `Frame: Copy` broke nothing there.
+  - `glam` is declared as `glam = "0.34.3"` (default features) in the
+    workspace and as a plain `glam.workspace = true` in `hive`; the facade
+    re-exports it with `pub use glam as math` in `lib.rs`, beside the other
+    re-exports. `hive-render` gains it at step 5, where it is first used.
+  - `Camera::DEFAULT_FOV_Y` is a public associated constant (70 degrees as
+    `70.0_f32.to_radians()`, which is `const` on Rust 1.95), so the sandbox
+    and tests can name the default instead of repeating the number.
+  - `Camera::look_at` builds the rotation from an orthonormal basis (right
+    `= forward x Y`, up `= right x forward`, back `= -forward`) through
+    `Quat::from_mat3`. Two degenerate inputs are defined instead of
+    panicking or returning NaN: a target straight above or below the position
+    (right falls back to +X, the roll being free) and a target equal to the
+    position (looks along -Z). Both have tests.
+  - `Camera` and `Cube` are `Clone + Copy + Debug + PartialEq`; `Frame` is
+    `Clone + Debug + Default + PartialEq` (not `Copy`, because of the `Vec`).
+    `Camera` implements `Default` by hand since `fov_y` defaults to 70
+    degrees, not 0.
+  - `Frame::reset` assigns each field to its default and calls `Vec::clear`,
+    rather than `*self = Frame::default()`, which would drop the allocation;
+    the test checks the capacity survives. The existing runner test that
+    checks `present` resets a dirty frame now dirties the camera and cubes
+    too, so it proves `Runner::present` calls `reset`.
+  - The `hive` crate docs (`lib.rs`) no longer say "depends on no other
+    crate at all": they name glam, and list the space conventions as an
+    invariant.
 
 ## 2. feat(hive): carry mouse motion to ticks and to present
 - Status: todo

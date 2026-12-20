@@ -96,10 +96,11 @@ impl<G: Game> Runner<G> {
         self.simulation.step(&input);
     }
 
-    /// Fills `frame` with how the game looks now: resets it to the default,
-    /// then asks the game with the clock's interpolation factor.
+    /// Fills `frame` with how the game looks now: resets it to the default
+    /// ([`Frame::reset`], which keeps the allocation of its cubes), then asks
+    /// the game with the clock's interpolation factor.
     pub fn present(&self, frame: &mut Frame) {
-        *frame = Frame::default();
+        frame.reset();
         self.simulation.present(self.clock.alpha(), frame);
     }
 
@@ -229,7 +230,15 @@ mod tests {
         let mut frame = Frame::default();
         // A dirty frame from the previous present must not leak into this one.
         frame.clear_color.r = 5.0;
+        frame.camera.fov_y = 1.0;
+        frame.cubes.push(crate::Cube {
+            center: crate::math::Vec3::ONE,
+            size: 1.0,
+            color: crate::Color::default(),
+        });
         runner.present(&mut frame);
+        assert_eq!(frame.camera, crate::Camera::default());
+        assert!(frame.cubes.is_empty());
         assert_eq!(frame.clear_color.g.to_bits(), expected.alpha().to_bits());
         assert_eq!(frame.clear_color.r.to_bits(), 1.0_f32.to_bits());
         assert!(frame.clear_color.g > 0.5 && frame.clear_color.g < 0.7);

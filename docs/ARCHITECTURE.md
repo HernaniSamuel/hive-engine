@@ -143,9 +143,18 @@ for callers that need a tick count regardless of the tick rate (screenshots).
 `hive` has a Cargo feature `client`, on by default: it adds `hive::run`, which
 opens the window (`hive-platform`), starts the renderer (`hive-render`) and
 runs a `Runner` frame by frame, for desktop and web alike. Without it `hive`
-depends on no other crate, so a dedicated server can use the simulation and
-`Runner`. The gate `headless` in `scripts/check.sh` builds `hive` that way and
-fails if winit or wgpu show up in its dependency tree.
+depends on glam and no other crate (ADR 0010), so a dedicated server can use
+the simulation and `Runner`. The gate `headless` in `scripts/check.sh` builds
+`hive` that way and fails if winit or wgpu show up in its dependency tree.
+
+**Space conventions** (ADR 0010). World space is right-handed with +Y up; one
+unit is one block, one metre; angles are radians. A camera with the identity
+rotation looks along −Z with +X to its right. The Game API uses glam types
+(`Vec2`, `Vec3`, `Quat`), which `hive` re-exports as `hive::math`. A game
+fills `hive::Frame` each frame with a `Camera` (position, rotation, vertical
+field of view; `Camera::look_at` builds one) and a list of `Cube`s;
+`Runner::present` calls `Frame::reset` first, which restores the defaults and
+keeps the cubes' allocation.
 
 **Screenshots.** `hive::screenshot(game, &Screenshot)` (`client` feature, desktop
 only) runs a game for exactly `ticks` ticks (`Runner::step`, so the count does
