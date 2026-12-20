@@ -40,7 +40,9 @@ sh scripts/check.sh --quiet   # for agents: one line per gate, failures only
 ```
 
 It runs `cargo fmt --check`, clippy for native and for `wasm32-unknown-unknown`
-with `-D warnings`, the tests, and rustdoc with `-D warnings`. Run commands in
+with `-D warnings`, the `headless` gate (`hive` without its `client` feature
+builds and pulls in neither winit nor wgpu: ADR 0004), the tests, and rustdoc
+with `-D warnings`. Run commands in
 the foreground: a hook refuses background commands and `Monitor`, and another
 holds the implementer until the gate passes (`.claude/settings.json`).
 

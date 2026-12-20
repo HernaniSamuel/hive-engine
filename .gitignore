@@ -2,3 +2,6 @@
 
 # Changed reference images wait for the owner; never committed as .new.png.
 *.new.png
+
+# Trunk's output for the web sandbox.
+/examples/sandbox/dist

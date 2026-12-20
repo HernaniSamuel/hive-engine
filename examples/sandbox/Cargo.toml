@@ -1,0 +1,12 @@
+[package]
+name = "sandbox"
+description = "HIVE's test game: a window cleared to a color whose hue turns, native and web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+hive = { path = "../../crates/hive" }

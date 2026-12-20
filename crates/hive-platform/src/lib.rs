@@ -1,0 +1,99 @@
+//! `hive-platform`, the layer that hides the differences between native and web.
+//!
+//! This crate implements the "Native and web" rule of `docs/ARCHITECTURE.md`:
+//! every `cfg(target_arch = "wasm32")` of the engine lives here, so systems
+//! above it never see the difference.
+//!
+//! # What it does
+//!
+//! - [`time::Instant`]: a monotonic clock that works on the web.
+//! - [`IS_WEB`]: whether this build runs in a browser, for the few messages
+//!   that differ (the code above this crate has no `cfg` of its own).
+//! - [`init_logging`]: sends the `log` facade to stderr (native) or the
+//!   browser console (web), and on the web turns panics into console errors.
+//! - With the feature `window` (the module `window`): the winit window, the event
+//!   loop, a way to run an async function to completion, and a way to show a
+//!   fatal error to the user.
+//!
+//! # What it deliberately does not do
+//!
+//! - It does not translate input: it hands out winit's events untouched. The
+//!   mapping to game actions belongs to `hive`, because actions are Game API
+//!   (ADR 0005) and this crate sits below it.
+//! - It does not touch the GPU: that is `hive-render`.
+//! - No file access yet: it arrives with the first milestone that reads files.
+//!
+//! # Invariants
+//!
+//! - It depends on no other HIVE crate.
+//! - The `window` feature is off by default, so a headless build (a dedicated
+//!   server, ADR 0004) never compiles winit.
+//! - [`init_logging`] may be called any number of times, from any thread.
+
+#[cfg(feature = "window")]
+pub mod window;
+
+pub mod time {
+    //! Time that works on every target.
+    //!
+    //! `std::time::Instant` panics on `wasm32-unknown-unknown`, so the engine
+    //! uses this one, which reads `performance.now()` on the web and is the
+    //! standard type everywhere else.
+
+    pub use web_time::Instant;
+}
+
+use std::sync::Once;
+
+/// True when built for the browser (`wasm32`), false on desktop.
+///
+/// For text that depends on the platform, such as which fix to suggest for a
+/// missing GPU. Code that behaves differently belongs in this crate instead.
+pub const IS_WEB: bool = cfg!(target_arch = "wasm32");
+
+/// Sends `log` records to the right place for the platform; safe to call again.
+///
+/// Native: `env_logger` on stderr, level `info`, overridden by `RUST_LOG`.
+/// Web: the browser console at level `info`, plus a panic hook that prints
+/// panics to the console, since a panic in WebAssembly is otherwise silent.
+///
+/// If the application already installed another logger, this leaves it alone.
+pub fn init_logging() {
+    static INIT: Once = Once::new();
+    INIT.call_once(init_logging_once);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn init_logging_once() {
+    // `try_init` fails only when a logger is already installed; keeping that
+    // one is what we want, so the error is dropped.
+    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+        .try_init();
+}
+
+#[cfg(target_arch = "wasm32")]
+fn init_logging_once() {
+    console_error_panic_hook::set_once();
+    // Same as above: an existing logger wins.
+    let _ = console_log::init_with_level(log::Level::Info);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn instant_advances_across_a_sleep() {
+        let start = time::Instant::now();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(start.elapsed() >= Duration::from_millis(20));
+    }
+
+    #[test]
+    fn init_logging_can_be_called_twice() {
+        init_logging();
+        init_logging();
+        log::info!("logging works after init_logging");
+    }
+}
