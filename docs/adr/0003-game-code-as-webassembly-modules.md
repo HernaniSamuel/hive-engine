@@ -1,6 +1,6 @@
 # 0003. Game code runs as WebAssembly modules behind a narrow API
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-19
 
 ## Context

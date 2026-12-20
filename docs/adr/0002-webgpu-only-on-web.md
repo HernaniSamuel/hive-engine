@@ -1,6 +1,6 @@
 # 0002. Require WebGPU on the web; no WebGL2 fallback
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-19
 
 ## Context
