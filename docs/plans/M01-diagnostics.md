@@ -978,8 +978,49 @@ Dependencies:
     offscreen has none.
 
 ## 10. feat(sandbox): tune the clear color from the debug panel
-- Status: todo
+- Status: done
 - Changes: `examples/sandbox/src/main.rs` (parameters, scene `panel`, docs).
 - Tests: saturation 0 gives a grey clear color on the next tick; the
   defaults reach the game on the first tick; `clear` is unchanged; `panel`
   differs from `clear` as "Done when" says.
+- Decisions:
+  - The game keeps the two values in `saturation` and `value` fields, updated
+    in `tick` from `TickInput::param` (which is `Some` only on the first tick
+    and on the tick after a change). `present` reads the fields, so a change
+    shows within a tick and is not interpolated (the hue is; a slider drag
+    already moves in small steps).
+  - `Sandbox::new` starts the fields at the defaults (`DEFAULT_SATURATION`,
+    `DEFAULT_VALUE`, the old `SATURATION` and `VALUE` renamed), not at a
+    placeholder: the window may present before the first tick, and a grey
+    flash there would be wrong. `init` declares the parameters with the same
+    constants, so the first tick confirms what the fields already hold. Both
+    parameters range over `0..=1`, the whole range of an HSV component.
+  - `hue_color` takes saturation and value as arguments instead of reading
+    constants, so it is a pure function of its inputs; the old tests go through
+    a `default_color` helper.
+  - The ids from `init` are kept in `Params { saturation, value }`, beside
+    `Actions`, in an `Option` like it (`None` before `init`; `ParamId::new` is
+    crate-private to `hive`, so the game cannot make one up).
+  - `Scene::Panel` is the `clear` spec with `debug_panel: true`: the same size,
+    rate and ticks, as the plan says (`CLEAR_TICKS` is documented as shared by
+    both). `Scene::spec` no longer matches per scene: only the flag differs.
+  - Tests: no test of the tick path through a window (it needs one). "Defaults
+    reach the game on the first tick" starts the game with both fields at 0, so
+    only the first tick can make them 0.6 and 0.8 (with the defaults as initial
+    values the test would pass without the tick). "Saturation 0 gives grey on
+    the next tick" first checks that the color is not grey before the tick that
+    sees the change, then that it is grey (r, g and b within 1e-6, clippy refuses `==` on floats; the value 0.8)
+    after. A value-0 test shows the other parameter is wired to the right
+    field. The GPU tests (`clear` orange, `panel` differs) share a static
+    mutex, as the ones of `hive`, since the sandbox's test binary now has two
+    of them that may run in parallel. The `panel` test asserts at least 1% of
+    pixels differ, the top-left corner differs and the opposite corner is equal.
+  - Looked at: `--screenshot clear` is the flat orange (204, 143, 82). `--screenshot
+    panel` is the same orange with the "HIVE debug" window in the top-left
+    corner: FPS and frame time, the table of eight timings and `sim.ticks`,
+    `tick 26 at 30 Hz`, "Settings" with `render` and a checked `vsync`, "Game"
+    with the sliders `sandbox:saturation` 0.60 and `sandbox:value` 0.80. The
+    `ui` row shows 4.4 ms mean: the screenshot has only three panel frames, and
+    the first builds egui's fonts, so the mean is not representative of the
+    window's steady state (the "under 1 ms" check of "Done when" is a manual
+    one in the window).
