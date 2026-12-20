@@ -1,0 +1,341 @@
+# Plan: M0 Window
+
+Status: Approved
+ADRs: 0001, 0002, 0003, 0004, 0005
+Implementer model: sonnet
+Goal: Workspace with `hive`, `hive-platform`, `hive-render`, `examples/sandbox`;
+a test that checks the layer rule; the main loop with a fixed simulation tick
+apart from frames, and input turned into commands (ADR 0004).
+
+You see:
+`cargo run -p sandbox` opens a window; `trunk serve examples/sandbox/index.html`
+shows the same in a browser (click the canvas once to give it the keyboard).
+The window is cleared to a color whose hue turns once every 10 s, computed by
+the simulation at 30 Hz and interpolated between ticks. Space pauses and
+resumes it; I turns interpolation off and on (both are actions applied on a
+tick). Once a second the log (the browser console on the web) prints ticks,
+frames and the most ticks run in one frame. `cargo run -p sandbox --
+--tick-rate 2` makes it plain: the hue still turns in 10 s, but each tick
+moves it 18°, so with interpolation off the color jumps twice a second and
+with it on it glides, and Space takes effect up to half a second late. No
+screenshots: the screenshot mode arrives in M1, so the visible checks of this
+milestone are manual.
+
+Done when:
+- `sh scripts/check.sh` passes, including the new `headless` gate (step 6).
+- The layer test passes on the workspace, and its unit tests show it fails on
+  each of: a same-layer dependency, an upward dependency, a game depending on
+  an engine crate other than `hive`/`hive-api`, `hive-api` depending on a HIVE
+  crate, a crate missing from its table, and a mismatch with the crate map of
+  ARCHITECTURE.md.
+- Clock tests at 30 Hz: 1000 frames of 1 ms, and 4 frames of 250 ms, give
+  exactly 30 ticks; 7 frames of 143 ms (1001 ms) also give 30; a single 5 s
+  frame gives 7 from an empty accumulator (the 250 ms clamp), and 8 with
+  20 ms left over from earlier frames: 8 is the most one frame can run.
+- `trunk build --release examples/sandbox/index.html` succeeds (qa runs it
+  if `trunk` is installed, otherwise lists it as a manual check).
+- Manual, desktop (owner): the "You see" above; resizing and maximizing give
+  no error in the log; while minimized the log stops (the loop sleeps), and
+  after restoring the hue continues from where it stopped; the log shows
+  30 ticks/s and frames/s within 10% of the monitor's refresh rate.
+- Manual, web (owner): the same in Chrome or Edge; after switching to another
+  tab for 10 s and back, no log line shows more than 8 ticks in one frame;
+  in Firefox with `dom.webgpu.enabled = false` the page shows the "WebGPU is
+  not available" message instead of a blank canvas.
+
+Out of scope:
+- Per-scope timings, debug panel, screenshot mode: M1.
+- Camera, mouse look (analog fields of `TickInput`), shader hot reload: M2.
+- Device-loss recovery (recreating the device and its resources): phase 3,
+  with the render graph, when passes own GPU resources. M0 treats it as fatal.
+- Game state that survives a module reload (save/restore entry points, rule 5
+  of ADR 0003), and replacing the Rust `Game` trait by a module boundary: M12.
+- Key rebinding at run time, numpad keys, extra mouse buttons, text input:
+  not planned yet; added to the roadmap when a game needs them (ADR 0005).
+- A simulation that keeps ticking while no frames run (minimized window,
+  hidden tab): the dedicated server, phase 4. In M0 single player pauses.
+- Publishing the web build: once the repository has a remote (ROADMAP).
+
+Defaults taken without asking:
+- winit 0.30.13, the latest stable (0.31 is in beta); the upgrade is planned
+  later, as ADR 0001 asks.
+- wgpu with default features: Vulkan, DX12, Metal and GLES on desktop;
+  WebGPU only on the web, since the `webgl` feature stays off (ADR 0002).
+- Trunk 0.22 builds and serves the web sandbox. It is a tool the owner
+  installs (`cargo install trunk --locked`), not a dependency.
+- Fixed timestep with an accumulator (Glenn Fiedler, "Fix Your Timestep"),
+  frame time clamped to 250 ms, as that article does, so a stall or a hidden
+  tab drops time instead of running hundreds of ticks.
+- Tick rate 1..=240 Hz: at 240 Hz a clamped frame already runs 60 ticks, and
+  no game needs more.
+- Present mode `Fifo` (vsync, supported everywhere); `wgpu::Limits::default()`
+  (the WebGPU baseline); no optional GPU features.
+- Rendering goes through an sRGB view of the surface on desktop and web, so
+  the same `Color` looks the same on both (web canvases offer no sRGB
+  surface format, only an sRGB view format).
+- The layer rule applies to every dependency kind, dev-dependencies included.
+- `hive-api` (Boundary) may be a dependency only of `hive` and of games;
+  ARCHITECTURE.md says only who hosts and who uses it.
+- Logging through the `log` facade; `env_logger` on desktop (level `info`,
+  `RUST_LOG` overrides), `console_log` and a panic hook on the web.
+
+## Design
+
+**Where input lives.** ARCHITECTURE.md gives "input" to `hive-platform`, but
+`Button`, actions and their collection are Game API (ADR 0005) and
+`hive-platform` cannot depend on `hive`. So `hive` owns them, along with the
+winit → `Button` translation; `hive-platform` only delivers winit's events.
+The crate map's "Owns" column changes accordingly (steps 1 and 3).
+
+**`hive` (layer 4).** Two parts, split by the Cargo feature `client`
+(default on):
+
+- Always built (headless, ADR 0004 item 9): the Game API, the simulation and
+  its loop. No window, GPU or clock access; time comes in as `Duration`s.
+  - `TickRate` (Hz, `NonZeroU32`, `DEFAULT` = 30, `new(hz)` accepts 1..=240);
+    `tick_duration()` is `1e9 / hz` integer nanoseconds (30 Hz → 33 333 333 ns:
+    30.0000003 ticks/s, a drift nobody can see).
+  - `FixedClock::new(rate)`, `advance(elapsed: Duration) -> u32` (ticks to
+    run; `elapsed` clamped to 250 ms first; integer arithmetic, so tests are
+    exact), `alpha() -> f32`: how far the present lies between the last two
+    ticks, in `[0, 1)`. The integer ratio can round to 1.0 in `f32` (a
+    remainder of one nanosecond less than a tick), so it is clamped to the
+    largest `f32` below 1.
+  - `Tick(u64)`; `Button` (plain enum: A–Z, the top-row digits 0–9, Space,
+    Enter, Escape, Tab, Backspace, the four arrows, left and right Shift,
+    Control and Alt as separate buttons, F1–F12, mouse Left/Right/Middle);
+    `ActionId(u8)`; `ActionSet([u64; 4])` (256 actions); `TickInput { tick,
+    down, pressed, released }` with `down(id)`, `pressed(id)`, `released(id)`
+    (ADR 0005).
+  - `Setup::action(&mut self, name: &str, default: Button) ->
+    Result<ActionId, SetupError>`; `Setup::tick_rate()`. `SetupError`:
+    `InvalidName` (not `namespace:name` with both parts non-empty
+    `[a-z0-9_]`), `DuplicateName`, `DuplicateButton`, `TooManyActions` (> 256).
+  - `Color { r, g, b: f32 }`, linear; `Color::from_srgb(r, g, b)`.
+    `Frame { clear_color: Color }`, reset to `Frame::default()` (black) before
+    each `present`.
+  - `trait Game: 'static { fn init(&mut self, setup: &mut Setup) ->
+    Result<(), SetupError>; fn tick(&mut self, input: &TickInput); fn
+    present(&self, alpha: f32, frame: &mut Frame); }`. `tick` is the
+    simulation; `present` is presentation and gets `&self`, so it cannot
+    change the state. Rules 1 to 4 of ADR 0003 hold from now on: handles
+    (`ActionId`), fixed entry points, plain data, batch-friendly input (one
+    `TickInput` per tick). Rule 5 waits for M12: until then the game keeps
+    its state in `self`, including the previous tick's values it needs for
+    interpolation.
+  - `Simulation<G: Game>`: `new(game, rate) -> Result<Self, SetupError>`
+    (runs `init`), `step(&mut self, input: &TickInput)` (calls `tick`,
+    advances the tick number), `present`, `tick()`, `actions()` (names and
+    default buttons).
+  - `InputCollector`, built from `actions()`: `button(button, down: bool,
+    repeat: bool)`, `focus_lost()`, `take(tick) -> TickInput`. It ignores
+    repeats and unbound buttons; `take` returns the sets and clears `pressed`
+    and `released`. `focus_lost` sets `released` and clears `down` for every
+    held action, so the next `TickInput` shows them released.
+  - `Runner<G>` (the loop, headless): owns a `Simulation`, a `FixedClock` and
+    an `InputCollector`. `input_*` methods forward to the collector;
+    `frame(elapsed) -> u32` runs `clock.advance(elapsed)` ticks, each with
+    `collector.take(tick)` then `simulation.step`, so the first tick of a
+    frame gets the frame's presses and the rest only `down`, and with no tick
+    the events wait for the next; `present(&self, &mut Frame)` resets the
+    frame and calls the game with `clock.alpha()`.
+- `client` only: `Config { title: String, tick_rate: TickRate }` and
+  `run<G: Game>(game: G, config: Config) -> Result<(), RunError>`. On desktop
+  it returns when the window closes; on the web it returns once the event
+  loop is started. `run` initializes logging; on the first `resumed` (and
+  only then) creates the window and starts creating the renderer, which
+  arrives through a winit user event (on the web from `spawn_local`; on
+  desktop from `pollster::block_on`, sent the same way). On that event it
+  rereads `inner_size()` and calls `resize`, since the canvas may have been
+  laid out meanwhile. Sizes are physical pixels; `Resized` and
+  `ScaleFactorChanged` both resize. Each `RedrawRequested` is one frame:
+  elapsed time since the last frame (`hive_platform::time::Instant`),
+  `runner.frame`, `runner.present`, then `renderer.render` if the renderer is
+  ready (before that, frames tick and present but draw nothing), then
+  `request_redraw` for the next frame, unless the loop sleeps.
+
+  The loop sleeps while the window has a zero size or winit reports
+  `Occluded(true)`: it stops requesting redraws, so it uses no CPU and the
+  simulation pauses. A non-zero `Resized` or `Occluded(false)` wakes it: the
+  last-frame instant is reset, so the time asleep is not counted, and
+  redraws resume. winit sends no `Occluded` on Windows or Wayland, so when
+  `render` reports `Occluded` the loop does not sleep but slows down: it asks
+  for the next redraw 100 ms later (`ControlFlow::WaitUntil`) and resets the
+  last-frame instant on each of those frames, so the simulation pauses but
+  the loop notices on its own when the surface draws again. A hidden browser
+  tab stops redraws without an event; the 250 ms clamp bounds the first
+  frame after it.
+
+  Once a second, `log::info!` of the interval, ticks and frames in it, and
+  the most ticks run in one frame. The winit `KeyCode`/`MouseButton` →
+  `Button` translation lives here; other keys and buttons are ignored.
+
+  Fatal errors (no surface, adapter or device; device lost) end `run` with an
+  error after `hive_platform::show_fatal_error(msg)`. On the web, any failure
+  to create the surface, adapter or device logs the underlying error and
+  shows "WebGPU is not available in this browser. HIVE needs a browser with
+  WebGPU turned on, such as a current Chrome, Edge, Firefox or Safari."
+  (ADR 0002): without `navigator.gpu`, wgpu already fails at the surface.
+
+**`hive-platform` (layer 3).** Every `cfg(target_arch = "wasm32")` of M0
+lives here; `hive` and `hive-render` have none.
+- Always built: `time::Instant` (re-exported from `web-time`, because
+  `std::time::Instant` panics on `wasm32-unknown-unknown`);
+  `init_logging()`, idempotent.
+- Feature `window`: re-exports `winit`; `window_attributes(title)` (on the
+  web, a canvas appended to the page body, focusable, and focused once
+  created); `run_event_loop(event_loop, app)` (`run_app` on desktop,
+  `spawn_app` on the web); `spawn(future)` (`pollster::block_on` on desktop,
+  `wasm_bindgen_futures::spawn_local` on the web); `show_fatal_error(msg)`
+  (logs it; on the web also writes it into the page in a `<p id="hive-error">`).
+
+**`hive-render` (layer 3).** Depends on no HIVE crate. Its pass list is one
+clear pass until the render graph (contract 3).
+- `Renderer::new<W>(window: Arc<W>, width, height) -> Result<Renderer,
+  RenderError>` (async), where `W: wgpu::WindowHandle + HasDisplayHandle +
+  Debug + Send + Sync + 'static` (winit's `Window` is, on desktop and web;
+  checked with wgpu 31 on both targets). The `Instance` is created with
+  `InstanceDescriptor::new_with_display_handle(Box::new(window.clone()))`,
+  which X11 and Wayland need, and the surface from `window.clone()`.
+  `Renderer` is not generic: it keeps a boxed closure that captures the `Arc`
+  and creates a surface from the instance, used again to recreate a lost
+  surface.
+- `resize(width, height)`: size clamped to `max_texture_dimension_2d`; a
+  zero width or height leaves the surface unconfigured, and `render` draws
+  nothing until a non-zero size arrives.
+- `render(clear: [f32; 3]) -> Result<Presented, RenderError>`, linear RGB.
+  `Presented` is `Yes`, `Skipped` or `Occluded`. The surface status decides
+  the action through a pure function `surface_action(SurfaceStatus) ->
+  SurfaceAction`, where `SurfaceStatus` mirrors `CurrentSurfaceTexture`
+  without its texture, and `SurfaceAction` is one of `Draw`,
+  `DrawThenReconfigure`, `Skip`, `SkipOccluded`, `ReconfigureAndSkip`,
+  `RecreateAndSkip`, `LogAndSkip`: `Success` → `Draw`; `Suboptimal` →
+  `DrawThenReconfigure`; `Timeout` → `Skip`; `Occluded` → `SkipOccluded`
+  (reported as `Presented::Occluded`); `Outdated` → `ReconfigureAndSkip`;
+  `Lost` → `RecreateAndSkip`; `Validation` → `LogAndSkip`. A device-lost callback sets a flag, and the
+  next `render` returns `RenderError::DeviceLost`.
+- `surface_formats(&[TextureFormat]) -> (format, view_format)`, pure: the
+  first offered sRGB format, viewed as itself (desktop, no view format
+  needed); else the first format with an sRGB view form (`add_srgb_suffix`
+  differs), with that view (the web); else (only float formats) the first
+  format as is.
+
+**`examples/sandbox` (layer 5).** Depends only on `hive`. Actions
+`sandbox:pause` (Space) and `sandbox:interpolate` (I). `Sandbox { hue,
+previous_hue, turn: u32, paused, interpolate: bool }`, starting unpaused with
+interpolation on: `turn` = 10 × tick
+rate (from `Setup::tick_rate()`), so a turn takes 10 s at any rate; `hue`
+counts ticks into the turn. `tick` stores `previous_hue`, toggles `paused`
+and `interpolate` on `pressed`, then advances `hue` by one mod `turn` unless
+paused. `present` uses `hue` alone without interpolation, and otherwise goes
+from `previous_hue` to `hue` the short way across the wrap (`turn - 1` → 0);
+the result becomes HSV (saturation 0.6, value 0.8, as sRGB) and
+`frame.clear_color`. Native `main` reads `--tick-rate <hz>`; an invalid value
+makes `main` return an error ("--tick-rate expects 1 to 240"), exit code 1.
+`index.html` for Trunk, with CSS making the canvas fill the page.
+
+**Layer test.** `crates/hive/tests/layers.rs` runs `cargo metadata --no-deps`
+(`cargo_metadata` crate) and checks every workspace member against a table of
+crate → layer holding every crate of ARCHITECTURE.md's crate map, planned
+ones included (the map's `examples/sandbox` is the package `sandbox`). The
+check is a pure function over (crate, its HIVE dependencies) pairs, so unit
+tests feed it violating inputs. The test also reads the crate map table of
+ARCHITECTURE.md and fails if it and the table disagree, so neither can change
+alone.
+
+**Gate.** `scripts/check.sh` gains a `headless` gate: `cargo clippy -p hive
+--no-default-features --all-targets -- -D warnings`, then fails if `cargo
+tree -p hive --no-default-features -e normal` contains `winit` or `wgpu`.
+
+**ARCHITECTURE.md**, by step: 1 — `hive` skeleton, owns "app loop, Game API,
+input actions, wiring"; "Simulation and presentation" names the default tick
+rate, `TickRate` and `Game`; contract 6 points to `hive::Game`. 2 —
+"Dependency rule" names the layer test and the two defaults above. 3 —
+`hive-platform` skeleton, owns "window, events, time, logging, file access,
+native/web differences". 4 — `hive-render` skeleton. 5 — "Simulation and
+presentation" names `Runner`. 6 — the `client` feature and the headless build.
+7 — `examples/sandbox` skeleton; "Where to start reading" lists `hive::run`,
+`hive::Game`, `hive::Runner`, `examples/sandbox`.
+
+Dependencies (in `[workspace.dependencies]`; all checked to build for
+`wasm32-unknown-unknown` with Rust 1.95, except native-only ones):
+- `wgpu` 31.0.1, default features (`hive-render`): ADR 0001.
+- `winit` 0.30.13, default features (`hive-platform`, feature `window`): ADR 0001.
+- `log` 0.4.35 (all crates): logging facade.
+- `web-time` 1.1.0 (`hive-platform`): `Instant` on the web.
+- `env_logger` 0.11.13, `pollster` 1.0.3 (`hive-platform`, desktop only).
+- `wasm-bindgen` 0.2.130, `wasm-bindgen-futures` 0.4.80, `web-sys` 0.3.107
+  (features `Window`, `Document`, `Element`, `HtmlElement`), `console_log`
+  1.1.0, `console_error_panic_hook` 0.1.7 (`hive-platform`, web only).
+- `cargo_metadata` 0.23.1 (`hive`, dev-dependency): the layer test.
+
+## 1. feat(hive): add the game api and the fixed-tick simulation
+- Status: todo
+- Changes: `crates/hive` (headless part: everything above `Runner` except
+  `InputCollector`; no HIVE dependencies), `docs/ARCHITECTURE.md`.
+- Tests: `FixedClock`: the cases of "Done when", including the 5 s frame
+  after a 20 ms remainder; `alpha` stays below 1
+  with a remainder of one nanosecond less than a tick; a zero `elapsed` gives
+  no tick. `TickRate::new` rejects 0 and 241. `Setup`: each `SetupError`, ids
+  in declaration order, `tick_rate()` as given. `ActionSet`: ids 0, 63, 64
+  and 255. `Simulation`: a test game records ticks and inputs; `step`
+  advances `tick()` and hands the game the input given.
+
+## 2. test(hive): check the layer rule of the architecture
+- Status: todo
+- Changes: `crates/hive/tests/layers.rs`, `cargo_metadata` dev-dependency,
+  `docs/ARCHITECTURE.md`.
+- Tests: the workspace passes; the six violating inputs of "Done when"
+  fail, each with a message naming the crates involved.
+
+## 3. feat(platform): add time, logging, windows and the event loop
+- Status: todo
+- Changes: `crates/hive-platform`, `docs/ARCHITECTURE.md`.
+- Tests: `Instant` advances across a short sleep (desktop). The rest wraps
+  platform APIs and is checked by the sandbox's manual checks; the web half
+  compiles in the `clippy-wasm` gate.
+
+## 4. feat(render): clear the window to a color
+- Status: todo
+- Changes: `crates/hive-render`, `docs/ARCHITECTURE.md`.
+- Tests: `surface_formats` with `[Bgra8UnormSrgb, Bgra8Unorm]` and with
+  `[Bgra8Unorm, Bgra8UnormSrgb]`, both giving `Bgra8UnormSrgb` viewed as
+  itself;
+  with only `Bgra8Unorm` (view `Bgra8UnormSrgb`) and only `Rgba8Unorm`
+  (view `Rgba8UnormSrgb`), the web cases; with `Rgba16Float` before
+  `Bgra8Unorm` (`Bgra8Unorm` chosen); with only `Rgba16Float` (kept as is).
+  `surface_action` for each of the seven statuses. Size clamping with zero
+  width, zero height, and sizes over the limit.
+
+## 5. feat(hive): collect input into tick commands and run frames headless
+- Status: todo
+- Changes: `crates/hive` (`InputCollector`, `Runner`), `docs/ARCHITECTURE.md`.
+- Tests: `InputCollector`: a press and a release before one `take` give
+  `pressed` and `released` but not `down`; a key repeat, and an unbound
+  button, change nothing; `focus_lost` gives `released` and no `down` on the
+  next `take`. `Runner` with a recording test game: a frame of 3 ticks with
+  one press gives `pressed` to the first tick only and `down` to all three; a
+  press during a frame of 0 ticks reaches the next frame's first tick; tick
+  numbers in `TickInput` match `Simulation::tick()`; `present` gets the
+  clock's `alpha`.
+
+## 6. feat(hive): run games in a window on desktop and web
+- Status: todo
+- Changes: `crates/hive` (`client` feature, `Config`, `run`, the winit
+  application, button translation), `scripts/check.sh` (`headless` gate),
+  `docs/ARCHITECTURE.md`.
+- Tests: the button translation: a letter, a digit, a modifier on each side,
+  each mouse button, and an unmapped key (numpad) giving `None`. The window
+  loop is checked by the sandbox's manual checks.
+
+## 7. feat(sandbox): turn the clear color's hue, paused with space
+- Status: todo
+- Changes: `examples/sandbox` (`main.rs`, `index.html`), `.gitignore`
+  (Trunk's `examples/sandbox/dist`), `README.md` (how to run it on desktop and
+  web, and that the canvas takes the keyboard once clicked),
+  `docs/ARCHITECTURE.md`.
+- Tests: at 30 Hz, `turn` is 300 and at 2 Hz it is 20; `tick` advances the hue
+  by one and wraps `turn - 1` → 0; a press of `sandbox:pause` stops it and a
+  second press resumes it; `present` at `alpha` 0.5 between 299 and 0 gives
+  the color of hue 299.5, not 149.5; with interpolation off it gives the
+  color of `hue`.
