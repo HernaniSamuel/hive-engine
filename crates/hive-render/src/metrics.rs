@@ -1,0 +1,18 @@
+//! The names of the timings `hive-render` records into the caller's
+//! `Metrics` (contract 5), so a budget or a test can name them.
+
+use hive_diagnostics::Metric;
+
+/// Getting the surface texture to draw into: where a `Fifo` present mode
+/// waits for the display. Recorded by [`Renderer`](crate::Renderer) only; an
+/// [`Offscreen`](crate::Offscreen) has no surface.
+pub const RENDER_ACQUIRE: Metric = Metric::new("render.acquire");
+
+/// The CPU time of the debug UI in a frame: applying its texture changes,
+/// uploading its meshes and encoding its pass. Recorded only for a frame that
+/// is given a UI.
+pub const RENDER_UI: Metric = Metric::new("render.ui");
+
+/// Handing the frame to the GPU: the queue submit and, for a window, the
+/// present call.
+pub const RENDER_SUBMIT: Metric = Metric::new("render.submit");

@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use crate::{
-    Button, FixedClock, Frame, Game, InputCollector, SetupError, Simulation, Tick, TickRate,
+    Button, FixedClock, Frame, Game, InputCollector, ParamId, SetupError, Simulation, Tick,
+    TickRate,
 };
 
 /// Runs a [`Game`] frame by frame: the headless half of the main loop.
@@ -27,7 +28,7 @@ impl<G: Game> Runner<G> {
     /// The [`SetupError`] `init` returned.
     pub fn new(game: G, rate: TickRate) -> Result<Self, SetupError> {
         let simulation = Simulation::new(game, rate)?;
-        let collector = InputCollector::new(simulation.actions());
+        let collector = InputCollector::new(simulation.actions(), simulation.params());
         Ok(Self {
             simulation,
             clock: FixedClock::new(rate),
@@ -45,6 +46,26 @@ impl<G: Game> Runner<G> {
         self.collector.focus_lost();
     }
 
+    /// Sets a parameter, as a tool does: clamped to its range, and delivered
+    /// to the game by the next tick (see [`InputCollector::set_param`]).
+    ///
+    /// # Panics
+    ///
+    /// If `id` is not one of this game's parameters.
+    pub fn input_param(&mut self, id: ParamId, value: f32) {
+        self.collector.set_param(id, value);
+    }
+
+    /// The current value of a parameter: what the game has seen or will see on
+    /// its next tick.
+    ///
+    /// # Panics
+    ///
+    /// If `id` is not one of this game's parameters.
+    pub fn param_value(&self, id: ParamId) -> f32 {
+        self.collector.param_value(id)
+    }
+
     /// Accounts for a frame that took `elapsed`, runs the ticks it owes, and
     /// returns how many that was.
     ///
@@ -55,10 +76,24 @@ impl<G: Game> Runner<G> {
     pub fn frame(&mut self, elapsed: Duration) -> u32 {
         let ticks = self.clock.advance(elapsed);
         for _ in 0..ticks {
-            let input = self.collector.take(self.simulation.tick());
-            self.simulation.step(&input);
+            self.step();
         }
         ticks
+    }
+
+    /// Runs exactly one tick with the input the collector holds, and leaves
+    /// the clock alone.
+    ///
+    /// Unlike [`Simulation::step`], which is handed its input, this takes it
+    /// from the collector, as [`frame`](Self::frame) does for each tick it
+    /// owes. The clock is not advanced, so [`present`](Self::present) still
+    /// gets the `alpha` it had (0 on a fresh clock). It is for callers that
+    /// need an exact number of ticks whatever the tick rate, such as a
+    /// screenshot: `frame` clamps a frame to 250 ms, which is shorter than a
+    /// tick below 4 Hz.
+    pub fn step(&mut self) {
+        let input = self.collector.take(self.simulation.tick());
+        self.simulation.step(&input);
     }
 
     /// Fills `frame` with how the game looks now: resets it to the default,
@@ -88,12 +123,14 @@ mod tests {
     #[derive(Debug, Default)]
     struct Recorder {
         jump: Option<ActionId>,
+        speed: Option<ParamId>,
         inputs: Vec<TickInput>,
     }
 
     impl Game for Recorder {
         fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
             self.jump = Some(setup.action("test:jump", Button::Space)?);
+            self.speed = Some(setup.param("test:speed", 0.0..=10.0, 5.0)?);
             Ok(())
         }
 
@@ -196,6 +233,105 @@ mod tests {
         assert_eq!(frame.clear_color.g.to_bits(), expected.alpha().to_bits());
         assert_eq!(frame.clear_color.r.to_bits(), 1.0_f32.to_bits());
         assert!(frame.clear_color.g > 0.5 && frame.clear_color.g < 0.7);
+    }
+
+    fn speed(runner: &Runner<Recorder>) -> ParamId {
+        runner.simulation().game().speed.unwrap()
+    }
+
+    #[test]
+    fn the_first_tick_carries_the_default_and_a_change_reaches_exactly_the_next() {
+        let (mut runner, _) = runner();
+        let speed = speed(&runner);
+        assert_eq!(runner.param_value(speed).to_bits(), 5.0_f32.to_bits());
+        runner.frame(TICK_30);
+        // A change while no tick is owed waits for the next tick.
+        runner.input_param(speed, 8.0);
+        assert_eq!(runner.param_value(speed).to_bits(), 8.0_f32.to_bits());
+        assert_eq!(runner.frame(Duration::from_millis(10)), 0);
+        runner.frame(TICK_30);
+        runner.frame(TICK_30);
+
+        let seen: Vec<Option<f32>> = runner
+            .simulation()
+            .game()
+            .inputs
+            .iter()
+            .map(|input| input.param(speed))
+            .collect();
+        assert_eq!(seen, [Some(5.0), Some(8.0), None]);
+    }
+
+    #[test]
+    fn a_change_in_a_frame_of_several_ticks_reaches_only_the_first() {
+        let (mut runner, _) = runner();
+        let speed = speed(&runner);
+        runner.frame(TICK_30);
+        runner.input_param(speed, 1.0);
+        runner.frame(TICK_30 * 3);
+        let inputs = &runner.simulation().game().inputs;
+        assert_eq!(inputs[1].param(speed), Some(1.0));
+        assert_eq!(
+            (inputs[2].param(speed), inputs[3].param(speed)),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn input_param_clamps_and_ignores_nan() {
+        let (mut runner, _) = runner();
+        let speed = speed(&runner);
+        runner.frame(TICK_30);
+        runner.input_param(speed, f32::NAN);
+        assert_eq!(runner.param_value(speed).to_bits(), 5.0_f32.to_bits());
+        runner.input_param(speed, 99.0);
+        assert_eq!(runner.param_value(speed).to_bits(), 10.0_f32.to_bits());
+        runner.frame(TICK_30);
+        assert_eq!(
+            runner.simulation().game().inputs[1].param(speed),
+            Some(10.0)
+        );
+    }
+
+    #[test]
+    fn step_runs_one_tick_at_any_rate_and_leaves_alpha_at_zero() {
+        for hz in [1, 30, 240] {
+            let rate = TickRate::new(hz).unwrap();
+            let mut runner = Runner::new(Recorder::default(), rate).unwrap();
+            runner.input_button(Button::Space, true, false);
+            runner.step();
+            assert_eq!(runner.tick(), Tick(1), "{hz} Hz");
+            let inputs = &runner.simulation().game().inputs;
+            assert_eq!(inputs.len(), 1);
+            // It takes its input from the collector, like `frame`.
+            assert!(inputs[0].pressed(runner.simulation().game().jump.unwrap()));
+            assert_eq!(inputs[0].param(speed(&runner)), Some(5.0));
+
+            let mut frame = Frame::default();
+            runner.present(&mut frame);
+            assert_eq!(frame.clear_color.g.to_bits(), 0.0_f32.to_bits(), "{hz} Hz");
+
+            runner.step();
+            assert_eq!(runner.tick(), Tick(2));
+            runner.present(&mut frame);
+            assert_eq!(frame.clear_color.g.to_bits(), 0.0_f32.to_bits(), "{hz} Hz");
+        }
+    }
+
+    #[test]
+    fn step_does_not_touch_the_accumulated_time() {
+        let (mut runner, _) = runner();
+        runner.frame(Duration::from_millis(20));
+        let mut before = Frame::default();
+        runner.present(&mut before);
+        runner.step();
+        let mut after = Frame::default();
+        runner.present(&mut after);
+        assert_eq!(
+            before.clear_color.g.to_bits(),
+            after.clear_color.g.to_bits()
+        );
+        assert!(after.clear_color.g > 0.5);
     }
 
     #[test]

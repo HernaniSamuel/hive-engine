@@ -6,18 +6,27 @@
 //! # What it does
 //!
 //! - The **Game API**: the [`Game`] trait, [`Setup`] (where a game declares its
-//!   actions), [`TickInput`] (what the simulation receives each tick, ADR 0005),
-//!   [`Frame`] and [`Color`] (what a game hands to presentation).
+//!   actions and parameters), [`TickInput`] (what the simulation receives each
+//!   tick, ADR 0005, 0007), [`Frame`] and [`Color`] (what a game hands to
+//!   presentation).
 //! - The **fixed-tick simulation**: [`TickRate`], [`FixedClock`] (turns elapsed
 //!   time into a number of ticks, and the interpolation factor between ticks)
 //!   and [`Simulation`] (a game plus its tick counter).
-//! - **Input as commands**: [`InputCollector`] folds button events into one
-//!   [`TickInput`] per tick, and [`Runner`] is the loop without a window: it
-//!   takes frame times and button events, runs the ticks they owe, and
-//!   produces the [`Frame`] to draw.
+//! - **Input as commands**: [`InputCollector`] folds button events and
+//!   parameter changes into one [`TickInput`] per tick, and [`Runner`] is the
+//!   loop without a window: it takes frame times, button events and parameter
+//!   changes, runs the ticks they owe (or exactly one, with
+//!   [`Runner::step`]), and produces the [`Frame`] to draw.
+//! - **Parameters** (ADR 0007): `f32` values with a range that a game declares
+//!   with [`Setup::param`] and tools change; a change reaches the game as
+//!   [`TickInput::param`] on the next tick.
 //! - With the feature `client` (on by default): [`run`] opens a window on
 //!   desktop or in the browser, starts the renderer, and drives a [`Runner`]
-//!   with the window's keyboard and mouse events, configured by [`Config`].
+//!   with the window's keyboard and mouse events, configured by [`Config`],
+//!   and draws a debug panel over the game (frame rate, timings, settings, the
+//!   game's parameters as sliders); and [`screenshot`] runs a game for a
+//!   number of ticks and renders it to an [`Image`], with or without the
+//!   panel, with no window (desktop only).
 //!
 //! # What it deliberately does not do
 //!
@@ -30,11 +39,12 @@
 //! # Invariants
 //!
 //! - Rules 1 to 4 of ADR 0003 hold for everything a game sees: handles
-//!   ([`ActionId`]) instead of references, fixed entry points ([`Game`])
+//!   ([`ActionId`], [`ParamId`]) instead of references, fixed entry points ([`Game`])
 //!   instead of callbacks, plain data, and one [`TickInput`] per tick.
 //! - [`Game::tick`] is the only place game state changes; [`Game::present`]
 //!   takes `&self`.
-//! - A game has at most 256 actions, all declared in [`Game::init`].
+//! - A game has at most 256 actions and 32 parameters, all declared in
+//!   [`Game::init`]; actions and parameters share one namespace of names.
 
 #[cfg(feature = "client")]
 mod client;
@@ -43,17 +53,19 @@ mod collector;
 mod frame;
 mod game;
 mod input;
+mod param;
 mod runner;
 mod setup;
 mod simulation;
 
 #[cfg(feature = "client")]
-pub use client::{Config, RunError, run};
+pub use client::{Config, Image, RunError, Screenshot, ScreenshotError, run, screenshot};
 pub use clock::{FixedClock, TickRate};
 pub use collector::InputCollector;
 pub use frame::{Color, Frame};
 pub use game::Game;
 pub use input::{ActionId, ActionSet, Button, Tick, TickInput};
+pub use param::{ParamChanges, ParamDef, ParamId};
 pub use runner::Runner;
 pub use setup::{ActionDef, Setup, SetupError};
 pub use simulation::Simulation;

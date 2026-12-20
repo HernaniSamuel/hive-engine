@@ -20,7 +20,7 @@ A crate is created by the milestone that first needs it, not before.
 
 | Layer | Crate | Owns | Status |
 |---|---|---|---|
-| 0 Foundation | `hive-diagnostics` | timers, per-module metrics, debug overlay data | planned (M1) |
+| 0 Foundation | `hive-diagnostics` | metric names, the stopwatch, per-frame statistics, settings types | skeleton |
 | 0 Foundation | `hive-jobs` | background work on threads (native) or time-sliced (web) | planned (M7) |
 | 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | planned (M3) |
 | 1 Data | `hive-assets` | textures, block models, shader sources, hot reload | planned (M5) |
@@ -69,10 +69,17 @@ Each is defined (in code, with docs) by the milestone listed.
    feature can be turned off, replaced or measured on its own.
 4. **Quality settings** (each crate, M1). Each feature exposes its levels
    (off/low/medium/high/ultra) and a time budget. One settings struct per crate,
-   gathered by `hive`.
+   gathered by `hive`. The pattern lives in `hive-diagnostics`, the one layer
+   every crate sees: a struct implements `Settings` and lists its fields (a
+   toggle, a `Quality`, a time budget keyed by the `Metric` it limits) to a
+   `SettingsVisitor`, which the debug panel implements, so no crate knows the
+   UI.
 5. **Metrics** (`hive-diagnostics`, M1). Every system reports its time per frame
-   under a stable name (`mesh`, `render.shadows`, ...). Optimization claims are
-   backed by these numbers or by benchmarks.
+   under a stable name (`mesh`, `render.shadows`, ...): a `Metric` constant,
+   checked at compile time, recorded into the `Metrics` that the caller passes
+   (no global recorder, ADR 0008), which keeps the mean and maximum over the
+   last second. Optimization claims are backed by these numbers or by
+   benchmarks.
 6. **Game API** (`hive::Game`, from M0; `hive-api`, M12). What games may do, shaped
    so it can cross a WebAssembly boundary (ADR 0003): handles instead of
    references, fixed entry points instead of callbacks, plain data, batch
@@ -125,12 +132,61 @@ tick that has passed. `hive::FixedClock` turns frame times into tick counts.
 events (`InputCollector` folds them into one `TickInput` per tick), runs the
 ticks the clock owes, and fills the `Frame` to draw.
 
+A game also declares **parameters** in `init` (`Setup::param(name, min..=max,
+default)`, ADR 0007): `f32` values that tools, such as the debug panel, change
+while it runs. A change is clamped to the range and reaches the game as
+`TickInput::param(id)` on the next tick, never in the middle of one; the first
+tick carries every parameter. Names are shared with actions. `Runner::step`
+runs exactly one tick with the collector's input and leaves the clock alone,
+for callers that need a tick count regardless of the tick rate (screenshots).
+
 `hive` has a Cargo feature `client`, on by default: it adds `hive::run`, which
 opens the window (`hive-platform`), starts the renderer (`hive-render`) and
 runs a `Runner` frame by frame, for desktop and web alike. Without it `hive`
 depends on no other crate, so a dedicated server can use the simulation and
 `Runner`. The gate `headless` in `scripts/check.sh` builds `hive` that way and
 fails if winit or wgpu show up in its dependency tree.
+
+**Screenshots.** `hive::screenshot(game, &Screenshot)` (`client` feature, desktop
+only) runs a game for exactly `ticks` ticks (`Runner::step`, so the count does
+not depend on the tick rate), presents it with `alpha` 0, renders it into a
+`hive_render::Offscreen` (a device with no window) and returns an `Image`
+(RGBA8, sRGB, rows top to bottom; `to_png()` encodes it). It blocks on the GPU
+through `hive_platform::window::block_on`, which does not run futures on the
+web, where `screenshot` returns `ScreenshotError::Unsupported`. Tests with no
+display, and the sandbox's `--screenshot`, use it. A machine without a GPU
+needs a software adapter (`Offscreen` falls back to one). With
+`Screenshot::debug_panel` the debug panel (below) is drawn over the picture,
+listing the real timings of the screenshot's own frames: every tick is
+recorded as a frame of the loop, and the picture is rendered three times, the
+last one kept, so that egui has sized the panel and it lists the `ui` and
+`render.*` timings of the earlier renders.
+
+**Debug UI.** The debug panel is egui (ADR 0006). `hive-render` does not run
+egui; it only paints what egui produced: `hive_render::UiFrame` (meshes,
+texture changes, scale) goes to `Renderer::render` or `Offscreen::render`, which
+draw it in a second pass over the cleared frame, with a painter of our own
+instead of `egui-wgpu` (which pins the wgpu version). egui is designed for
+blending in gamma space, so that pass draws through the plain (non-sRGB) view
+of the frame's texture while the 3D pass keeps its sRGB view; the surface lists
+both forms in its `view_formats`, and where that is refused the pass falls back
+to the sRGB view and logs it. egui sends each texture change once, so every
+`render` call applies them, even for a frame it skips. Games never see egui:
+what they show on the panel they declare as plain data (parameters, ADR 0007).
+
+`hive` owns the egui context and the panel (`crates/hive/src/client/panel.rs`):
+a function of egui and plain data (the `Metrics` of the last second, the
+settings structs of the crates, the game's parameters and their values), shared
+by the window and by `screenshot`. In the window, every event goes to
+`egui_winit::State` first while the panel is shown; what egui consumes does
+not reach the game, except button releases (the collector ignores those of
+buttons not held) and keys while no text field has the focus. Tab and the
+toggle key (`Backquote`, the key left of `1`) never reach egui, and the toggle
+key never reaches the game. A changed parameter reaches the game through
+`Runner::input_param` on the next tick; a changed setting is applied with
+`Renderer::apply_settings`. The loop records its own metrics (`frame`,
+`frame.work`, `sim`, `sim.ticks`, `present`, `ui`, `render`) with
+`hive_diagnostics::Metrics`, and a screenshot records its ticks the same way.
 
 Simulation code is deterministic where clients must agree: world generation
 gives the same result for the same seed on native and web, so it avoids
@@ -153,6 +209,13 @@ run their tests under Miri.
   `Setup`, `TickInput` and `Frame` (contract 6).
 - `hive::Runner` (`crates/hive/src/runner.rs`): the loop without a window,
   which tests and a dedicated server drive.
+- The debug panel (`crates/hive/src/client/panel.rs`, run by `debug.rs`): what
+  the window and `hive::screenshot` show of `hive_diagnostics::Metrics`, the
+  crates' settings and the game's parameters.
+- `hive_diagnostics::Metrics` (`crates/hive-diagnostics/src/metrics.rs`): how a
+  crate reports its time per frame (contract 5).
+- `hive::screenshot` (`crates/hive/src/client/screenshot.rs`): a game rendered
+  to an image, with or without the panel; how agents see a step's result.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
   and the model for the next ones.
 

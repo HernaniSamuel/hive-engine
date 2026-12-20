@@ -13,12 +13,22 @@ default = ["client"]
 # The window, the GPU and the app loop that opens them (`hive::run`). Off for a
 # headless build, such as a dedicated server (ADR 0004); the gate `headless`
 # checks that it then pulls in neither winit nor wgpu.
-client = ["dep:hive-platform", "dep:hive-render", "dep:log"]
+client = [
+    "dep:egui-winit",
+    "dep:hive-diagnostics",
+    "dep:hive-platform",
+    "dep:hive-render",
+    "dep:log",
+    "dep:png",
+]
 
 [dependencies]
+egui-winit = { workspace = true, optional = true }
+hive-diagnostics = { path = "../hive-diagnostics", optional = true }
 hive-platform = { path = "../hive-platform", features = ["window"], optional = true }
 hive-render = { path = "../hive-render", optional = true }
 log = { workspace = true, optional = true }
+png = { workspace = true, optional = true }
 
 [dev-dependencies]
 cargo_metadata.workspace = true

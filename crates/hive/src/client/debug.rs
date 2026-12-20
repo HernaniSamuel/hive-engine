@@ -1,0 +1,369 @@
+//! What runs the debug panel around [`panel::show`]: the egui context and its
+//! frame, the loop's own metrics, and the routing of input between the panel
+//! and the game.
+//!
+//! The window and [`screenshot`](super::screenshot) both use [`DebugPanel`] and
+//! [`FrameTimer`], so they cannot measure or draw differently. Only the window
+//! has input, so only it uses the routing functions.
+
+use hive_diagnostics::{Instant, Metrics, Settings, Stopwatch};
+use hive_platform::window::winit::keyboard::KeyCode;
+use hive_render::UiFrame;
+use hive_render::egui::{self, ClippedPrimitive, TexturesDelta};
+
+use super::panel::{self, FRAME, FRAME_WORK, PanelData, SIM_TICKS, UI};
+use crate::{Game, ParamId, Runner, TickRate};
+
+/// The key that shows and hides the panel: the one left of `1`, by physical
+/// position (so `'` on an ABNT2 keyboard). It is not a [`Button`](crate::Button),
+/// so no game can bind it, and it reaches neither egui nor the game.
+pub(super) const TOGGLE_KEY: KeyCode = KeyCode::Backquote;
+
+/// Whether `code` is the key that shows and hides the panel.
+pub(super) fn is_toggle_key(code: KeyCode) -> bool {
+    code == TOGGLE_KEY
+}
+
+/// Whether a key event goes to egui, when the panel is shown. Tab never does:
+/// egui would move its focus into the panel, taking every key from the game
+/// until the user clicks away, and a game's Tab is its own. The toggle key
+/// never does either.
+pub(super) fn key_to_egui(code: KeyCode) -> bool {
+    code != KeyCode::Tab && !is_toggle_key(code)
+}
+
+/// Whether a key event reaches the game, given whether an egui text field has
+/// the focus. A release always does, so that a key pressed before the field
+/// took the focus does not stay down (the collector ignores releases of keys
+/// that are not held). A press does unless a text field is being typed into.
+/// The toggle key never does.
+pub(super) fn key_to_game(code: KeyCode, down: bool, text_field_focused: bool) -> bool {
+    !is_toggle_key(code) && (!down || !text_field_focused)
+}
+
+/// Whether a mouse button event reaches the game, given whether egui consumed
+/// it. A release always does, for the same reason as a key's; a press does
+/// unless egui took it (the pointer is over the panel).
+pub(super) fn mouse_to_game(down: bool, consumed_by_egui: bool) -> bool {
+    !down || !consumed_by_egui
+}
+
+/// The loop's own metrics for one frame: `frame` (the gap between two
+/// redraws), `frame.work` and `sim.ticks`, and the closing of the frame.
+///
+/// The window and the screenshot call [`begin`](Self::begin) at the start of a
+/// frame and [`end`](Self::end) at its end, and record the rest (`sim`,
+/// `present`, `ui`, `render`) in between.
+#[derive(Debug, Default)]
+pub(super) struct FrameTimer {
+    /// Where the previous frame started, if the gap since then is a frame time.
+    previous: Option<Instant>,
+    /// Where the open frame started.
+    start: Option<Instant>,
+}
+
+impl FrameTimer {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Starts a frame at `now`: records `frame`, the time since the previous
+    /// frame started, unless there is none to measure from (this is the
+    /// first, or the first since [`forget`](Self::forget)).
+    pub(super) fn begin(&mut self, metrics: &mut Metrics, now: Instant) {
+        if let Some(previous) = self.previous {
+            metrics.record(FRAME, now.saturating_duration_since(previous));
+        }
+        self.start = Some(now);
+    }
+
+    /// Ends the frame: records `frame.work` (from `begin` to now) and the
+    /// ticks it ran, and closes the metrics' frame. The next frame measures
+    /// its gap from this one's start, unless `keep` is false.
+    ///
+    /// Without a `begin` before it, no `frame.work` is recorded.
+    pub(super) fn end(&mut self, metrics: &mut Metrics, ticks: u32, keep: bool) {
+        let now = Instant::now();
+        let start = self.start.take();
+        if let Some(start) = start {
+            metrics.record(FRAME_WORK, now.saturating_duration_since(start));
+        }
+        metrics.gauge(SIM_TICKS, u64::from(ticks));
+        metrics.end_frame(now);
+        self.previous = start.filter(|_| keep);
+    }
+
+    /// The next frame's gap is not a frame time: the loop slept, or was
+    /// hidden, in between.
+    pub(super) fn forget(&mut self) {
+        self.previous = None;
+    }
+}
+
+/// What the panel drew in one frame, ready for `render` to paint.
+///
+/// `render` applies its texture changes on every call, drawn or skipped, so
+/// dropping the frame after the call is right; the drop clears them, which
+/// egui's debug check asks for.
+pub(super) struct PanelFrame {
+    primitives: Vec<ClippedPrimitive>,
+    textures: TexturesDelta,
+    pixels_per_point: f32,
+    /// What egui wants of the platform (the cursor); only the window has one.
+    pub(super) platform_output: egui::PlatformOutput,
+}
+
+impl PanelFrame {
+    /// The frame as `render` takes it.
+    pub(super) fn ui(&self) -> UiFrame<'_> {
+        UiFrame {
+            primitives: &self.primitives,
+            textures: &self.textures,
+            pixels_per_point: self.pixels_per_point,
+        }
+    }
+}
+
+impl Drop for PanelFrame {
+    fn drop(&mut self) {
+        // A render that failed leaves them unapplied, and then the loop ends:
+        // egui's panic about that would hide the real error.
+        self.textures.clear();
+    }
+}
+
+/// The egui context of the debug panel, and the running of it.
+pub(super) struct DebugPanel {
+    ctx: egui::Context,
+    /// Shown or hidden by the toggle key. Starts shown.
+    visible: bool,
+    tick_rate: TickRate,
+    /// The parameters' values before and after the panel ran; kept to reuse
+    /// their storage.
+    before: Vec<f32>,
+    after: Vec<f32>,
+}
+
+impl DebugPanel {
+    pub(super) fn new(tick_rate: TickRate) -> Self {
+        let ctx = egui::Context::default();
+        // A debug panel opens and closes at once: no animations to wait for,
+        // so a screenshot taken a few frames in shows the finished panel.
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        Self {
+            ctx,
+            visible: true,
+            tick_rate,
+            before: Vec::new(),
+            after: Vec::new(),
+        }
+    }
+
+    /// The context, for `egui_winit::State`, which feeds it.
+    pub(super) fn context(&self) -> &egui::Context {
+        &self.ctx
+    }
+
+    /// Whether the panel is shown. A hidden one is not run and gets no events.
+    pub(super) fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    pub(super) fn set_visible(&mut self, visible: bool) {
+        self.visible = visible;
+    }
+
+    /// Whether an egui text field has the keyboard focus.
+    pub(super) fn text_field_focused(&self) -> bool {
+        self.ctx.text_edit_focused()
+    }
+
+    /// Takes the keyboard focus from whatever has it, as hiding the panel
+    /// must: a field that kept it would swallow the game's keys unseen.
+    pub(super) fn clear_focus(&self) {
+        self.ctx.memory_mut(egui::Memory::stop_text_input);
+    }
+
+    /// Runs the panel for one frame on `input`: shows `metrics`, `settings`
+    /// and the game's parameters, delivers a changed parameter to the game
+    /// through `runner` (it reaches the next tick), and tessellates.
+    ///
+    /// Records `ui`, the time of all that, in `metrics`; the panel itself
+    /// reads the frames closed before this one.
+    pub(super) fn run<G: Game>(
+        &mut self,
+        input: egui::RawInput,
+        runner: &mut Runner<G>,
+        metrics: &mut Metrics,
+        settings: &mut [&mut dyn Settings],
+    ) -> PanelFrame {
+        let stopwatch = Stopwatch::start();
+        let count = runner.simulation().params().len();
+        self.before.clear();
+        self.before
+            .extend((0..count).map(|index| runner.param_value(param_id(index))));
+        self.after.clone_from(&self.before);
+
+        let mut data = PanelData {
+            metrics,
+            settings,
+            params: runner.simulation().params(),
+            values: &mut self.after,
+            tick_rate: self.tick_rate,
+            tick: runner.tick(),
+        };
+        let mut output = self
+            .ctx
+            .run_ui(input, |ui| panel::show(ui.ctx(), &mut data));
+        for (index, value) in changed(&self.before, &self.after) {
+            runner.input_param(param_id(index), value);
+        }
+
+        let primitives = self
+            .ctx
+            .tessellate(std::mem::take(&mut output.shapes), output.pixels_per_point);
+        let frame = PanelFrame {
+            primitives,
+            textures: std::mem::take(&mut output.textures_delta),
+            pixels_per_point: output.pixels_per_point,
+            platform_output: std::mem::take(&mut output.platform_output),
+        };
+        metrics.record(UI, stopwatch.elapsed());
+        frame
+    }
+}
+
+/// The parameter at position `index` of the game's declarations.
+fn param_id(index: usize) -> ParamId {
+    // A game declares at most 32 (`MAX_PARAMS`), so this fits a `u8`.
+    ParamId::new(index as u8)
+}
+
+/// The parameters whose value differs between `before` and `after`, as
+/// `(position, new value)`. Compared bit for bit: the panel writes a value
+/// back only when the user edits it.
+fn changed<'a>(before: &'a [f32], after: &'a [f32]) -> impl Iterator<Item = (usize, f32)> + 'a {
+    before
+        .iter()
+        .zip(after)
+        .enumerate()
+        .filter(|(_, (old, new))| old.to_bits() != new.to_bits())
+        .map(|(index, (_, &new))| (index, new))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn the_toggle_key_reaches_neither_egui_nor_the_game() {
+        assert!(is_toggle_key(KeyCode::Backquote));
+        assert!(!key_to_egui(KeyCode::Backquote));
+        for (down, focused) in [(true, false), (true, true), (false, false), (false, true)] {
+            assert!(!key_to_game(KeyCode::Backquote, down, focused));
+        }
+    }
+
+    #[test]
+    fn tab_never_reaches_egui_and_other_keys_do() {
+        assert!(!key_to_egui(KeyCode::Tab));
+        for code in [
+            KeyCode::Space,
+            KeyCode::KeyA,
+            KeyCode::Enter,
+            KeyCode::Escape,
+        ] {
+            assert!(key_to_egui(code), "{code:?}");
+        }
+    }
+
+    #[test]
+    fn a_key_reaches_the_game_unless_a_text_field_has_the_focus() {
+        assert!(key_to_game(KeyCode::Space, true, false));
+        assert!(!key_to_game(KeyCode::Space, true, true));
+        // Tab is the game's own.
+        assert!(key_to_game(KeyCode::Tab, true, false));
+    }
+
+    #[test]
+    fn a_key_release_always_reaches_the_game() {
+        assert!(key_to_game(KeyCode::Space, false, false));
+        assert!(key_to_game(KeyCode::Space, false, true));
+    }
+
+    #[test]
+    fn a_consumed_mouse_press_is_dropped_and_a_release_always_passes() {
+        assert!(mouse_to_game(true, false));
+        assert!(!mouse_to_game(true, true));
+        assert!(mouse_to_game(false, false));
+        assert!(mouse_to_game(false, true));
+    }
+
+    #[test]
+    fn only_a_changed_parameter_is_delivered() {
+        let before = [0.5, 0.25, f32::NAN, 1.0];
+        let after = [0.5, 0.75, f32::NAN, 0.0];
+        // A NaN that did not change is not a change; bit-equal values aren't.
+        assert_eq!(
+            changed(&before, &after).collect::<Vec<_>>(),
+            [(1, 0.75), (3, 0.0)]
+        );
+        assert_eq!(changed(&before, &before).count(), 0);
+    }
+
+    #[test]
+    fn the_timer_records_the_gap_between_frames_but_not_before_the_first() {
+        let mut metrics = Metrics::new();
+        let mut timer = FrameTimer::new();
+        let start = Instant::now();
+        timer.begin(&mut metrics, start);
+        timer.end(&mut metrics, 2, true);
+        assert!(metrics.timing(FRAME).is_none(), "no predecessor yet");
+        assert_eq!(metrics.frames(), 1);
+
+        timer.begin(&mut metrics, start + Duration::from_millis(16));
+        timer.end(&mut metrics, 0, true);
+        let frame = metrics.timing(FRAME).expect("the second frame has a gap");
+        assert_eq!((frame.mean, frame.frames), (Duration::from_millis(16), 1));
+        // `frame.work` and `sim.ticks` are recorded in every frame.
+        assert_eq!(metrics.timing(FRAME_WORK).expect("work").frames, 2);
+        let ticks = metrics.gauges().find(|&(metric, _)| metric == SIM_TICKS);
+        let ticks = ticks.expect("sim.ticks").1;
+        assert_eq!((ticks.last, ticks.max), (0, 2));
+    }
+
+    #[test]
+    fn a_frame_after_a_forgotten_one_has_no_gap() {
+        let mut metrics = Metrics::new();
+        let mut timer = FrameTimer::new();
+        let start = Instant::now();
+        timer.begin(&mut metrics, start);
+        // Hidden: the next gap would be the wait between hidden frames.
+        timer.end(&mut metrics, 0, false);
+        timer.begin(&mut metrics, start + Duration::from_millis(100));
+        timer.end(&mut metrics, 0, true);
+        assert!(metrics.timing(FRAME).is_none());
+
+        // The one after a visible frame measures again.
+        timer.begin(&mut metrics, start + Duration::from_millis(116));
+        timer.end(&mut metrics, 0, true);
+        assert_eq!(metrics.timing(FRAME).expect("gap").frames, 1);
+
+        // `forget` is what the loop calls when it sleeps.
+        timer.forget();
+        timer.begin(&mut metrics, start + Duration::from_mins(1));
+        timer.end(&mut metrics, 0, true);
+        assert_eq!(metrics.timing(FRAME).expect("gap").frames, 1);
+    }
+
+    #[test]
+    fn ending_a_frame_never_begun_records_no_work() {
+        let mut metrics = Metrics::new();
+        let mut timer = FrameTimer::new();
+        timer.end(&mut metrics, 1, true);
+        assert!(metrics.timing(FRAME_WORK).is_none());
+        assert_eq!(metrics.frames(), 1);
+    }
+}

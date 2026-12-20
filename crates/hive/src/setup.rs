@@ -1,9 +1,11 @@
-//! What a game declares before its first tick: its actions.
+//! What a game declares before its first tick: its actions and parameters.
 
 use std::fmt;
+use std::ops::RangeInclusive;
 
 use crate::TickRate;
 use crate::input::{ActionId, Button, MAX_ACTIONS};
+use crate::param::{MAX_PARAMS, ParamDef, ParamId};
 
 /// An action as declared: its name and the button it is bound to by default.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,12 +22,18 @@ pub enum SetupError {
     /// The name is not `namespace:name` with both parts non-empty and made of
     /// `[a-z0-9_]`.
     InvalidName(String),
-    /// An action with this name is already declared.
+    /// An action or a parameter with this name is already declared: they
+    /// share one namespace.
     DuplicateName(String),
     /// The default button is already the default of another action.
     DuplicateButton(Button),
     /// More than 256 actions.
     TooManyActions,
+    /// The parameter with this name has a bound that is not finite, a `min`
+    /// above its `max`, or a default outside `min..=max`.
+    InvalidRange(String),
+    /// More than 32 parameters.
+    TooManyParams,
 }
 
 impl fmt::Display for SetupError {
@@ -33,15 +41,28 @@ impl fmt::Display for SetupError {
         match self {
             Self::InvalidName(name) => write!(
                 f,
-                "invalid action name {name:?}: expected `namespace:name`, \
+                "invalid name {name:?}: expected `namespace:name`, \
                  both parts non-empty and made of a-z, 0-9 and _"
             ),
-            Self::DuplicateName(name) => write!(f, "action {name:?} is declared twice"),
+            Self::DuplicateName(name) => {
+                write!(
+                    f,
+                    "{name:?} is declared twice (actions and parameters share names)"
+                )
+            }
             Self::DuplicateButton(button) => {
                 write!(f, "{button:?} is the default button of two actions")
             }
             Self::TooManyActions => {
                 write!(f, "more than {MAX_ACTIONS} actions declared")
+            }
+            Self::InvalidRange(name) => write!(
+                f,
+                "parameter {name:?}: the range must be finite with min <= max, \
+                 and the default inside it"
+            ),
+            Self::TooManyParams => {
+                write!(f, "more than {MAX_PARAMS} parameters declared")
             }
         }
     }
@@ -50,11 +71,12 @@ impl fmt::Display for SetupError {
 impl std::error::Error for SetupError {}
 
 /// The engine's side of [`Game::init`](crate::Game::init): where a game
-/// declares its actions and learns the tick rate.
+/// declares its actions and parameters and learns the tick rate.
 #[derive(Debug)]
 pub struct Setup {
     tick_rate: TickRate,
     actions: Vec<ActionDef>,
+    params: Vec<ParamDef>,
 }
 
 impl Setup {
@@ -62,6 +84,7 @@ impl Setup {
         Self {
             tick_rate,
             actions: Vec::new(),
+            params: Vec::new(),
         }
     }
 
@@ -84,7 +107,7 @@ impl Setup {
         if !is_valid_name(name) {
             return Err(SetupError::InvalidName(name.to_owned()));
         }
-        if self.actions.iter().any(|a| a.name == name) {
+        if self.is_declared(name) {
             return Err(SetupError::DuplicateName(name.to_owned()));
         }
         if self.actions.iter().any(|a| a.default == default) {
@@ -100,8 +123,60 @@ impl Setup {
         Ok(ActionId::new(index))
     }
 
-    pub(crate) fn into_actions(self) -> Vec<ActionDef> {
-        self.actions
+    /// Declares a parameter named `name` (`namespace:name`), an `f32` that
+    /// tools can change within `range`, starting at `default` (ADR 0007).
+    ///
+    /// Handles come in declaration order, from 0. Parameters and actions
+    /// share one namespace. The game keeps the value in its own state, set
+    /// from [`TickInput::param`](crate::TickInput::param), and must start
+    /// with the same `default`, since `present` may run before the first tick.
+    ///
+    /// # Errors
+    ///
+    /// [`SetupError::InvalidName`] if `name` is malformed,
+    /// [`SetupError::InvalidRange`] if a bound is not finite, `min` is above
+    /// `max` or `default` is outside the range,
+    /// [`SetupError::DuplicateName`] if an action or parameter has the name
+    /// already, [`SetupError::TooManyParams`] past 32 parameters. They are
+    /// checked in that order.
+    pub fn param(
+        &mut self,
+        name: &str,
+        range: RangeInclusive<f32>,
+        default: f32,
+    ) -> Result<ParamId, SetupError> {
+        if !is_valid_name(name) {
+            return Err(SetupError::InvalidName(name.to_owned()));
+        }
+        let (min, max) = (*range.start(), *range.end());
+        // `contains` is false for a NaN default, so only the bounds need
+        // `is_finite`; it also refuses infinite ones, which cannot be dragged.
+        if !(min.is_finite() && max.is_finite() && min <= max && range.contains(&default)) {
+            return Err(SetupError::InvalidRange(name.to_owned()));
+        }
+        if self.is_declared(name) {
+            return Err(SetupError::DuplicateName(name.to_owned()));
+        }
+        let index = u8::try_from(self.params.len())
+            .ok()
+            .filter(|&index| usize::from(index) < MAX_PARAMS)
+            .ok_or(SetupError::TooManyParams)?;
+        self.params.push(ParamDef {
+            name: name.to_owned(),
+            min,
+            max,
+            default,
+        });
+        Ok(ParamId::new(index))
+    }
+
+    /// Whether an action or a parameter already has `name`.
+    fn is_declared(&self, name: &str) -> bool {
+        self.actions.iter().any(|a| a.name == name) || self.params.iter().any(|p| p.name == name)
+    }
+
+    pub(crate) fn into_parts(self) -> (Vec<ActionDef>, Vec<ParamDef>) {
+        (self.actions, self.params)
     }
 }
 
@@ -131,7 +206,7 @@ mod tests {
         let a = s.action("game:jump", Button::Space).unwrap();
         let b = s.action("game:fire", Button::MouseLeft).unwrap();
         assert_eq!((a.index(), b.index()), (0, 1));
-        let defs = s.into_actions();
+        let (defs, _) = s.into_parts();
         assert_eq!(defs[0].name, "game:jump");
         assert_eq!(defs[1].default, Button::MouseLeft);
     }
@@ -199,6 +274,113 @@ mod tests {
         assert_eq!(
             s.action("t:last", Button::C),
             Err(SetupError::TooManyActions)
+        );
+    }
+
+    #[test]
+    fn param_ids_come_in_declaration_order_with_their_definitions() {
+        let mut s = setup();
+        let a = s.param("game:speed", 0.0..=10.0, 5.0).unwrap();
+        let b = s.param("game:gravity", -2.0..=2.0, -1.0).unwrap();
+        assert_eq!((a.index(), b.index()), (0, 1));
+        let (_, params) = s.into_parts();
+        assert_eq!(
+            params[1],
+            ParamDef {
+                name: "game:gravity".to_owned(),
+                min: -2.0,
+                max: 2.0,
+                default: -1.0,
+            }
+        );
+    }
+
+    #[test]
+    fn a_param_with_a_malformed_name_is_invalid() {
+        for name in ["", "speed", ":speed", "game:", "Game:speed", "a:b:c"] {
+            assert_eq!(
+                setup().param(name, 0.0..=1.0, 0.5),
+                Err(SetupError::InvalidName(name.to_owned())),
+                "{name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_param_with_a_bad_range_or_default_is_invalid() {
+        let nan = f32::NAN;
+        let inf = f32::INFINITY;
+        for (min, max, default) in [
+            (nan, 1.0, 0.5),
+            (0.0, nan, 0.5),
+            (-inf, 1.0, 0.5),
+            (0.0, inf, 0.5),
+            (1.0, 0.0, 0.5),
+            (0.0, 1.0, nan),
+            (0.0, 1.0, -0.1),
+            (0.0, 1.0, 1.1),
+            (0.0, 1.0, inf),
+        ] {
+            assert_eq!(
+                setup().param("game:p", min..=max, default),
+                Err(SetupError::InvalidRange("game:p".to_owned())),
+                "{min} {max} {default}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_param_range_may_be_one_value_or_touch_its_default() {
+        let mut s = setup();
+        assert!(s.param("game:a", 2.0..=2.0, 2.0).is_ok());
+        assert!(s.param("game:b", 0.0..=1.0, 0.0).is_ok());
+        assert!(s.param("game:c", 0.0..=1.0, 1.0).is_ok());
+    }
+
+    #[test]
+    fn params_and_actions_share_one_namespace() {
+        let mut s = setup();
+        s.action("game:jump", Button::Space).unwrap();
+        s.param("game:speed", 0.0..=1.0, 0.5).unwrap();
+        assert_eq!(
+            s.param("game:jump", 0.0..=1.0, 0.5),
+            Err(SetupError::DuplicateName("game:jump".to_owned()))
+        );
+        assert_eq!(
+            s.param("game:speed", 0.0..=1.0, 0.5),
+            Err(SetupError::DuplicateName("game:speed".to_owned()))
+        );
+        assert_eq!(
+            s.action("game:speed", Button::A),
+            Err(SetupError::DuplicateName("game:speed".to_owned()))
+        );
+    }
+
+    #[test]
+    fn the_33rd_param_is_refused_and_the_32nd_accepted() {
+        let mut s = setup();
+        for i in 0..MAX_PARAMS - 1 {
+            s.param(&format!("t:p{i}"), 0.0..=1.0, 0.5).unwrap();
+        }
+        assert_eq!(s.param("t:last", 0.0..=1.0, 0.5).unwrap().index(), 31);
+        assert_eq!(
+            s.param("t:extra", 0.0..=1.0, 0.5),
+            Err(SetupError::TooManyParams)
+        );
+    }
+
+    #[test]
+    fn the_checks_run_in_the_documented_order() {
+        let mut s = setup();
+        s.param("game:p", 0.0..=1.0, 0.5).unwrap();
+        // A bad name beats a bad range, a bad range beats a duplicate name.
+        assert_eq!(
+            s.param("bad", 1.0..=0.0, 0.5),
+            Err(SetupError::InvalidName("bad".to_owned()))
+        );
+        assert_eq!(
+            s.param("game:p", 1.0..=0.0, 0.5),
+            Err(SetupError::InvalidRange("game:p".to_owned()))
         );
     }
 

@@ -1,10 +1,15 @@
 //! The winit application: window events in, frames out.
+//!
+//! It also owns the debug panel's input: while the panel is shown every event
+//! goes to egui first, and what egui takes does not reach the game (see
+//! [`super::debug`] for the rules).
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use hive_diagnostics::{Metrics, Settings, Stopwatch};
 use hive_platform::IS_WEB;
 use hive_platform::time::Instant;
 use hive_platform::window::winit::application::ApplicationHandler;
@@ -12,14 +17,19 @@ use hive_platform::window::winit::dpi::PhysicalSize;
 use hive_platform::window::winit::event::{ElementState, StartCause, WindowEvent};
 use hive_platform::window::winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use hive_platform::window::winit::keyboard::PhysicalKey;
-use hive_platform::window::winit::window::{Window, WindowId};
+use hive_platform::window::winit::window::{CursorIcon, Window, WindowId};
 use hive_platform::window::{show_fatal_error, spawn, window_attributes};
-use hive_render::{Presented, RenderError, Renderer};
+use hive_render::egui::ViewportId;
+use hive_render::{Presented, RenderError, RenderSettings, Renderer};
 
 use super::buttons::{button_from_key, button_from_mouse};
+use super::debug::{
+    DebugPanel, FrameTimer, PanelFrame, is_toggle_key, key_to_egui, key_to_game, mouse_to_game,
+};
+use super::panel::{PRESENT, RENDER, SIM};
 use super::stats::FrameStats;
 use super::{RunError, UserEvent};
-use crate::{Frame, Game, Runner};
+use crate::{Frame, Game, Runner, TickRate};
 
 /// How long a window that reports itself as hidden waits between frames, when
 /// the platform sends no `Occluded` event (Windows, Wayland) and only the
@@ -55,6 +65,17 @@ pub(super) struct App<G: Game> {
     next_hidden_frame: Option<Instant>,
     last_frame: Instant,
     stats: FrameStats,
+    /// What the loop and the renderer measured over the last second; the
+    /// debug panel shows it.
+    metrics: Metrics,
+    /// The loop's own metrics: `frame`, `frame.work`, `sim.ticks`.
+    timer: FrameTimer,
+    /// The debug panel's egui context; its input state is `egui_state`.
+    panel: DebugPanel,
+    /// Feeds window events to `panel`'s context. Made with the window.
+    egui_state: Option<egui_winit::State>,
+    /// The renderer's settings, which the panel edits and the app applies.
+    render_settings: RenderSettings,
 }
 
 impl<G: Game> App<G> {
@@ -63,6 +84,7 @@ impl<G: Game> App<G> {
         title: String,
         proxy: EventLoopProxy<UserEvent>,
         failure: Rc<RefCell<Option<RunError>>>,
+        tick_rate: TickRate,
     ) -> Self {
         let now = Instant::now();
         Self {
@@ -80,6 +102,11 @@ impl<G: Game> App<G> {
             next_hidden_frame: None,
             last_frame: now,
             stats: FrameStats::new(now),
+            metrics: Metrics::new(),
+            timer: FrameTimer::new(),
+            panel: DebugPanel::new(tick_rate),
+            egui_state: None,
+            render_settings: RenderSettings::default(),
         }
     }
 
@@ -110,6 +137,8 @@ impl<G: Game> App<G> {
         if asleep {
             self.hidden = false;
             self.next_hidden_frame = None;
+            // The time asleep is not a frame time.
+            self.timer.forget();
         }
         if woke {
             self.last_frame = Instant::now();
@@ -138,9 +167,18 @@ impl<G: Game> App<G> {
             now.saturating_duration_since(self.last_frame)
         };
         self.last_frame = now;
+        self.timer.begin(&mut self.metrics, now);
 
+        let stopwatch = Stopwatch::start();
         let ticks = self.runner.frame(elapsed);
+        // At high frame rates most frames run no tick, and a zero for each
+        // would drag the mean of `sim` down to nothing.
+        if ticks > 0 {
+            self.metrics.record(SIM, stopwatch.elapsed());
+        }
+        let stopwatch = Stopwatch::start();
         self.runner.present(&mut self.frame);
+        self.metrics.record(PRESENT, stopwatch.elapsed());
         if let Some(report) = self.stats.record(now, ticks) {
             log::info!(
                 "{:.2} s: {} ticks, {} frames, at most {} ticks in one frame",
@@ -151,9 +189,28 @@ impl<G: Game> App<G> {
             );
         }
 
+        // No panel while the window is hidden (nobody sees it) or before the
+        // renderer exists (nothing could draw it, and the first texture
+        // upload, sent once, must meet a renderer).
+        let settings_before = self.render_settings;
+        let panel = if self.panel.is_visible() && !self.hidden && self.renderer.is_some() {
+            self.run_panel()
+        } else {
+            None
+        };
         if let Some(renderer) = &mut self.renderer {
+            if self.render_settings != settings_before {
+                renderer.apply_settings(&self.render_settings);
+            }
             let color = self.frame.clear_color;
-            match renderer.render([color.r, color.g, color.b]) {
+            let stopwatch = Stopwatch::start();
+            let result = renderer.render(
+                [color.r, color.g, color.b],
+                panel.as_ref().map(PanelFrame::ui),
+                &mut self.metrics,
+            );
+            self.metrics.record(RENDER, stopwatch.elapsed());
+            match result {
                 Ok(presented) => {
                     self.hidden = presented == Presented::Occluded;
                 }
@@ -164,12 +221,88 @@ impl<G: Game> App<G> {
                 }
             }
         }
+        // Closes the metrics' frame, so the window of the last second moves
+        // on. The gap to the next redraw is a frame time only if this one was
+        // shown: a hidden loop wakes every `HIDDEN_FRAME_INTERVAL`.
+        self.timer.end(&mut self.metrics, ticks, !self.hidden);
 
         if self.hidden {
             self.next_hidden_frame = Some(Instant::now() + HIDDEN_FRAME_INTERVAL);
         } else {
             self.next_hidden_frame = None;
             self.request_redraw();
+        }
+    }
+
+    /// Runs the debug panel for one frame: egui's input from the window, the
+    /// panel on the loop's metrics, the settings and the game's parameters,
+    /// and what egui wants of the window (the cursor). `None` without a
+    /// window or an input state, which only a frame before `resumed` lacks.
+    ///
+    /// A parameter the user changed is already on its way to the game (it
+    /// reaches the next tick); a changed setting is in `render_settings`, for
+    /// the caller to apply.
+    fn run_panel(&mut self) -> Option<PanelFrame> {
+        let window = self.window.as_ref()?;
+        let state = self.egui_state.as_mut()?;
+        let input = state.take_egui_input(window);
+        let mut settings: [&mut dyn Settings; 1] = [&mut self.render_settings];
+        let mut frame = self
+            .panel
+            .run(input, &mut self.runner, &mut self.metrics, &mut settings);
+        state.handle_platform_output(window, std::mem::take(&mut frame.platform_output));
+        Some(frame)
+    }
+
+    /// Gives `event` to egui if the panel is shown, and says whether egui
+    /// consumed it (the pointer is over the panel, or it is being dragged).
+    ///
+    /// Tab and the toggle key are never given (see [`key_to_egui`]).
+    fn feed_panel(&mut self, event: &WindowEvent) -> bool {
+        if !self.panel.is_visible() || self.renderer.is_none() {
+            return false;
+        }
+        if let WindowEvent::KeyboardInput { event: key, .. } = event
+            && let PhysicalKey::Code(code) = key.physical_key
+            && !key_to_egui(code)
+        {
+            return false;
+        }
+        match (&mut self.egui_state, &self.window) {
+            (Some(state), Some(window)) => state.on_window_event(window, event).consumed,
+            _ => false,
+        }
+    }
+
+    /// Whether an egui text field is being typed into: the game then gets no
+    /// key presses.
+    fn text_field_focused(&self) -> bool {
+        self.panel.is_visible() && self.renderer.is_some() && self.panel.text_field_focused()
+    }
+
+    /// Shows the panel if it is hidden and hides it if it is shown.
+    ///
+    /// Hiding takes egui's focus away (a text field that kept it would swallow
+    /// the game's keys, unseen), drops what egui has not read yet, and gives
+    /// the cursor back to the window, since egui is no longer there to set it.
+    /// Showing tells egui whether the window has the focus, which it was not
+    /// told while it received no events.
+    fn toggle_panel(&mut self) {
+        let visible = !self.panel.is_visible();
+        self.panel.set_visible(visible);
+        let Some(window) = &self.window else {
+            return;
+        };
+        if visible {
+            if let Some(state) = &mut self.egui_state {
+                state.egui_input_mut().focused = window.has_focus();
+            }
+        } else {
+            self.panel.clear_focus();
+            if let Some(state) = &mut self.egui_state {
+                state.egui_input_mut().events.clear();
+            }
+            window.set_cursor(CursorIcon::Default);
         }
     }
 
@@ -187,6 +320,13 @@ impl<G: Game> App<G> {
                     self.size = window.inner_size();
                 }
                 renderer.resize(self.size.width, self.size.height);
+                renderer.apply_settings(&self.render_settings);
+                if let Some(state) = &mut self.egui_state {
+                    state.set_max_texture_side(renderer.max_texture_side() as usize);
+                    if let Some(window) = &self.window {
+                        state.egui_input_mut().focused = window.has_focus();
+                    }
+                }
                 self.renderer = Some(renderer);
                 self.refresh_sleep();
             }
@@ -225,6 +365,14 @@ impl<G: Game> ApplicationHandler<UserEvent> for App<G> {
             }
         };
         self.size = window.inner_size();
+        self.egui_state = Some(egui_winit::State::new(
+            self.panel.context().clone(),
+            ViewportId::ROOT,
+            &*window,
+            Some(window.scale_factor() as f32),
+            window.theme(),
+            None,
+        ));
         self.window = Some(Arc::clone(&window));
         self.last_frame = Instant::now();
         self.refresh_sleep();
@@ -265,6 +413,9 @@ impl<G: Game> ApplicationHandler<UserEvent> for App<G> {
         if self.window.as_ref().map(|w| w.id()) != Some(window_id) {
             return;
         }
+        // The panel looks first at everything, so that what it takes does not
+        // reach the game.
+        let consumed = self.feed_panel(&event);
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => self.resize(size),
@@ -284,16 +435,24 @@ impl<G: Game> ApplicationHandler<UserEvent> for App<G> {
                 is_synthetic: false,
                 ..
             } => {
-                if let PhysicalKey::Code(code) = event.physical_key
-                    && let Some(button) = button_from_key(code)
-                {
+                if let PhysicalKey::Code(code) = event.physical_key {
                     let down = event.state == ElementState::Pressed;
-                    self.runner.input_button(button, down, event.repeat);
+                    if is_toggle_key(code) {
+                        if down && !event.repeat {
+                            self.toggle_panel();
+                        }
+                    } else if let Some(button) = button_from_key(code)
+                        && key_to_game(code, down, self.text_field_focused())
+                    {
+                        self.runner.input_button(button, down, event.repeat);
+                    }
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                if let Some(button) = button_from_mouse(button) {
-                    let down = state == ElementState::Pressed;
+                let down = state == ElementState::Pressed;
+                if let Some(button) = button_from_mouse(button)
+                    && mouse_to_game(down, consumed)
+                {
                     self.runner.input_button(button, down, false);
                 }
             }

@@ -25,6 +25,29 @@ pub fn surface_formats(offered: &[TextureFormat]) -> Option<(TextureFormat, Text
     offered.first().map(|&first| (first, first))
 }
 
+/// The `view_formats` of a surface configuration: every form the frame is
+/// drawn through that is not the surface's own format.
+///
+/// `view_format` is the sRGB view of the 3D passes ([`surface_formats`]'s second
+/// value), `ui_format` the view of the egui pass: the plain form of
+/// `view_format`, or `view_format` itself when the surface cannot be viewed as
+/// plain. On desktop `format` is already sRGB, so the list holds the plain
+/// form; on the web `format` is plain, so it holds the sRGB form; with the
+/// fallback it holds nothing extra.
+pub(crate) fn surface_view_formats(
+    format: TextureFormat,
+    view_format: TextureFormat,
+    ui_format: TextureFormat,
+) -> Vec<TextureFormat> {
+    let mut formats = Vec::new();
+    for wanted in [view_format, ui_format] {
+        if wanted != format && !formats.contains(&wanted) {
+            formats.push(wanted);
+        }
+    }
+    formats
+}
+
 /// The size to configure a surface with, or `None` when it must stay
 /// unconfigured.
 ///
@@ -132,6 +155,40 @@ mod tests {
     #[test]
     fn no_formats_give_none() {
         assert_eq!(surface_formats(&[]), None);
+    }
+
+    #[test]
+    fn a_desktop_surface_lists_its_plain_form() {
+        // Bgra8UnormSrgb viewed as itself for 3D, as plain for egui.
+        assert_eq!(
+            surface_view_formats(Bgra8UnormSrgb, Bgra8UnormSrgb, Bgra8Unorm),
+            vec![Bgra8Unorm]
+        );
+    }
+
+    #[test]
+    fn a_web_surface_lists_its_srgb_form() {
+        // Bgra8Unorm viewed as sRGB for 3D and as itself for egui.
+        assert_eq!(
+            surface_view_formats(Bgra8Unorm, Bgra8UnormSrgb, Bgra8Unorm),
+            vec![Bgra8UnormSrgb]
+        );
+    }
+
+    #[test]
+    fn the_fallback_lists_nothing_extra_on_desktop() {
+        assert_eq!(
+            surface_view_formats(Bgra8UnormSrgb, Bgra8UnormSrgb, Bgra8UnormSrgb),
+            vec![]
+        );
+    }
+
+    #[test]
+    fn a_format_with_no_srgb_form_lists_nothing() {
+        assert_eq!(
+            surface_view_formats(Rgba16Float, Rgba16Float, Rgba16Float),
+            vec![]
+        );
     }
 
     #[test]

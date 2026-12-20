@@ -1,13 +1,17 @@
-//! Turns button events into the per-tick input the simulation receives.
+//! Turns button and parameter events into the per-tick input the simulation receives.
 
 use std::collections::HashMap;
 
+use crate::param::{MAX_PARAMS, ParamChanges, ParamDef, ParamId};
 use crate::{ActionDef, ActionId, ActionSet, Button, Tick, TickInput};
 
-/// Collects button events between ticks and hands them out as a [`TickInput`].
+/// Collects button and parameter events between ticks and hands them out as a
+/// [`TickInput`].
 ///
-/// It is built from the actions a game declared, so it knows which button
-/// drives which action; events for any other button are dropped. It has no
+/// It is built from the actions and parameters a game declared, so it knows
+/// which button drives which action and the range of each parameter; events
+/// for any other button are dropped. It also holds the current value of every
+/// parameter (ADR 0007). It has no
 /// notion of time: the loop calls [`take`](Self::take) once per tick, and every
 /// event since the previous call is folded into that one input, so a tap
 /// shorter than a tick is never lost (ADR 0005).
@@ -20,14 +24,29 @@ pub struct InputCollector {
     pressed: ActionSet,
     /// Actions that went up since the last `take`.
     released: ActionSet,
+    /// The parameters as declared; the position is the [`ParamId`].
+    params: Vec<ParamDef>,
+    /// The current value of each parameter.
+    values: Vec<f32>,
+    /// Bit `i` is set when parameter `i` changed since the last `take`.
+    /// Starts with every declared parameter, so the first tick carries them all.
+    changed: u32,
 }
 
 impl InputCollector {
-    /// A collector for `actions`, each bound to its default button.
+    /// A collector for `actions`, each bound to its default button, and
+    /// `params`, each at its default value.
     ///
-    /// The action at position `i` gets the [`ActionId`] with index `i`, as
-    /// [`Setup::action`](crate::Setup::action) hands them out.
-    pub fn new(actions: &[ActionDef]) -> Self {
+    /// The action at position `i` gets the [`ActionId`] with index `i`, and
+    /// the parameter at position `i` the [`ParamId`] with index `i`, as
+    /// [`Setup::action`](crate::Setup::action) and
+    /// [`Setup::param`](crate::Setup::param) hand them out.
+    ///
+    /// # Panics
+    ///
+    /// If there are more than 32 `params`, which `Setup` never allows.
+    pub fn new(actions: &[ActionDef], params: &[ParamDef]) -> Self {
+        assert!(params.len() <= MAX_PARAMS, "more than {MAX_PARAMS} params");
         let bindings = actions
             .iter()
             .enumerate()
@@ -39,6 +58,10 @@ impl InputCollector {
             down: ActionSet::new(),
             pressed: ActionSet::new(),
             released: ActionSet::new(),
+            params: params.to_vec(),
+            values: params.iter().map(|p| p.default).collect(),
+            // 32 parameters would overflow the shift, hence the wide type.
+            changed: ((1_u64 << params.len()) - 1) as u32,
         }
     }
 
@@ -83,14 +106,57 @@ impl InputCollector {
         self.down = ActionSet::new();
     }
 
+    /// Sets parameter `id` to `value`, clamped to its range.
+    ///
+    /// A NaN is ignored, so a broken tool cannot poison the game. A value
+    /// equal to the current one (bit for bit, after clamping) changes
+    /// nothing. Otherwise the next [`take`](Self::take) carries it.
+    ///
+    /// # Panics
+    ///
+    /// If `id` was not handed out for the parameters this collector was built
+    /// with.
+    pub fn set_param(&mut self, id: ParamId, value: f32) {
+        if value.is_nan() {
+            return;
+        }
+        let value = self.params[id.index()].clamp(value);
+        let current = &mut self.values[id.index()];
+        if current.to_bits() != value.to_bits() {
+            *current = value;
+            self.changed |= 1 << id.index();
+        }
+    }
+
+    /// The current value of parameter `id`: its default until
+    /// [`set_param`](Self::set_param) changes it.
+    ///
+    /// # Panics
+    ///
+    /// As [`set_param`](Self::set_param).
+    pub fn param_value(&self, id: ParamId) -> f32 {
+        self.values[id.index()]
+    }
+
     /// The input of tick `tick`: what is held now, and what went down and up
-    /// since the previous call, which this call forgets.
+    /// since the previous call, which this call forgets. The parameters that
+    /// changed since the previous call carry their value (the first call: all
+    /// of them).
     pub fn take(&mut self, tick: Tick) -> TickInput {
+        let mut params = ParamChanges::new();
+        let changed = std::mem::take(&mut self.changed);
+        for (index, &value) in self.values.iter().enumerate() {
+            if changed & (1 << index) != 0 {
+                // `index` is below 32: `new` checked it.
+                params.set(ParamId::new(index as u8), value);
+            }
+        }
         TickInput {
             tick,
             down: self.down,
             pressed: std::mem::take(&mut self.pressed),
             released: std::mem::take(&mut self.released),
+            params,
         }
     }
 }
@@ -111,7 +177,7 @@ mod tests {
             },
         ];
         (
-            InputCollector::new(&actions),
+            InputCollector::new(&actions, &[]),
             ActionId::new(0),
             ActionId::new(1),
         )
@@ -195,6 +261,129 @@ mod tests {
         let (mut input, _, _) = collector();
         input.focus_lost();
         assert_eq!(input.take(Tick(0)), TickInput::default());
+    }
+
+    fn param_def(name: &str, min: f32, max: f32, default: f32) -> ParamDef {
+        ParamDef {
+            name: name.to_owned(),
+            min,
+            max,
+            default,
+        }
+    }
+
+    /// Two parameters: `speed` in 0..=10 at 5, and `gravity` in -2..=2 at -1.
+    fn params_collector() -> (InputCollector, ParamId, ParamId) {
+        let params = [
+            param_def("test:speed", 0.0, 10.0, 5.0),
+            param_def("test:gravity", -2.0, 2.0, -1.0),
+        ];
+        (
+            InputCollector::new(&[], &params),
+            ParamId::new(0),
+            ParamId::new(1),
+        )
+    }
+
+    #[test]
+    fn the_first_take_carries_every_default_and_the_next_none() {
+        let (mut input, speed, gravity) = params_collector();
+        let first = input.take(Tick(0));
+        assert_eq!(first.param(speed), Some(5.0));
+        assert_eq!(first.param(gravity), Some(-1.0));
+        let second = input.take(Tick(1));
+        assert_eq!((second.param(speed), second.param(gravity)), (None, None));
+        assert_eq!(
+            second,
+            TickInput {
+                tick: Tick(1),
+                ..TickInput::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_collector_with_no_params_carries_none() {
+        let (mut input, _, _) = collector();
+        assert!(input.take(Tick(0)).params.is_empty());
+    }
+
+    #[test]
+    fn a_collector_with_32_params_carries_all_on_the_first_take() {
+        let params: Vec<ParamDef> = (0..32)
+            .map(|i| param_def(&format!("t:p{i}"), 0.0, 1.0, i as f32 / 32.0))
+            .collect();
+        let mut input = InputCollector::new(&[], &params);
+        let first = input.take(Tick(0));
+        for i in 0..32_u8 {
+            assert_eq!(first.param(ParamId::new(i)), Some(f32::from(i) / 32.0));
+        }
+        assert!(input.take(Tick(1)).params.is_empty());
+    }
+
+    #[test]
+    fn a_change_before_the_first_take_replaces_the_default() {
+        let (mut input, speed, gravity) = params_collector();
+        input.set_param(speed, 7.0);
+        let first = input.take(Tick(0));
+        assert_eq!(first.param(speed), Some(7.0));
+        assert_eq!(first.param(gravity), Some(-1.0));
+    }
+
+    #[test]
+    fn a_change_shows_once_and_only_for_its_parameter() {
+        let (mut input, speed, gravity) = params_collector();
+        input.take(Tick(0));
+        input.set_param(speed, 3.0);
+        assert_eq!(input.param_value(speed).to_bits(), 3.0_f32.to_bits());
+        let next = input.take(Tick(1));
+        assert_eq!((next.param(speed), next.param(gravity)), (Some(3.0), None));
+        assert_eq!(input.take(Tick(2)).param(speed), None);
+        // The value stays, though the input no longer carries it.
+        assert_eq!(input.param_value(speed).to_bits(), 3.0_f32.to_bits());
+    }
+
+    #[test]
+    fn several_changes_between_takes_deliver_the_last() {
+        let (mut input, speed, _) = params_collector();
+        input.take(Tick(0));
+        input.set_param(speed, 1.0);
+        input.set_param(speed, 2.0);
+        input.set_param(speed, 9.0);
+        assert_eq!(input.take(Tick(1)).param(speed), Some(9.0));
+    }
+
+    #[test]
+    fn setting_the_current_value_is_not_a_change() {
+        let (mut input, speed, _) = params_collector();
+        input.take(Tick(0));
+        input.set_param(speed, 5.0);
+        assert_eq!(input.take(Tick(1)).param(speed), None);
+    }
+
+    #[test]
+    fn values_are_clamped_to_the_range() {
+        let (mut input, speed, gravity) = params_collector();
+        input.take(Tick(0));
+        input.set_param(speed, 100.0);
+        input.set_param(gravity, f32::NEG_INFINITY);
+        assert_eq!(input.param_value(speed).to_bits(), 10.0_f32.to_bits());
+        assert_eq!(input.param_value(gravity).to_bits(), (-2.0_f32).to_bits());
+        let taken = input.take(Tick(1));
+        assert_eq!(taken.param(speed), Some(10.0));
+        assert_eq!(taken.param(gravity), Some(-2.0));
+        // Past the bound again: still the bound, so no change.
+        input.set_param(speed, 11.0);
+        assert_eq!(input.take(Tick(2)).param(speed), None);
+    }
+
+    #[test]
+    fn nan_is_ignored() {
+        let (mut input, speed, _) = params_collector();
+        input.take(Tick(0));
+        input.set_param(speed, f32::NAN);
+        assert_eq!(input.param_value(speed).to_bits(), 5.0_f32.to_bits());
+        assert_eq!(input.take(Tick(1)).param(speed), None);
     }
 
     #[test]
