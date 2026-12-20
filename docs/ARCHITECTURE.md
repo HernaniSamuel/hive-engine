@@ -30,11 +30,16 @@ A crate is created by the milestone that first needs it, not before.
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | planned (M8) |
 | 2 Systems | `hive-audio` | sound playback, 3D positioning, voxel occlusion | planned (M10) |
 | 2 Systems | `hive-persistence` | saving and loading worlds | planned (M11) |
-| 3 Presentation | `hive-platform` | window, events, time, logging, file access, native/web differences | skeleton |
+| 3 Presentation | `hive-platform` | window, events, time, logging, file access and watching, native/web differences | skeleton |
 | 3 Presentation | `hive-render` | wgpu device, surface, render graph, passes, materials | skeleton |
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
 | 5 Games | `examples/sandbox` | test game, native and web | skeleton |
 | Boundary | `hive-api` | the Game API: the only crate game modules see (contract 6) | planned (M12) |
+
+`hive-assets` is to own the shaders and their hot reload; until M5 creates it
+the pieces live where they are needed: the file watcher in `hive-platform`
+(`watch.rs`), the reload in `hive-render` (`shaders.rs`) and the wiring in
+`hive` (`client/app.rs`). See "Shader hot reload" below.
 
 ### Dependency rule
 
@@ -126,11 +131,12 @@ loop build without a window or a GPU.
 
 The default tick rate is 30 Hz (`hive::TickRate`, 1 to 240 Hz). A game
 implements `hive::Game`: `tick` advances the simulation, `present` (which
-takes `&self`) describes the current frame, interpolated by the fraction of a
-tick that has passed. `hive::FixedClock` turns frame times into tick counts.
-`hive::Runner` is the loop without a window: it takes frame times and button
-events (`InputCollector` folds them into one `TickInput` per tick), runs the
-ticks the clock owes, and fills the `Frame` to draw.
+takes `&self` and a `PresentInput`) describes the current frame, interpolated
+by the fraction of a tick that has passed. `hive::FixedClock` turns frame
+times into tick counts. `hive::Runner` is the loop without a window: it takes
+frame times, button events and mouse motion (`InputCollector` folds them into
+one `TickInput` per tick), runs the ticks the clock owes, and fills the
+`Frame` to draw.
 
 A game also declares **parameters** in `init` (`Setup::param(name, min..=max,
 default)`, ADR 0007): `f32` values that tools, such as the debug panel, change
@@ -143,13 +149,70 @@ for callers that need a tick count regardless of the tick rate (screenshots).
 `hive` has a Cargo feature `client`, on by default: it adds `hive::run`, which
 opens the window (`hive-platform`), starts the renderer (`hive-render`) and
 runs a `Runner` frame by frame, for desktop and web alike. Without it `hive`
-depends on no other crate, so a dedicated server can use the simulation and
-`Runner`. The gate `headless` in `scripts/check.sh` builds `hive` that way and
-fails if winit or wgpu show up in its dependency tree.
+depends on glam and no other crate (ADR 0010), so a dedicated server can use
+the simulation and `Runner`. The gate `headless` in `scripts/check.sh` builds
+`hive` that way and fails if winit or wgpu show up in its dependency tree.
+
+**Space conventions** (ADR 0010). World space is right-handed with +Y up; one
+unit is one block, one metre; angles are radians. A camera with the identity
+rotation looks along −Z with +X to its right. The Game API uses glam types
+(`Vec2`, `Vec3`, `Quat`), which `hive` re-exports as `hive::math`. A game
+fills `hive::Frame` each frame with a `Camera` (position, rotation, vertical
+field of view; `Camera::look_at` builds one) and a list of `Cube`s;
+`Runner::present` calls `Frame::reset` first, which restores the defaults and
+keeps the cubes' allocation. The app turns the `Frame` into a
+`hive_render::Scene` (a `SceneCamera`, a slice of `CubeInstance`, the clear
+color), reusing one `Vec<CubeInstance>` between frames; the sandbox's
+screenshot does the same.
+
+**The frame's passes** (`hive-render`, a fixed list until the render graph of
+phase 3). The *scene* pass clears the target to the scene's color and the
+depth buffer to 0, then draws the cubes: instanced, 36 vertices each generated
+from `vertex_index` in `cube.wgsl` (no vertex buffer), counter-clockwise front
+faces with back faces culled, lit by one fixed sun with flat per-face normals
+(constants in the shader). Depth is `Depth32Float`, reverse-Z with an
+infinite far plane (ADR 0010): the projection is `view_projection`, the test
+is `Greater`, the near plane is 0.05 m. The depth buffer is the target's size
+and is made again when it changes. The *ui* pass follows (below). Both
+`Renderer` and `Offscreen` encode them through one function and build the cube
+pipeline through one constructor, so they cannot draw differently. The scene
+pass's CPU time (uploading the camera and the cubes, encoding) is the metric
+`render.scene`.
+
+**Look conventions** (ADR 0009). Mouse motion is summed between ticks:
+`TickInput::look` is the sum since the previous tick's input was taken (`x` to
+the right, `y` downwards, in the platform's raw motion units, which differ by
+platform and mouse, so a game applies its own sensitivity), and zero while the
+engine has not captured the cursor. `PresentInput { alpha, look }` gives
+`present` the same motion before the tick that will receive it
+(`InputCollector::pending_look`): the game shows its view as the orientation of
+its latest tick plus that motion, through the same function the tick uses
+(clamps included), and does not interpolate orientation, so the view turns on
+the frame the mouse moves at any tick rate. Position is still interpolated.
+Losing the focus drops the pending motion. `Look` stores its two `f32` as bits
+so that `TickInput` stays `Eq`.
+
+**Mouse capture.** In the window, a left click that egui does not take (outside
+the panel, or with the panel hidden) captures the cursor: it is locked
+(`CursorGrabMode::Locked`, else `Confined`) and hidden, and mouse motion
+(`DeviceEvent::MouseMotion`, which winit's web backend sends for every pointer
+move, locked or not) reaches `Runner::input_look` only while captured. The
+capturing click and the Escape that releases are the engine's: neither reaches
+the game. Losing the focus releases. On the web the browser leaves pointer lock
+by itself on Escape, and refuses a request it does not like, and winit reports
+neither, so `hive_platform::window::pointer_lock_lost()` (the document's
+`pointerlockchange` and `pointerlockerror`; its `cfg` lives in `hive-platform`) is
+asked each frame and event, and a loss releases the capture: the engine is never
+"captured" without a lock. Toggling the panel does not release. While captured
+the panel gets no pointer events, except button releases, so that egui does not
+keep a button it saw go down. The rules are `CursorCapture`
+(`crates/hive/src/client/capture.rs`), a state machine with no window that
+`app.rs` applies to the window. If the window refuses both grab modes the click
+does nothing and the log says so once.
 
 **Screenshots.** `hive::screenshot(game, &Screenshot)` (`client` feature, desktop
 only) runs a game for exactly `ticks` ticks (`Runner::step`, so the count does
-not depend on the tick rate), presents it with `alpha` 0, renders it into a
+not depend on the tick rate), presents it with `alpha` 0 and no look, renders it into a
 `hive_render::Offscreen` (a device with no window) and returns an `Image`
 (RGBA8, sRGB, rows top to bottom; `to_png()` encodes it). It blocks on the GPU
 through `hive_platform::window::block_on`, which does not run futures on the
@@ -165,7 +228,7 @@ last one kept, so that egui has sized the panel and it lists the `ui` and
 **Debug UI.** The debug panel is egui (ADR 0006). `hive-render` does not run
 egui; it only paints what egui produced: `hive_render::UiFrame` (meshes,
 texture changes, scale) goes to `Renderer::render` or `Offscreen::render`, which
-draw it in a second pass over the cleared frame, with a painter of our own
+draw it in a second pass over the scene, with a painter of our own
 instead of `egui-wgpu` (which pins the wgpu version). egui is designed for
 blending in gamma space, so that pass draws through the plain (non-sRGB) view
 of the frame's texture while the 3D pass keeps its sRGB view; the surface lists
@@ -187,6 +250,33 @@ key never reaches the game. A changed parameter reaches the game through
 `Renderer::apply_settings`. The loop records its own metrics (`frame`,
 `frame.work`, `sim`, `sim.ticks`, `present`, `ui`, `render`) with
 `hive_diagnostics::Metrics`, and a screenshot records its ticks the same way.
+
+**Shader hot reload** (desktop, debug builds by default). The engine's shaders
+are embedded in the binary with `include_str!`, so a build needs no file at run
+time and the web has the same sources. `hive_render::SHADER_FILES` also lists
+each shader's name (`cube`, `ui`) and its source path at compile time
+(`CARGO_MANIFEST_DIR`). With `hive::Config::shader_reload` (default
+`cfg!(debug_assertions)`; never on the web) the app watches those files with
+`hive_platform::watch::FileWatcher`, which polls `std::fs::metadata` at most
+every 250 ms and reports a file once, after its modification time and size
+stayed the same for one check (so an editor that deletes and recreates the
+file, or one that is still writing, does not trigger a half-written read). A
+path that does not exist (a binary run away from the source tree) is logged once
+and not watched. On a change the app reads the file and calls
+`Renderer::reload_shader(name, source)` through
+`hive_platform::window::block_on` (wgpu's error scopes belong to one thread, so
+the push and the pop stay on the loop's). `reload_shader` builds the new module
+and its pipeline inside a validation error scope and swaps them in only if the
+scope pops with no error; otherwise it returns `ShaderError` (the compiler's
+`line:column: message`, one per error) and the old shader keeps drawing. For
+`ui` the module is validated with a pipeline for the format the egui pass draws
+in, and the painter's per-format pipeline cache is cleared, which `prepare`
+refills. `Offscreen::reload_shader` is the same function, which the GPU tests
+use. The app logs each outcome and keeps the last error of each shader for the
+panel, which lists it in red under "Shaders" until that shader loads again.
+`cargo test` also validates every `.wgsl` file with naga and checks that
+`SHADER_FILES` lists every shader file of `hive-render`, so a shader error or a
+forgotten entry fails the gate, not the window. Hot reload of game code is M12.
 
 Simulation code is deterministic where clients must agree: world generation
 gives the same result for the same seed on native and web, so it avoids
@@ -216,6 +306,9 @@ run their tests under Miri.
   crate reports its time per frame (contract 5).
 - `hive::screenshot` (`crates/hive/src/client/screenshot.rs`): a game rendered
   to an image, with or without the panel; how agents see a step's result.
+- `hive_render::Renderer::reload_shader` and `SHADER_FILES`
+  (`crates/hive-render/src/shaders.rs`), driven by the app
+  (`crates/hive/src/client/app.rs`, `reload_shaders`): shader hot reload.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
   and the model for the next ones.
 

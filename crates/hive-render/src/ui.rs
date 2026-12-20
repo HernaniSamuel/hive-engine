@@ -19,6 +19,7 @@ use egui::epaint::{Primitive, Vertex};
 use egui::{ClippedPrimitive, ImageData, TextureId, TextureOptions, TexturesDelta};
 
 use crate::device::Gpu;
+use crate::shaders::{UI_SOURCE, create_module};
 
 /// What egui produced for one frame, for [`Renderer::render`](crate::Renderer::render)
 /// and [`Offscreen::render`](crate::Offscreen::render) to draw over the
@@ -64,16 +65,17 @@ struct Draw {
     index_count: u32,
 }
 
-/// A buffer that only grows, rewritten whole every frame.
-struct GrowBuffer {
-    buffer: wgpu::Buffer,
+/// A buffer that only grows, rewritten whole every frame. Shared with the cube
+/// painter, whose instance buffer follows the same rule.
+pub(crate) struct GrowBuffer {
+    pub(crate) buffer: wgpu::Buffer,
     capacity: u64,
     usage: wgpu::BufferUsages,
     label: &'static str,
 }
 
 impl GrowBuffer {
-    fn new(
+    pub(crate) fn new(
         device: &wgpu::Device,
         label: &'static str,
         usage: wgpu::BufferUsages,
@@ -88,7 +90,7 @@ impl GrowBuffer {
     }
 
     /// Replaces the buffer by a larger one if `needed` bytes do not fit.
-    fn reserve(&mut self, device: &wgpu::Device, needed: u64) {
+    pub(crate) fn reserve(&mut self, device: &wgpu::Device, needed: u64) {
         let capacity = grown_capacity(self.capacity, needed);
         if capacity != self.capacity {
             self.buffer = create_buffer(device, self.label, self.usage, capacity);
@@ -163,10 +165,7 @@ pub(crate) struct UiPainter {
 
 impl UiPainter {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("hive ui"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("ui.wgsl").into()),
-        });
+        let shader = create_module(device, "hive ui", UI_SOURCE);
 
         let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("hive ui uniform"),
@@ -249,6 +248,36 @@ impl UiPainter {
             draws: Vec::new(),
             warned: Warned::default(),
         }
+    }
+
+    /// A shader module for `source` and a pipeline with it for a view of
+    /// `format`, in the shape the painter draws with. Errors in `source` go to
+    /// the device's error scope, not to the caller: build it inside one
+    /// (`shaders::checked`).
+    pub(crate) fn build(
+        &self,
+        device: &wgpu::Device,
+        source: &str,
+        format: wgpu::TextureFormat,
+    ) -> (wgpu::ShaderModule, wgpu::RenderPipeline) {
+        let module = create_module(device, "hive ui", source);
+        let pipeline = create_pipeline(device, &module, &self.pipeline_layout, format);
+        (module, pipeline)
+    }
+
+    /// Draws with the shader `built` made by [`build`](Self::build) from now
+    /// on. The pipelines of every format are dropped, since each was made from
+    /// the old module; `built`'s own is kept for `format`, the one in use, and
+    /// the others are made again by `prepare` when a frame needs them.
+    pub(crate) fn replace(
+        &mut self,
+        format: wgpu::TextureFormat,
+        built: (wgpu::ShaderModule, wgpu::RenderPipeline),
+    ) {
+        let (shader, pipeline) = built;
+        self.shader = shader;
+        self.pipelines.clear();
+        self.pipelines.insert(format, pipeline);
     }
 
     /// Creates and updates the textures egui asks for. Before drawing, and on
@@ -614,7 +643,9 @@ mod tests {
     use hive_diagnostics::{Instant, Metrics};
 
     use super::*;
-    use crate::test_support::{CLEAR_BYTES, assert_all_pixels_near, clear_color, offscreen, read};
+    use crate::test_support::{
+        CLEAR_BYTES, assert_all_pixels_near, clear_color, clear_scene, offscreen, read,
+    };
     use crate::{Offscreen, RENDER_ACQUIRE, RENDER_SUBMIT, RENDER_UI};
 
     const WIDTH: u32 = 64;
@@ -668,7 +699,7 @@ mod tests {
     ) -> Vec<u8> {
         target
             .render(
-                clear,
+                &clear_scene(clear),
                 Some(UiFrame {
                     primitives,
                     textures: &textures,
@@ -1114,7 +1145,7 @@ mod tests {
         let mut metrics = Metrics::new();
         target
             .render(
-                [0.0; 3],
+                &clear_scene([0.0; 3]),
                 Some(UiFrame {
                     primitives: &primitives,
                     textures: &textures,
@@ -1133,7 +1164,9 @@ mod tests {
 
         // Without a UI there is no UI work to report.
         let mut metrics = Metrics::new();
-        target.render([0.0; 3], None, &mut metrics).expect("render");
+        target
+            .render(&clear_scene([0.0; 3]), None, &mut metrics)
+            .expect("render");
         metrics.end_frame(Instant::now());
         assert!(metrics.timing(RENDER_UI).is_none(), "render.ui");
         assert!(metrics.timing(RENDER_SUBMIT).is_some(), "render.submit");

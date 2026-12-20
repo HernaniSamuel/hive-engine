@@ -2,8 +2,8 @@
 //! egui and plain data.
 //!
 //! [`show`] takes an `egui::Context` and a [`PanelData`] (the metrics, the
-//! settings, the parameter definitions and their values, the tick rate and the
-//! tick) and draws one window in the top-left corner. It owns nothing and
+//! settings, the parameter definitions and their values, the tick rate, the
+//! tick and the shaders that failed to reload) and draws one window in the top-left corner. It owns nothing and
 //! reads no clock, so a test runs it on a fixed `RawInput` and reads back what
 //! it drew, and the window and [`screenshot`](super::screenshot) share it
 //! (ADR 0006). The loop's own metric names are here too, because the panel is
@@ -38,6 +38,9 @@ pub(super) const RENDER: Metric = Metric::new("render");
 /// a glance on the dark panel, light enough to read.
 pub(super) const OVER_BUDGET: Color32 = Color32::from_rgb(255, 96, 96);
 
+/// The color of a shader's error message: the same red, for the same reason.
+const SHADER_ERROR: Color32 = OVER_BUDGET;
+
 /// The panel's width in points at least, so that numbers changing from frame
 /// to frame do not make the window jitter.
 const MIN_WIDTH: f32 = 300.0;
@@ -58,6 +61,43 @@ pub(super) struct PanelData<'a, 's> {
     pub(super) tick_rate: TickRate,
     /// The number of the next tick.
     pub(super) tick: Tick,
+    /// The shaders whose last reload failed; the panel shows the section
+    /// "Shaders" only when there are any.
+    pub(super) shader_errors: &'a [ShaderFailure],
+}
+
+/// A shader whose last reload failed, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ShaderFailure {
+    /// The shader's name, as in `hive_render::SHADER_FILES`.
+    pub(super) name: &'static str,
+    /// What went wrong: the compiler's message, or why the file was not read.
+    pub(super) message: String,
+}
+
+/// The last failure of each shader, kept until that shader loads again.
+#[derive(Debug, Default)]
+pub(super) struct ShaderFailures(Vec<ShaderFailure>);
+
+impl ShaderFailures {
+    /// Records that the last reload of `name` failed with `message`, replacing
+    /// its earlier failure.
+    pub(super) fn fail(&mut self, name: &'static str, message: String) {
+        match self.0.iter_mut().find(|failure| failure.name == name) {
+            Some(failure) => failure.message = message,
+            None => self.0.push(ShaderFailure { name, message }),
+        }
+    }
+
+    /// Records that `name` loaded: its failure, if any, goes away.
+    pub(super) fn succeed(&mut self, name: &str) {
+        self.0.retain(|failure| failure.name != name);
+    }
+
+    /// The failures, in the order they first happened.
+    pub(super) fn as_slice(&self) -> &[ShaderFailure] {
+        &self.0
+    }
 }
 
 /// Draws the panel into `ctx`, in the top-left corner.
@@ -108,6 +148,20 @@ pub(super) fn show(ctx: &egui::Context, data: &mut PanelData<'_, '_>) {
                     .show(ui, |ui| {
                         for (def, value) in data.params.iter().zip(data.values.iter_mut()) {
                             ui.add(egui::Slider::new(value, def.min..=def.max).text(&def.name));
+                        }
+                    });
+            }
+            if !data.shader_errors.is_empty() {
+                egui::CollapsingHeader::new("Shaders")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        for failure in data.shader_errors {
+                            ui.label(RichText::new(failure.name).strong());
+                            ui.label(
+                                RichText::new(&failure.message)
+                                    .monospace()
+                                    .color(SHADER_ERROR),
+                            );
                         }
                     });
             }
@@ -372,6 +426,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
+                shader_errors: &[],
                 tick: Tick(7),
             },
         );
@@ -402,6 +457,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
+                shader_errors: &[],
                 tick: Tick(0),
             },
         );
@@ -427,6 +483,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
+                shader_errors: &[],
                 tick: Tick(0),
             },
         );
@@ -450,6 +507,7 @@ mod tests {
                 params: &params,
                 values: &mut values,
                 tick_rate: TickRate::DEFAULT,
+                shader_errors: &[],
                 tick: Tick(0),
             },
         );
@@ -474,6 +532,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
+                shader_errors: &[],
                 tick: Tick(0),
             },
         );
@@ -516,6 +575,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
+                shader_errors: &[],
                 tick: Tick(0),
             },
         );
@@ -537,6 +597,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
+                shader_errors: &[],
                 tick: Tick(0),
             },
         );
@@ -559,6 +620,7 @@ mod tests {
                     params: &[],
                     values: &mut [],
                     tick_rate: TickRate::DEFAULT,
+                    shader_errors: &[],
                     tick: Tick(0),
                 },
             )
@@ -609,10 +671,87 @@ mod tests {
                     params: &[],
                     values: &mut [],
                     tick_rate: TickRate::DEFAULT,
+                    shader_errors: &[],
                     tick: Tick(0),
                 },
             );
         }
         assert_eq!(settings.budget, Duration::from_nanos(123_457));
+    }
+
+    /// Runs the panel on `ctx` with `failures` and returns what it drew.
+    fn with_failures(
+        ctx: &egui::Context,
+        metrics: &Metrics,
+        failures: &ShaderFailures,
+    ) -> Vec<(String, Pos2, Color32)> {
+        let output = frame(
+            ctx,
+            vec![],
+            &mut PanelData {
+                metrics,
+                settings: &mut [],
+                params: &[],
+                values: &mut [],
+                tick_rate: TickRate::DEFAULT,
+                shader_errors: failures.as_slice(),
+                tick: Tick(0),
+            },
+        );
+        drawn(&output)
+    }
+
+    #[test]
+    fn a_shader_error_is_shown_in_red_and_hidden_after_a_success() {
+        let metrics = Metrics::new();
+        let ctx = egui::Context::default();
+        let mut failures = ShaderFailures::default();
+
+        // Nothing failed: no section.
+        let texts = with_failures(&ctx, &metrics, &failures);
+        assert!(!has(&texts, "Shaders"), "{texts:?}");
+
+        failures.fail("cube", "12:5: expected `;`".to_owned());
+        let texts = with_failures(&ctx, &metrics, &failures);
+        assert!(has(&texts, "Shaders") && has(&texts, "cube"), "{texts:?}");
+        let message = texts
+            .iter()
+            .find(|(text, ..)| text == "12:5: expected `;`")
+            .unwrap_or_else(|| panic!("the message is missing from {texts:?}"));
+        assert_eq!(message.2, OVER_BUDGET);
+
+        // A reload of another shader does not clear it.
+        failures.succeed("ui");
+        let texts = with_failures(&ctx, &metrics, &failures);
+        assert!(has(&texts, "12:5: expected `;`"), "{texts:?}");
+
+        failures.succeed("cube");
+        let texts = with_failures(&ctx, &metrics, &failures);
+        assert!(!has(&texts, "Shaders") && !has(&texts, "cube"), "{texts:?}");
+        assert!(!has(&texts, "12:5: expected `;`"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_new_failure_of_a_shader_replaces_its_old_one() {
+        let mut failures = ShaderFailures::default();
+        failures.fail("cube", "first".to_owned());
+        failures.fail("ui", "other".to_owned());
+        failures.fail("cube", "second".to_owned());
+        assert_eq!(
+            failures.as_slice(),
+            [
+                ShaderFailure {
+                    name: "cube",
+                    message: "second".to_owned()
+                },
+                ShaderFailure {
+                    name: "ui",
+                    message: "other".to_owned()
+                },
+            ]
+        );
+        failures.succeed("cube");
+        failures.succeed("cube");
+        assert_eq!(failures.as_slice().len(), 1);
     }
 }

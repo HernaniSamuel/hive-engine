@@ -2,8 +2,10 @@
 
 use std::collections::HashMap;
 
+use glam::Vec2;
+
 use crate::param::{MAX_PARAMS, ParamChanges, ParamDef, ParamId};
-use crate::{ActionDef, ActionId, ActionSet, Button, Tick, TickInput};
+use crate::{ActionDef, ActionId, ActionSet, Button, Look, Tick, TickInput};
 
 /// Collects button and parameter events between ticks and hands them out as a
 /// [`TickInput`].
@@ -31,6 +33,8 @@ pub struct InputCollector {
     /// Bit `i` is set when parameter `i` changed since the last `take`.
     /// Starts with every declared parameter, so the first tick carries them all.
     changed: u32,
+    /// Mouse motion summed since the last `take`.
+    look: Vec2,
 }
 
 impl InputCollector {
@@ -62,6 +66,7 @@ impl InputCollector {
             values: params.iter().map(|p| p.default).collect(),
             // 32 parameters would overflow the shift, hence the wide type.
             changed: ((1_u64 << params.len()) - 1) as u32,
+            look: Vec2::ZERO,
         }
     }
 
@@ -91,12 +96,35 @@ impl InputCollector {
         }
     }
 
-    /// The window lost the keyboard: every held action is released.
+    /// Adds `delta` (`x` to the right, `y` downwards) to the mouse motion
+    /// summed since the last [`take`](Self::take).
+    ///
+    /// A delta with a NaN or an infinity is ignored, so a broken device cannot
+    /// poison the sum, and with it the game's view, for good. The engine
+    /// calls this only while it has captured the cursor (ADR 0009); this
+    /// collector does not know about the capture.
+    pub fn look(&mut self, delta: Vec2) {
+        if delta.is_finite() {
+            self.look += delta;
+        }
+    }
+
+    /// The mouse motion summed since the last [`take`](Self::take): what
+    /// `present` shows ahead and the next tick will receive (ADR 0009).
+    pub fn pending_look(&self) -> Look {
+        Look::new(self.look)
+    }
+
+    /// The window lost the keyboard: every held action is released, and the
+    /// pending mouse motion is dropped.
     ///
     /// Without this, a key let go while another window had the focus would
     /// stay down for ever. The next [`take`](Self::take) shows those actions as
-    /// `released` and none as `down`.
+    /// `released` and none as `down`. The motion goes too, since the engine
+    /// releases the cursor on the same event and the view must not turn on
+    /// what was in flight.
     pub fn focus_lost(&mut self) {
+        self.look = Vec2::ZERO;
         for index in 0..=u8::MAX {
             let id = ActionId::new(index);
             if self.down.contains(id) {
@@ -141,7 +169,8 @@ impl InputCollector {
     /// The input of tick `tick`: what is held now, and what went down and up
     /// since the previous call, which this call forgets. The parameters that
     /// changed since the previous call carry their value (the first call: all
-    /// of them).
+    /// of them). The mouse motion summed since then goes in
+    /// [`TickInput::look`], and the sum starts again from zero.
     pub fn take(&mut self, tick: Tick) -> TickInput {
         let mut params = ParamChanges::new();
         let changed = std::mem::take(&mut self.changed);
@@ -157,6 +186,7 @@ impl InputCollector {
             pressed: std::mem::take(&mut self.pressed),
             released: std::mem::take(&mut self.released),
             params,
+            look: Look::new(std::mem::take(&mut self.look)),
         }
     }
 }
@@ -261,6 +291,46 @@ mod tests {
         let (mut input, _, _) = collector();
         input.focus_lost();
         assert_eq!(input.take(Tick(0)), TickInput::default());
+    }
+
+    #[test]
+    fn look_is_summed_between_takes_and_take_starts_again_from_zero() {
+        let (mut input, _, _) = collector();
+        assert_eq!(input.pending_look(), Look::ZERO);
+        input.look(Vec2::new(1.5, -2.0));
+        input.look(Vec2::new(0.25, 4.0));
+        // Exact in binary: 1.75 and 2.0.
+        let sum = Look::new(Vec2::new(1.75, 2.0));
+        assert_eq!(input.pending_look(), sum);
+        // Looking at the pending motion does not consume it.
+        assert_eq!(input.pending_look(), sum);
+
+        let taken = input.take(Tick(0));
+        assert_eq!(taken.look, sum);
+        assert_eq!(input.pending_look(), Look::ZERO);
+        assert_eq!(input.take(Tick(1)).look, Look::ZERO);
+    }
+
+    #[test]
+    fn focus_lost_drops_the_pending_look() {
+        let (mut input, _, _) = collector();
+        input.look(Vec2::new(3.0, 3.0));
+        input.focus_lost();
+        assert_eq!(input.pending_look(), Look::ZERO);
+        assert_eq!(input.take(Tick(0)).look, Look::ZERO);
+        // Motion after the focus came back counts again.
+        input.look(Vec2::new(1.0, 0.0));
+        assert_eq!(input.take(Tick(1)).look.delta(), Vec2::new(1.0, 0.0));
+    }
+
+    #[test]
+    fn a_look_that_is_not_finite_is_ignored() {
+        let (mut input, _, _) = collector();
+        input.look(Vec2::new(1.0, 1.0));
+        input.look(Vec2::new(f32::NAN, 5.0));
+        input.look(Vec2::new(2.0, f32::INFINITY));
+        input.look(Vec2::new(f32::NEG_INFINITY, 0.0));
+        assert_eq!(input.take(Tick(0)).look.delta(), Vec2::new(1.0, 1.0));
     }
 
     fn param_def(name: &str, min: f32, max: f32, default: f32) -> ParamDef {

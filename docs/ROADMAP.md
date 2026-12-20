@@ -16,7 +16,7 @@ so it can be shown with a link.
   *You see:* a window cleared to a color, on desktop and in a browser.
 - [x] **M1 Diagnostics and debug UI.** `hive-diagnostics`, the quality-settings pattern, an egui debug panel, and the sandbox's screenshot mode (render a fixed scene, save a PNG, exit).
   *You see:* live FPS, frame time and per-scope timings; a slider that changes the clear color.
-- [ ] **M2 Camera and cube.** Fly camera, one lit cube, WGSL hot reload on desktop, shaders validated with naga in `cargo test`, the first reference-image test.
+- [x] **M2 Camera and cube.** Fly camera, one lit cube, WGSL hot reload on desktop, shaders validated with naga in `cargo test`, the first reference-image test.
   *You see:* fly around the cube; saving a shader changes the picture without restarting.
 
 ## Phase 1 — Skeleton (every module works, basic version)
@@ -25,7 +25,7 @@ so it can be shown with a link.
   *You see:* a chunk of test shapes (sphere, stairs, checkerboard), colored by block type, with chunk borders on.
 - [ ] **M4 Mesher.** `hive-mesh`: `Mesher` trait, a naive and a face-culling mesher, benchmark.
   *You see:* the same chunk meshed; switch between instancing and the meshers live, in wireframe, with triangle count and meshing time on the panel.
-- [ ] **M5 Textured chunk.** `hive-assets`, texture array; Git LFS decided for assets and reference images.
+- [ ] **M5 Textured chunk.** `hive-assets`, texture array; Git LFS decided for assets (reference images stay plain PNGs, ADR 0011).
   *You see:* blocks with textures.
 - [ ] **M6 Terrain.** `hive-worldgen`: noise terrain, many chunks; deterministic, with a test that the same seed gives the same chunks on native and web (ADR 0004).
   *You see:* a hilly landscape to fly over; noise parameters on sliders, the terrain regenerating as they move.

@@ -1,0 +1,103 @@
+//! A game's [`Frame`] turned into what the renderer draws.
+
+use hive_render::{CubeInstance, Scene, SceneCamera};
+
+use crate::Frame;
+
+/// The renderer's [`Scene`] for `frame`: its clear color, camera and cubes.
+///
+/// The cubes are converted into `instances`, which is emptied first and keeps
+/// its allocation, so a game that shows about the same number of cubes each
+/// frame allocates once. The scene borrows it.
+pub(super) fn scene_of<'a>(frame: &Frame, instances: &'a mut Vec<CubeInstance>) -> Scene<'a> {
+    instances.clear();
+    instances.extend(frame.cubes.iter().map(|cube| CubeInstance {
+        center: cube.center.to_array(),
+        size: cube.size,
+        // Cubes are opaque: the alpha is unused.
+        color: [cube.color.r, cube.color.g, cube.color.b, 1.0],
+    }));
+    Scene {
+        clear: [
+            frame.clear_color.r,
+            frame.clear_color.g,
+            frame.clear_color.b,
+        ],
+        camera: SceneCamera {
+            position: frame.camera.position,
+            rotation: frame.camera.rotation,
+            fov_y: frame.camera.fov_y,
+        },
+        cubes: instances,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::{Quat, Vec3};
+    use crate::{Camera, Color, Cube};
+
+    fn frame() -> Frame {
+        Frame {
+            clear_color: Color {
+                r: 0.1,
+                g: 0.2,
+                b: 0.3,
+            },
+            camera: Camera {
+                position: Vec3::new(1.0, 2.0, 3.0),
+                rotation: Quat::from_rotation_y(0.5),
+                fov_y: 1.25,
+            },
+            cubes: vec![Cube {
+                center: Vec3::new(4.0, 5.0, 6.0),
+                size: 2.0,
+                color: Color {
+                    r: 0.5,
+                    g: 0.6,
+                    b: 0.7,
+                },
+            }],
+        }
+    }
+
+    #[test]
+    fn every_field_of_the_frame_reaches_the_scene() {
+        let frame = frame();
+        let mut instances = Vec::new();
+        let scene = scene_of(&frame, &mut instances);
+        assert_eq!(
+            scene.clear.map(f32::to_bits),
+            [0.1, 0.2, 0.3].map(f32::to_bits)
+        );
+        assert_eq!(
+            scene.camera,
+            SceneCamera {
+                position: Vec3::new(1.0, 2.0, 3.0),
+                rotation: Quat::from_rotation_y(0.5),
+                fov_y: 1.25,
+            }
+        );
+        assert_eq!(
+            scene.cubes,
+            [CubeInstance {
+                center: [4.0, 5.0, 6.0],
+                size: 2.0,
+                color: [0.5, 0.6, 0.7, 1.0],
+            }]
+        );
+    }
+
+    #[test]
+    fn the_instances_are_replaced_not_appended_and_keep_their_capacity() {
+        let frame = frame();
+        let mut instances = Vec::new();
+        scene_of(&frame, &mut instances);
+        scene_of(&frame, &mut instances);
+        assert_eq!(instances.len(), 1);
+        let capacity = instances.capacity();
+        assert!(scene_of(&Frame::default(), &mut instances).cubes.is_empty());
+        assert!(instances.capacity() >= capacity);
+    }
+}

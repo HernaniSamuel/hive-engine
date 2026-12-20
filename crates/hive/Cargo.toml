@@ -24,6 +24,7 @@ client = [
 
 [dependencies]
 egui-winit = { workspace = true, optional = true }
+glam.workspace = true
 hive-diagnostics = { path = "../hive-diagnostics", optional = true }
 hive-platform = { path = "../hive-platform", features = ["window"], optional = true }
 hive-render = { path = "../hive-render", optional = true }

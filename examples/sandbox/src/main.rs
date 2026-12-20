@@ -1,18 +1,28 @@
 //! The sandbox: HIVE's test game, which runs on desktop and in the browser.
 //!
-//! The window is cleared to a color whose hue turns once every 10 seconds. The
-//! simulation computes the hue at the tick rate and the presentation
-//! interpolates it between ticks, so the color glides at any frame rate; at a
-//! low tick rate (`--tick-rate 2`) the difference between the two is easy to
-//! see. Space pauses and resumes the turning, and I switches interpolation
-//! off and on: both are actions, applied on a tick (ADR 0004, 0005).
+//! A grey cube at the origin, lit by the fixed sun of `cube.wgsl`, on a
+//! background whose hue turns once every 10 seconds, and a camera to fly
+//! around it. The simulation computes the hue at the tick rate and the
+//! presentation interpolates it between ticks, so the color glides at any
+//! frame rate; at a low tick rate (`--tick-rate 2`) the difference between the
+//! two is easy to see. P pauses and resumes the turning, and I switches
+//! interpolation off and on: both are actions, applied on a tick (ADR 0004,
+//! 0005).
 //!
-//! The saturation and the value of the color are parameters
-//! (`sandbox:saturation`, `sandbox:value`, ADR 0007): the debug panel shows a
+//! The camera flies with W/A/S/D along the view, Space and Left Shift up and
+//! down, Left Control four times faster; the mouse turns it once the window has
+//! captured it (a left click; ADR 0009). The tick turns first and then moves,
+//! both in the game's state; `present` shows the latest orientation plus the
+//! motion still pending through the same clamp, so the view follows the mouse
+//! before the next tick has seen it, and interpolates only the position.
+//!
+//! The saturation and the value of the color, the flying speed and the mouse
+//! sensitivity are parameters (`sandbox:saturation`, `sandbox:value`,
+//! `sandbox:speed`, `sandbox:sensitivity`, ADR 0007): the debug panel shows a
 //! slider for each, and a change reaches the game on the next tick.
 //!
-//! `cargo run -p sandbox -- --screenshot clear` renders the scene `clear` (the
-//! clear color after a fixed number of ticks) to `target/screenshots/clear.png`
+//! `cargo run -p sandbox -- --screenshot cube` renders the scene `cube` (the
+//! start view after a fixed number of ticks) to `target/screenshots/cube.png`
 //! without opening a window, and exits: how agents see what a step draws. The
 //! scene `panel` is the same with the debug panel. It is desktop only and
 //! takes no other argument.
@@ -21,18 +31,39 @@
 //! `cfg` for the platform: `hive::run` and `hive::screenshot` do that work.
 
 use std::error::Error;
+use std::f32::consts::TAU;
 use std::fmt;
 use std::fs;
 use std::io::Write as _;
 use std::path::PathBuf;
 
+use hive::math::{Quat, Vec3};
 use hive::{
-    ActionId, Button, Color, Config, Frame, Game, ParamId, Screenshot, Setup, SetupError,
-    TickInput, TickRate,
+    ActionId, Button, Camera, Color, Config, Cube, Frame, Game, Look, ParamId, PresentInput,
+    Screenshot, Setup, SetupError, TickInput, TickRate,
 };
 
 /// Seconds the hue takes to turn once, at any tick rate.
 const TURN_SECONDS: u32 = 10;
+
+/// Where the camera starts: a little above and to the side of the cube, so
+/// three faces show.
+const START_POSITION: Vec3 = Vec3::new(2.5, 2.0, 4.0);
+
+/// The pitch limit, 89 degrees: short of straight up or down, where yaw and
+/// pitch stop being independent and the view could flip over.
+const MAX_PITCH: f32 = 89.0_f32.to_radians();
+
+/// Defaults and ranges of `sandbox:speed` (metres per second) and
+/// `sandbox:sensitivity` (radians per unit of mouse motion). Chosen by eye: 5
+/// m/s crosses the start view in about a second; 0.002 rad per unit turns about
+/// 11 degrees per 100 units, a usual mouse feel. The ranges are a factor of 50
+/// around the defaults (speed 1 to 50) and of 100 (sensitivity 0.0001 to 0.01).
+const DEFAULT_SPEED: f32 = 5.0;
+const DEFAULT_SENSITIVITY: f32 = 0.002;
+
+/// How much faster Left Control flies.
+const FAST_FACTOR: f32 = 4.0;
 
 /// Defaults of the parameters `sandbox:saturation` and `sandbox:value`, the HSV
 /// saturation and value of the clear color. Chosen by eye: a color that is
@@ -46,6 +77,13 @@ const DEFAULT_VALUE: f32 = 0.8;
 struct Actions {
     pause: ActionId,
     interpolate: ActionId,
+    forward: ActionId,
+    back: ActionId,
+    left: ActionId,
+    right: ActionId,
+    up: ActionId,
+    down: ActionId,
+    fast: ActionId,
 }
 
 /// The parameters the game declares in `init`.
@@ -53,9 +91,11 @@ struct Actions {
 struct Params {
     saturation: ParamId,
     value: ParamId,
+    speed: ParamId,
+    sensitivity: ParamId,
 }
 
-/// The game: a hue that advances one step per tick.
+/// The game: a hue that advances one step per tick, and a camera that flies.
 #[derive(Debug)]
 struct Sandbox {
     /// Ticks into the current turn, in `0..turn`.
@@ -71,6 +111,22 @@ struct Sandbox {
     saturation: f32,
     /// HSV value of the clear color, as of the last tick that changed it.
     value: f32,
+    /// Where the camera is, as of the last tick.
+    position: Vec3,
+    /// `position` of the tick before, what the presentation interpolates from.
+    previous_position: Vec3,
+    /// Heading in radians, about +Y; positive turns left, as in glam.
+    yaw: f32,
+    /// Elevation in radians, about the camera's X; positive looks up. Always
+    /// within `MAX_PITCH`.
+    pitch: f32,
+    /// Flying speed in metres per second, as of the last tick that changed it.
+    speed: f32,
+    /// Radians per unit of mouse motion, as of the last tick that changed it.
+    sensitivity: f32,
+    /// Ticks per second, set by `init`; the distance one tick flies is
+    /// `speed / tick_hz`.
+    tick_hz: u32,
     /// Declared by `init`; `None` before it.
     actions: Option<Actions>,
     /// Declared by `init`; `None` before it.
@@ -79,7 +135,18 @@ struct Sandbox {
 
 impl Sandbox {
     fn new() -> Self {
+        // The start view looks at the cube at the origin. For the rotation
+        // `orientation` builds, the view direction is `(-sin(yaw) cos(pitch),
+        // sin(pitch), -cos(yaw) cos(pitch))`; this inverts it.
+        let toward_cube = (-START_POSITION).normalize();
         Self {
+            position: START_POSITION,
+            previous_position: START_POSITION,
+            yaw: (-toward_cube.x).atan2(-toward_cube.z),
+            pitch: toward_cube.y.asin(),
+            speed: DEFAULT_SPEED,
+            sensitivity: DEFAULT_SENSITIVITY,
+            tick_hz: TickRate::DEFAULT.hz(),
             hue: 0,
             previous_hue: 0,
             // Overwritten by `init`, which knows the tick rate; never zero, so
@@ -100,20 +167,31 @@ impl Sandbox {
 
 impl Game for Sandbox {
     fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
-        self.turn = TURN_SECONDS * setup.tick_rate().hz();
+        self.tick_hz = setup.tick_rate().hz();
+        self.turn = TURN_SECONDS * self.tick_hz;
         self.actions = Some(Actions {
-            pause: setup.action("sandbox:pause", Button::Space)?,
+            pause: setup.action("sandbox:pause", Button::P)?,
             interpolate: setup.action("sandbox:interpolate", Button::I)?,
+            forward: setup.action("sandbox:forward", Button::W)?,
+            back: setup.action("sandbox:back", Button::S)?,
+            left: setup.action("sandbox:left", Button::A)?,
+            right: setup.action("sandbox:right", Button::D)?,
+            up: setup.action("sandbox:up", Button::Space)?,
+            down: setup.action("sandbox:down", Button::LeftShift)?,
+            fast: setup.action("sandbox:fast", Button::LeftControl)?,
         });
         self.params = Some(Params {
             saturation: setup.param("sandbox:saturation", 0.0..=1.0, DEFAULT_SATURATION)?,
             value: setup.param("sandbox:value", 0.0..=1.0, DEFAULT_VALUE)?,
+            speed: setup.param("sandbox:speed", 1.0..=50.0, DEFAULT_SPEED)?,
+            sensitivity: setup.param("sandbox:sensitivity", 0.0001..=0.01, DEFAULT_SENSITIVITY)?,
         });
         Ok(())
     }
 
     fn tick(&mut self, input: &TickInput) {
         self.previous_hue = self.hue;
+        self.previous_position = self.position;
         if let Some(actions) = self.actions {
             if input.pressed(actions.pause) {
                 self.paused = !self.paused;
@@ -131,13 +209,50 @@ impl Game for Sandbox {
             if let Some(value) = input.param(params.value) {
                 self.value = value;
             }
+            if let Some(speed) = input.param(params.speed) {
+                self.speed = speed;
+            }
+            if let Some(sensitivity) = input.param(params.sensitivity) {
+                self.sensitivity = sensitivity;
+            }
         }
         if !self.paused {
             self.hue = (self.hue + 1) % self.turn;
         }
+        // Turn before moving: the keys act on the view the mouse has just
+        // produced, as the player sees it.
+        (self.yaw, self.pitch) = turned(self.yaw, self.pitch, input.look, self.sensitivity);
+        if let Some(actions) = self.actions {
+            let wish = wish_direction(input, actions, orientation(self.yaw, self.pitch));
+            let fast = if input.down(actions.fast) {
+                FAST_FACTOR
+            } else {
+                1.0
+            };
+            self.position += wish * (self.speed * fast / self.tick_hz as f32);
+        }
     }
 
-    fn present(&self, alpha: f32, frame: &mut Frame) {
+    fn present(&self, input: &PresentInput, frame: &mut Frame) {
+        let alpha = input.alpha;
+        // The view is the latest orientation plus the motion not yet ticked,
+        // not interpolated: the mouse must not lag a tick. The position is
+        // interpolated like the hue.
+        let (yaw, pitch) = turned(self.yaw, self.pitch, input.look, self.sensitivity);
+        frame.camera = Camera {
+            position: if self.interpolate {
+                self.previous_position.lerp(self.position, alpha)
+            } else {
+                self.position
+            },
+            rotation: orientation(yaw, pitch),
+            ..Camera::default()
+        };
+        frame.cubes.push(Cube {
+            center: Vec3::ZERO,
+            size: 1.0,
+            color: Color::from_srgb(0.8, 0.8, 0.8),
+        });
         let ticks = if self.interpolate {
             // The short way round: from `turn - 1` to 0 is one step forward,
             // not a trip back through the whole turn.
@@ -148,6 +263,41 @@ impl Game for Sandbox {
         };
         frame.clear_color = hue_color(ticks / self.turn as f32, self.saturation, self.value);
     }
+}
+
+/// The camera's rotation for a heading and an elevation: yaw about +Y, then
+/// pitch about the camera's own X, no roll (ADR 0010).
+fn orientation(yaw: f32, pitch: f32) -> Quat {
+    Quat::from_euler(hive::math::EulerRot::YXZ, yaw, pitch, 0.0)
+}
+
+/// `yaw` and `pitch` after mouse motion `look`: motion to the right (+x) turns
+/// right, which is a smaller yaw, and motion down (+y) looks down, a smaller
+/// pitch, by `sensitivity` radians per unit. The pitch stops at `MAX_PITCH`.
+/// Both the tick and `present` call this, so a view shown from pending motion
+/// is the view the tick that absorbs it produces, even past the clamp.
+fn turned(yaw: f32, pitch: f32, look: Look, sensitivity: f32) -> (f32, f32) {
+    let delta = look.delta();
+    (
+        // Wrapped so that a long session does not lose precision.
+        (yaw - delta.x * sensitivity).rem_euclid(TAU),
+        (pitch - delta.y * sensitivity).clamp(-MAX_PITCH, MAX_PITCH),
+    )
+}
+
+/// The direction the held movement keys ask for, as a unit vector, or zero:
+/// W/S along the full view, A/D along the camera's X, Space and Left Shift
+/// along world Y. The sum is normalized so a diagonal is no faster, and
+/// opposite keys cancel exactly into no movement.
+fn wish_direction(input: &TickInput, actions: Actions, rotation: Quat) -> Vec3 {
+    let axis = |plus: ActionId, minus: ActionId, direction: Vec3| {
+        let sign = f32::from(u8::from(input.down(plus))) - f32::from(u8::from(input.down(minus)));
+        direction * sign
+    };
+    (axis(actions.forward, actions.back, rotation * Vec3::NEG_Z)
+        + axis(actions.right, actions.left, rotation * Vec3::X)
+        + axis(actions.up, actions.down, Vec3::Y))
+    .normalize_or_zero()
 }
 
 /// The color at `turn`, a fraction of a full turn of the hue, with this
@@ -215,18 +365,19 @@ fn parse_tick_rate(args: impl IntoIterator<Item = String>) -> Result<TickRate, U
 /// scene is the same image on every run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scene {
-    /// The clear color after `CLEAR_TICKS` ticks, nothing else.
-    Clear,
+    /// The cube seen from the start view after `SCENE_TICKS` ticks, no panel.
+    Cube,
     /// The same, with the debug panel over it.
     Panel,
 }
 
-/// Ticks of the scenes `clear` and `panel`, at `SCREENSHOT_HZ`. The picture is drawn with
-/// `alpha` 0, so it shows the hue of the tick before the last: 25 of a turn of
-/// 300, the middle of the first sector (`sector` = 0.5 in `hue_color`), whose
-/// color is orange, sRGB (0.8, 0.56, 0.32). A hue in the middle of a sector
-/// keeps one ulp of float error from flipping the color into the next sector.
-const CLEAR_TICKS: u32 = 26;
+/// Ticks of the scenes `cube` and `panel`, at `SCREENSHOT_HZ`. The picture is
+/// drawn with `alpha` 0, so it shows the hue of the tick before the last: 25 of
+/// a turn of 300, the middle of the first sector (`sector` = 0.5 in
+/// `hue_color`), whose color is orange, sRGB (0.8, 0.56, 0.32). A hue in the
+/// middle of a sector keeps one ulp of float error from flipping the color into
+/// the next sector. Nothing moves the camera, so it is at the start view.
+const SCENE_TICKS: u32 = 26;
 
 /// Tick rate of the scenes: the default, written out so that a scene does not
 /// change if the default does.
@@ -241,12 +392,12 @@ const SCREENSHOT_SIZE: (u32, u32) = (1280, 720);
 const SCREENSHOT_DIR: &str = "target/screenshots";
 
 impl Scene {
-    const ALL: [Self; 2] = [Self::Clear, Self::Panel];
+    const ALL: [Self; 2] = [Self::Cube, Self::Panel];
 
     /// The name on the command line and in the file name.
     fn name(self) -> &'static str {
         match self {
-            Self::Clear => "clear",
+            Self::Cube => "cube",
             Self::Panel => "panel",
         }
     }
@@ -267,7 +418,7 @@ impl Scene {
             width,
             height,
             tick_rate,
-            ticks: CLEAR_TICKS,
+            ticks: SCENE_TICKS,
             debug_panel: self == Self::Panel,
         }
     }
@@ -326,6 +477,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             Config {
                 title: "HIVE sandbox".to_owned(),
                 tick_rate,
+                ..Config::default()
             },
         )?,
         Command::Screenshot(scene) => {
@@ -340,9 +492,18 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 #[cfg(test)]
 mod tests {
+    use hive::math::Vec2;
     use hive::{Runner, Simulation};
 
     use super::*;
+
+    /// A present with no pending look.
+    fn at(alpha: f32) -> PresentInput {
+        PresentInput {
+            alpha,
+            ..PresentInput::default()
+        }
+    }
 
     fn runner(hz: u32) -> Runner<Sandbox> {
         Runner::new(Sandbox::new(), TickRate::new(hz).unwrap()).unwrap()
@@ -392,18 +553,18 @@ mod tests {
     }
 
     #[test]
-    fn space_pauses_and_resumes() {
+    fn p_pauses_and_resumes() {
         let mut r = runner(30);
         r.frame(TickRate::DEFAULT.tick_duration());
         assert_eq!(r.simulation().game().hue, 1);
 
-        tap(&mut r, 30, Button::Space);
+        tap(&mut r, 30, Button::P);
         assert!(r.simulation().game().paused);
         let held = r.simulation().game().hue;
         r.frame(TickRate::DEFAULT.tick_duration() * 3);
         assert_eq!(r.simulation().game().hue, held);
 
-        tap(&mut r, 30, Button::Space);
+        tap(&mut r, 30, Button::P);
         assert!(!r.simulation().game().paused);
         assert_eq!(r.simulation().game().hue, held + 1);
     }
@@ -422,7 +583,7 @@ mod tests {
     fn present_goes_the_short_way_across_the_wrap() {
         let sim = stepped(30, 300);
         let mut frame = Frame::default();
-        sim.present(0.5, &mut frame);
+        sim.present(&at(0.5), &mut frame);
         assert_close(frame.clear_color, default_color(299.5 / 300.0));
         // Not the long way round (149.5 of 300).
         let long_way = default_color(149.5 / 300.0);
@@ -437,7 +598,7 @@ mod tests {
         r.frame(TickRate::DEFAULT.tick_duration() * 7);
         assert_eq!(r.simulation().game().hue, 8);
         let mut frame = Frame::default();
-        r.simulation().present(0.5, &mut frame);
+        r.simulation().present(&at(0.5), &mut frame);
         assert_close(frame.clear_color, default_color(8.0 / 300.0));
     }
 
@@ -486,8 +647,8 @@ mod tests {
             Command::Run(TickRate::new(2).unwrap())
         );
         assert_eq!(
-            parse_command(args(&["--screenshot", "clear"])).unwrap(),
-            Command::Screenshot(Scene::Clear)
+            parse_command(args(&["--screenshot", "cube"])).unwrap(),
+            Command::Screenshot(Scene::Cube)
         );
         assert_eq!(
             parse_command(args(&["--screenshot", "panel"])).unwrap(),
@@ -500,12 +661,12 @@ mod tests {
         let message = |a: &[&str]| parse_command(args(a)).unwrap_err().to_string();
         let unknown = message(&["--screenshot", "nope"]);
         assert!(
-            unknown.contains("\"nope\"") && unknown.contains("clear") && unknown.contains("panel"),
+            unknown.contains("\"nope\"") && unknown.contains("cube") && unknown.contains("panel"),
             "{unknown}"
         );
         let missing = message(&["--screenshot"]);
         assert!(
-            missing.contains("expects a scene") && missing.contains("clear"),
+            missing.contains("expects a scene") && missing.contains("cube"),
             "{missing}"
         );
     }
@@ -513,16 +674,16 @@ mod tests {
     #[test]
     fn a_screenshot_takes_no_other_argument() {
         for mixed in [
-            &["--screenshot", "clear", "--tick-rate", "2"][..],
-            &["--tick-rate", "2", "--screenshot", "clear"],
-            &["--screenshot", "clear", "extra"],
+            &["--screenshot", "cube", "--tick-rate", "2"][..],
+            &["--tick-rate", "2", "--screenshot", "cube"],
+            &["--screenshot", "cube", "extra"],
             &["--screenshot", "--tick-rate", "2"],
         ] {
             let message = parse_command(args(mixed)).unwrap_err().to_string();
             assert!(message.contains("no other argument"), "{message}");
         }
         // Without `--screenshot`, an unknown argument is still refused.
-        assert!(parse_command(args(&["clear"])).is_err());
+        assert!(parse_command(args(&["cube"])).is_err());
     }
 
     #[test]
@@ -530,7 +691,9 @@ mod tests {
         for scene in Scene::ALL {
             assert_eq!(Scene::from_name(scene.name()), Some(scene));
         }
-        assert_eq!(Scene::from_name("Clear"), None);
+        assert_eq!(Scene::from_name("Cube"), None);
+        // The scene `clear` of M1 became `cube`.
+        assert_eq!(Scene::from_name("clear"), None);
     }
 
     /// The ids the game got from `init`.
@@ -539,16 +702,18 @@ mod tests {
     }
 
     #[test]
-    fn the_game_declares_saturation_and_value_with_their_defaults() {
+    fn the_game_declares_its_parameters_with_their_ranges_and_defaults() {
         let r = runner(30);
         let params = r.simulation().params();
-        assert_eq!(params.len(), 2);
-        for (def, name, default) in [
-            (&params[0], "sandbox:saturation", 0.6),
-            (&params[1], "sandbox:value", 0.8),
+        assert_eq!(params.len(), 4);
+        for (def, name, range, default) in [
+            (&params[0], "sandbox:saturation", (0.0, 1.0), 0.6),
+            (&params[1], "sandbox:value", (0.0, 1.0), 0.8),
+            (&params[2], "sandbox:speed", (1.0, 50.0), 5.0),
+            (&params[3], "sandbox:sensitivity", (0.0001, 0.01), 0.002),
         ] {
             assert_eq!(def.name, name);
-            assert_eq!((def.min, def.max, def.default), (0.0, 1.0, default));
+            assert_eq!((def.min, def.max, def.default), (range.0, range.1, default));
         }
     }
 
@@ -578,10 +743,10 @@ mod tests {
         r.input_param(saturation, 0.0);
         // Not before the tick that sees the change.
         let mut frame = Frame::default();
-        r.simulation().present(0.0, &mut frame);
+        r.simulation().present(&at(0.0), &mut frame);
         assert!((frame.clear_color.r - frame.clear_color.g).abs() > 1e-2);
         r.step();
-        r.simulation().present(0.0, &mut frame);
+        r.simulation().present(&at(0.0), &mut frame);
         let Color { r, g, b, .. } = frame.clear_color;
         assert!(
             (r - g).abs() < 1e-6 && (g - b).abs() < 1e-6,
@@ -599,7 +764,7 @@ mod tests {
         r.input_param(value, 0.0);
         r.step();
         let mut frame = Frame::default();
-        r.simulation().present(0.0, &mut frame);
+        r.simulation().present(&at(0.0), &mut frame);
         assert_close(frame.clear_color, Color::from_srgb(0.0, 0.0, 0.0));
     }
 
@@ -615,41 +780,303 @@ mod tests {
         hive::screenshot(Sandbox::new(), &scene.spec()).unwrap()
     }
 
-    /// The `clear` scene is the orange of the middle of the first hue sector.
-    /// A GPU test: it renders offscreen, so it needs an adapter (ADR 0004,
-    /// step 4 of the M1 plan: the software one will do).
+    /// The corners of the `cube` scene are the orange of the middle of the
+    /// first hue sector, the background of M1's `clear`; its centre is the
+    /// cube, which is not orange. A GPU test: it renders offscreen, so it
+    /// needs an adapter (ADR 0004: a software adapter will do).
     #[test]
-    fn the_clear_scene_is_orange() {
-        let image = shoot(Scene::Clear);
+    fn the_cube_scene_has_a_cube_on_an_orange_background() {
+        let image = shoot(Scene::Cube);
         assert_eq!((image.width, image.height), (1280, 720));
-        for (x, y) in [(0, 0), (640, 360), (1279, 719)] {
+        for (x, y) in [(0, 0), (1279, 719)] {
             let pixel = image.pixel(x, y);
             for (got, want) in pixel.into_iter().zip([204, 143, 82, 255]) {
                 assert!(got.abs_diff(want) <= 1, "pixel ({x}, {y}) is {pixel:?}");
             }
         }
+        let centre = image.pixel(640, 360);
+        let background = [204, 143, 82];
+        assert!(
+            centre
+                .into_iter()
+                .zip(background)
+                .any(|(got, want)| got.abs_diff(want) > 30),
+            "the centre pixel {centre:?} is the background"
+        );
     }
 
-    /// The `panel` scene is the `clear` one with the panel over it: the same
-    /// size, and at least 1% of the pixels differ (the plan's "Done when").
+    /// The `panel` scene is the `cube` one with the panel over it: the same
+    /// size, and at least 1% of the pixels differ (enough that the panel is
+    /// visibly there, not a rounding difference).
     #[test]
-    fn the_panel_scene_differs_from_clear() {
-        let clear = shoot(Scene::Clear);
+    fn the_panel_scene_differs_from_cube() {
+        let cube = shoot(Scene::Cube);
         let panel = shoot(Scene::Panel);
-        assert_eq!((panel.width, panel.height), (clear.width, clear.height));
-        let differing = clear
+        assert_eq!((panel.width, panel.height), (cube.width, cube.height));
+        let differing = cube
             .rgba
             .chunks_exact(4)
             .zip(panel.rgba.chunks_exact(4))
             .filter(|(a, b)| a != b)
             .count();
-        let pixels = clear.rgba.len() / 4;
+        let pixels = cube.rgba.len() / 4;
         assert!(
             differing * 100 >= pixels,
             "only {differing} of {pixels} pixels differ"
         );
         // The panel is in the top-left corner; the opposite corner is clear.
-        assert_ne!(clear.pixel(20, 20), panel.pixel(20, 20));
-        assert_eq!(clear.pixel(1279, 719), panel.pixel(1279, 719));
+        assert_ne!(cube.pixel(20, 20), panel.pixel(20, 20));
+        assert_eq!(cube.pixel(1279, 719), panel.pixel(1279, 719));
+    }
+
+    // Flying. `fly` runs one tick with `buttons` held and `look` moved.
+
+    const HZ: u32 = 30;
+
+    /// Holds `buttons`, moves the mouse by `look`, runs one tick and releases.
+    fn fly(r: &mut Runner<Sandbox>, buttons: &[Button], look: Vec2) {
+        for &button in buttons {
+            r.input_button(button, true, false);
+        }
+        r.input_look(look);
+        r.step();
+        for &button in buttons {
+            r.input_button(button, false, false);
+        }
+    }
+
+    /// The camera `present` builds at `alpha` with `look` pending.
+    fn camera_of(r: &Runner<Sandbox>, alpha: f32, look: Vec2) -> Camera {
+        let mut frame = Frame::default();
+        let input = PresentInput {
+            alpha,
+            look: Look::new(look),
+        };
+        r.simulation().present(&input, &mut frame);
+        frame.camera
+    }
+
+    /// A runner after its first tick, so the parameters have their defaults in
+    /// the game and the camera has not moved.
+    fn started() -> Runner<Sandbox> {
+        let mut r = runner(HZ);
+        fly(&mut r, &[], Vec2::ZERO);
+        r
+    }
+
+    /// Whether two rotations are the same one. `Quat::angle_between` is no use
+    /// here: near zero its `acos` turns a rounding error of 1e-7 into 5e-4.
+    fn same_view(a: Quat, b: Quat) -> bool {
+        a.dot(b).abs() > 1.0 - 1e-6
+    }
+
+    /// The angle in radians of the rotation from `a` to `b`, for angles well
+    /// above zero (see `same_view`).
+    fn turn_angle(a: Quat, b: Quat) -> f32 {
+        a.angle_between(b)
+    }
+
+    fn assert_near(a: Vec3, b: Vec3) {
+        assert!((a - b).length() < 1e-4, "{a} is not {b}");
+    }
+
+    #[test]
+    fn the_start_view_looks_at_the_cube() {
+        let r = runner(HZ);
+        let camera = camera_of(&r, 0.0, Vec2::ZERO);
+        assert_eq!(camera.position, START_POSITION);
+        assert_near(camera.forward(), (-START_POSITION).normalize());
+        assert!(camera.forward().y < 0.0, "looks down at the cube");
+        let mut frame = Frame::default();
+        r.simulation().present(&at(0.0), &mut frame);
+        assert_eq!(frame.cubes.len(), 1);
+        assert_eq!(
+            (frame.cubes[0].center, frame.cubes[0].size),
+            (Vec3::ZERO, 1.0)
+        );
+    }
+
+    #[test]
+    fn w_for_one_tick_flies_speed_over_tick_rate_along_the_view() {
+        let mut r = started();
+        let view = camera_of(&r, 1.0, Vec2::ZERO).forward();
+        fly(&mut r, &[Button::W], Vec2::ZERO);
+        let moved = r.simulation().game().position - START_POSITION;
+        assert_near(moved, view * (DEFAULT_SPEED / HZ as f32));
+        // The pitch counts: the cube is below, so W goes down.
+        assert!(moved.y < 0.0);
+    }
+
+    #[test]
+    fn a_diagonal_is_no_faster() {
+        let distance = |buttons: &[Button]| {
+            let mut r = started();
+            fly(&mut r, buttons, Vec2::ZERO);
+            (r.simulation().game().position - START_POSITION).length()
+        };
+        let straight = distance(&[Button::W]);
+        assert!((straight - DEFAULT_SPEED / HZ as f32).abs() < 1e-5);
+        for pair in [
+            [Button::W, Button::D],
+            [Button::W, Button::A],
+            [Button::S, Button::D],
+            [Button::W, Button::Space],
+        ] {
+            assert!((distance(&pair) - straight).abs() < 1e-5, "{pair:?}");
+        }
+    }
+
+    #[test]
+    fn opposite_keys_cancel() {
+        for pair in [
+            [Button::W, Button::S],
+            [Button::A, Button::D],
+            [Button::Space, Button::LeftShift],
+        ] {
+            let mut r = started();
+            fly(&mut r, &pair, Vec2::ZERO);
+            assert_eq!(r.simulation().game().position, START_POSITION, "{pair:?}");
+        }
+    }
+
+    #[test]
+    fn the_strafe_and_the_vertical_keys_follow_their_axes() {
+        let mut r = started();
+        let rotation = camera_of(&r, 1.0, Vec2::ZERO).rotation;
+        let step = DEFAULT_SPEED / HZ as f32;
+        for (buttons, direction) in [
+            (&[Button::D][..], rotation * Vec3::X),
+            (&[Button::A], rotation * Vec3::NEG_X),
+            (&[Button::S], rotation * Vec3::Z),
+            // World Y, whatever the pitch.
+            (&[Button::Space], Vec3::Y),
+            (&[Button::LeftShift], Vec3::NEG_Y),
+        ] {
+            let before = r.simulation().game().position;
+            fly(&mut r, buttons, Vec2::ZERO);
+            assert_near(r.simulation().game().position - before, direction * step);
+        }
+    }
+
+    #[test]
+    fn left_control_flies_four_times_faster() {
+        let mut r = started();
+        fly(&mut r, &[Button::W, Button::LeftControl], Vec2::ZERO);
+        let fast = (r.simulation().game().position - START_POSITION).length();
+        assert!((fast - 4.0 * DEFAULT_SPEED / HZ as f32).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_speed_parameter_scales_the_flight() {
+        let mut r = started();
+        let speed = params_of(&r).speed;
+        r.input_param(speed, 20.0);
+        fly(&mut r, &[Button::W], Vec2::ZERO);
+        let moved = (r.simulation().game().position - START_POSITION).length();
+        assert!((moved - 20.0 / HZ as f32).abs() < 1e-5);
+    }
+
+    #[test]
+    fn motion_to_the_right_turns_right_and_down_looks_down() {
+        let r = started();
+        let before = camera_of(&r, 0.0, Vec2::ZERO);
+        let right = before.rotation * Vec3::X;
+        let sensitivity = DEFAULT_SENSITIVITY;
+
+        // +x: the view turns toward what was on its right, by x * sensitivity.
+        let turned = camera_of(&r, 0.0, Vec2::new(100.0, 0.0));
+        assert!(turned.forward().dot(right) > 0.0);
+        assert!((turn_angle(before.rotation, turned.rotation) - 100.0 * sensitivity).abs() < 1e-3);
+        // +y: the view tips down.
+        let tipped = camera_of(&r, 0.0, Vec2::new(0.0, 100.0));
+        assert!(tipped.forward().y < before.forward().y);
+        assert!((turn_angle(before.rotation, tipped.rotation) - 100.0 * sensitivity).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_sensitivity_parameter_scales_the_turn() {
+        let mut r = started();
+        let sensitivity = params_of(&r).sensitivity;
+        r.input_param(sensitivity, 0.01);
+        let before = camera_of(&r, 0.0, Vec2::ZERO).forward();
+        fly(&mut r, &[], Vec2::new(0.0, 10.0));
+        let after = camera_of(&r, 0.0, Vec2::ZERO).forward();
+        assert!((before.angle_between(after) - 0.1).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_tick_absorbs_what_present_showed() {
+        let mut r = started();
+        for look in [Vec2::new(37.0, -12.0), Vec2::new(-500.0, 60.0)] {
+            let shown = camera_of(&r, 0.0, look);
+            fly(&mut r, &[], look);
+            let ticked = camera_of(&r, 0.0, Vec2::ZERO);
+            assert!(
+                same_view(shown.rotation, ticked.rotation),
+                "the view jumped"
+            );
+        }
+    }
+
+    #[test]
+    fn pitch_stops_at_89_degrees_in_tick_and_present_alike() {
+        let max = 89.0_f32.to_radians();
+        for sign in [1.0, -1.0] {
+            // Far past the limit: 100 000 units is 200 radians.
+            let look = Vec2::new(0.0, sign * 100_000.0);
+            let mut r = started();
+            // Present, from pending motion.
+            let shown = camera_of(&r, 0.0, look);
+            assert!((shown.forward().y.asin() + sign * max).abs() < 1e-4);
+            // Tick, and the jump the clamp is there to prevent.
+            fly(&mut r, &[], look);
+            assert!((r.simulation().game().pitch + sign * max).abs() < 1e-6);
+            let ticked = camera_of(&r, 0.0, Vec2::ZERO);
+            assert!(same_view(shown.rotation, ticked.rotation));
+            // More motion in the same direction changes nothing.
+            let more = camera_of(&r, 0.0, look);
+            assert!(same_view(more.rotation, ticked.rotation));
+        }
+    }
+
+    #[test]
+    fn the_tick_turns_before_it_moves() {
+        let mut r = started();
+        // A quarter turn to the right, level: from the start heading, which is
+        // some yaw, W must go along the new view, not the old one.
+        let quarter = std::f32::consts::FRAC_PI_2 / DEFAULT_SENSITIVITY;
+        let old = camera_of(&r, 0.0, Vec2::ZERO).forward();
+        let new = camera_of(&r, 0.0, Vec2::new(quarter, 0.0)).forward();
+        assert!(
+            old.angle_between(new) > 0.5,
+            "the turn is too small to tell"
+        );
+        fly(&mut r, &[Button::W], Vec2::new(quarter, 0.0));
+        let moved = (r.simulation().game().position - START_POSITION).normalize();
+        assert_near(moved, new);
+    }
+
+    #[test]
+    fn present_interpolates_the_position_and_not_the_view() {
+        let mut r = started();
+        fly(&mut r, &[Button::W], Vec2::new(40.0, 0.0));
+        let game = r.simulation().game();
+        let (from, to) = (game.previous_position, game.position);
+        assert_ne!(from, to);
+        assert_near(camera_of(&r, 0.0, Vec2::ZERO).position, from);
+        assert_near(camera_of(&r, 0.5, Vec2::ZERO).position, (from + to) / 2.0);
+        assert_near(camera_of(&r, 1.0, Vec2::ZERO).position, to);
+        // The view is the latest orientation at any alpha.
+        let at_0 = camera_of(&r, 0.0, Vec2::ZERO).rotation;
+        let at_half = camera_of(&r, 0.5, Vec2::ZERO).rotation;
+        assert!(same_view(at_0, at_half));
+
+        // With interpolation off, the position is the latest one.
+        tap(&mut r, HZ, Button::I);
+        assert!(!r.simulation().game().interpolate);
+        fly(&mut r, &[Button::W], Vec2::ZERO);
+        let game = r.simulation().game();
+        assert_ne!(game.previous_position, game.position);
+        assert_near(camera_of(&r, 0.5, Vec2::ZERO).position, game.position);
     }
 }

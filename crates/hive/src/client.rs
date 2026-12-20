@@ -9,11 +9,20 @@
 //! plain data, [`debug`] runs it, records the loop's metrics and routes input
 //! between the panel and the game, and [`app`] connects them to the window.
 //! The key left of `1` hides and shows it.
+//!
+//! A left click outside the panel captures the mouse for mouse look and Escape
+//! releases it ([`capture`] holds the rules, [`app`] applies them).
+//!
+//! With [`Config::shader_reload`] (on in debug builds) [`app`] also watches the
+//! renderer's shader files and reloads one when it is saved; a failure is
+//! listed on the panel until that shader loads again.
 
 mod app;
 mod buttons;
+mod capture;
 mod debug;
 mod panel;
+mod scene;
 mod screenshot;
 mod stats;
 
@@ -37,6 +46,15 @@ pub struct Config {
     pub title: String,
     /// The simulation's ticks per second.
     pub tick_rate: TickRate,
+    /// Watch the engine's shader files (`hive_render::SHADER_FILES`) and swap
+    /// in a new source when one is saved, without a restart. A source that
+    /// does not compile is refused: the last good shader keeps drawing and the
+    /// error shows on the debug panel and in the log. The files are found at
+    /// their source path at compile time, so this works only on the machine
+    /// that built the program; a path that does not exist is logged once and
+    /// not watched. No effect on the web, which has no files. Defaults to
+    /// `cfg!(debug_assertions)`: on in debug builds, off in release.
+    pub shader_reload: bool,
 }
 
 impl Default for Config {
@@ -44,6 +62,7 @@ impl Default for Config {
         Self {
             title: "HIVE".to_owned(),
             tick_rate: TickRate::DEFAULT,
+            shader_reload: cfg!(debug_assertions),
         }
     }
 }
@@ -126,6 +145,7 @@ pub fn run<G: Game>(game: G, config: Config) -> Result<(), RunError> {
         event_loop.create_proxy(),
         Rc::clone(&failure),
         config.tick_rate,
+        config.shader_reload,
     );
     run_event_loop(event_loop, app).map_err(|e| fatal(RunError::Window(Box::new(e))))?;
     // The binding ends the borrow before `failure` is dropped.

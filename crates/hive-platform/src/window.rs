@@ -96,6 +96,99 @@ where
     }
 }
 
+/// Whether the browser took pointer lock away since the last call, or refused
+/// a request for it. Always `false` on desktop.
+///
+/// Winit's web backend reports neither: the browser leaves pointer lock by
+/// itself on Escape (and when the page loses the focus), and a refused request
+/// (the lock needs a user gesture, and the browser can say no) is only an event
+/// on the document. A caller that thinks it holds the lock asks this each frame
+/// and each event, so its idea of "captured" follows the real lock.
+///
+/// It answers from the document's own events alone: true once after each
+/// `pointerlockchange` in which `pointerLockElement` went from set to none, and
+/// once after each `pointerlockerror`. This includes the lock ending because
+/// the caller asked for it, so a caller that released by itself sees one more
+/// `true` and must treat a loss while not captured as nothing.
+///
+/// The first call installs the document's listeners, so the first call must
+/// come before the first lock request (the app calls it every frame).
+pub fn pointer_lock_lost() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        pointer_lock::take_lost()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        false
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod pointer_lock {
+    //! The document's pointer lock events, kept as two flags the app polls.
+
+    use std::cell::Cell;
+
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+    use web_sys::Event;
+
+    // The page has one thread, so thread-local is page-global; a `Cell` needs
+    // no lock.
+    thread_local! {
+        /// The lock was lost or refused, and nobody asked yet.
+        static LOST: Cell<bool> = const { Cell::new(false) };
+        /// The listeners are installed.
+        static WATCHING: Cell<bool> = const { Cell::new(false) };
+        /// The document had a pointer lock element at the last change.
+        static LOCKED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Returns whether the lock was lost since the last call, and clears it.
+    pub(super) fn take_lost() -> bool {
+        watch();
+        LOST.with(Cell::take)
+    }
+
+    /// Installs the two listeners, once. The closures live as long as the page,
+    /// so they are leaked on purpose.
+    fn watch() {
+        if WATCHING.with(|watching| watching.replace(true)) {
+            return;
+        }
+        let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+            return;
+        };
+        let reader = document.clone();
+        let on_change = Closure::<dyn FnMut(Event)>::new(move |_event: Event| {
+            let locked = reader.pointer_lock_element().is_some();
+            if LOCKED.with(|was| was.replace(locked)) && !locked {
+                LOST.with(|lost| lost.set(true));
+            }
+        });
+        let on_error = Closure::<dyn FnMut(Event)>::new(|_event: Event| {
+            LOST.with(|lost| lost.set(true));
+        });
+        // A listener that cannot be added leaves the flags false, so the app
+        // would never learn that the lock is gone (the browser takes Escape
+        // for itself while it holds the lock): say so in the log.
+        for (name, closure) in [
+            ("pointerlockchange", &on_change),
+            ("pointerlockerror", &on_error),
+        ] {
+            if document
+                .add_event_listener_with_callback(name, closure.as_ref().unchecked_ref())
+                .is_err()
+            {
+                log::error!("cannot listen to `{name}`: the mouse capture may outlive the lock");
+            }
+        }
+        on_change.forget();
+        on_error.forget();
+    }
+}
+
 /// Tells the user that the program cannot go on.
 ///
 /// Always logs `message` as an error. On the web it also writes it into the

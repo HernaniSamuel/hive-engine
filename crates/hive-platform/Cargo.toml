@@ -10,7 +10,7 @@ workspace = true
 
 [features]
 # The window and the event loop. Off for a headless build (a dedicated server).
-window = ["dep:winit", "dep:pollster", "dep:wasm-bindgen-futures", "dep:web-sys"]
+window = ["dep:winit", "dep:pollster", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys"]
 
 [dependencies]
 log.workspace = true
@@ -24,5 +24,6 @@ pollster = { workspace = true, optional = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 console_error_panic_hook.workspace = true
 console_log.workspace = true
+wasm-bindgen = { workspace = true, optional = true }
 wasm-bindgen-futures = { workspace = true, optional = true }
 web-sys = { workspace = true, optional = true }

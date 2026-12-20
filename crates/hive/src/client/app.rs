@@ -2,9 +2,12 @@
 //!
 //! It also owns the debug panel's input: while the panel is shown every event
 //! goes to egui first, and what egui takes does not reach the game (see
-//! [`super::debug`] for the rules).
+//! [`super::debug`] for the rules), and the mouse capture: it applies what
+//! [`CursorCapture`] decides to the window and sends mouse motion to the game
+//! only while the cursor is captured.
 
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,23 +15,33 @@ use std::time::Duration;
 use hive_diagnostics::{Metrics, Settings, Stopwatch};
 use hive_platform::IS_WEB;
 use hive_platform::time::Instant;
+use hive_platform::watch::{FileWatcher, read_to_string};
 use hive_platform::window::winit::application::ApplicationHandler;
 use hive_platform::window::winit::dpi::PhysicalSize;
-use hive_platform::window::winit::event::{ElementState, StartCause, WindowEvent};
+use hive_platform::window::winit::event::{
+    DeviceEvent, DeviceId, ElementState, MouseButton, StartCause, WindowEvent,
+};
 use hive_platform::window::winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
-use hive_platform::window::winit::keyboard::PhysicalKey;
-use hive_platform::window::winit::window::{CursorIcon, Window, WindowId};
-use hive_platform::window::{show_fatal_error, spawn, window_attributes};
-use hive_render::egui::ViewportId;
-use hive_render::{Presented, RenderError, RenderSettings, Renderer};
+use hive_platform::window::winit::keyboard::{KeyCode, PhysicalKey};
+use hive_platform::window::winit::window::{CursorGrabMode, CursorIcon, Window, WindowId};
+use hive_platform::window::{
+    block_on, pointer_lock_lost, show_fatal_error, spawn, window_attributes,
+};
+use hive_render::egui::{self, ViewportId};
+use hive_render::{
+    CubeInstance, Presented, RenderError, RenderSettings, Renderer, SHADER_FILES, ShaderFile,
+};
 
 use super::buttons::{button_from_key, button_from_mouse};
+use super::capture::{CursorCapture, Grab, hidden_from_egui};
 use super::debug::{
     DebugPanel, FrameTimer, PanelFrame, is_toggle_key, key_to_egui, key_to_game, mouse_to_game,
 };
-use super::panel::{PRESENT, RENDER, SIM};
+use super::panel::{PRESENT, RENDER, SIM, ShaderFailures};
+use super::scene::scene_of;
 use super::stats::FrameStats;
 use super::{RunError, UserEvent};
+use crate::math::Vec2;
 use crate::{Frame, Game, Runner, TickRate};
 
 /// How long a window that reports itself as hidden waits between frames, when
@@ -41,6 +54,41 @@ const HIDDEN_FRAME_INTERVAL: Duration = Duration::from_millis(100);
 const NO_WEBGPU: &str = "WebGPU is not available in this browser. HIVE needs a browser with \
                          WebGPU turned on, such as a current Chrome, Edge, Firefox or Safari.";
 
+/// The shader files being watched for hot reload.
+struct ShaderWatch {
+    watcher: FileWatcher,
+    /// The shader behind each index of `watcher`: the files of
+    /// `SHADER_FILES` that existed at startup, in that order.
+    files: Vec<ShaderFile>,
+}
+
+impl ShaderWatch {
+    /// Watches the shader files that exist. A path that does not exist (the
+    /// program runs on a machine without the source tree) is logged once and
+    /// left out; with no file left there is nothing to watch.
+    fn new() -> Option<Self> {
+        let mut files = Vec::new();
+        for file in SHADER_FILES {
+            if Path::new(file.path).is_file() {
+                files.push(*file);
+            } else {
+                log::warn!(
+                    "shader {}: {} does not exist, so it is not reloaded when saved",
+                    file.name,
+                    file.path
+                );
+            }
+        }
+        if files.is_empty() {
+            return None;
+        }
+        Some(Self {
+            watcher: FileWatcher::new(files.iter().map(|file| file.path)),
+            files,
+        })
+    }
+}
+
 /// The state of the app loop. Created before the event loop runs; the window
 /// and the renderer arrive later, from `resumed` and a user event.
 pub(super) struct App<G: Game> {
@@ -52,6 +100,9 @@ pub(super) struct App<G: Game> {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     frame: Frame,
+    /// The frame's cubes as the renderer takes them, kept between frames to
+    /// reuse the allocation.
+    instances: Vec<CubeInstance>,
     /// The window's size in physical pixels, as of the last event.
     size: PhysicalSize<u32>,
     /// Winit reported `Occluded(true)`.
@@ -76,6 +127,12 @@ pub(super) struct App<G: Game> {
     egui_state: Option<egui_winit::State>,
     /// The renderer's settings, which the panel edits and the app applies.
     render_settings: RenderSettings,
+    /// Whether the mouse is captured for mouse look (see [`super::capture`]).
+    capture: CursorCapture,
+    /// The shader files watched for hot reload; `None` when it is off.
+    shader_watch: Option<ShaderWatch>,
+    /// The shaders whose last reload failed, for the panel.
+    shader_errors: ShaderFailures,
 }
 
 impl<G: Game> App<G> {
@@ -85,6 +142,7 @@ impl<G: Game> App<G> {
         proxy: EventLoopProxy<UserEvent>,
         failure: Rc<RefCell<Option<RunError>>>,
         tick_rate: TickRate,
+        shader_reload: bool,
     ) -> Self {
         let now = Instant::now();
         Self {
@@ -95,6 +153,7 @@ impl<G: Game> App<G> {
             window: None,
             renderer: None,
             frame: Frame::default(),
+            instances: Vec::new(),
             size: PhysicalSize::new(0, 0),
             occluded: false,
             asleep: false,
@@ -107,6 +166,48 @@ impl<G: Game> App<G> {
             panel: DebugPanel::new(tick_rate),
             egui_state: None,
             render_settings: RenderSettings::default(),
+            capture: CursorCapture::new(),
+            // The web has no files to watch: no point in a warning per shader.
+            shader_watch: (shader_reload && !IS_WEB).then(ShaderWatch::new).flatten(),
+            shader_errors: ShaderFailures::default(),
+        }
+    }
+
+    /// Reloads the shaders whose files were saved since the last frame, if
+    /// hot reload is on and the renderer exists.
+    ///
+    /// Each outcome is logged, and a failure is kept for the panel until that
+    /// shader loads again. The reload runs to the end here
+    /// (`hive_platform::window::block_on`): wgpu's error scopes belong to the
+    /// thread that pushes them, and this keeps the push and the pop on this one.
+    fn reload_shaders(&mut self) {
+        let (Some(watch), Some(renderer)) = (&mut self.shader_watch, &mut self.renderer) else {
+            return;
+        };
+        for index in watch.watcher.poll(Instant::now()) {
+            let file = watch.files[index];
+            let source = match read_to_string(Path::new(file.path)) {
+                Ok(source) => source,
+                Err(error) => {
+                    let message = format!("cannot read {}: {error}", file.path);
+                    log::error!("shader {}: {message}", file.name);
+                    self.shader_errors.fail(file.name, message);
+                    continue;
+                }
+            };
+            let Some(result) = block_on(renderer.reload_shader(file.name, &source)) else {
+                continue;
+            };
+            match result {
+                Ok(()) => {
+                    log::info!("shader {} reloaded", file.name);
+                    self.shader_errors.succeed(file.name);
+                }
+                Err(error) => {
+                    log::error!("shader {} not reloaded: {error}", file.name);
+                    self.shader_errors.fail(file.name, error.to_string());
+                }
+            }
         }
     }
 
@@ -155,6 +256,7 @@ impl<G: Game> App<G> {
     /// One frame: ticks the simulation for the time that passed, presents,
     /// draws, and asks for the next.
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        self.poll_pointer_lock();
         if self.asleep {
             return;
         }
@@ -168,6 +270,8 @@ impl<G: Game> App<G> {
         };
         self.last_frame = now;
         self.timer.begin(&mut self.metrics, now);
+        // Before the frame is drawn, so a saved shader shows in this one.
+        self.reload_shaders();
 
         let stopwatch = Stopwatch::start();
         let ticks = self.runner.frame(elapsed);
@@ -202,10 +306,10 @@ impl<G: Game> App<G> {
             if self.render_settings != settings_before {
                 renderer.apply_settings(&self.render_settings);
             }
-            let color = self.frame.clear_color;
+            let scene = scene_of(&self.frame, &mut self.instances);
             let stopwatch = Stopwatch::start();
             let result = renderer.render(
-                [color.r, color.g, color.b],
+                &scene,
                 panel.as_ref().map(PanelFrame::ui),
                 &mut self.metrics,
             );
@@ -247,9 +351,13 @@ impl<G: Game> App<G> {
         let state = self.egui_state.as_mut()?;
         let input = state.take_egui_input(window);
         let mut settings: [&mut dyn Settings; 1] = [&mut self.render_settings];
-        let mut frame = self
-            .panel
-            .run(input, &mut self.runner, &mut self.metrics, &mut settings);
+        let mut frame = self.panel.run(
+            input,
+            &mut self.runner,
+            &mut self.metrics,
+            &mut settings,
+            self.shader_errors.as_slice(),
+        );
         state.handle_platform_output(window, std::mem::take(&mut frame.platform_output));
         Some(frame)
     }
@@ -257,9 +365,14 @@ impl<G: Game> App<G> {
     /// Gives `event` to egui if the panel is shown, and says whether egui
     /// consumed it (the pointer is over the panel, or it is being dragged).
     ///
-    /// Tab and the toggle key are never given (see [`key_to_egui`]).
+    /// Tab and the toggle key are never given (see [`key_to_egui`]), and
+    /// while the cursor is captured neither are pointer events (see
+    /// [`hidden_from_egui`]).
     fn feed_panel(&mut self, event: &WindowEvent) -> bool {
         if !self.panel.is_visible() || self.renderer.is_none() {
+            return false;
+        }
+        if self.capture.is_captured() && hidden_from_egui(event) {
             return false;
         }
         if let WindowEvent::KeyboardInput { event: key, .. } = event
@@ -303,6 +416,55 @@ impl<G: Game> App<G> {
                 state.egui_input_mut().events.clear();
             }
             window.set_cursor(CursorIcon::Default);
+        }
+    }
+
+    /// Grabs the cursor for mouse look: locked where the platform has it,
+    /// else confined to the window, and hidden. If the window refuses both the
+    /// capture is cancelled (and logged, once): the click did nothing.
+    ///
+    /// The panel is told the pointer is gone, so that it does not keep
+    /// showing what was under the cursor.
+    fn grab_cursor(&mut self) {
+        let Some(window) = &self.window else {
+            let _ = self.capture.on_grab_failed();
+            return;
+        };
+        let grabbed = window
+            .set_cursor_grab(CursorGrabMode::Locked)
+            .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
+        match grabbed {
+            Ok(()) => {
+                window.set_cursor_visible(false);
+                if let Some(state) = &mut self.egui_state {
+                    state.egui_input_mut().events.push(egui::Event::PointerGone);
+                }
+            }
+            Err(error) => {
+                if self.capture.on_grab_failed() {
+                    log::warn!("the window refuses to grab the cursor, so no mouse look: {error}");
+                }
+            }
+        }
+    }
+
+    /// Gives the cursor back: free and visible. Called after `capture` said it
+    /// is no longer captured.
+    fn release_cursor(&self) {
+        if let Some(window) = &self.window {
+            // Releasing a grab that is already gone (the browser left pointer
+            // lock by itself) fails or does nothing; either way the cursor is
+            // free, so the result has nothing to tell.
+            let _ = window.set_cursor_grab(CursorGrabMode::None);
+            window.set_cursor_visible(true);
+        }
+    }
+
+    /// Follows the platform's own end of the capture (the browser leaving or
+    /// refusing pointer lock; never on desktop).
+    fn poll_pointer_lock(&mut self) {
+        if pointer_lock_lost() && self.capture.on_lock_lost() {
+            self.release_cursor();
         }
     }
 
@@ -413,6 +575,21 @@ impl<G: Game> ApplicationHandler<UserEvent> for App<G> {
         if self.window.as_ref().map(|w| w.id()) != Some(window_id) {
             return;
         }
+        self.poll_pointer_lock();
+        // Escape while captured is the engine's: it releases the cursor and
+        // reaches neither egui nor the game.
+        if let WindowEvent::KeyboardInput {
+            event: key,
+            is_synthetic: false,
+            ..
+        } = &event
+            && key.state == ElementState::Pressed
+            && key.physical_key == PhysicalKey::Code(KeyCode::Escape)
+            && self.capture.on_escape()
+        {
+            self.release_cursor();
+            return;
+        }
         // The panel looks first at everything, so that what it takes does not
         // reach the game.
         let consumed = self.feed_panel(&event);
@@ -429,7 +606,12 @@ impl<G: Game> ApplicationHandler<UserEvent> for App<G> {
                 self.occluded = occluded;
                 self.refresh_sleep();
             }
-            WindowEvent::Focused(false) => self.runner.input_focus_lost(),
+            WindowEvent::Focused(false) => {
+                if self.capture.on_focus_lost() {
+                    self.release_cursor();
+                }
+                self.runner.input_focus_lost();
+            }
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
@@ -450,6 +632,14 @@ impl<G: Game> ApplicationHandler<UserEvent> for App<G> {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let down = state == ElementState::Pressed;
+                // The click that captures is the engine's, never the game's.
+                if down
+                    && button == MouseButton::Left
+                    && self.capture.on_left_press(consumed) == Grab::Capture
+                {
+                    self.grab_cursor();
+                    return;
+                }
                 if let Some(button) = button_from_mouse(button)
                     && mouse_to_game(down, consumed)
                 {
@@ -458,6 +648,21 @@ impl<G: Game> ApplicationHandler<UserEvent> for App<G> {
             }
             WindowEvent::RedrawRequested => self.redraw(event_loop),
             _ => {}
+        }
+    }
+
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _device_id: DeviceId,
+        event: DeviceEvent,
+    ) {
+        if let DeviceEvent::MouseMotion { delta: (x, y) } = event {
+            self.poll_pointer_lock();
+            // The web sends this for every pointer move, locked or not.
+            if self.capture.is_captured() {
+                self.runner.input_look(Vec2::new(x as f32, y as f32));
+            }
         }
     }
 

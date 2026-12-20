@@ -3,11 +3,14 @@
 use hive_diagnostics::{Metrics, Stopwatch};
 
 use crate::UiFrame;
+use crate::cube::CubePainter;
+use crate::depth::DEPTH_CLEAR;
 use crate::device::Gpu;
-use crate::metrics::RENDER_UI;
+use crate::metrics::{RENDER_SCENE, RENDER_UI};
+use crate::scene::Scene;
 use crate::ui::UiPainter;
 
-/// Where a frame is drawn: two views of one texture.
+/// Where a frame is drawn: two views of one texture, and the depth buffer.
 ///
 /// The 3D passes draw through `view`, an sRGB one, so linear colors are
 /// encoded by the hardware; the egui pass draws through `ui_view`, normally
@@ -19,23 +22,28 @@ pub(crate) struct FrameTarget<'a> {
     /// The format `ui_view` was created with; the painter picks its pipeline
     /// from it.
     pub(crate) ui_format: wgpu::TextureFormat,
+    /// The scene pass's depth buffer, the texture's size.
+    pub(crate) depth_view: &'a wgpu::TextureView,
     /// The texture's size in pixels.
     pub(crate) size: (u32, u32),
 }
 
-/// Encodes one frame into `target`: the whole target cleared to `clear`,
-/// linear RGB, then `ui` over it if there is any.
+/// Encodes one frame into `target`: the scene pass (the whole target cleared
+/// to the scene's color, the depth buffer cleared, the cubes drawn), then `ui`
+/// over it if there is any.
 ///
 /// The one place that knows the pass list; a surface texture and the offscreen
-/// texture are drawn by it alike. Passes that follow the clear go here.
+/// texture are drawn by it alike. Passes that follow the scene go here.
 ///
-/// The time spent preparing and encoding `ui` is added to `RENDER_UI` in
-/// `metrics`; with no `ui` nothing is recorded.
+/// The time spent preparing and encoding the scene is added to `RENDER_SCENE`
+/// in `metrics`, and that of `ui` to `RENDER_UI`; with no `ui` nothing is
+/// recorded for it.
 pub(crate) fn encode_frame(
     gpu: &Gpu,
+    cubes: &mut CubePainter,
     painter: &mut UiPainter,
     target: &FrameTarget<'_>,
-    clear: [f32; 3],
+    scene: &Scene<'_>,
     ui: Option<&UiFrame<'_>>,
     metrics: &mut Metrics,
 ) -> wgpu::CommandBuffer {
@@ -44,27 +52,10 @@ pub(crate) fn encode_frame(
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("hive frame"),
         });
-    {
-        // The pass only clears; dropping it ends it.
-        let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("clear"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target.view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: f64::from(clear[0]),
-                        g: f64::from(clear[1]),
-                        b: f64::from(clear[2]),
-                        a: 1.0,
-                    }),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..wgpu::RenderPassDescriptor::default()
-        });
-    }
+
+    let stopwatch = Stopwatch::start();
+    draw_scene(&mut encoder, gpu, cubes, target, scene);
+    metrics.record(RENDER_SCENE, stopwatch.elapsed());
 
     // With nothing to draw there is no pass, so a frame without a panel costs
     // what it did before the panel existed.
@@ -74,6 +65,53 @@ pub(crate) fn encode_frame(
         metrics.record(RENDER_UI, stopwatch.elapsed());
     }
     encoder.finish()
+}
+
+/// The scene pass: clears the color to the scene's color and the depth to
+/// [`DEPTH_CLEAR`], then draws the cubes, if any.
+fn draw_scene(
+    encoder: &mut wgpu::CommandEncoder,
+    gpu: &Gpu,
+    cubes: &mut CubePainter,
+    target: &FrameTarget<'_>,
+    scene: &Scene<'_>,
+) {
+    cubes.prepare(
+        &gpu.device,
+        &gpu.queue,
+        &scene.camera,
+        scene.cubes,
+        target.size,
+    );
+    let [r, g, b] = scene.clear;
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("scene"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target.view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color {
+                    r: f64::from(r),
+                    g: f64::from(g),
+                    b: f64::from(b),
+                    a: 1.0,
+                }),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: target.depth_view,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(DEPTH_CLEAR),
+                // Nothing reads the depth after this pass.
+                store: wgpu::StoreOp::Discard,
+            }),
+            stencil_ops: None,
+        }),
+        ..wgpu::RenderPassDescriptor::default()
+    });
+    cubes.paint(&mut pass);
 }
 
 /// The egui pass over what the frame already holds: nothing when the painter

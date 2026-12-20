@@ -2,9 +2,11 @@
 
 use std::time::Duration;
 
+use glam::Vec2;
+
 use crate::{
-    Button, FixedClock, Frame, Game, InputCollector, ParamId, SetupError, Simulation, Tick,
-    TickRate,
+    Button, FixedClock, Frame, Game, InputCollector, ParamId, PresentInput, SetupError, Simulation,
+    Tick, TickRate,
 };
 
 /// Runs a [`Game`] frame by frame: the headless half of the main loop.
@@ -44,6 +46,14 @@ impl<G: Game> Runner<G> {
     /// Forwards the loss of the keyboard focus to the [`InputCollector`].
     pub fn input_focus_lost(&mut self) {
         self.collector.focus_lost();
+    }
+
+    /// Forwards mouse motion to the [`InputCollector`]: `x` to the right, `y`
+    /// downwards (see [`InputCollector::look`]). The caller decides whether
+    /// the motion counts: the window sends it only while it has captured the
+    /// cursor (ADR 0009).
+    pub fn input_look(&mut self, delta: Vec2) {
+        self.collector.look(delta);
     }
 
     /// Sets a parameter, as a tool does: clamped to its range, and delivered
@@ -96,11 +106,18 @@ impl<G: Game> Runner<G> {
         self.simulation.step(&input);
     }
 
-    /// Fills `frame` with how the game looks now: resets it to the default,
-    /// then asks the game with the clock's interpolation factor.
+    /// Fills `frame` with how the game looks now: resets it to the default
+    /// ([`Frame::reset`], which keeps the allocation of its cubes), then asks
+    /// the game with a [`PresentInput`]: the clock's interpolation factor and
+    /// the mouse motion still pending, which the next tick will receive
+    /// (ADR 0009).
     pub fn present(&self, frame: &mut Frame) {
-        *frame = Frame::default();
-        self.simulation.present(self.clock.alpha(), frame);
+        frame.reset();
+        let input = PresentInput {
+            alpha: self.clock.alpha(),
+            look: self.collector.pending_look(),
+        };
+        self.simulation.present(&input, frame);
     }
 
     /// The number of ticks run so far.
@@ -117,14 +134,17 @@ impl<G: Game> Runner<G> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ActionId, Setup, TickInput};
+    use crate::{ActionId, Look, Setup, TickInput};
+    use std::cell::Cell;
 
-    /// Records every input it ticks with and the alpha it is presented with.
+    /// Records every input it ticks with, and the look it is presented with
+    /// (in a `Cell`, since `present` takes `&self`).
     #[derive(Debug, Default)]
     struct Recorder {
         jump: Option<ActionId>,
         speed: Option<ParamId>,
         inputs: Vec<TickInput>,
+        presented_look: Cell<Look>,
     }
 
     impl Game for Recorder {
@@ -138,10 +158,11 @@ mod tests {
             self.inputs.push(*input);
         }
 
-        fn present(&self, alpha: f32, frame: &mut Frame) {
+        fn present(&self, input: &PresentInput, frame: &mut Frame) {
             // Leaves a mark if the runner did not reset the frame first.
             frame.clear_color.r += 1.0;
-            frame.clear_color.g = alpha;
+            frame.clear_color.g = input.alpha;
+            self.presented_look.set(input.look);
         }
     }
 
@@ -219,6 +240,53 @@ mod tests {
     }
 
     #[test]
+    fn present_gets_the_pending_look_and_the_next_tick_the_same_motion() {
+        let (mut runner, _) = runner();
+        runner.frame(TICK_30);
+        let present_look = |runner: &Runner<Recorder>| {
+            runner.present(&mut Frame::default());
+            runner.simulation().game().presented_look.get()
+        };
+        assert_eq!(present_look(&runner), Look::ZERO);
+
+        runner.input_look(Vec2::new(4.0, -1.0));
+        runner.input_look(Vec2::new(2.0, 0.5));
+        let sum = Look::new(Vec2::new(6.0, -0.5));
+        // Several presents in a row see the same pending motion.
+        assert_eq!(present_look(&runner), sum);
+        assert_eq!(present_look(&runner), sum);
+
+        // A frame that owes no tick leaves it pending; the one that owes the
+        // tick delivers exactly what `present` showed, and nothing is left.
+        assert_eq!(runner.frame(Duration::from_millis(10)), 0);
+        assert_eq!(present_look(&runner), sum);
+        assert_eq!(runner.frame(TICK_30), 1);
+        assert_eq!(runner.simulation().game().inputs[1].look, sum);
+        assert_eq!(present_look(&runner), Look::ZERO);
+    }
+
+    #[test]
+    fn look_reaches_only_the_first_tick_of_a_frame() {
+        let (mut runner, _) = runner();
+        runner.input_look(Vec2::new(1.0, 2.0));
+        runner.frame(TICK_30 * 3);
+        let inputs = &runner.simulation().game().inputs;
+        assert_eq!(inputs[0].look, Look::new(Vec2::new(1.0, 2.0)));
+        assert_eq!((inputs[1].look, inputs[2].look), (Look::ZERO, Look::ZERO));
+    }
+
+    #[test]
+    fn focus_lost_drops_the_pending_look_before_present_and_tick() {
+        let (mut runner, _) = runner();
+        runner.input_look(Vec2::new(5.0, 5.0));
+        runner.input_focus_lost();
+        runner.present(&mut Frame::default());
+        assert_eq!(runner.simulation().game().presented_look.get(), Look::ZERO);
+        runner.frame(TICK_30);
+        assert_eq!(runner.simulation().game().inputs[0].look, Look::ZERO);
+    }
+
+    #[test]
     fn present_gets_the_clocks_alpha_and_a_reset_frame() {
         let (mut runner, _) = runner();
         // 20 ms of a 33 333 333 ns tick stays in the accumulator.
@@ -229,7 +297,15 @@ mod tests {
         let mut frame = Frame::default();
         // A dirty frame from the previous present must not leak into this one.
         frame.clear_color.r = 5.0;
+        frame.camera.fov_y = 1.0;
+        frame.cubes.push(crate::Cube {
+            center: crate::math::Vec3::ONE,
+            size: 1.0,
+            color: crate::Color::default(),
+        });
         runner.present(&mut frame);
+        assert_eq!(frame.camera, crate::Camera::default());
+        assert!(frame.cubes.is_empty());
         assert_eq!(frame.clear_color.g.to_bits(), expected.alpha().to_bits());
         assert_eq!(frame.clear_color.r.to_bits(), 1.0_f32.to_bits());
         assert!(frame.clear_color.g > 0.5 && frame.clear_color.g < 0.7);
@@ -343,7 +419,7 @@ mod tests {
                 setup.action("nonsense", Button::A).map(|_| ())
             }
             fn tick(&mut self, _: &TickInput) {}
-            fn present(&self, _: f32, _: &mut Frame) {}
+            fn present(&self, _: &PresentInput, _: &mut Frame) {}
         }
         let err = Runner::new(Broken, TickRate::DEFAULT).unwrap_err();
         assert_eq!(err, SetupError::InvalidName("nonsense".to_owned()));

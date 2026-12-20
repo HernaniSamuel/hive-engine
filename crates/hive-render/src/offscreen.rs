@@ -9,9 +9,13 @@ use hive_diagnostics::{Metrics, Stopwatch};
 
 use crate::Presented;
 use crate::RenderError;
+use crate::cube::CubePainter;
+use crate::depth::DepthBuffer;
 use crate::device::Gpu;
 use crate::frame::{FrameTarget, encode_frame};
 use crate::metrics::{RENDER_SUBMIT, RENDER_UI};
+use crate::scene::Scene;
+use crate::shaders::{ShaderError, reload};
 use crate::ui::{UiFrame, UiPainter};
 
 /// The format of the offscreen texture and of the bytes
@@ -33,6 +37,10 @@ pub struct Offscreen {
     // `pub(crate)`: the tests of the egui painter reach for them.
     pub(crate) gpu: Gpu,
     pub(crate) painter: UiPainter,
+    pub(crate) cubes: CubePainter,
+    /// Made once: the texture never changes size. In an `Option` because
+    /// that is what [`DepthBuffer::view_for`] takes.
+    depth: Option<DepthBuffer>,
     texture: wgpu::Texture,
     /// The format the egui pass draws through: [`PLAIN_FORMAT`], or [`FORMAT`]
     /// (sRGB) to exercise the fallback of ADR 0006, which a test sets.
@@ -83,9 +91,13 @@ impl Offscreen {
             texture_binding_view_dimension: None,
         });
         let painter = UiPainter::new(&gpu.device);
+        let cubes = CubePainter::new(&gpu.device, FORMAT);
+        let depth = Some(DepthBuffer::new(&gpu.device, (width, height)));
         Ok(Self {
             gpu,
             painter,
+            cubes,
+            depth,
             texture,
             ui_format: PLAIN_FORMAT,
             width,
@@ -104,23 +116,25 @@ impl Offscreen {
         self.gpu.device.limits().max_texture_dimension_2d
     }
 
-    /// Draws one frame: the whole texture cleared to `clear`, linear RGB, then
-    /// `ui` over it, as [`Renderer::render`](crate::Renderer::render) does. It
+    /// Draws one frame: the scene (the whole texture cleared to its color,
+    /// linear RGB, and its cubes drawn with a depth test), then `ui` over it,
+    /// as [`Renderer::render`](crate::Renderer::render) does. It
     /// never skips: the result is [`Presented::Yes`] and the pixels are ready
     /// for [`read_rgba8`](Self::read_rgba8) once the work finishes (reading
     /// waits for it).
     ///
     /// The texture changes of `ui` are applied before drawing and the frees
     /// after it, as `Renderer::render` does, and the time of the frame is
-    /// added to `metrics` as there: `render.ui` (only when `ui` is given) and
-    /// `render.submit`; there is no surface, so no `render.acquire`.
+    /// added to `metrics` as there: `render.scene`, `render.ui` (only when `ui`
+    /// is given) and `render.submit`; there is no surface, so no
+    /// `render.acquire`.
     ///
     /// # Errors
     ///
     /// [`RenderError::DeviceLost`] once the device is lost.
     pub fn render(
         &mut self,
-        clear: [f32; 3],
+        scene: &Scene<'_>,
         ui: Option<UiFrame<'_>>,
         metrics: &mut Metrics,
     ) -> Result<Presented, RenderError> {
@@ -138,17 +152,21 @@ impl Offscreen {
             format: Some(self.ui_format),
             ..wgpu::TextureViewDescriptor::default()
         });
+        let size = (self.width, self.height);
+        let depth_view = DepthBuffer::view_for(&mut self.depth, &self.gpu.device, size);
         let target = FrameTarget {
             view: &view,
             ui_view: &ui_view,
             ui_format: self.ui_format,
-            size: (self.width, self.height),
+            depth_view,
+            size,
         };
         let commands = encode_frame(
             &self.gpu,
+            &mut self.cubes,
             &mut self.painter,
             &target,
-            clear,
+            scene,
             ui.as_ref(),
             metrics,
         );
@@ -161,6 +179,32 @@ impl Offscreen {
             metrics.record(RENDER_UI, stopwatch.elapsed());
         }
         Ok(Presented::Yes)
+    }
+
+    /// Replaces the shader called `name` (`cube` or `ui`, see
+    /// [`SHADER_FILES`](crate::SHADER_FILES)) with `source`, WGSL text, for
+    /// the frames after this call. The new source is built inside a
+    /// validation error scope and swapped in only if that made no error; the
+    /// egui pass is checked with the pipeline for the format it draws in.
+    ///
+    /// The scope belongs to the thread that polls the future, so await it on
+    /// the thread that made the call (it is not `Send`).
+    ///
+    /// # Errors
+    ///
+    /// [`ShaderError::Unknown`] when no shader has that name, and
+    /// [`ShaderError::Invalid`] when `source` does not make a working shader;
+    /// either way the old shader stays.
+    pub async fn reload_shader(&mut self, name: &str, source: &str) -> Result<(), ShaderError> {
+        reload(
+            &self.gpu,
+            &mut self.cubes,
+            &mut self.painter,
+            self.ui_format,
+            name,
+            source,
+        )
+        .await
     }
 
     /// Copies the texture to the CPU: `width * height * 4` bytes, RGBA, sRGB
@@ -317,7 +361,8 @@ impl Future for Receiver {
 mod tests {
     use super::*;
     use crate::test_support::{
-        CLEAR_BYTES, assert_all_pixels_near, clear_color, offscreen, read, try_offscreen,
+        CLEAR_BYTES, assert_all_pixels_near, clear_color, clear_scene, offscreen, read,
+        try_offscreen,
     };
 
     #[test]
@@ -325,7 +370,7 @@ mod tests {
         let mut target = offscreen(64, 48);
         assert_eq!(
             target
-                .render(clear_color(), None, &mut Metrics::new())
+                .render(&clear_scene(clear_color()), None, &mut Metrics::new())
                 .expect("render"),
             Presented::Yes
         );
@@ -338,7 +383,7 @@ mod tests {
     fn a_one_by_one_target_reads_back_whole() {
         let mut target = offscreen(1, 1);
         target
-            .render(clear_color(), None, &mut Metrics::new())
+            .render(&clear_scene(clear_color()), None, &mut Metrics::new())
             .expect("render");
         let rgba = read(&target);
         assert_eq!(rgba.len(), 4);
@@ -351,7 +396,7 @@ mod tests {
         // in, the zeroed padding would show as transparent black pixels.
         let mut target = offscreen(101, 7);
         target
-            .render(clear_color(), None, &mut Metrics::new())
+            .render(&clear_scene(clear_color()), None, &mut Metrics::new())
             .expect("render");
         let rgba = read(&target);
         assert_eq!(rgba.len(), 101 * 7 * 4);
@@ -362,11 +407,11 @@ mod tests {
     fn a_later_frame_replaces_the_earlier_one() {
         let mut target = offscreen(8, 8);
         target
-            .render([1.0, 1.0, 1.0], None, &mut Metrics::new())
+            .render(&clear_scene([1.0, 1.0, 1.0]), None, &mut Metrics::new())
             .expect("render");
         assert_all_pixels_near(&read(&target), [255, 255, 255, 255], 0);
         target
-            .render([0.0, 0.0, 0.0], None, &mut Metrics::new())
+            .render(&clear_scene([0.0, 0.0, 0.0]), None, &mut Metrics::new())
             .expect("render");
         assert_all_pixels_near(&read(&target), [0, 0, 0, 255], 0);
     }

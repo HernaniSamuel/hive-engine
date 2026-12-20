@@ -1,5 +1,7 @@
 //! Buttons, actions and the per-tick input snapshot (ADR 0005, 0007).
 
+use glam::Vec2;
+
 use crate::param::{ParamChanges, ParamId};
 
 /// The number of actions a game can declare, and the bits of an [`ActionSet`].
@@ -136,6 +138,58 @@ impl ActionSet {
     }
 }
 
+/// Mouse motion summed over some span of time (ADR 0009): `x` to the right,
+/// `y` downwards, in the units of the platform's raw mouse motion (they differ
+/// by platform, mouse and display scaling, so a game scales them by its own
+/// sensitivity).
+///
+/// The two `f32`s are kept as their bits, so a `Look` is `Eq` and a
+/// [`TickInput`] stays `Eq`, as ADR 0005 wants for comparing and replaying
+/// commands. The engine never makes a NaN (see
+/// [`InputCollector::look`](crate::InputCollector::look)); a `Look` built by
+/// hand from one compares by bits, so equal values are bit-for-bit equal
+/// (`0.0` and `-0.0` differ).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Look {
+    x: u32,
+    y: u32,
+}
+
+impl Look {
+    /// No motion.
+    pub const ZERO: Self = Self { x: 0, y: 0 };
+
+    /// A motion of `delta`: `x` to the right, `y` downwards.
+    pub const fn new(delta: Vec2) -> Self {
+        Self {
+            x: delta.x.to_bits(),
+            y: delta.y.to_bits(),
+        }
+    }
+
+    /// The motion: `x` to the right, `y` downwards.
+    pub const fn delta(self) -> Vec2 {
+        Vec2::new(f32::from_bits(self.x), f32::from_bits(self.y))
+    }
+}
+
+/// What [`Game::present`](crate::Game::present) receives besides the frame to
+/// fill (ADR 0009).
+///
+/// Plain data, so later present-only inputs (a cursor position, the window's
+/// aspect) can join it without another break of the signature.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PresentInput {
+    /// How far the present lies between the previous tick (0) and the latest
+    /// one (1), in `[0, 1)`.
+    pub alpha: f32,
+    /// The mouse motion collected since the latest tick's input was taken,
+    /// which the next tick receives as [`TickInput::look`]. A game shows its
+    /// view as its latest orientation plus this motion, through the same
+    /// function the tick uses, and does not interpolate orientation.
+    pub look: Look,
+}
+
 /// The input of one tick: the command the simulation applies (ADR 0004, 0005).
 ///
 /// Built from every input event since the previous tick, so a tap shorter than
@@ -153,6 +207,9 @@ pub struct TickInput {
     /// Parameters changed since the previous tick; the first tick carries
     /// every parameter (ADR 0007).
     pub params: ParamChanges,
+    /// The mouse motion summed since the previous tick's input was taken
+    /// (ADR 0009); zero while the engine has not captured the cursor.
+    pub look: Look,
 }
 
 impl TickInput {
@@ -213,6 +270,42 @@ mod tests {
         assert!(input.down(a) && !input.down(b) && !input.down(c));
         assert!(input.pressed(b) && !input.pressed(a));
         assert!(input.released(c) && !input.released(a));
+    }
+
+    #[test]
+    fn look_round_trips_its_values_and_zero_is_the_default() {
+        for delta in [
+            Vec2::ZERO,
+            Vec2::new(1.5, -2.25),
+            Vec2::new(-0.0, 1e-30),
+            Vec2::new(f32::MAX, f32::MIN_POSITIVE),
+        ] {
+            let look = Look::new(delta);
+            assert_eq!(look.delta().x.to_bits(), delta.x.to_bits());
+            assert_eq!(look.delta().y.to_bits(), delta.y.to_bits());
+        }
+        assert_eq!(Look::default(), Look::ZERO);
+        assert_eq!(Look::ZERO.delta(), Vec2::ZERO);
+        assert_ne!(
+            Look::new(Vec2::new(1.0, 0.0)),
+            Look::new(Vec2::new(0.0, 1.0))
+        );
+    }
+
+    #[test]
+    fn tick_input_with_look_is_still_eq() {
+        // Compiles only while `TickInput: Eq`.
+        fn assert_eq_type<T: Eq>() {}
+        assert_eq_type::<TickInput>();
+        assert_eq_type::<Look>();
+
+        let mut a = TickInput::default();
+        let mut b = TickInput::default();
+        assert_eq!(a, b);
+        a.look = Look::new(Vec2::new(3.0, -1.0));
+        assert_ne!(a, b);
+        b.look = Look::new(Vec2::new(3.0, -1.0));
+        assert_eq!(a, b);
     }
 
     #[test]

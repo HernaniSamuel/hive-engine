@@ -1,6 +1,6 @@
 //! The trait a game implements.
 
-use crate::{Frame, Setup, SetupError, TickInput};
+use crate::{Frame, PresentInput, Setup, SetupError, TickInput};
 
 /// A game: its state, how it advances, and how it looks.
 ///
@@ -27,8 +27,12 @@ pub trait Game: 'static {
 
     /// Describes how the game looks now, for presentation.
     ///
-    /// `alpha`, in `[0, 1)`, is how far the present lies between the previous
-    /// tick (0) and the latest one (1). It takes `&self`: presentation reads
-    /// the state and never changes it.
-    fn present(&self, alpha: f32, frame: &mut Frame);
+    /// `input.alpha`, in `[0, 1)`, is how far the present lies between the
+    /// previous tick (0) and the latest one (1). `input.look` is the mouse
+    /// motion since the latest tick's input was taken, which the next tick
+    /// will receive: show the view as the latest orientation plus that motion,
+    /// through the same function the tick uses, and do not interpolate
+    /// orientation (ADR 0009). It takes `&self`: presentation reads the state
+    /// and never changes it.
+    fn present(&self, input: &PresentInput, frame: &mut Frame);
 }

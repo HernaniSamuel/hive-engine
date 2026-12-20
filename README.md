@@ -13,9 +13,11 @@ Windows, lavapipe on Linux); without one the tests fail by design.
 
 ## Running the sandbox
 
-The sandbox is the test game: the window is cleared to a color whose hue turns
-once every 10 seconds. Space pauses and resumes it; I turns interpolation
-between ticks off and on.
+The sandbox is the test game: a lit grey cube on a background whose hue turns
+once every 10 seconds. P pauses and resumes the hue; I turns interpolation
+between ticks off and on. A left click captures the mouse: move it to look,
+W/A/S/D to fly, Space and Left Shift to go up and down, Left Control to fly
+four times faster, Escape to release the mouse.
 
 Desktop:
 
