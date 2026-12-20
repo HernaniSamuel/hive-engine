@@ -35,6 +35,10 @@ take conventional defaults yourself and list them in the plan.
 - The plan, in `docs/plans/Mxx-short-name.md` (two digits: `M03-chunk.md`),
   in the format below, with `Status: Draft`.
 
+Recommend `Implementer model: sonnet` unless the milestone needs research-level
+reasoning (new rendering techniques, GPU ray tracing, subtle math, `unsafe`
+data structures): then recommend `opus`, and say why. The owner chooses.
+
 If the plan runs past about three pages, the milestone is too big: propose a
 split (M3a, M3b) to the owner instead.
 
@@ -76,7 +80,12 @@ the decisions, and this conversation would be reread on every call.
 
 Status: Draft
 ADRs: <numbers, or none>
+Implementer model: sonnet | opus
 Goal: <one sentence, as in the roadmap>
+
+You see:
+<what the owner opens and uses in the sandbox when the milestone is done,
+from the roadmap, and the scenes the agents screenshot to check it>
 
 Done when:
 - <checkable item; numbers where possible: time per chunk, frame budget>

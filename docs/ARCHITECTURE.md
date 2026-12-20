@@ -42,7 +42,8 @@ never depend on each other; layer 2 systems talk only through layer 1 data.
 This rule is what makes local optimization possible: `hive-mesh` can be
 rewritten without `hive-physics` noticing.
 
-Breaking the rule needs an ADR.
+A test checks the rule from M0 on. Breaking it needs an ADR, never a change
+to the test's tables alone.
 
 ## Contracts
 

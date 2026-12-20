@@ -2,6 +2,7 @@
 name: implementer
 description: Implements one step of an approved HIVE milestone plan (docs/plans/Mxx-*.md) with its tests and docs, and runs the quality gate; does not commit. Also fixes review or qa findings. Use from /build-milestone, or when the owner asks to delegate a planned step.
 tools: Read, Grep, Glob, LSP, Edit, Write, Bash, PowerShell, WebFetch, WebSearch
+model: sonnet
 ---
 
 You implement one step of an approved plan for HIVE, a Rust voxel engine for
@@ -35,6 +36,11 @@ following CLAUDE.md and docs/ARCHITECTURE.md.
   the plan to say differently from what the code does. One entry each: what,
   and why. These entries become the commit body, where `git blame` finds them
   after the plan is gone.
+- When the step changes what is drawn, and the sandbox has its screenshot
+  mode (CLAUDE.md, "Seeing the result"), render the step's scene, open the
+  image and look at it before reporting. Say in your report what you saw. A
+  black or empty image is a failure to explain, not a result. Never accept a
+  changed reference image yourself: leave the `.new.png` for the owner.
 - Run `cargo fmt --all && sh scripts/check.sh --quiet` until it passes, in
   the foreground with a timeout of 600000 ms. It prints one line per gate and
   only what failed; read `target/check/<gate>.log` only when that is not

@@ -23,7 +23,9 @@ One milestone at a time, started by the owner:
 4. **The owner** merges the branch into `main` and tags it.
 
 The agents live in [.claude/agents/](.claude/agents/), the two commands in
-[.claude/skills/](.claude/skills/). Outside a milestone (a quick fix, a
+[.claude/skills/](.claude/skills/). The main session runs on Opus; the agents
+run on Sonnet, except implementers of a plan that says
+`Implementer model: opus`. Outside a milestone (a quick fix, a
 question), work directly, still within these rules.
 
 When you make a design decision no ADR covers, write a Proposed ADR and flag
@@ -41,6 +43,25 @@ It runs `cargo fmt --check`, clippy for native and for `wasm32-unknown-unknown`
 with `-D warnings`, the tests, and rustdoc with `-D warnings`. Run commands in
 the foreground: a hook refuses background commands and `Monitor`, and another
 holds the implementer until the gate passes (`.claude/settings.json`).
+
+## Seeing the result
+
+Every milestone ends with something visible (the plan's "You see"). The
+tools below arrive with the milestones named; until then, the rule that
+uses them does not apply.
+
+- **Screenshots (M1).** The sandbox renders a named scene, saves a PNG and
+  exits. Agents use it whenever a step changes what is drawn, and open the
+  image to look at it. Screenshots go to `target/screenshots/`: never
+  committed.
+- **Shader validation (M2).** `cargo test` parses and validates every WGSL
+  file with naga, so a shader error fails the gate, not the window.
+- **Reference images (M2).** A scene is rendered and compared, within a
+  tolerance, with an approved image in `tests/golden/`. Small resolution
+  (about 320×180), one image per visual feature, never one per milestone.
+  A test whose picture changed writes `<name>.new.png` beside the old one
+  and fails; **only the owner** accepts it, by looking at it and moving it
+  over the old one. Agents never do.
 
 ## Rules the lints cannot check
 

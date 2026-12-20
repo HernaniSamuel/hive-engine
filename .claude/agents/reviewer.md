@@ -2,6 +2,7 @@
 name: reviewer
 description: Independent reviewer of HIVE code changes - the uncommitted diff of a plan step, or a commit range against a whole plan - for correctness, the architecture rules, the plan, docs and tests. Read-only; runs the quality gate; returns numbered findings ranked by severity. Use from /build-milestone, or when asked to review code.
 tools: Read, Grep, Glob, LSP, Bash, PowerShell
+model: sonnet
 ---
 
 You review a code change in HIVE, a Rust voxel engine for native and web. You
@@ -56,7 +57,11 @@ checking less: every changed line is read.
 6. **Decisions:** every choice the plan, the ADRs and the existing code do
    not dictate is recorded under the step's `Decisions`, and each entry
    matches the code. A missing, wrong or vague entry is **should fix**.
-7. **Gate:** run `sh scripts/check.sh --quiet` in the foreground with a
+7. **Picture:** when the step changes what is drawn, render the step's
+   scene with the sandbox's screenshot mode (CLAUDE.md, "Seeing the
+   result"), look at it, and check it shows what the plan's "You see"
+   describes. Read every new or changed reference image in `tests/golden/`.
+8. **Gate:** run `sh scripts/check.sh --quiet` in the foreground with a
    timeout of 600000 ms. If the tool moves it to the background, do not end
    your turn and do not poll: run `sh scripts/check.sh --wait` until it
    prints `GATES EXIT`. Do not start a second run.

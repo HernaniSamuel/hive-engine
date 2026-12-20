@@ -35,7 +35,8 @@ review approves it. Commit nothing else, never push, and never merge into
 ## Each step
 
 1. **Implement.** Spawn a fresh implementer with the plan path and the step
-   number. If the tree holds an unfinished diff of the step (an interrupted
+   number. If the plan says `Implementer model: opus`, pass `model: opus`
+   when spawning every implementer of this milestone; otherwise pass none. If the tree holds an unfinished diff of the step (an interrupted
    run), say so, and that it is responsible for the whole diff.
 2. **Read its report.** If it stopped on a question, or deviated from the
    plan in a way that touches the design, bring it to the owner: you do not
@@ -61,8 +62,10 @@ review approves it. Commit nothing else, never push, and never merge into
    whole plan. Route its findings as above; fixes become new commits
    (`fix(<crate>): ...`).
 2. **QA.** Spawn qa with the plan path. Route what fails to an implementer
-   as above. Bring the manual checks qa lists to the owner, and wait for
-   their answer.
+   as above. Bring the manual checks qa lists to the owner, with how to
+   open the sandbox (native and web) to see the milestone's "You see", and
+   wait for their answer. A changed reference image (`.new.png`) is
+   accepted only by the owner, after looking at it.
 3. **Close.** When qa says `DONE` (or `DONE PENDING MANUAL CHECKS` and the
    owner confirmed them), make one commit `docs: mark Mxx done` that ticks
    the milestone in `docs/ROADMAP.md`, updates crate statuses in

@@ -1,1 +1,4 @@
 /target
+
+# Changed reference images wait for the owner; never committed as .new.png.
+*.new.png

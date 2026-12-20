@@ -1,36 +1,53 @@
 # HIVE roadmap
 
-Small milestones, each with a clear "done". One milestone at a time, in order
-within a phase. When a milestone is done: tick it, and delete its plan from
-[`plans/`](plans/) (git keeps the history).
+Small milestones, each with a clear "done" and something to **see**: every
+milestone ends with a result the owner can open in the sandbox, use and show.
+One milestone at a time, in order within a phase. Planned with
+`/plan-milestone`, built with `/build-milestone` (see [`../CLAUDE.md`](../CLAUDE.md)),
+which ticks the milestone and deletes its plan when it is done.
 
-Each milestone must also pass the quality gate in [`../CLAUDE.md`](../CLAUDE.md),
-including the web build.
+Each milestone must pass the quality gate, including the web build. Once the
+repository has a remote, each finished milestone's web build can be published,
+so it can be shown with a link.
 
 ## Phase 0 — Foundation
 
-- [ ] **M0 Window.** Workspace with `hive`, `hive-platform`, `hive-render`, `examples/sandbox`. A window cleared to a color with wgpu. *Done:* runs on desktop and in a browser.
-- [ ] **M1 Diagnostics.** `hive-diagnostics`, quality-settings pattern. *Done:* on-screen FPS, frame time, and time per named scope.
-- [ ] **M2 Camera.** Fly camera and one cube. *Done:* move and look around a lit cube, desktop and web.
+- [ ] **M0 Window.** Workspace with `hive`, `hive-platform`, `hive-render`, `examples/sandbox`; a test that checks the layer rule of ARCHITECTURE.md.
+  *You see:* a window cleared to a color, on desktop and in a browser.
+- [ ] **M1 Diagnostics and debug UI.** `hive-diagnostics`, the quality-settings pattern, an egui debug panel, and the sandbox's screenshot mode (render a fixed scene, save a PNG, exit).
+  *You see:* live FPS, frame time and per-scope timings; a slider that changes the clear color.
+- [ ] **M2 Camera and cube.** Fly camera, one lit cube, WGSL hot reload on desktop, shaders validated with naga in `cargo test`, the first reference-image test.
+  *You see:* fly around the cube; saving a shader changes the picture without restarting.
 
 ## Phase 1 — Skeleton (every module works, basic version)
 
-- [ ] **M3 Chunk.** `hive-world`: coordinate newtypes, block registry, 32³ chunk. *Done:* unit tests for get/set and coordinate conversion.
-- [ ] **M4 Mesher.** `hive-mesh`: `Mesher` trait, naive implementation, benchmark. *Done:* benchmark reports time per chunk.
-- [ ] **M5 Textured chunk.** `hive-assets`, texture array. *Done:* one chunk rendered with block textures.
-- [ ] **M6 Terrain.** `hive-worldgen`: noise terrain, many chunks. *Done:* a hilly landscape you can fly over.
-- [ ] **M7 Streaming.** `hive-jobs`: chunks load and unload around the camera. *Done:* endless flight with no frame spikes above budget.
-- [ ] **M8 Editing.** `hive-physics` raycast: break and place blocks. *Done:* edited chunk remeshes within one frame.
-- [ ] **M9 Player.** AABB collision, gravity, walking. *Done:* walk on terrain without falling through.
-- [ ] **M10 Sound.** `hive-audio`: footsteps, block break. *Done:* positional sound, desktop and web.
-- [ ] **M11 Saves.** `hive-persistence`. *Done:* edits survive a restart.
+- [ ] **M3 Chunk.** `hive-world`: coordinate newtypes, block registry, 32³ chunk, unit tests; the chunk drawn as one instanced cube per block, which needs no mesher.
+  *You see:* a chunk of test shapes (sphere, stairs, checkerboard), colored by block type, with chunk borders on.
+- [ ] **M4 Mesher.** `hive-mesh`: `Mesher` trait, a naive and a face-culling mesher, benchmark.
+  *You see:* the same chunk meshed; switch between instancing and the meshers live, in wireframe, with triangle count and meshing time on the panel.
+- [ ] **M5 Textured chunk.** `hive-assets`, texture array; Git LFS decided for assets and reference images.
+  *You see:* blocks with textures.
+- [ ] **M6 Terrain.** `hive-worldgen`: noise terrain, many chunks.
+  *You see:* a hilly landscape to fly over; noise parameters on sliders, the terrain regenerating as they move.
+- [ ] **M7 Streaming.** `hive-jobs`: chunks load and unload around the camera; a recorded camera flight, used as demo and as benchmark.
+  *You see:* endless flight with no frame spikes above budget; chunk states as colors in a debug view; a frame-time graph.
+- [ ] **M8 Editing.** `hive-physics` raycast: break and place blocks.
+  *You see:* the targeted block outlined; blocks break and appear, the chunk remeshed within one frame.
+- [ ] **M9 Player.** AABB collision, gravity, walking.
+  *You see:* walk and jump on the terrain without falling through; collision boxes in a debug view.
+- [ ] **M10 Sound.** `hive-audio`: footsteps, block break.
+  *You hear:* positional sound that follows the camera, desktop and web.
+- [ ] **M11 Saves.** `hive-persistence`.
+  *You see:* edits still there after a restart.
 
 ## Phase 2 — Performance (any order; one module per milestone)
 
-Each item starts by recording the current metric, and is done when the new
-number beats it.
+Each item starts by recording the current number with the recorded flight
+or a benchmark, and is done when the new number beats it. Each shows its
+gain on the debug panel, and keeps the old implementation switchable for
+comparison.
 
-- Face culling, then binary greedy meshing
+- Binary greedy meshing
 - Packed vertex format (one `u32` per vertex)
 - Frustum culling
 - Palette-compressed chunk storage
@@ -38,6 +55,9 @@ number beats it.
 - Level of detail for distant chunks
 
 ## Phase 3 — Graphics (roughly in this order)
+
+Each item adds a debug view of its own buffers (shadow map, normals, GI
+only, ...) and its quality levels to the panel.
 
 - Deferred rendering, PBR materials
 - Render graph (contract 3)
