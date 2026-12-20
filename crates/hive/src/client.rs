@@ -1,0 +1,125 @@
+//! The window and the app loop: [`run`] opens a window, draws what a game
+//! presents and feeds the game's simulation with the keyboard and mouse.
+//!
+//! Only built with the Cargo feature `client` (on by default). Everything
+//! that touches winit, the GPU or the clock is here; the loop's decisions
+//! that can be tested without them live in [`Runner`](crate::Runner).
+
+mod app;
+mod buttons;
+mod stats;
+
+use std::cell::RefCell;
+use std::error::Error;
+use std::fmt;
+use std::rc::Rc;
+
+use hive_platform::window::winit::event_loop::{ControlFlow, EventLoop};
+use hive_platform::window::{run_event_loop, show_fatal_error};
+use hive_render::{RenderError, Renderer};
+
+use crate::{Game, Runner, SetupError, TickRate};
+
+/// How [`run`] opens the window and ticks the game.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    /// The window title (on the web, the page keeps its own title).
+    pub title: String,
+    /// The simulation's ticks per second.
+    pub tick_rate: TickRate,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            title: "HIVE".to_owned(),
+            tick_rate: TickRate::DEFAULT,
+        }
+    }
+}
+
+/// Why [`run`] ended with an error.
+#[derive(Debug)]
+pub enum RunError {
+    /// The game's `init` was refused ([`SetupError`]).
+    Setup(SetupError),
+    /// The event loop or the window could not be created or ended abnormally.
+    Window(Box<dyn Error + Send + Sync>),
+    /// The GPU could not be set up, or was lost.
+    Render(RenderError),
+}
+
+impl fmt::Display for RunError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Setup(e) => write!(f, "the game could not start: {e}"),
+            Self::Window(e) => write!(f, "the window failed: {e}"),
+            Self::Render(e) => write!(f, "the renderer failed: {e}"),
+        }
+    }
+}
+
+impl Error for RunError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Setup(e) => Some(e),
+            Self::Window(e) => Some(e.as_ref()),
+            Self::Render(e) => Some(e),
+        }
+    }
+}
+
+/// What the app receives from outside the window's own events.
+enum UserEvent {
+    /// The renderer finished starting up (or failed to).
+    Renderer(Result<Renderer, RenderError>),
+}
+
+/// Runs `game` in a window until it is closed.
+///
+/// Logging is set up first (`hive_platform::init_logging`). The simulation
+/// ticks at `config.tick_rate`, independent of the frame rate, and each frame
+/// draws the game's `present` interpolated between ticks. While the window is
+/// minimized or hidden the loop sleeps and the simulation pauses; a long
+/// stall drops time instead of catching up (see [`FixedClock`](crate::FixedClock)).
+///
+/// Native: returns when the window closes. Web: the browser owns the loop, so
+/// this returns `Ok(())` as soon as the loop is started, and later failures
+/// are shown in the page.
+///
+/// # Errors
+///
+/// [`RunError::Setup`] if the game's `init` fails, [`RunError::Window`] if
+/// the event loop or the window cannot be made, [`RunError::Render`] if the
+/// GPU cannot be set up or is lost (native only: on the web the failure is
+/// reported in the page, after this has returned). The error is also shown with
+/// `hive_platform::window::show_fatal_error`.
+pub fn run<G: Game>(game: G, config: Config) -> Result<(), RunError> {
+    hive_platform::init_logging();
+
+    let runner = Runner::new(game, config.tick_rate).map_err(|e| fatal(RunError::Setup(e)))?;
+    let event_loop = EventLoop::<UserEvent>::with_user_event()
+        .build()
+        .map_err(|e| fatal(RunError::Window(Box::new(e))))?;
+    // The loop only wakes for events and for the redraws it asks for, so a
+    // sleeping window uses no CPU.
+    event_loop.set_control_flow(ControlFlow::Wait);
+
+    let failure = Rc::new(RefCell::new(None));
+    let app = app::App::new(
+        runner,
+        config.title,
+        event_loop.create_proxy(),
+        Rc::clone(&failure),
+    );
+    run_event_loop(event_loop, app).map_err(|e| fatal(RunError::Window(Box::new(e))))?;
+    // The binding ends the borrow before `failure` is dropped.
+    let result = failure.borrow_mut().take();
+    result.map_or(Ok(()), Err)
+}
+
+/// Shows an error to the user and hands it back, for `map_err`.
+fn fatal(error: RunError) -> RunError {
+    show_fatal_error(&error.to_string());
+    error
+}

@@ -682,6 +682,9 @@ name = "hive"
 version = "0.1.0"
 dependencies = [
  "cargo_metadata",
+ "hive-platform",
+ "hive-render",
+ "log",
 ]
 
 [[package]]

@@ -524,13 +524,93 @@ Dependencies (in `[workspace.dependencies]`; all checked to build for
     `Runner` and `InputCollector`, as the plan's list says for step 5.
 
 ## 6. feat(hive): run games in a window on desktop and web
-- Status: todo
+- Status: done
 - Changes: `crates/hive` (`client` feature, `Config`, `run`, the winit
   application, button translation), `scripts/check.sh` (`headless` gate),
   `docs/ARCHITECTURE.md`.
 - Tests: the button translation: a letter, a digit, a modifier on each side,
   each mouse button, and an unmapped key (numpad) giving `None`. The window
   loop is checked by the sandbox's manual checks.
+- Decisions:
+  - Layout: `client.rs` (`Config`, `RunError`, `UserEvent`, `run`) with the
+    submodules `client/app.rs` (the winit `ApplicationHandler`),
+    `client/buttons.rs` (winit key and mouse button to `Button`) and
+    `client/stats.rs` (the once-a-second log). All behind `cfg(feature =
+    "client")`; `Config`, `RunError` and `run` are re-exported at the root.
+  - Cargo: `client = ["dep:hive-platform", "dep:hive-render", "dep:log"]`,
+    default on. The two HIVE crates are path dependencies of `hive` itself
+    (`workspace.dependencies` is for external crates); `hive-platform` is taken
+    with its `window` feature. `hive` does not depend on winit or wgpu
+    directly: it uses `hive_platform::window::winit` and `hive_render`.
+  - `hive_platform::IS_WEB` (`cfg!(target_arch = "wasm32")`, a `pub const` in
+    `hive-platform/src/lib.rs`) is new, outside the step's file list: the plan
+    wants the "WebGPU is not available" text on the web only and no `cfg` in
+    `hive`, and a constant is the smallest way to know. It is for text, not for
+    behavior.
+  - `RunError` has `Setup(SetupError)`, `Window(Box<dyn Error + Send +
+    Sync>)` (event loop and window errors, boxed so winit's types are not part
+    of `hive`'s API) and `Render(RenderError)`; `Display` and `Error` by hand,
+    as in `hive-render`. `Config` also implements `Default` (title "HIVE", 30 Hz).
+  - `run` shows each fatal error with `show_fatal_error` too (a `fatal`
+    helper in `map_err`) for the errors before the loop starts (setup, event
+    loop), since on the web nobody reads the returned value. Errors raised
+    inside the loop (window creation, renderer start, `render`) are stored in a
+    `Rc<RefCell<Option<RunError>>>` shared with `run`, because
+    `run_event_loop` takes the app by value; after `event_loop.exit()` `run`
+    returns the stored error. On the web `run` has returned by then, so
+    only the page message exists.
+  - Renderer start: `resumed` spawns the async `Renderer::new` through
+    `hive_platform::window::spawn` and the result returns as
+    `UserEvent::Renderer(Result<..>)`; `Renderer` did not need a `Send` bound
+    (the user event needs none on either target, so step 4's note stands). The
+    window is `Arc<Window>`, the same `Arc` the renderer keeps.
+  - Messages on a failed start: the underlying error is always logged;
+    on the web `Surface`, `Adapter` and `Device` errors show the plan's
+    "WebGPU is not available" text (a browser with `navigator.gpu` but no
+    adapter is the same thing for the user), the others and every desktop
+    error show the error's own text.
+  - Sleep: `refresh_sleep` computes `asleep` (zero width or height, or winit
+    `Occluded(true)`) after every `Resized`, `ScaleFactorChanged`, `Occluded`
+    and when the renderer arrives; on a transition to awake it resets
+    `last_frame` and requests the redraw. `redraw` returns at once while
+    asleep, and `ControlFlow` is `Wait` (set in `run` and in `about_to_wait`),
+    so a sleeping window uses no CPU and the redraw chain simply stops.
+  - Hidden surface (`Presented::Occluded`): `hidden` is set from `render`'s
+    result; while set, `redraw` hands the clock `Duration::ZERO` (time dropped,
+    simulation paused) and, instead of `request_redraw`, `about_to_wait` sets
+    `WaitUntil(now + 100 ms)` and `new_events` requests the redraw on
+    `ResumeTimeReached`. Any other result clears it. 100 ms is the plan's
+    number (`HIDDEN_FRAME_INTERVAL`).
+  - Synthetic keyboard events (`is_synthetic`, which winit sends on focus
+    changes) are ignored: held keys are not "pressed" when the window gains
+    the focus, and `Focused(false)` already calls `focus_lost`. Mouse events
+    are always `repeat: false`. `CloseRequested` calls `event_loop.exit()`.
+  - Only the first `resumed` creates the window (`window.is_some()` check), as
+    the plan says; the first frame is requested there, so frames tick and
+    present before the renderer arrives (they draw nothing).
+  - `FrameStats::record(now, ticks) -> Option<Report>` takes the instant as an
+    argument, so its two tests (a report each second and a fresh interval; a
+    long gap giving one report of its real length) need no sleeping. The
+    interval is real time, so after a sleep the first line reports its whole
+    length with few frames, which says what happened.
+  - Tests: the plan's button translation (letters, digits, named keys, a
+    modifier on each side, each mouse button, and unmapped keys and buttons
+    giving `None`), plus the two stats tests. No test for the loop, as the plan
+    says.
+  - Gate: `headless` is a shell function in `scripts/check.sh`, between
+    `clippy-wasm` and `test`: clippy of `hive --no-default-features
+    --all-targets`, then a `grep` of the `cargo tree` for `winit` or `wgpu` as
+    whole names (also catches `wgpu-core`), failing with an `error:` line. I
+    checked by hand that the same grep does match the tree of the default
+    build. `cargo test -p hive --no-default-features` also passes (57 tests).
+  - Step 3's caveat is closed: `hive`'s default `client` feature now turns
+    `hive-platform`'s `window` on, so `window.rs` is compiled by clippy, wasm
+    clippy and rustdoc.
+  - ARCHITECTURE.md: a paragraph in "Simulation and presentation" on the
+    `client` feature, `hive::run` and the `headless` gate; the crate docs of
+    `hive` and `hive-platform` list `run`/`Config` and `IS_WEB`. CLAUDE.md's
+    list of what the gate runs is not updated (not in the step's file list):
+    the owner may want to add `headless` there.
 
 ## 7. feat(sandbox): turn the clear color's hue, paused with space
 - Status: todo

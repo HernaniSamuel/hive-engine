@@ -125,6 +125,13 @@ tick that has passed. `hive::FixedClock` turns frame times into tick counts.
 events (`InputCollector` folds them into one `TickInput` per tick), runs the
 ticks the clock owes, and fills the `Frame` to draw.
 
+`hive` has a Cargo feature `client`, on by default: it adds `hive::run`, which
+opens the window (`hive-platform`), starts the renderer (`hive-render`) and
+runs a `Runner` frame by frame, for desktop and web alike. Without it `hive`
+depends on no other crate, so a dedicated server can use the simulation and
+`Runner`. The gate `headless` in `scripts/check.sh` builds `hive` that way and
+fails if winit or wgpu show up in its dependency tree.
+
 Simulation code is deterministic where clients must agree: world generation
 gives the same result for the same seed on native and web, so it avoids
 float math whose result differs between platforms and iteration over

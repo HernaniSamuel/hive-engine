@@ -15,12 +15,17 @@
 //!   [`TickInput`] per tick, and [`Runner`] is the loop without a window: it
 //!   takes frame times and button events, runs the ticks they owe, and
 //!   produces the [`Frame`] to draw.
+//! - With the feature `client` (on by default): [`run`] opens a window on
+//!   desktop or in the browser, starts the renderer, and drives a [`Runner`]
+//!   with the window's keyboard and mouse events, configured by [`Config`].
 //!
 //! # What it deliberately does not do
 //!
-//! This part of the crate has no window, no GPU and no clock access: time comes
-//! in as [`std::time::Duration`]s, so every test is exact and the simulation
-//! can run on a dedicated server (ADR 0004). It depends on no other HIVE crate.
+//! Everything except `client` has no window, no GPU and no clock access: time
+//! comes in as [`std::time::Duration`]s, so every test is exact and the
+//! simulation can run on a dedicated server (ADR 0004). Built with
+//! `--no-default-features`, this crate depends on no other crate at all; the
+//! gate `headless` of `scripts/check.sh` checks that winit and wgpu stay out.
 //!
 //! # Invariants
 //!
@@ -31,6 +36,8 @@
 //!   takes `&self`.
 //! - A game has at most 256 actions, all declared in [`Game::init`].
 
+#[cfg(feature = "client")]
+mod client;
 mod clock;
 mod collector;
 mod frame;
@@ -40,6 +47,8 @@ mod runner;
 mod setup;
 mod simulation;
 
+#[cfg(feature = "client")]
+pub use client::{Config, RunError, run};
 pub use clock::{FixedClock, TickRate};
 pub use collector::InputCollector;
 pub use frame::{Color, Frame};
