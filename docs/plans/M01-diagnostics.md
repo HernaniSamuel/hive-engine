@@ -1,6 +1,6 @@
 # Plan: M1 Diagnostics and debug UI
 
-Status: Draft
+Status: Approved
 ADRs: 0006, 0007, 0008
 Implementer model: sonnet
 Goal: `hive-diagnostics`, the quality-settings pattern, an egui debug panel,
