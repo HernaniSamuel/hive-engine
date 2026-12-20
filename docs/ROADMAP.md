@@ -25,7 +25,7 @@ so it can be shown with a link.
   *You see:* a chunk of test shapes (sphere, stairs, checkerboard), colored by block type, with chunk borders on.
 - [ ] **M4 Mesher.** `hive-mesh`: `Mesher` trait, a naive and a face-culling mesher, benchmark.
   *You see:* the same chunk meshed; switch between instancing and the meshers live, in wireframe, with triangle count and meshing time on the panel.
-- [ ] **M5 Textured chunk.** `hive-assets`, texture array; Git LFS decided for assets and reference images.
+- [ ] **M5 Textured chunk.** `hive-assets`, texture array; Git LFS decided for assets (reference images stay plain PNGs, ADR 0011).
   *You see:* blocks with textures.
 - [ ] **M6 Terrain.** `hive-worldgen`: noise terrain, many chunks; deterministic, with a test that the same seed gives the same chunks on native and web (ADR 0004).
   *You see:* a hilly landscape to fly over; noise parameters on sliders, the terrain regenerating as they move.

@@ -780,7 +780,7 @@ Dependencies:
     deleting and recreating the file.
 
 ## 10. test(render): compare the lit cube with a reference image
-- Status: todo
+- Status: done
 - Changes: `crates/hive-render` (`Cargo.toml`: `png` dev-dependency;
   `test_support.rs`: `assert_matches_golden`, the `lit_cube` test);
   `tests/golden/lit_cube.png`; `CLAUDE.md` (reference images are plain
@@ -793,3 +793,46 @@ Dependencies:
   depends on it, and `/build-milestone` stops after its review to show the
   image to the owner, who accepts it by moving it over `lit_cube.png`. Only
   then does the gate pass and the step get committed.
+- Decisions:
+  - The comparison and the `lit_cube` test are in `test_support.rs`, as the
+    plan says, the first as `assert_matches_golden(name, width, height,
+    rgba)` (a panic) over `compare_with_golden(dir, ...)` (an `Err` message),
+    so the comparison's own tests can point it at a temporary directory
+    instead of `tests/golden/`, and read the message. Their `TempDir` is a
+    few lines under `std::env::temp_dir()` named by process id and test, since
+    no `tempfile` dependency is planned.
+  - Constants (from the plan's "Reference comparison"): a pixel differs when a
+    channel differs by more than `GOLDEN_CHANNEL_TOLERANCE = 3`; the picture
+    fails over `pixels / GOLDEN_DIFFERING_DIVISOR` (200) differing pixels, which
+    is 288 for 320x180 and scales with other sizes (integer division, so a
+    tiny picture tolerates none). The comparison tests use that size.
+  - Beyond the plan's cases: a difference of 3 in every channel of every
+    pixel passes (the per-channel boundary); a reference that is not a PNG,
+    or not 8-bit RGBA, is an error and does not write `.new.png` (the picture
+    is not what is wrong); a match deletes a stale `<name>.new.png`, so an
+    old rejected picture does not wait beside an accepted one; a rejected
+    picture is checked to be the one written (decoded and compared).
+  - ADR 0011's 50 KB limit is enforced: a reference over it fails the test
+    (`GOLDEN_MAX_BYTES`), with no `.new.png`. The first picture is 1 033 bytes.
+  - The comparison creates `tests/golden/` when it writes a `.new.png`: the
+    directory does not exist until the owner accepts the first picture, and
+    Git does not keep empty ones.
+  - `golden_dir` goes up two ancestors of `CARGO_MANIFEST_DIR` instead of
+    joining `../..`, so the paths in the failure message have no `..`.
+  - `lit_cube` builds its camera with a local copy of `hive::Camera::look_at`
+    (this crate cannot depend on `hive`), as `srgb_to_linear` is already
+    copied here. Cube colour is sRGB grey 0.8, the sandbox's, converted to the
+    linear value `CubeInstance` takes. It renders through `Offscreen` with no
+    panel, so the picture is the cube shader, the view and the depth test only.
+  - Seen in the first `lit_cube.new.png`: background `(26, 26, 31)` (the
+    clear: sRGB 0.1, 0.1, 0.12), the cube about 60 px wide in the middle with
+    its top `(194, 194, 194)`, the +Z face to the left `(159, 159, 159)`
+    and the +X face to the right `(141, 141, 141)`; the shades match the
+    light of `cube.wgsl` (the sun's `y` dominates, then `z`, then `x`). Not
+    accepted by the implementer: `tests/golden/lit_cube.png` does not exist
+    and `lit_cube` fails until the owner moves the `.new.png` over it.
+  - `CLAUDE.md` says reference images are plain PNGs of at most 50 KB (ADR
+    0011) and that the M5 LFS rule is for other binary assets; the roadmap's
+    M5 line says LFS is decided for assets, reference images staying plain.
+    `docs/ARCHITECTURE.md` says nothing of reference images, so it is
+    unchanged.

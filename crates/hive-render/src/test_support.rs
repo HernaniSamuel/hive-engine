@@ -1,5 +1,8 @@
 //! Helpers the GPU tests of this crate share.
 
+use std::fs::{self, File};
+use std::io::{self, BufReader, BufWriter};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use glam::{Quat, Vec3};
@@ -96,5 +99,333 @@ pub(crate) fn clear_scene(clear: [f32; 3]) -> Scene<'static> {
         clear,
         camera: origin_camera(),
         cubes: &[],
+    }
+}
+
+/// A reference image over this many bytes is refused (ADR 0011: the scene is
+/// too large or too detailed for one visual feature).
+const GOLDEN_MAX_BYTES: u64 = 50 * 1024;
+
+/// A pixel differs from the reference when one of its channels differs by more
+/// than this. Chosen (plan, "Reference comparison") to absorb the rounding of
+/// the shading and the blend on different adapters (a count here and there),
+/// not a different light or shape.
+const GOLDEN_CHANNEL_TOLERANCE: u8 = 3;
+
+/// The picture fails when more than `pixels / GOLDEN_DIFFERING_DIVISOR` pixels
+/// differ: 0.5%, 288 of the 57 600 pixels of a 320x180 image.
+const GOLDEN_DIFFERING_DIVISOR: usize = 200;
+
+/// Where the reference images live: `tests/golden/` at the workspace root.
+fn golden_dir() -> PathBuf {
+    // The manifest is `<root>/crates/hive-render`; going up by components
+    // keeps the path free of `..` in the messages.
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    manifest
+        .ancestors()
+        .nth(2)
+        .unwrap_or(manifest)
+        .join("tests/golden")
+}
+
+/// Checks that `rgba` (`width` x `height`, rows top to bottom, as [`read`]
+/// returns it) matches the reference image `tests/golden/<name>.png` (ADR
+/// 0011, CLAUDE.md "Reference images").
+///
+/// When it does not, because the picture differs beyond the tolerance, has
+/// another size, or there is no reference, the picture is written to
+/// `<name>.new.png` beside it (ignored by Git) and the test fails. Only the
+/// owner accepts a picture, by looking at it and moving it over the reference.
+///
+/// # Panics
+///
+/// Whenever the picture does not match, as above, and when `rgba` is not
+/// `width * height * 4` bytes.
+pub(crate) fn assert_matches_golden(name: &str, width: u32, height: u32, rgba: &[u8]) {
+    if let Err(message) = compare_with_golden(&golden_dir(), name, width, height, rgba) {
+        panic!("{message}");
+    }
+}
+
+/// [`assert_matches_golden`] over the images in `dir`, with the failure as a
+/// message instead of a panic so that its own tests can read it.
+fn compare_with_golden(
+    dir: &Path,
+    name: &str,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), String> {
+    assert_eq!(
+        rgba.len(),
+        width as usize * height as usize * 4,
+        "{name}: the buffer is not {width}x{height} RGBA"
+    );
+    let reference = dir.join(format!("{name}.png"));
+    let new = dir.join(format!("{name}.new.png"));
+    let reject = |why: String| -> Result<(), String> {
+        // The directory exists only once the first reference is accepted.
+        let written = fs::create_dir_all(dir).and_then(|()| write_png(&new, width, height, rgba));
+        let saved = match written {
+            Ok(()) => format!("the picture is in {}", new.display()),
+            Err(e) => format!("the picture could not be saved to {}: {e}", new.display()),
+        };
+        Err(format!(
+            "{name}: {why}; {saved}. Look at it and, if it is right, move it over {}",
+            reference.display()
+        ))
+    };
+
+    let size = match fs::metadata(&reference) {
+        Ok(metadata) => metadata.len(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return reject("there is no reference image".to_owned());
+        }
+        Err(e) => return Err(format!("{name}: cannot read {}: {e}", reference.display())),
+    };
+    if size > GOLDEN_MAX_BYTES {
+        return Err(format!(
+            "{name}: {} is {size} bytes, over the {GOLDEN_MAX_BYTES} of ADR 0011",
+            reference.display()
+        ));
+    }
+    let (want_width, want_height, want) = read_png(&reference)
+        .map_err(|e| format!("{name}: cannot read {}: {e}", reference.display()))?;
+    if (want_width, want_height) != (width, height) {
+        return reject(format!(
+            "the reference is {want_width}x{want_height}, the picture {width}x{height}"
+        ));
+    }
+
+    let differing = rgba
+        .chunks_exact(4)
+        .zip(want.chunks_exact(4))
+        .filter(|(got, want)| {
+            got.iter()
+                .zip(*want)
+                .any(|(g, w)| g.abs_diff(*w) > GOLDEN_CHANNEL_TOLERANCE)
+        })
+        .count();
+    let allowed = rgba.len() / 4 / GOLDEN_DIFFERING_DIVISOR;
+    if differing > allowed {
+        return reject(format!(
+            "{differing} pixels differ by more than {GOLDEN_CHANNEL_TOLERANCE} in a channel, \
+             {allowed} are allowed"
+        ));
+    }
+    // A picture that matches again makes an earlier rejected one stale.
+    match fs::remove_file(&new) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!(
+            "{name}: cannot remove the stale {}: {e}",
+            new.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Writes `rgba` as an 8-bit RGBA PNG.
+fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> io::Result<()> {
+    let mut encoder = png::Encoder::new(BufWriter::new(File::create(path)?), width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(rgba)?;
+    writer.finish()?;
+    Ok(())
+}
+
+/// The size and the 8-bit RGBA pixels of a PNG; any other format is an error,
+/// since [`write_png`] is what makes the images that are compared.
+fn read_png(path: &Path) -> io::Result<(u32, u32, Vec<u8>)> {
+    let mut reader = png::Decoder::new(BufReader::new(File::open(path)?)).read_info()?;
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap_or(0)];
+    let info = reader.next_frame(&mut pixels)?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        return Err(io::Error::other(format!(
+            "expected 8-bit RGBA, found {:?} {:?}",
+            info.color_type, info.bit_depth
+        )));
+    }
+    pixels.truncate(info.buffer_size());
+    Ok((info.width, info.height, pixels))
+}
+
+#[cfg(test)]
+mod tests {
+    use hive_diagnostics::Metrics;
+
+    use super::*;
+    use crate::CubeInstance;
+
+    /// A directory of its own under the system's temporary one, removed on drop.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(test: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("hive-golden-{}-{test}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("create the temporary directory");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const W: u32 = 320;
+    const H: u32 = 180;
+
+    /// A 320x180 picture with some variation, so that a shift would show.
+    fn picture() -> Vec<u8> {
+        (0..W * H)
+            .flat_map(|i| [(i % 251) as u8, (i % 13) as u8 * 10, 100, 255])
+            .collect()
+    }
+
+    /// `rgba` with the first `count` pixels' red raised by `by`.
+    fn with_pixels_off(rgba: &[u8], count: usize, by: u8) -> Vec<u8> {
+        let mut out = rgba.to_vec();
+        for pixel in out.chunks_exact_mut(4).take(count) {
+            pixel[0] = if pixel[0] > 127 {
+                pixel[0] - by
+            } else {
+                pixel[0] + by
+            };
+        }
+        out
+    }
+
+    /// A directory holding `picture()` as `golden.png`.
+    fn dir_with_reference(test: &str) -> TempDir {
+        let dir = TempDir::new(test);
+        write_png(&dir.0.join("golden.png"), W, H, &picture()).expect("write the reference");
+        dir
+    }
+
+    fn compare(dir: &TempDir, rgba: &[u8]) -> Result<(), String> {
+        compare_with_golden(&dir.0, "golden", W, H, rgba)
+    }
+
+    #[test]
+    fn an_identical_image_passes() {
+        let dir = dir_with_reference("identical");
+        compare(&dir, &picture()).expect("identical");
+        assert!(!dir.0.join("golden.new.png").exists());
+    }
+
+    #[test]
+    fn a_difference_of_three_in_every_channel_of_every_pixel_passes() {
+        let dir = dir_with_reference("within_tolerance");
+        let shifted: Vec<u8> = picture()
+            .iter()
+            .map(|&c| if c > 127 { c - 3 } else { c + 3 })
+            .collect();
+        compare(&dir, &shifted).expect("within the per-channel tolerance");
+    }
+
+    #[test]
+    fn two_hundred_and_eighty_eight_pixels_off_by_four_pass() {
+        let dir = dir_with_reference("allowed");
+        compare(&dir, &with_pixels_off(&picture(), 288, 4)).expect("0.5% of the pixels");
+    }
+
+    #[test]
+    fn two_hundred_and_eighty_nine_pixels_off_by_four_fail_and_leave_the_picture() {
+        let dir = dir_with_reference("too_many");
+        let picture = with_pixels_off(&picture(), 289, 4);
+        let message = compare(&dir, &picture).expect_err("0.5% plus one pixel");
+        assert!(message.contains("289 pixels differ"), "{message}");
+        let (width, height, saved) = read_png(&dir.0.join("golden.new.png")).expect("the picture");
+        assert_eq!((width, height), (W, H));
+        assert_eq!(saved, picture);
+    }
+
+    #[test]
+    fn a_size_mismatch_fails() {
+        let dir = dir_with_reference("size");
+        let message = compare_with_golden(
+            &dir.0,
+            "golden",
+            W / 2,
+            H,
+            &picture()[..picture().len() / 2],
+        )
+        .expect_err("another size");
+        assert!(message.contains("the reference is 320x180"), "{message}");
+        assert!(dir.0.join("golden.new.png").is_file());
+    }
+
+    #[test]
+    fn a_missing_reference_writes_the_new_picture_and_fails() {
+        let dir = TempDir::new("missing");
+        let message = compare(&dir, &picture()).expect_err("no reference");
+        assert!(message.contains("no reference image"), "{message}");
+        assert!(
+            !dir.0.join("golden.png").exists(),
+            "the reference is the owner's"
+        );
+        let (_, _, saved) = read_png(&dir.0.join("golden.new.png")).expect("the picture");
+        assert_eq!(saved, picture());
+    }
+
+    #[test]
+    fn a_match_removes_the_stale_new_picture() {
+        let dir = dir_with_reference("stale");
+        compare(&dir, &with_pixels_off(&picture(), 1000, 20)).expect_err("different");
+        assert!(dir.0.join("golden.new.png").is_file());
+        compare(&dir, &picture()).expect("identical");
+        assert!(!dir.0.join("golden.new.png").exists());
+    }
+
+    #[test]
+    fn a_reference_that_is_not_a_png_is_an_error_not_a_pass() {
+        let dir = TempDir::new("garbage");
+        fs::write(dir.0.join("golden.png"), b"not a png").expect("write");
+        let message = compare(&dir, &picture()).expect_err("garbage");
+        assert!(message.contains("cannot read"), "{message}");
+    }
+
+    /// The camera of `hive::Camera::look_at` (this crate cannot depend on
+    /// `hive`): no roll, the camera's X horizontal.
+    fn looking_at_the_origin_from(position: Vec3) -> SceneCamera {
+        let forward = (-position).normalize();
+        let right = forward.cross(Vec3::Y).normalize();
+        let up = right.cross(forward);
+        SceneCamera {
+            position,
+            rotation: Quat::from_mat3(&glam::Mat3::from_cols(right, up, -forward)),
+            ..origin_camera()
+        }
+    }
+
+    /// The lit cube against `tests/golden/lit_cube.png`: the cube of size 1 at
+    /// the origin, sRGB grey 0.8, seen from (1.8, 1.4, 2.4) so that its top
+    /// and two sides show three shades, over the sRGB clear (0.1, 0.1, 0.12).
+    /// The picture is the light of `cube.wgsl`, the view and the depth test
+    /// together; changing any of them for good means a new reference.
+    #[test]
+    fn lit_cube() {
+        let mut target = offscreen(W, H);
+        let grey = srgb_to_linear(0.8);
+        target
+            .render(
+                &Scene {
+                    clear: [0.1, 0.1, 0.12].map(srgb_to_linear),
+                    camera: looking_at_the_origin_from(Vec3::new(1.8, 1.4, 2.4)),
+                    cubes: &[CubeInstance {
+                        center: [0.0; 3],
+                        size: 1.0,
+                        color: [grey, grey, grey, 1.0],
+                    }],
+                },
+                None,
+                &mut Metrics::new(),
+            )
+            .expect("render");
+        assert_matches_golden("lit_cube", W, H, &read(&target));
     }
 }

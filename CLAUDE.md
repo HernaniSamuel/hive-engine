@@ -68,7 +68,8 @@ uses them does not apply.
   (about 320×180), one image per visual feature, never one per milestone.
   A test whose picture changed writes `<name>.new.png` beside the old one
   and fails; **only the owner** accepts it, by looking at it and moving it
-  over the old one. Agents never do.
+  over the old one. Agents never do. Reference images are plain PNGs, not
+  Git LFS, and at most 50 KB each (ADR 0011).
 
 ## Rules the lints cannot check
 
@@ -112,5 +113,6 @@ uses them does not apply.
     build and run side by side. An abandoned one is tagged
     `archive/short-name` before its branch is deleted, and its result, with
     numbers, goes into an ADR's "Alternatives considered".
-- **Binary assets** (textures, sounds) are decided at M5: Git LFS from the
-  first asset, never plain binaries in history.
+- **Binary assets** (textures, sounds; not reference images, ADR 0011) are
+  decided at M5: Git LFS from the first asset, never plain binaries in
+  history.

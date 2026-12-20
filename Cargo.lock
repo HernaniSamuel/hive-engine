@@ -952,6 +952,7 @@ dependencies = [
  "hive-diagnostics",
  "log",
  "naga",
+ "png",
  "pollster",
  "wgpu",
 ]
