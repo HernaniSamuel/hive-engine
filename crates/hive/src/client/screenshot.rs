@@ -208,7 +208,8 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
         let ui = panel.as_mut().map(|panel| {
             // A second between runs, as a clock would give egui.
             let input = raw_input(width, height, max_texture_side, f64::from(render));
-            panel.run(input, &mut runner, &mut metrics, &mut [&mut settings])
+            // A screenshot has no hot reload, so no shader has failed.
+            panel.run(input, &mut runner, &mut metrics, &mut [&mut settings], &[])
         });
         let scene = scene_of(&frame, &mut instances);
         let stopwatch = Stopwatch::start();

@@ -713,13 +713,71 @@ Dependencies:
     for step 9, which the plan assigns the hot reload text.
 
 ## 9. feat(hive): hot-reload shaders on desktop
-- Status: todo
+- Status: done
 - Changes: `crates/hive` (`Config::shader_reload`, `client/app.rs`,
   `client/panel.rs`); `examples/sandbox/src/main.rs` (its `Config` literal
   gains `..Config::default()`, so the new field takes its default);
   `docs/ARCHITECTURE.md` (hot reload, and where it goes at M5).
 - Tests: the panel shows a shader error and hides it after a success (panel
   function on plain data). The reload itself is checked by hand (owner).
+- Decisions:
+  - `Config::shader_reload` is a plain `bool` (default `cfg!(debug_assertions)`,
+    as the plan's defaults say); `Config` stays `Eq`. `run` hands it to
+    `App::new` as a sixth parameter. On the web the app never creates the
+    watcher (`shader_reload && !IS_WEB`), so a debug build in the browser
+    logs no warning about missing paths (`Path::is_file` is false there for
+    every path); the field's docs say it has no effect on the web.
+  - The watcher and its files are `ShaderWatch` in `app.rs`: `FileWatcher`
+    reports an index, so it keeps the `ShaderFile` of each index beside it.
+    Paths that are not files at startup are logged once (`warn`) and left out
+    of both lists (the plan says "not watched"; the watcher alone would
+    report a missing file when it appears), and with none left there is no
+    `ShaderWatch`. A file created after startup is therefore not picked up
+    until the next run: a source tree does not gain shader files while the
+    program runs, and `SHADER_FILES` is checked against the tree by a test.
+  - `reload_shaders` runs at the top of each `redraw`, after the sleep check
+    and before the frame's present and render, so a saved shader shows in the
+    next frame drawn, and a sleeping (minimized) window reloads on waking.
+    The watcher's own 250 ms throttle makes the per-frame call cheap, and the
+    renderer not existing yet means no poll (an edit made meanwhile is
+    reported at the first poll after it exists).
+  - A file that cannot be read (deleted again, not UTF-8) is an error like a
+    compile error: logged, kept for the panel as `cannot read <path>: <io
+    error>`, and cleared by the next good reload of that shader. A `None` from
+    `block_on` (web only, where `ShaderWatch` does not exist) is skipped.
+  - The panel's data: `PanelData::shader_errors: &[ShaderFailure]`, with
+    `ShaderFailure { name: &'static str, message: String }` and
+    `ShaderFailures`, the last failure of each shader (`fail` replaces,
+    `succeed` clears, `as_slice` lists in the order of first failure). The
+    type lives in `panel.rs` and not in `app.rs` so that the one rule the
+    plan asks for (an error shows until that shader's next success, and only
+    that one's) is tested on plain data, with the drawing. Messages are
+    `ShaderError`'s `Display` text, which keeps the compiler's
+    `line:column: text` lines.
+  - The panel draws a "Shaders" collapsing header, open by default, after
+    "Game", only when there is a failure; per failure the shader's name in
+    bold and the message in monospace red (`SHADER_ERROR`, an alias of
+    `OVER_BUDGET`: one red for "this needs attention"). `DebugPanel::run`
+    takes the slice; `screenshot` passes `&[]` (no hot reload there).
+  - Tests added (`panel.rs`): an error is drawn in red after a failure, a
+    success of another shader does not clear it, a success of its own does
+    (the header and the message are gone), and no failure draws no header;
+    a second failure of a shader replaces its first, and clearing an absent
+    one is harmless. `app.rs` has no test: it needs a window and a GPU
+    (the plan leaves the reload to the owner, below).
+  - `docs/ARCHITECTURE.md`: a "Shader hot reload" paragraph (the watcher, the
+    scoped rebuild, the error on the panel, what the naga test guards), the
+    crate-map note that until M5 the pieces live in `hive-platform`,
+    `hive-render` and `hive`, "file access and watching" in the
+    `hive-platform` row, and an entry point.
+  - Manual check for the owner (debug build, `cargo run -p sandbox`): save
+    `crates/hive-render/src/cube.wgsl` with a changed `AMBIENT` or sun value
+    and the cube changes within a second; add a typo and the panel shows
+    "Shaders / cube" and the line:column message in red, the log has an
+    `error`, and the last good picture keeps drawing; fix it and the section
+    disappears and the log says `shader cube reloaded`. The same with
+    `ui.wgsl` (the panel's own colors, say). Also try an editor that saves by
+    deleting and recreating the file.
 
 ## 10. test(render): compare the lit cube with a reference image
 - Status: todo

@@ -477,6 +477,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             Config {
                 title: "HIVE sandbox".to_owned(),
                 tick_rate,
+                ..Config::default()
             },
         )?,
         Command::Screenshot(scene) => {

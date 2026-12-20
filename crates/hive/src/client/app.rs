@@ -7,6 +7,7 @@
 //! only while the cursor is captured.
 
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,6 +15,7 @@ use std::time::Duration;
 use hive_diagnostics::{Metrics, Settings, Stopwatch};
 use hive_platform::IS_WEB;
 use hive_platform::time::Instant;
+use hive_platform::watch::{FileWatcher, read_to_string};
 use hive_platform::window::winit::application::ApplicationHandler;
 use hive_platform::window::winit::dpi::PhysicalSize;
 use hive_platform::window::winit::event::{
@@ -22,16 +24,20 @@ use hive_platform::window::winit::event::{
 use hive_platform::window::winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use hive_platform::window::winit::keyboard::{KeyCode, PhysicalKey};
 use hive_platform::window::winit::window::{CursorGrabMode, CursorIcon, Window, WindowId};
-use hive_platform::window::{pointer_lock_lost, show_fatal_error, spawn, window_attributes};
+use hive_platform::window::{
+    block_on, pointer_lock_lost, show_fatal_error, spawn, window_attributes,
+};
 use hive_render::egui::{self, ViewportId};
-use hive_render::{CubeInstance, Presented, RenderError, RenderSettings, Renderer};
+use hive_render::{
+    CubeInstance, Presented, RenderError, RenderSettings, Renderer, SHADER_FILES, ShaderFile,
+};
 
 use super::buttons::{button_from_key, button_from_mouse};
 use super::capture::{CursorCapture, Grab, hidden_from_egui};
 use super::debug::{
     DebugPanel, FrameTimer, PanelFrame, is_toggle_key, key_to_egui, key_to_game, mouse_to_game,
 };
-use super::panel::{PRESENT, RENDER, SIM};
+use super::panel::{PRESENT, RENDER, SIM, ShaderFailures};
 use super::scene::scene_of;
 use super::stats::FrameStats;
 use super::{RunError, UserEvent};
@@ -47,6 +53,41 @@ const HIDDEN_FRAME_INTERVAL: Duration = Duration::from_millis(100);
 /// What the user sees when the browser cannot give a GPU (ADR 0002).
 const NO_WEBGPU: &str = "WebGPU is not available in this browser. HIVE needs a browser with \
                          WebGPU turned on, such as a current Chrome, Edge, Firefox or Safari.";
+
+/// The shader files being watched for hot reload.
+struct ShaderWatch {
+    watcher: FileWatcher,
+    /// The shader behind each index of `watcher`: the files of
+    /// `SHADER_FILES` that existed at startup, in that order.
+    files: Vec<ShaderFile>,
+}
+
+impl ShaderWatch {
+    /// Watches the shader files that exist. A path that does not exist (the
+    /// program runs on a machine without the source tree) is logged once and
+    /// left out; with no file left there is nothing to watch.
+    fn new() -> Option<Self> {
+        let mut files = Vec::new();
+        for file in SHADER_FILES {
+            if Path::new(file.path).is_file() {
+                files.push(*file);
+            } else {
+                log::warn!(
+                    "shader {}: {} does not exist, so it is not reloaded when saved",
+                    file.name,
+                    file.path
+                );
+            }
+        }
+        if files.is_empty() {
+            return None;
+        }
+        Some(Self {
+            watcher: FileWatcher::new(files.iter().map(|file| file.path)),
+            files,
+        })
+    }
+}
 
 /// The state of the app loop. Created before the event loop runs; the window
 /// and the renderer arrive later, from `resumed` and a user event.
@@ -88,6 +129,10 @@ pub(super) struct App<G: Game> {
     render_settings: RenderSettings,
     /// Whether the mouse is captured for mouse look (see [`super::capture`]).
     capture: CursorCapture,
+    /// The shader files watched for hot reload; `None` when it is off.
+    shader_watch: Option<ShaderWatch>,
+    /// The shaders whose last reload failed, for the panel.
+    shader_errors: ShaderFailures,
 }
 
 impl<G: Game> App<G> {
@@ -97,6 +142,7 @@ impl<G: Game> App<G> {
         proxy: EventLoopProxy<UserEvent>,
         failure: Rc<RefCell<Option<RunError>>>,
         tick_rate: TickRate,
+        shader_reload: bool,
     ) -> Self {
         let now = Instant::now();
         Self {
@@ -121,6 +167,47 @@ impl<G: Game> App<G> {
             egui_state: None,
             render_settings: RenderSettings::default(),
             capture: CursorCapture::new(),
+            // The web has no files to watch: no point in a warning per shader.
+            shader_watch: (shader_reload && !IS_WEB).then(ShaderWatch::new).flatten(),
+            shader_errors: ShaderFailures::default(),
+        }
+    }
+
+    /// Reloads the shaders whose files were saved since the last frame, if
+    /// hot reload is on and the renderer exists.
+    ///
+    /// Each outcome is logged, and a failure is kept for the panel until that
+    /// shader loads again. The reload runs to the end here
+    /// (`hive_platform::window::block_on`): wgpu's error scopes belong to the
+    /// thread that pushes them, and this keeps the push and the pop on this one.
+    fn reload_shaders(&mut self) {
+        let (Some(watch), Some(renderer)) = (&mut self.shader_watch, &mut self.renderer) else {
+            return;
+        };
+        for index in watch.watcher.poll(Instant::now()) {
+            let file = watch.files[index];
+            let source = match read_to_string(Path::new(file.path)) {
+                Ok(source) => source,
+                Err(error) => {
+                    let message = format!("cannot read {}: {error}", file.path);
+                    log::error!("shader {}: {message}", file.name);
+                    self.shader_errors.fail(file.name, message);
+                    continue;
+                }
+            };
+            let Some(result) = block_on(renderer.reload_shader(file.name, &source)) else {
+                continue;
+            };
+            match result {
+                Ok(()) => {
+                    log::info!("shader {} reloaded", file.name);
+                    self.shader_errors.succeed(file.name);
+                }
+                Err(error) => {
+                    log::error!("shader {} not reloaded: {error}", file.name);
+                    self.shader_errors.fail(file.name, error.to_string());
+                }
+            }
         }
     }
 
@@ -183,6 +270,8 @@ impl<G: Game> App<G> {
         };
         self.last_frame = now;
         self.timer.begin(&mut self.metrics, now);
+        // Before the frame is drawn, so a saved shader shows in this one.
+        self.reload_shaders();
 
         let stopwatch = Stopwatch::start();
         let ticks = self.runner.frame(elapsed);
@@ -262,9 +351,13 @@ impl<G: Game> App<G> {
         let state = self.egui_state.as_mut()?;
         let input = state.take_egui_input(window);
         let mut settings: [&mut dyn Settings; 1] = [&mut self.render_settings];
-        let mut frame = self
-            .panel
-            .run(input, &mut self.runner, &mut self.metrics, &mut settings);
+        let mut frame = self.panel.run(
+            input,
+            &mut self.runner,
+            &mut self.metrics,
+            &mut settings,
+            self.shader_errors.as_slice(),
+        );
         state.handle_platform_output(window, std::mem::take(&mut frame.platform_output));
         Some(frame)
     }

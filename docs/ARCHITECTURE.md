@@ -30,11 +30,16 @@ A crate is created by the milestone that first needs it, not before.
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | planned (M8) |
 | 2 Systems | `hive-audio` | sound playback, 3D positioning, voxel occlusion | planned (M10) |
 | 2 Systems | `hive-persistence` | saving and loading worlds | planned (M11) |
-| 3 Presentation | `hive-platform` | window, events, time, logging, file access, native/web differences | skeleton |
+| 3 Presentation | `hive-platform` | window, events, time, logging, file access and watching, native/web differences | skeleton |
 | 3 Presentation | `hive-render` | wgpu device, surface, render graph, passes, materials | skeleton |
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
 | 5 Games | `examples/sandbox` | test game, native and web | skeleton |
 | Boundary | `hive-api` | the Game API: the only crate game modules see (contract 6) | planned (M12) |
+
+`hive-assets` is to own the shaders and their hot reload; until M5 creates it
+the pieces live where they are needed: the file watcher in `hive-platform`
+(`watch.rs`), the reload in `hive-render` (`shaders.rs`) and the wiring in
+`hive` (`client/app.rs`). See "Shader hot reload" below.
 
 ### Dependency rule
 
@@ -246,6 +251,33 @@ key never reaches the game. A changed parameter reaches the game through
 `frame.work`, `sim`, `sim.ticks`, `present`, `ui`, `render`) with
 `hive_diagnostics::Metrics`, and a screenshot records its ticks the same way.
 
+**Shader hot reload** (desktop, debug builds by default). The engine's shaders
+are embedded in the binary with `include_str!`, so a build needs no file at run
+time and the web has the same sources. `hive_render::SHADER_FILES` also lists
+each shader's name (`cube`, `ui`) and its source path at compile time
+(`CARGO_MANIFEST_DIR`). With `hive::Config::shader_reload` (default
+`cfg!(debug_assertions)`; never on the web) the app watches those files with
+`hive_platform::watch::FileWatcher`, which polls `std::fs::metadata` at most
+every 250 ms and reports a file once, after its modification time and size
+stayed the same for one check (so an editor that deletes and recreates the
+file, or one that is still writing, does not trigger a half-written read). A
+path that does not exist (a binary run away from the source tree) is logged once
+and not watched. On a change the app reads the file and calls
+`Renderer::reload_shader(name, source)` through
+`hive_platform::window::block_on` (wgpu's error scopes belong to one thread, so
+the push and the pop stay on the loop's). `reload_shader` builds the new module
+and its pipeline inside a validation error scope and swaps them in only if the
+scope pops with no error; otherwise it returns `ShaderError` (the compiler's
+`line:column: message`, one per error) and the old shader keeps drawing. For
+`ui` the module is validated with a pipeline for the format the egui pass draws
+in, and the painter's per-format pipeline cache is cleared, which `prepare`
+refills. `Offscreen::reload_shader` is the same function, which the GPU tests
+use. The app logs each outcome and keeps the last error of each shader for the
+panel, which lists it in red under "Shaders" until that shader loads again.
+`cargo test` also validates every `.wgsl` file with naga and checks that
+`SHADER_FILES` lists every shader file of `hive-render`, so a shader error or a
+forgotten entry fails the gate, not the window. Hot reload of game code is M12.
+
 Simulation code is deterministic where clients must agree: world generation
 gives the same result for the same seed on native and web, so it avoids
 float math whose result differs between platforms and iteration over
@@ -274,6 +306,9 @@ run their tests under Miri.
   crate reports its time per frame (contract 5).
 - `hive::screenshot` (`crates/hive/src/client/screenshot.rs`): a game rendered
   to an image, with or without the panel; how agents see a step's result.
+- `hive_render::Renderer::reload_shader` and `SHADER_FILES`
+  (`crates/hive-render/src/shaders.rs`), driven by the app
+  (`crates/hive/src/client/app.rs`, `reload_shaders`): shader hot reload.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
   and the model for the next ones.
 
