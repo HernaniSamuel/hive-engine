@@ -613,7 +613,7 @@ Dependencies (in `[workspace.dependencies]`; all checked to build for
     the owner may want to add `headless` there.
 
 ## 7. feat(sandbox): turn the clear color's hue, paused with space
-- Status: todo
+- Status: done
 - Changes: `examples/sandbox` (`main.rs`, `index.html`), `.gitignore`
   (Trunk's `examples/sandbox/dist`), `README.md` (how to run it on desktop and
   web, and that the canvas takes the keyboard once clicked),
@@ -623,3 +623,44 @@ Dependencies (in `[workspace.dependencies]`; all checked to build for
   second press resumes it; `present` at `alpha` 0.5 between 299 and 0 gives
   the color of hue 299.5, not 149.5; with interpolation off it gives the
   color of `hue`.
+- Decisions:
+  - Layout: one binary, `examples/sandbox/src/main.rs`, with the game, the
+    command-line parsing and the tests; it is small enough that splitting it
+    would only add files. The same binary is the desktop executable and what
+    Trunk builds to WebAssembly (`data-bin="sandbox"` in `index.html`), so
+    there is no `cfg` in it: `std::env::args` is simply empty on the web.
+  - `Sandbox` is valid before `init`: `turn` starts at 10 x the default rate
+    (never zero, so no division by zero) and is overwritten by `init`; the two
+    `ActionId`s are an `Option<Actions>`, since a game cannot make an
+    `ActionId` up (`ActionId::new` is crate-private) and there is no default.
+    `tick` without actions only advances the hue.
+  - Constants `TURN_SECONDS` (10, the plan's turn), `SATURATION` 0.6 and
+    `VALUE` 0.8 (the plan's numbers). `hue_color(turn_fraction)` is the
+    standard six-sector HSV to RGB, taken as sRGB and converted with
+    `Color::from_srgb`, as the plan says.
+  - Interpolation: `step = (hue + turn - previous_hue) % turn` is the forward
+    distance, so the wrap `turn - 1` -> 0 is 1, and a pause (`hue ==
+    previous_hue`) is 0; the interpolated tick count is `previous_hue + step *
+    alpha`, reduced modulo `turn`.
+  - `--tick-rate` parsing is the pure `parse_tick_rate`, tested without
+    running anything. Beyond the plan, any other argument is also an error
+    ("unknown argument ..."), so a typo such as `--tickrate 2` is not silently
+    ignored. A missing value, a non-number and a value out of 1..=240 give the
+    plan's message. `UsageError` has `Debug` equal to `Display` because `main`
+    returning `Err` prints with `Debug`, which would quote a plain string.
+  - Tests: besides the plan's list, one for `I` toggling interpolation, one
+    for `hue_color` at 0, 1/3, 2/3 and 1 of a turn (red, green, blue, red
+    again), and one for `parse_tick_rate`. The pause and toggle tests drive a
+    `Runner` with a press and release in one frame, which also exercises the
+    collector. The no-interpolation test advances 7 ticks in one frame because
+    9 x 33.3 ms exceeds the 250 ms clamp.
+  - `index.html`: the canvas is appended by `hive-platform`, so the page only
+    sets `html, body` to fill the screen with no margin and no scrollbars, and
+    the `canvas` to `display: block; width: 100%; height: 100%`.
+  - `.gitignore` has `/examples/sandbox/dist`, anchored, Trunk's output.
+  - README: a "Running the sandbox" section; the line "nothing runs yet" is
+    replaced. `trunk` is not installed here, so `trunk build` was not run; the
+    sandbox does build for `wasm32-unknown-unknown` in the gate's wasm clippy.
+  - ARCHITECTURE.md: the crate map status of `examples/sandbox` is
+    `skeleton` (the layer test only compares crate and layer, not status);
+    "Where to start reading" lists the four entry points the plan names.

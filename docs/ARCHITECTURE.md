@@ -33,7 +33,7 @@ A crate is created by the milestone that first needs it, not before.
 | 3 Presentation | `hive-platform` | window, events, time, logging, file access, native/web differences | skeleton |
 | 3 Presentation | `hive-render` | wgpu device, surface, render graph, passes, materials | skeleton |
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
-| 5 Games | `examples/sandbox` | test game, native and web | planned (M0) |
+| 5 Games | `examples/sandbox` | test game, native and web | skeleton |
 | Boundary | `hive-api` | the Game API: the only crate game modules see (contract 6) | planned (M12) |
 
 ### Dependency rule
@@ -147,4 +147,13 @@ run their tests under Miri.
 
 ## Where to start reading
 
-Nothing to read yet: this section lists the entry points as code appears.
+- `hive::run` (`crates/hive/src/client.rs`): opens the window, starts the
+  renderer and drives the loop; native and web alike.
+- `hive::Game` (`crates/hive/src/game.rs`): what a game implements, with
+  `Setup`, `TickInput` and `Frame` (contract 6).
+- `hive::Runner` (`crates/hive/src/runner.rs`): the loop without a window,
+  which tests and a dedicated server drive.
+- `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
+  and the model for the next ones.
+
+This section lists more entry points as code appears.
