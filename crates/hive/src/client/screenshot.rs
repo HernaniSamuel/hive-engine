@@ -17,10 +17,11 @@ use hive_diagnostics::{Instant, Metrics, Stopwatch};
 use hive_platform::IS_WEB;
 use hive_platform::window::block_on;
 use hive_render::egui::{Pos2, RawInput, Rect, Vec2};
-use hive_render::{Offscreen, RenderError, RenderSettings};
+use hive_render::{CubeInstance, Offscreen, RenderError, RenderSettings};
 
 use super::debug::{DebugPanel, FrameTimer, PanelFrame};
 use super::panel::{PRESENT, RENDER, SIM};
+use super::scene::scene_of;
 use crate::{Frame, Game, Runner, SetupError, TickRate};
 
 /// What [`screenshot`] renders: the picture's size and how far the game runs
@@ -155,8 +156,9 @@ impl From<RenderError> for ScreenshotError {
 /// The ticks come from [`Runner::step`], not from a clock, so the count is
 /// exact at any tick rate (a clock clamps a frame to 250 ms, which is shorter
 /// than a tick below 4 Hz). The game is presented with `alpha` 0 and no
-/// pending look (nothing collects mouse motion here), and its clear color is
-/// what the picture shows, drawn by the same code as the window's frame. With `spec.debug_panel` the debug panel is drawn over it,
+/// pending look (nothing collects mouse motion here), and its clear color,
+/// camera and cubes are what the picture shows, drawn by the same code as
+/// the window's frame. With `spec.debug_panel` the debug panel is drawn over it,
 /// listing the timings of the ticks and of the first two of its three renders
 /// (the last render's own are not yet recorded when the panel is built), and
 /// the game's parameters at their defaults.
@@ -197,6 +199,7 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
     let max_texture_side = offscreen.max_texture_side();
     let renders = if spec.debug_panel { PANEL_RENDERS } else { 1 };
     let mut frame = Frame::default();
+    let mut instances: Vec<CubeInstance> = Vec::new();
     for render in 0..renders {
         timer.begin(&mut metrics, Instant::now());
         let stopwatch = Stopwatch::start();
@@ -207,13 +210,9 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
             let input = raw_input(width, height, max_texture_side, f64::from(render));
             panel.run(input, &mut runner, &mut metrics, &mut [&mut settings])
         });
-        let color = frame.clear_color;
+        let scene = scene_of(&frame, &mut instances);
         let stopwatch = Stopwatch::start();
-        offscreen.render(
-            [color.r, color.g, color.b],
-            ui.as_ref().map(PanelFrame::ui),
-            &mut metrics,
-        )?;
+        offscreen.render(&scene, ui.as_ref().map(PanelFrame::ui), &mut metrics)?;
         metrics.record(RENDER, stopwatch.elapsed());
         timer.end(&mut metrics, 0, true);
     }
@@ -277,6 +276,26 @@ mod tests {
         }
     }
 
+    /// Clears to a known color and puts a cube straight ahead of the camera.
+    struct Cubed;
+
+    impl Game for Cubed {
+        fn init(&mut self, _setup: &mut crate::Setup) -> Result<(), SetupError> {
+            Ok(())
+        }
+
+        fn tick(&mut self, _input: &TickInput) {}
+
+        fn present(&self, _: &crate::PresentInput, frame: &mut Frame) {
+            frame.clear_color = Color::from_srgb(0.0, 0.0, 1.0);
+            frame.cubes.push(crate::Cube {
+                center: crate::math::Vec3::new(0.0, 0.0, -3.0),
+                size: 1.0,
+                color: Color::from_srgb(1.0, 1.0, 1.0),
+            });
+        }
+    }
+
     struct Failing;
 
     impl Game for Failing {
@@ -331,6 +350,24 @@ mod tests {
                 assert_eq!((b, a), (0, 255), "{hz} Hz");
             }
         }
+    }
+
+    #[test]
+    fn a_cube_the_game_presents_is_drawn_in_front_of_the_clear_color() {
+        let image = shoot(
+            Cubed,
+            &Screenshot {
+                width: 32,
+                height: 32,
+                ..spec(1, 30)
+            },
+        )
+        .unwrap();
+        // The corner is the clear color, the middle is the lit white cube:
+        // the frame's camera and cubes reach the renderer.
+        assert_eq!(image.pixel(0, 0), [0, 0, 255, 255]);
+        let [r, g, b, _] = image.pixel(16, 16);
+        assert!(r > 100 && g > 100 && b > 100, "{r} {g} {b}");
     }
 
     /// A screenshot of an 800x500 picture, with or without the panel: big

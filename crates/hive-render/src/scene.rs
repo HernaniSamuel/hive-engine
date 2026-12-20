@@ -1,0 +1,189 @@
+//! What the renderer is asked to draw: a camera, some cubes, a clear color.
+//!
+//! Plain data in world space (ADR 0010: right-handed, +Y up, a camera with the
+//! identity rotation looks along −Z), and the one function that turns the
+//! camera into the matrix the shader uses.
+
+use bytemuck::{Pod, Zeroable};
+use glam::camera::rh::proj::directx as proj;
+use glam::{Mat4, Quat, Vec3};
+
+/// The distance of the near plane, in metres. Everything closer to the camera
+/// is clipped; the plan's choice for M2, small enough that a cube one block
+/// away from the face shows whole and large enough that the depth buffer
+/// keeps its precision (reverse-Z with an infinite far plane has none to lose
+/// at the far end).
+pub(crate) const NEAR_PLANE: f32 = 0.05;
+
+/// The camera of a [`Scene`]: where it is and which way it looks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneCamera {
+    /// Where the camera is, in world space.
+    pub position: Vec3,
+    /// The rotation that takes the camera's own axes (−Z forward, +X right,
+    /// +Y up) to the world's. A rotation that is not of unit length is
+    /// normalized; a zero or non-finite one is taken as the identity.
+    pub rotation: Quat,
+    /// The vertical field of view, in radians.
+    pub fov_y: f32,
+}
+
+/// One cube to draw: 32 bytes with no padding, the layout of the instance
+/// vertex buffer the cube pipeline reads.
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+#[repr(C)]
+pub struct CubeInstance {
+    /// The middle of the cube, in world space.
+    pub center: [f32; 3],
+    /// The length of an edge, in metres.
+    pub size: f32,
+    /// Linear RGBA. The alpha is unused (always 1): cubes are opaque.
+    pub color: [f32; 4],
+}
+
+/// One frame's worth of things to draw.
+#[derive(Clone, Copy, Debug)]
+pub struct Scene<'a> {
+    /// The color the target is cleared to, linear RGB.
+    pub clear: [f32; 3],
+    /// Where the scene is seen from.
+    pub camera: SceneCamera,
+    /// The cubes, drawn with a depth test, in any order.
+    pub cubes: &'a [CubeInstance],
+}
+
+/// The matrix that takes a world-space point to clip space for `camera` and a
+/// target of the given `aspect` (width over height).
+///
+/// A reverse-Z projection with an infinite far plane (ADR 0010), in WebGPU's
+/// clip space (depth 0 to 1, +Y up): a point on the near plane has depth 1
+/// after the perspective divide, one infinitely far has depth 0. The view
+/// matrix is the inverse of the camera's rigid transform, built from the
+/// conjugate rotation instead of a general matrix inverse.
+pub fn view_projection(camera: &SceneCamera, aspect: f32) -> Mat4 {
+    let q = camera.rotation;
+    let rotation = if q.is_finite() && q.length_squared() > f32::MIN_POSITIVE {
+        q.normalize()
+    } else {
+        Quat::IDENTITY
+    };
+    let inverse = rotation.inverse();
+    let view = Mat4::from_rotation_translation(inverse, inverse * -camera.position);
+    // glam 0.34 keeps its projections in `camera::rh::proj`, by clip-space
+    // convention; `directx` is WebGPU's (the plan's `Mat4::perspective_*_rh`
+    // no longer exist).
+    proj::perspective_infinite_reverse(camera.fov_y, aspect, NEAR_PLANE) * view
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FOV_Y: f32 = 70.0_f32 * (std::f32::consts::PI / 180.0);
+
+    fn camera() -> SceneCamera {
+        SceneCamera {
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            fov_y: FOV_Y,
+        }
+    }
+
+    /// The point after the perspective divide: x and y in −1..1 are inside
+    /// the screen, z is the depth.
+    fn ndc(matrix: Mat4, point: Vec3) -> Vec3 {
+        let clip = matrix * point.extend(1.0);
+        clip.truncate() / clip.w
+    }
+
+    #[test]
+    fn a_cube_instance_is_32_bytes_with_no_padding() {
+        assert_eq!(size_of::<CubeInstance>(), 32);
+        assert_eq!(align_of::<CubeInstance>(), 4);
+    }
+
+    #[test]
+    fn a_point_on_the_near_plane_has_depth_one() {
+        let matrix = view_projection(&camera(), 16.0 / 9.0);
+        let point = ndc(matrix, Vec3::new(0.0, 0.0, -NEAR_PLANE));
+        assert!((point.z - 1.0).abs() < 1e-5, "{point}");
+        // On the axis: the middle of the screen.
+        assert!(point.x.abs() < 1e-6 && point.y.abs() < 1e-6, "{point}");
+    }
+
+    #[test]
+    fn a_far_point_has_depth_near_zero_and_depth_falls_with_distance() {
+        let matrix = view_projection(&camera(), 1.0);
+        let far = ndc(matrix, Vec3::new(0.0, 0.0, -1.0e6)).z;
+        let mid = ndc(matrix, Vec3::new(0.0, 0.0, -10.0)).z;
+        let near = ndc(matrix, Vec3::new(0.0, 0.0, -1.0)).z;
+        assert!(far > 0.0 && far < 1e-6, "{far}");
+        assert!(far < mid && mid < near && near < 1.0, "{far} {mid} {near}");
+    }
+
+    #[test]
+    fn a_point_to_the_right_is_positive_x_and_one_above_is_positive_y() {
+        let matrix = view_projection(&camera(), 1.0);
+        let right = ndc(matrix, Vec3::new(1.0, 0.0, -5.0));
+        let above = ndc(matrix, Vec3::new(0.0, 1.0, -5.0));
+        assert!(right.x > 0.0 && right.y.abs() < 1e-6, "{right}");
+        assert!(above.y > 0.0 && above.x.abs() < 1e-6, "{above}");
+    }
+
+    #[test]
+    fn a_point_behind_the_camera_has_a_negative_w() {
+        // The GPU clips it; the test only pins that the matrix looks along −Z.
+        let clip = view_projection(&camera(), 1.0) * Vec3::new(0.0, 0.0, 5.0).extend(1.0);
+        assert!(clip.w < 0.0, "{clip}");
+    }
+
+    #[test]
+    fn the_vertical_field_of_view_puts_its_edge_at_the_top_of_the_screen() {
+        let matrix = view_projection(&camera(), 2.0);
+        let edge = Vec3::new(0.0, (FOV_Y / 2.0).tan() * 3.0, -3.0);
+        assert!((ndc(matrix, edge).y - 1.0).abs() < 1e-5);
+        // A wider target spreads the same width over more pixels: x shrinks.
+        let side = ndc(matrix, Vec3::new(1.0, 0.0, -3.0)).x;
+        let square = ndc(view_projection(&camera(), 1.0), Vec3::new(1.0, 0.0, -3.0)).x;
+        assert!((side * 2.0 - square).abs() < 1e-5, "{side} {square}");
+    }
+
+    #[test]
+    fn the_view_follows_the_camera_position_and_rotation() {
+        // A camera one metre to the right sees the origin to its left.
+        let moved = SceneCamera {
+            position: Vec3::new(1.0, 0.0, 0.0),
+            ..camera()
+        };
+        assert!(ndc(view_projection(&moved, 1.0), Vec3::new(0.0, 0.0, -5.0)).x < 0.0);
+
+        // Turned a quarter to the left (about +Y), it looks along −X: a point
+        // on −X is then straight ahead.
+        let turned = SceneCamera {
+            rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            ..camera()
+        };
+        let ahead = ndc(view_projection(&turned, 1.0), Vec3::new(-5.0, 0.0, 0.0));
+        assert!(ahead.x.abs() < 1e-5 && ahead.y.abs() < 1e-5, "{ahead}");
+        assert!(ahead.z > 0.0 && ahead.z < 1.0, "{ahead}");
+    }
+
+    #[test]
+    fn a_rotation_that_is_not_a_rotation_is_the_identity() {
+        let reference = view_projection(&camera(), 1.0);
+        for rotation in [Quat::from_xyzw(0.0, 0.0, 0.0, 0.0), Quat::NAN] {
+            let broken = SceneCamera {
+                rotation,
+                ..camera()
+            };
+            assert_eq!(view_projection(&broken, 1.0), reference);
+        }
+        // Not unit length: normalized.
+        let scaled = SceneCamera {
+            rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 3.0),
+            ..camera()
+        };
+        let a = view_projection(&scaled, 1.0);
+        assert!(a.abs_diff_eq(reference, 1e-6));
+    }
+}

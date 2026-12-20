@@ -8,6 +8,11 @@ use hive_diagnostics::Metric;
 /// [`Offscreen`](crate::Offscreen) has no surface.
 pub const RENDER_ACQUIRE: Metric = Metric::new("render.acquire");
 
+/// The CPU time of the scene in a frame: uploading the camera and the cubes
+/// and encoding the scene pass (clear, depth and the cubes). Recorded every
+/// frame, with or without cubes.
+pub const RENDER_SCENE: Metric = Metric::new("render.scene");
+
 /// The CPU time of the debug UI in a frame: applying its texture changes,
 /// uploading its meshes and encoding its pass. Recorded only for a frame that
 /// is given a UI.

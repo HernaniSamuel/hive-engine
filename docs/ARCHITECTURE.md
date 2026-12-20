@@ -155,7 +155,24 @@ rotation looks along −Z with +X to its right. The Game API uses glam types
 fills `hive::Frame` each frame with a `Camera` (position, rotation, vertical
 field of view; `Camera::look_at` builds one) and a list of `Cube`s;
 `Runner::present` calls `Frame::reset` first, which restores the defaults and
-keeps the cubes' allocation.
+keeps the cubes' allocation. The app turns the `Frame` into a
+`hive_render::Scene` (a `SceneCamera`, a slice of `CubeInstance`, the clear
+color), reusing one `Vec<CubeInstance>` between frames; the sandbox's
+screenshot does the same.
+
+**The frame's passes** (`hive-render`, a fixed list until the render graph of
+phase 3). The *scene* pass clears the target to the scene's color and the
+depth buffer to 0, then draws the cubes: instanced, 36 vertices each generated
+from `vertex_index` in `cube.wgsl` (no vertex buffer), counter-clockwise front
+faces with back faces culled, lit by one fixed sun with flat per-face normals
+(constants in the shader). Depth is `Depth32Float`, reverse-Z with an
+infinite far plane (ADR 0010): the projection is `view_projection`, the test
+is `Greater`, the near plane is 0.05 m. The depth buffer is the target's size
+and is made again when it changes. The *ui* pass follows (below). Both
+`Renderer` and `Offscreen` encode them through one function and build the cube
+pipeline through one constructor, so they cannot draw differently. The scene
+pass's CPU time (uploading the camera and the cubes, encoding) is the metric
+`render.scene`.
 
 **Look conventions** (ADR 0009). Mouse motion is summed between ticks:
 `TickInput::look` is the sum since the previous tick's input was taken (`x` to
@@ -206,7 +223,7 @@ last one kept, so that egui has sized the panel and it lists the `ui` and
 **Debug UI.** The debug panel is egui (ADR 0006). `hive-render` does not run
 egui; it only paints what egui produced: `hive_render::UiFrame` (meshes,
 texture changes, scale) goes to `Renderer::render` or `Offscreen::render`, which
-draw it in a second pass over the cleared frame, with a painter of our own
+draw it in a second pass over the scene, with a painter of our own
 instead of `egui-wgpu` (which pins the wgpu version). egui is designed for
 blending in gamma space, so that pass draws through the plain (non-sRGB) view
 of the frame's texture while the 3D pass keeps its sRGB view; the surface lists

@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 bytemuck.workspace = true
 egui.workspace = true
+glam.workspace = true
 hive-diagnostics = { path = "../hive-diagnostics" }
 log.workspace = true
 wgpu.workspace = true

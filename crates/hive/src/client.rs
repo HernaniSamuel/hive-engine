@@ -18,6 +18,7 @@ mod buttons;
 mod capture;
 mod debug;
 mod panel;
+mod scene;
 mod screenshot;
 mod stats;
 

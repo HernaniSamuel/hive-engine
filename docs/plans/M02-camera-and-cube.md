@@ -437,7 +437,7 @@ Dependencies:
     f16` is refused, which proves the capability set is not `all()`.
 
 ## 5. feat(render): draw lit cubes with a depth buffer
-- Status: todo
+- Status: done
 - Changes: workspace `Cargo.toml` (bytemuck `derive`); `crates/hive-render`
   (`Cargo.toml`, `scene.rs`, `cube.wgsl`, `frame.rs`, `renderer.rs`,
   `offscreen.rs`, `metrics.rs`, `lib.rs`); `crates/hive/src/client`
@@ -445,6 +445,94 @@ Dependencies:
 - Tests: the projection cases; the GPU cases of "Done when" (centre shade
   from the mirrored constants, behind the camera, depth order, inside a
   cube, no cubes).
+- Decisions:
+  - glam 0.34 removed `Mat4::perspective_infinite_reverse_rh` (the name the
+    plan and ADR 0010's design use; its changelog: the `Mat4` projections
+    deprecated since 0.31 are gone). `view_projection` calls
+    `glam::camera::rh::proj::directx::perspective_infinite_reverse`, the
+    module whose clip space is WebGPU's (depth 0 to 1, +Y up) with a
+    right-handed view space; same matrix, new path. The ADR's decision is
+    unchanged.
+  - Files not named by the plan: `cube.rs` (the `CubePainter`: pipeline,
+    camera uniform, instance buffer; the one constructor `CubePainter::new`
+    both `Renderer` and `Offscreen` call, with the color format as its only
+    argument, which step 8 rebuilds from) and `depth.rs` (`DepthBuffer`, with
+    `DEPTH_FORMAT = Depth32Float` and `DEPTH_CLEAR = 0.0`). Keeping them out
+    of `frame.rs` leaves that file as the pass list only.
+  - `Renderer` keeps `depth: Option<DepthBuffer>` and asks
+    `DepthBuffer::view_for(slot, device, size)` for each frame, with the size
+    of the acquired surface texture: the buffer follows what is really drawn
+    to, not a size the renderer tracks beside it. `Offscreen` creates its
+    buffer once (its texture never changes size) and goes through the same
+    `view_for`.
+  - `GrowBuffer` of the egui painter (`ui.rs`) is now `pub(crate)` with a
+    `pub(crate)` `buffer`, `new` and `reserve`, and the instance buffer uses
+    it: the same "next power of two, never shrinks" rule, one implementation.
+    Starts at 64 cubes (`INITIAL_CUBES`), so the sandbox and the tests never
+    reallocate; the test with 129 cubes crosses it.
+  - `encode_frame` takes the two painters as separate arguments
+    (`&mut CubePainter`, `&mut UiPainter`); a struct to carry them was tried
+    and clippy (`needless_pass_by_value`) showed it only added a type.
+    `FrameTarget` gains `depth_view`.
+  - `RENDER_SCENE` is recorded on every frame, with or without cubes: the
+    scene pass (clear, depth clear) always exists, unlike the ui pass. It
+    covers `CubePainter::prepare` (uniform and instance upload) and encoding
+    the pass. It is a public constant beside the other three.
+  - The depth is stored as `Discard`: nothing reads it after the scene pass
+    (the ui pass has no depth attachment). Cleared to 0 (infinity under
+    reverse-Z), the test is `Greater`, writes are on.
+  - Nothing is uploaded and no draw is issued for an empty cube list (a
+    `write_buffer` of zero bytes is a validation error); the camera uniform is
+    then also not written, since nothing reads it.
+  - `view_projection` takes a rotation that is not finite or has (almost) no
+    length as the identity, and normalizes any other: a game's bad quaternion
+    must not blank the picture with NaN. glam 0.34's `Quat` has no
+    `try_normalize`, so the test is `is_finite() && length_squared() >
+    f32::MIN_POSITIVE`. The view matrix is the inverse rigid transform built
+    from the conjugate rotation (`Mat4::from_rotation_translation(inv, inv *
+    -position)`), not `Mat4::inverse`. Mat4 is not `Pod` without glam's
+    `bytemuck` feature, so the uniform is written from `to_cols_array()`; no
+    feature added.
+  - `NEAR_PLANE = 0.05` is a `pub(crate)` constant of `scene.rs`; the plan
+    gives the value, the projection tests use the constant.
+  - Shader: the cube's corners come from arithmetic on `vertex_index`, not
+    from constant arrays (naga/WGSL want a `var` to index a constant array
+    with a runtime value): face `i / 6`, axis `face / 2`, sign `face % 2`; for
+    the positive face of axis `a` the next two axes cyclically are `across`
+    and `up` with `across x up = normal` (so the triangles are
+    counter-clockwise from outside), and a negative face swaps them. The six
+    shades test (a camera on each side of a cube, the centre pixel) proves the
+    winding and the normals of all six faces at once. `normal` and `color`
+    are `@interpolate(flat)`. The sun is `normalize(vec3(0.3, 1.0, 0.5))` as a
+    WGSL `const` (naga evaluates it at compile time).
+  - The instance layout is attributes `0 => Float32x3, 1 => Float32, 2 =>
+    Float32x4` over `CubeInstance` (32 bytes, `repr(C)`, `Pod`); a test pins
+    the size and alignment.
+  - `Scene` is `Clone + Copy + Debug`, `SceneCamera` `Clone + Copy + Debug +
+    PartialEq`, `CubeInstance` adds `Pod + Zeroable`. `hive-render` does not
+    re-export glam: `hive` and `hive-render` use the same workspace version.
+  - In `hive`, `client/scene.rs` has `scene_of(&Frame, &mut Vec<CubeInstance>)
+    -> Scene`, used by `app.rs` and `screenshot.rs`, so the window and the
+    screenshot convert alike; `App` keeps the `Vec`. A test checks each field
+    arrives and that the `Vec` is replaced, not appended.
+  - Test helpers added to `test_support.rs`: `linear_to_srgb_byte`,
+    `origin_camera`, `clear_scene`; the M1 clear tests only changed their
+    call to `render(&clear_scene(..))` and pass unchanged.
+  - GPU tests (64x64 target in `cube.rs`): the centre shade (constants
+    mirrored in the test, marked as copies), all six faces, behind the
+    camera, two cubes in both orders (nearer wins) plus the farther one
+    showing beside the nearer, inside a cube, 129 cubes (buffer growth), and
+    `render.scene` recorded without cubes. In `depth.rs` a test that
+    `view_for` keeps a buffer of the same size and replaces one of another.
+    `hive` gets a screenshot test that a game's cube reaches the picture.
+  - The step does not touch the sandbox, so it draws no cube yet; to see the
+    result the sandbox's `present` was temporarily given a camera, a grey
+    cube, a red one and a ground (a 20 m cube), screenshotted as `clear` and
+    `panel`, then restored with `git checkout`. The picture showed the cube
+    with three distinct grey shades (top lightest, left mid, right
+    darkest), correct perspective, the red cube beside it, the ground
+    hiding what is behind it, and the `render.scene` row (0.022 ms) on the
+    panel.
 
 ## 6. feat(sandbox): fly around a lit cube
 - Status: todo

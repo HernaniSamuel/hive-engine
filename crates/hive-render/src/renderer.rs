@@ -1,4 +1,4 @@
-//! The wgpu device, the surface of a window, and the frame that clears it.
+//! The wgpu device, the surface of a window, and the frame drawn into it.
 
 use std::fmt;
 use std::sync::Arc;
@@ -6,9 +6,12 @@ use std::sync::Arc;
 use hive_diagnostics::{Metrics, Stopwatch};
 use wgpu::rwh::HasDisplayHandle;
 
+use crate::cube::CubePainter;
+use crate::depth::DepthBuffer;
 use crate::device::Gpu;
 use crate::frame::{FrameTarget, encode_frame};
 use crate::metrics::{RENDER_ACQUIRE, RENDER_SUBMIT, RENDER_UI};
+use crate::scene::Scene;
 use crate::settings::{RenderSettings, present_mode};
 use crate::surface::{
     SurfaceAction, SurfaceStatus, clamp_size, surface_action, surface_formats, surface_view_formats,
@@ -105,6 +108,10 @@ pub struct Renderer {
     surface: wgpu::Surface<'static>,
     create_surface: SurfaceFactory,
     painter: UiPainter,
+    cubes: CubePainter,
+    /// The scene pass's depth buffer, the size of the surface texture drawn
+    /// last; made again when that changes.
+    depth: Option<DepthBuffer>,
     gpu: Gpu,
     /// Format of the surface texture.
     format: wgpu::TextureFormat,
@@ -171,10 +178,13 @@ impl Renderer {
         log::info!("surface format {format:?}, drawn as {view_format:?}");
 
         let painter = UiPainter::new(&gpu.device);
+        let cubes = CubePainter::new(&gpu.device, view_format);
         let mut renderer = Self {
             surface,
             create_surface,
             painter,
+            cubes,
+            depth: None,
             gpu,
             format,
             view_format,
@@ -250,13 +260,14 @@ impl Renderer {
         }
     }
 
-    /// Draws one frame: the whole window cleared to `clear`, linear RGB, then
-    /// `ui` over it if there is any.
+    /// Draws one frame: the scene (the whole window cleared to its color,
+    /// linear RGB, and its cubes drawn with a depth test), then `ui` over it
+    /// if there is any.
     ///
     /// The time of its parts is added to `metrics`, in the frame the caller
     /// has open: `render.acquire` (the surface texture, where a vsynced
-    /// present waits), `render.ui` (only when `ui` is given) and
-    /// `render.submit`. A skipped frame records what it did.
+    /// present waits), `render.scene`, `render.ui` (only when `ui` is given)
+    /// and `render.submit`. A skipped frame records what it did.
     ///
     /// An outdated or lost surface is recovered here, and that frame is
     /// skipped; the caller keeps calling once per frame.
@@ -273,7 +284,7 @@ impl Renderer {
     /// Both are fatal.
     pub fn render(
         &mut self,
-        clear: [f32; 3],
+        scene: &Scene<'_>,
         ui: Option<UiFrame<'_>>,
         metrics: &mut Metrics,
     ) -> Result<Presented, RenderError> {
@@ -285,7 +296,7 @@ impl Renderer {
         }
         // One exit path for every outcome of the frame, so no early return
         // of `draw_frame` can skip the frees.
-        let result = self.draw_frame(clear, ui.as_ref(), metrics);
+        let result = self.draw_frame(scene, ui.as_ref(), metrics);
         if let Some(ui) = &ui {
             let stopwatch = Stopwatch::start();
             self.painter.apply_frees(ui.textures);
@@ -297,7 +308,7 @@ impl Renderer {
     /// The frame of [`render`](Self::render), without the texture changes.
     fn draw_frame(
         &mut self,
-        clear: [f32; 3],
+        scene: &Scene<'_>,
         ui: Option<&UiFrame<'_>>,
         metrics: &mut Metrics,
     ) -> Result<Presented, RenderError> {
@@ -323,7 +334,7 @@ impl Renderer {
             SurfaceAction::Draw | SurfaceAction::DrawThenReconfigure => {
                 // Both actions come only from statuses that carry a texture.
                 if let Some(texture) = texture {
-                    self.draw(texture, clear, ui, metrics);
+                    self.draw(texture, scene, ui, metrics);
                 }
                 if action == SurfaceAction::DrawThenReconfigure {
                     self.configure();
@@ -382,7 +393,7 @@ impl Renderer {
     fn draw(
         &mut self,
         texture: wgpu::SurfaceTexture,
-        clear: [f32; 3],
+        scene: &Scene<'_>,
         ui: Option<&UiFrame<'_>>,
         metrics: &mut Metrics,
     ) {
@@ -394,13 +405,24 @@ impl Renderer {
             format: Some(self.ui_format),
             ..wgpu::TextureViewDescriptor::default()
         });
+        let size = (texture.texture.width(), texture.texture.height());
+        let depth_view = DepthBuffer::view_for(&mut self.depth, &self.gpu.device, size);
         let target = FrameTarget {
             view: &view,
             ui_view: &ui_view,
             ui_format: self.ui_format,
-            size: (texture.texture.width(), texture.texture.height()),
+            depth_view,
+            size,
         };
-        let commands = encode_frame(&self.gpu, &mut self.painter, &target, clear, ui, metrics);
+        let commands = encode_frame(
+            &self.gpu,
+            &mut self.cubes,
+            &mut self.painter,
+            &target,
+            scene,
+            ui,
+            metrics,
+        );
         let stopwatch = Stopwatch::start();
         self.gpu.queue.submit([commands]);
         self.gpu.queue.present(texture);

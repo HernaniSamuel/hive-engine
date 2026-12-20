@@ -2,7 +2,9 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use crate::{Offscreen, RenderError};
+use glam::{Quat, Vec3};
+
+use crate::{Offscreen, RenderError, Scene, SceneCamera};
 
 /// Held while a test creates its device. Creating many wgpu instances at once
 /// (one per test thread, 16 on a typical desktop) intermittently deadlocks in
@@ -63,5 +65,36 @@ pub(crate) fn assert_all_pixels_near(rgba: &[u8], expected: [u8; 4], tolerance: 
                 "pixel {i}, channel {channel}: got {got}, expected {want} +-{tolerance}"
             );
         }
+    }
+}
+
+/// The sRGB byte of a linear channel in 0..=1 (the inverse of
+/// [`srgb_to_linear`], rounded), what the sRGB view of the target stores.
+pub(crate) fn linear_to_srgb_byte(c: f32) -> u8 {
+    let c = c.clamp(0.0, 1.0);
+    let encoded = if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (encoded * 255.0).round() as u8
+}
+
+/// A camera at the origin looking along −Z, 70 degrees of vertical field of
+/// view (what `hive::Camera::default` is).
+pub(crate) fn origin_camera() -> SceneCamera {
+    SceneCamera {
+        position: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        fov_y: 70.0_f32.to_radians(),
+    }
+}
+
+/// A scene of nothing but the clear color, seen from [`origin_camera`].
+pub(crate) fn clear_scene(clear: [f32; 3]) -> Scene<'static> {
+    Scene {
+        clear,
+        camera: origin_camera(),
+        cubes: &[],
     }
 }

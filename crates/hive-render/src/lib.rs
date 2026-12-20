@@ -3,8 +3,8 @@
 //!
 //! This crate implements the "Presentation" layer of `docs/ARCHITECTURE.md`
 //! and, from phase 3, its contract 3 (the render graph). Until the graph
-//! exists its pass list is two passes: clear the window to a color, then draw
-//! the debug UI over it (ADR 0006). It reports its timings as metrics
+//! exists its pass list is two passes: the scene (clear the target, then draw
+//! lit cubes with a depth buffer), then the debug UI over it (ADR 0006). It reports its timings as metrics
 //! (contract 5) and takes its quality settings as a struct (contract 4).
 //!
 //! # What it does
@@ -14,17 +14,25 @@
 //!   no optional features, the present mode of [`RenderSettings::default`]:
 //!   `Fifo`).
 //! - [`Renderer::resize`] and [`Renderer::render`]: one frame is one
-//!   `render(clear, ui, metrics)`; it recovers from an outdated or lost
+//!   `render(scene, ui, metrics)`; it recovers from an outdated or lost
 //!   surface by itself and reports whether anything was shown ([`Presented`]).
 //! - [`RenderSettings`] and [`Renderer::apply_settings`]: the one setting so
 //!   far is `vsync`, which picks the present mode and reconfigures the
 //!   surface when it changes. `RenderSettings` implements
 //!   [`Settings`](hive_diagnostics::Settings) under the name `render`.
-//! - Timings: `render` adds [`RENDER_ACQUIRE`], [`RENDER_UI`] and
-//!   [`RENDER_SUBMIT`] to the `Metrics` it is given, in the frame the caller
+//! - The scene: a [`Scene`] is a clear color, a [`SceneCamera`] and a slice of
+//!   [`CubeInstance`]s, in world space (right-handed, +Y up, a camera with the
+//!   identity rotation looks along −Z; ADR 0010). [`view_projection`] is the
+//!   camera's matrix: reverse-Z with an infinite far plane, into a
+//!   `Depth32Float` buffer the size of the target, which the renderer keeps.
+//!   Cubes are instanced and lit by one fixed sun (`cube.wgsl`); front faces
+//!   are counter-clockwise and back faces are culled, so a camera inside a
+//!   cube sees none of it.
+//! - Timings: `render` adds [`RENDER_ACQUIRE`], [`RENDER_SCENE`], [`RENDER_UI`]
+//!   and [`RENDER_SUBMIT`] to the `Metrics` it is given, in the frame the caller
 //!   has open; the caller closes the frame, and times the whole call itself.
 //! - The egui painter: [`UiFrame`] is what egui produced for a frame (meshes,
-//!   texture changes, scale), and `render` draws it over the clear. egui is
+//!   texture changes, scale), and `render` draws it over the scene. egui is
 //!   re-exported as [`egui`], so the caller uses the version this crate was
 //!   built against. Textures and buffers live in the renderer; every `render`
 //!   call applies the texture changes of its `UiFrame` even when the frame is
@@ -34,8 +42,8 @@
 //!   (native only). It is what screenshots and the GPU tests use; both
 //!   targets encode the frame through one private function, so they cannot
 //!   draw differently.
-//! - Pure helpers, tested without a GPU: [`surface_formats`], [`clamp_size`] and
-//!   [`surface_action`].
+//! - Pure helpers, tested without a GPU: [`surface_formats`], [`clamp_size`],
+//!   [`surface_action`] and [`view_projection`].
 //!
 //! # What it deliberately does not do
 //!
@@ -49,6 +57,9 @@
 //! - `Offscreen` never skips a frame, has no present mode (so it takes no
 //!   settings) and records no `render.acquire`; reading it back
 //!   blocks the thread, so it is not meant for the web's page thread.
+//! - It draws no shadows, specular light, more than one light, sky, textures
+//!   or anti-aliasing, and does no culling of cubes: it draws every cube it is
+//!   given (frustum culling is phase 2, textures M5).
 //! - It has no frame pacing and no clock: `hive` decides when a frame happens.
 //! - It does not run egui: `hive` owns the `egui::Context`, its input and its
 //!   widgets, and hands the output over. Paint callbacks (custom GPU drawing
@@ -67,15 +78,21 @@
 //!   `view_formats`. If the surface refuses that (found out once, when the
 //!   renderer is created), the pass draws through the sRGB view with the
 //!   linear shader and logs it.
+//! - The scene pass is drawn through the sRGB view and its shader outputs
+//!   linear color; its depth is cleared to 0 (infinity) and tested with
+//!   `Greater`.
 //! - A surface with a zero width or height is never drawn. It is configured
 //!   (at 1x1) only once, when the renderer is created with no size, to find
 //!   out which view the egui pass can use.
 
+mod cube;
+mod depth;
 mod device;
 mod frame;
 mod metrics;
 mod offscreen;
 mod renderer;
+mod scene;
 mod settings;
 #[cfg(test)]
 mod shader_validation;
@@ -85,9 +102,10 @@ mod test_support;
 mod ui;
 
 pub use egui;
-pub use metrics::{RENDER_ACQUIRE, RENDER_SUBMIT, RENDER_UI};
+pub use metrics::{RENDER_ACQUIRE, RENDER_SCENE, RENDER_SUBMIT, RENDER_UI};
 pub use offscreen::Offscreen;
 pub use renderer::{Presented, RenderError, Renderer};
+pub use scene::{CubeInstance, Scene, SceneCamera, view_projection};
 pub use settings::RenderSettings;
 pub use surface::{SurfaceAction, SurfaceStatus, clamp_size, surface_action, surface_formats};
 pub use ui::UiFrame;

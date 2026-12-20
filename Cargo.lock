@@ -948,6 +948,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "egui",
+ "glam",
  "hive-diagnostics",
  "log",
  "naga",

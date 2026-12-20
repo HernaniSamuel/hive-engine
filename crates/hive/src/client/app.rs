@@ -24,7 +24,7 @@ use hive_platform::window::winit::keyboard::{KeyCode, PhysicalKey};
 use hive_platform::window::winit::window::{CursorGrabMode, CursorIcon, Window, WindowId};
 use hive_platform::window::{pointer_lock_lost, show_fatal_error, spawn, window_attributes};
 use hive_render::egui::{self, ViewportId};
-use hive_render::{Presented, RenderError, RenderSettings, Renderer};
+use hive_render::{CubeInstance, Presented, RenderError, RenderSettings, Renderer};
 
 use super::buttons::{button_from_key, button_from_mouse};
 use super::capture::{CursorCapture, Grab, hidden_from_egui};
@@ -32,6 +32,7 @@ use super::debug::{
     DebugPanel, FrameTimer, PanelFrame, is_toggle_key, key_to_egui, key_to_game, mouse_to_game,
 };
 use super::panel::{PRESENT, RENDER, SIM};
+use super::scene::scene_of;
 use super::stats::FrameStats;
 use super::{RunError, UserEvent};
 use crate::math::Vec2;
@@ -58,6 +59,9 @@ pub(super) struct App<G: Game> {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     frame: Frame,
+    /// The frame's cubes as the renderer takes them, kept between frames to
+    /// reuse the allocation.
+    instances: Vec<CubeInstance>,
     /// The window's size in physical pixels, as of the last event.
     size: PhysicalSize<u32>,
     /// Winit reported `Occluded(true)`.
@@ -103,6 +107,7 @@ impl<G: Game> App<G> {
             window: None,
             renderer: None,
             frame: Frame::default(),
+            instances: Vec::new(),
             size: PhysicalSize::new(0, 0),
             occluded: false,
             asleep: false,
@@ -212,10 +217,10 @@ impl<G: Game> App<G> {
             if self.render_settings != settings_before {
                 renderer.apply_settings(&self.render_settings);
             }
-            let color = self.frame.clear_color;
+            let scene = scene_of(&self.frame, &mut self.instances);
             let stopwatch = Stopwatch::start();
             let result = renderer.render(
-                [color.r, color.g, color.b],
+                &scene,
                 panel.as_ref().map(PanelFrame::ui),
                 &mut self.metrics,
             );

@@ -64,16 +64,17 @@ struct Draw {
     index_count: u32,
 }
 
-/// A buffer that only grows, rewritten whole every frame.
-struct GrowBuffer {
-    buffer: wgpu::Buffer,
+/// A buffer that only grows, rewritten whole every frame. Shared with the cube
+/// painter, whose instance buffer follows the same rule.
+pub(crate) struct GrowBuffer {
+    pub(crate) buffer: wgpu::Buffer,
     capacity: u64,
     usage: wgpu::BufferUsages,
     label: &'static str,
 }
 
 impl GrowBuffer {
-    fn new(
+    pub(crate) fn new(
         device: &wgpu::Device,
         label: &'static str,
         usage: wgpu::BufferUsages,
@@ -88,7 +89,7 @@ impl GrowBuffer {
     }
 
     /// Replaces the buffer by a larger one if `needed` bytes do not fit.
-    fn reserve(&mut self, device: &wgpu::Device, needed: u64) {
+    pub(crate) fn reserve(&mut self, device: &wgpu::Device, needed: u64) {
         let capacity = grown_capacity(self.capacity, needed);
         if capacity != self.capacity {
             self.buffer = create_buffer(device, self.label, self.usage, capacity);
@@ -614,7 +615,9 @@ mod tests {
     use hive_diagnostics::{Instant, Metrics};
 
     use super::*;
-    use crate::test_support::{CLEAR_BYTES, assert_all_pixels_near, clear_color, offscreen, read};
+    use crate::test_support::{
+        CLEAR_BYTES, assert_all_pixels_near, clear_color, clear_scene, offscreen, read,
+    };
     use crate::{Offscreen, RENDER_ACQUIRE, RENDER_SUBMIT, RENDER_UI};
 
     const WIDTH: u32 = 64;
@@ -668,7 +671,7 @@ mod tests {
     ) -> Vec<u8> {
         target
             .render(
-                clear,
+                &clear_scene(clear),
                 Some(UiFrame {
                     primitives,
                     textures: &textures,
@@ -1114,7 +1117,7 @@ mod tests {
         let mut metrics = Metrics::new();
         target
             .render(
-                [0.0; 3],
+                &clear_scene([0.0; 3]),
                 Some(UiFrame {
                     primitives: &primitives,
                     textures: &textures,
@@ -1133,7 +1136,9 @@ mod tests {
 
         // Without a UI there is no UI work to report.
         let mut metrics = Metrics::new();
-        target.render([0.0; 3], None, &mut metrics).expect("render");
+        target
+            .render(&clear_scene([0.0; 3]), None, &mut metrics)
+            .expect("render");
         metrics.end_frame(Instant::now());
         assert!(metrics.timing(RENDER_UI).is_none(), "render.ui");
         assert!(metrics.timing(RENDER_SUBMIT).is_some(), "render.submit");
