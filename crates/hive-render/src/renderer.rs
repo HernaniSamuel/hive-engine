@@ -3,10 +3,13 @@
 use std::fmt;
 use std::sync::Arc;
 
+use hive_diagnostics::{Metrics, Stopwatch};
 use wgpu::rwh::HasDisplayHandle;
 
 use crate::device::Gpu;
 use crate::frame::{FrameTarget, encode_frame};
+use crate::metrics::{RENDER_ACQUIRE, RENDER_SUBMIT, RENDER_UI};
+use crate::settings::{RenderSettings, present_mode};
 use crate::surface::{
     SurfaceAction, SurfaceStatus, clamp_size, surface_action, surface_formats, surface_view_formats,
 };
@@ -111,6 +114,9 @@ pub struct Renderer {
     /// `view_format`, or `view_format` itself where the surface cannot be
     /// viewed as plain (ADR 0006's fallback, found out in [`Renderer::new`]).
     ui_format: wgpu::TextureFormat,
+    /// The present mode the surface is configured with, from
+    /// [`RenderSettings::vsync`].
+    present_mode: wgpu::PresentMode,
     /// The size the surface is configured with; `None` while the window has a
     /// zero size, when nothing is drawn (the surface was configured once at
     /// 1x1 by [`Renderer::new`]'s probe, and is configured again by
@@ -173,6 +179,7 @@ impl Renderer {
             format,
             view_format,
             ui_format: view_format.remove_srgb_suffix(),
+            present_mode: present_mode(RenderSettings::default().vsync),
             size: None,
         };
         let max = renderer.max_texture_side();
@@ -232,8 +239,24 @@ impl Renderer {
         self.configure();
     }
 
+    /// Applies `settings`: reconfigures the surface when the present mode they
+    /// ask for is not the one it has, and does nothing otherwise. Until
+    /// called, the renderer runs with [`RenderSettings::default`].
+    pub fn apply_settings(&mut self, settings: &RenderSettings) {
+        let mode = present_mode(settings.vsync);
+        if mode != self.present_mode {
+            self.present_mode = mode;
+            self.configure();
+        }
+    }
+
     /// Draws one frame: the whole window cleared to `clear`, linear RGB, then
     /// `ui` over it if there is any.
+    ///
+    /// The time of its parts is added to `metrics`, in the frame the caller
+    /// has open: `render.acquire` (the surface texture, where a vsynced
+    /// present waits), `render.ui` (only when `ui` is given) and
+    /// `render.submit`. A skipped frame records what it did.
     ///
     /// An outdated or lost surface is recovered here, and that frame is
     /// skipped; the caller keeps calling once per frame.
@@ -252,16 +275,21 @@ impl Renderer {
         &mut self,
         clear: [f32; 3],
         ui: Option<UiFrame<'_>>,
+        metrics: &mut Metrics,
     ) -> Result<Presented, RenderError> {
         self.gpu.check_lost()?;
         if let Some(ui) = &ui {
+            let stopwatch = Stopwatch::start();
             self.painter.apply_sets(&self.gpu, ui.textures);
+            metrics.record(RENDER_UI, stopwatch.elapsed());
         }
         // One exit path for every outcome of the frame, so no early return
         // of `draw_frame` can skip the frees.
-        let result = self.draw_frame(clear, ui.as_ref());
+        let result = self.draw_frame(clear, ui.as_ref(), metrics);
         if let Some(ui) = &ui {
+            let stopwatch = Stopwatch::start();
             self.painter.apply_frees(ui.textures);
+            metrics.record(RENDER_UI, stopwatch.elapsed());
         }
         result
     }
@@ -271,12 +299,16 @@ impl Renderer {
         &mut self,
         clear: [f32; 3],
         ui: Option<&UiFrame<'_>>,
+        metrics: &mut Metrics,
     ) -> Result<Presented, RenderError> {
         if self.size.is_none() {
             return Ok(Presented::Skipped);
         }
 
-        let (status, texture) = match self.surface.get_current_texture() {
+        let stopwatch = Stopwatch::start();
+        let acquired = self.surface.get_current_texture();
+        metrics.record(RENDER_ACQUIRE, stopwatch.elapsed());
+        let (status, texture) = match acquired {
             wgpu::CurrentSurfaceTexture::Success(t) => (SurfaceStatus::Success, Some(t)),
             wgpu::CurrentSurfaceTexture::Suboptimal(t) => (SurfaceStatus::Suboptimal, Some(t)),
             wgpu::CurrentSurfaceTexture::Timeout => (SurfaceStatus::Timeout, None),
@@ -291,7 +323,7 @@ impl Renderer {
             SurfaceAction::Draw | SurfaceAction::DrawThenReconfigure => {
                 // Both actions come only from statuses that carry a texture.
                 if let Some(texture) = texture {
-                    self.draw(texture, clear, ui);
+                    self.draw(texture, clear, ui, metrics);
                 }
                 if action == SurfaceAction::DrawThenReconfigure {
                     self.configure();
@@ -334,8 +366,7 @@ impl Renderer {
                 color_space: wgpu::SurfaceColorSpace::Auto,
                 width,
                 height,
-                // Fifo is the only mode every platform has, and it is vsync.
-                present_mode: wgpu::PresentMode::Fifo,
+                present_mode: self.present_mode,
                 // 2 is wgpu's own default: one frame of CPU work ahead.
                 desired_maximum_frame_latency: 2,
                 alpha_mode: wgpu::CompositeAlphaMode::Auto,
@@ -348,7 +379,13 @@ impl Renderer {
     }
 
     /// Draws the frame into the surface texture, submits it and presents.
-    fn draw(&mut self, texture: wgpu::SurfaceTexture, clear: [f32; 3], ui: Option<&UiFrame<'_>>) {
+    fn draw(
+        &mut self,
+        texture: wgpu::SurfaceTexture,
+        clear: [f32; 3],
+        ui: Option<&UiFrame<'_>>,
+        metrics: &mut Metrics,
+    ) {
         let view = texture.texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.view_format),
             ..wgpu::TextureViewDescriptor::default()
@@ -363,8 +400,10 @@ impl Renderer {
             ui_format: self.ui_format,
             size: (texture.texture.width(), texture.texture.height()),
         };
-        let commands = encode_frame(&self.gpu, &mut self.painter, &target, clear, ui);
+        let commands = encode_frame(&self.gpu, &mut self.painter, &target, clear, ui, metrics);
+        let stopwatch = Stopwatch::start();
         self.gpu.queue.submit([commands]);
         self.gpu.queue.present(texture);
+        metrics.record(RENDER_SUBMIT, stopwatch.elapsed());
     }
 }

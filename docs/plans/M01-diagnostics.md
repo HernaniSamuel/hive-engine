@@ -748,7 +748,7 @@ Dependencies:
     changes (its `clear` screenshot is still the flat orange).
 
 ## 8. feat(render): report frame timings and take render settings
-- Status: todo
+- Status: done
 - Changes: `crates/hive-render` (`render` gains `metrics`, `RenderSettings`,
   `apply_settings`, `//!` docs; `Renderer` and `Offscreen` change together),
   dependency on `hive-diagnostics`; `hive` gains `hive-diagnostics` under
@@ -757,6 +757,61 @@ Dependencies:
 - Tests: an offscreen frame records `render.ui` and `render.submit`;
   `RenderSettings` visits one toggle named `vsync`; the present mode chosen
   for each `vsync` value (a pure function).
+- Decisions:
+  - Where code lives: `hive-render` gains `metrics.rs` (the three `Metric`
+    constants) and `settings.rs` (`RenderSettings`, its `Settings` impl and the
+    private `present_mode(vsync)`), both re-exported at the crate root
+    (`RENDER_ACQUIRE`, `RENDER_UI`, `RENDER_SUBMIT`, `RenderSettings`) so that
+    `hive` tests and budgets can name them. `hive-diagnostics` is a path
+    dependency of `hive-render` (always) and of `hive` (optional, in the
+    `client` feature, so a headless build is unchanged).
+  - What each metric covers: `render.acquire` is `get_current_texture` only,
+    recorded whenever it is called, including a `Timeout` or `Outdated`
+    result (the wait is what it measures); `Renderer` only. `render.submit` is
+    `queue.submit` plus `queue.present` (window) or `queue.submit` alone
+    (offscreen). `render.ui` is the CPU work of the debug UI: texture sets
+    (before the frame), mesh upload and pass encoding (in `encode_frame`,
+    through a new `draw_ui` helper) and frees (after it). The pieces are
+    recorded separately and `Metrics::record` sums them within the frame.
+    `render.ui` is recorded only when a `UiFrame` is given, so a hidden panel
+    does not fill the window with zeros and a mean never counts frames with no
+    UI; the plan's test line ("an offscreen frame records `render.ui` and
+    `render.submit`") is read as a frame with a UI, and the test also checks the
+    other half (without a UI no `render.ui`, with a `render.submit`, and no
+    `render.acquire` offscreen). A frame skipped before acquiring (no size)
+    records nothing; one skipped after acquiring records the acquire.
+  - `encode_frame` takes the `&mut Metrics` and records `render.ui` itself, so
+    the window and the offscreen paths cannot time it differently; `Renderer`
+    and `Offscreen` record the sets, the frees and the submit around it.
+  - The surface's present mode is a `Renderer` field (`present_mode`), initial
+    value `present_mode(RenderSettings::default().vsync)` = `Fifo`, so the
+    renderer behaves as before until `apply_settings` is called. `apply_settings`
+    reconfigures the surface only when the mode changes; with no size yet it
+    just stores the mode, which the next `resize` configures with.
+  - `present_mode(false)` is `AutoNoVsync`, not `Immediate`: wgpu resolves it to
+    `FifoRelaxed`, `Immediate` or `Mailbox` (whichever the surface has) and to
+    `Fifo` where there is none (the web), so unchecking vsync never makes
+    `configure` fail. The docs of the field say tearing may follow.
+  - `Offscreen` takes no settings: it has no present mode, and `RenderSettings`
+    has no other field. `RenderSettings` derives `Clone, Copy, Debug, PartialEq,
+    Eq` so the app can keep one value and compare it.
+  - `hive`: `App` owns a `Metrics`, passes it to `render` and closes the frame
+    with `end_frame(Instant::now())` after each redraw's render (the loop's
+    own metrics and the panel are step 9). `screenshot` creates a local
+    `Metrics` and passes it; nothing reads it until step 9, which also has the
+    plan's "render twice" for `debug_panel`. `hive_platform::time::Instant` is
+    `web_time::Instant`, the type `end_frame` takes, so no conversion.
+  - Tests: the render tests of `ui.rs` and `offscreen.rs` only gained the new
+    argument; one new GPU test in `ui.rs` (it needs a `UiFrame`, which the
+    helpers there build) renders with and without a UI and reads the metrics
+    back; it creates its device through `test_support::offscreen`, so it takes
+    the same device-creation guard as the others. Pure tests in `settings.rs`:
+    the settings are named `render` and visit exactly one toggle `vsync`
+    (default on) and no other field; a visitor changing the toggle lands in the
+    struct; the present mode for each value. `apply_settings` needs a window
+    and is not unit tested; its mode choice is the tested pure function.
+  - The sandbox `clear` screenshot was rendered again and is still the flat
+    orange: nothing drawn changes in this step.
 
 ## 9. feat(hive): show the debug panel
 - Status: todo

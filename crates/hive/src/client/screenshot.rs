@@ -10,6 +10,7 @@ use std::error::Error;
 use std::fmt;
 use std::io;
 
+use hive_diagnostics::Metrics;
 use hive_platform::IS_WEB;
 use hive_platform::window::block_on;
 use hive_render::{Offscreen, RenderError};
@@ -173,7 +174,9 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
     let mut frame = Frame::default();
     runner.present(&mut frame);
     let color = frame.clear_color;
-    offscreen.render([color.r, color.g, color.b], None)?;
+    // The frame's timings have no reader yet; the debug panel shows them.
+    let mut metrics = Metrics::new();
+    offscreen.render([color.r, color.g, color.b], None, &mut metrics)?;
     let rgba = block_on(offscreen.read_rgba8()).ok_or(ScreenshotError::Unsupported)??;
     Ok(Image {
         width: spec.width,

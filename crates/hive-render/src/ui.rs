@@ -611,10 +611,11 @@ fn scissor_rect(clip: egui::Rect, pixels_per_point: f32, target: [u32; 2]) -> Op
 mod tests {
     use egui::epaint::Mesh;
     use egui::{Color32, Pos2, Rect};
+    use hive_diagnostics::{Instant, Metrics};
 
     use super::*;
-    use crate::Offscreen;
     use crate::test_support::{CLEAR_BYTES, assert_all_pixels_near, clear_color, offscreen, read};
+    use crate::{Offscreen, RENDER_ACQUIRE, RENDER_SUBMIT, RENDER_UI};
 
     const WIDTH: u32 = 64;
     const HEIGHT: u32 = 48;
@@ -673,6 +674,7 @@ mod tests {
                     textures: &textures,
                     pixels_per_point,
                 }),
+                &mut Metrics::new(),
             )
             .expect("render");
         textures.clear();
@@ -1101,5 +1103,39 @@ mod tests {
         ] {
             assert_eq!(scissor_rect(clip, 1.0, target), None, "{clip:?}");
         }
+    }
+
+    #[test]
+    fn a_frame_records_its_timings_in_the_open_metrics_frame() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let ctx = egui::Context::default();
+        let (primitives, mut textures, ppp) =
+            rect_frame(&ctx, rect(8.0, 8.0, 40.0, 32.0), Color32::WHITE);
+        let mut metrics = Metrics::new();
+        target
+            .render(
+                [0.0; 3],
+                Some(UiFrame {
+                    primitives: &primitives,
+                    textures: &textures,
+                    pixels_per_point: ppp,
+                }),
+                &mut metrics,
+            )
+            .expect("render");
+        textures.clear();
+        metrics.end_frame(Instant::now());
+        // A frame with a UI records its UI work and its submit; an offscreen
+        // target has no surface to acquire.
+        assert!(metrics.timing(RENDER_UI).is_some(), "render.ui");
+        assert!(metrics.timing(RENDER_SUBMIT).is_some(), "render.submit");
+        assert!(metrics.timing(RENDER_ACQUIRE).is_none(), "render.acquire");
+
+        // Without a UI there is no UI work to report.
+        let mut metrics = Metrics::new();
+        target.render([0.0; 3], None, &mut metrics).expect("render");
+        metrics.end_frame(Instant::now());
+        assert!(metrics.timing(RENDER_UI).is_none(), "render.ui");
+        assert!(metrics.timing(RENDER_SUBMIT).is_some(), "render.submit");
     }
 }

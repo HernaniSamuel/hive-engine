@@ -5,10 +5,13 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 
+use hive_diagnostics::{Metrics, Stopwatch};
+
 use crate::Presented;
 use crate::RenderError;
 use crate::device::Gpu;
 use crate::frame::{FrameTarget, encode_frame};
+use crate::metrics::{RENDER_SUBMIT, RENDER_UI};
 use crate::ui::{UiFrame, UiPainter};
 
 /// The format of the offscreen texture and of the bytes
@@ -108,7 +111,9 @@ impl Offscreen {
     /// waits for it).
     ///
     /// The texture changes of `ui` are applied before drawing and the frees
-    /// after it, as `Renderer::render` does.
+    /// after it, as `Renderer::render` does, and the time of the frame is
+    /// added to `metrics` as there: `render.ui` (only when `ui` is given) and
+    /// `render.submit`; there is no surface, so no `render.acquire`.
     ///
     /// # Errors
     ///
@@ -117,10 +122,13 @@ impl Offscreen {
         &mut self,
         clear: [f32; 3],
         ui: Option<UiFrame<'_>>,
+        metrics: &mut Metrics,
     ) -> Result<Presented, RenderError> {
         self.gpu.check_lost()?;
         if let Some(ui) = &ui {
+            let stopwatch = Stopwatch::start();
             self.painter.apply_sets(&self.gpu, ui.textures);
+            metrics.record(RENDER_UI, stopwatch.elapsed());
         }
         let view = self.texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(FORMAT),
@@ -136,10 +144,21 @@ impl Offscreen {
             ui_format: self.ui_format,
             size: (self.width, self.height),
         };
-        let commands = encode_frame(&self.gpu, &mut self.painter, &target, clear, ui.as_ref());
+        let commands = encode_frame(
+            &self.gpu,
+            &mut self.painter,
+            &target,
+            clear,
+            ui.as_ref(),
+            metrics,
+        );
+        let stopwatch = Stopwatch::start();
         self.gpu.queue.submit([commands]);
+        metrics.record(RENDER_SUBMIT, stopwatch.elapsed());
         if let Some(ui) = &ui {
+            let stopwatch = Stopwatch::start();
             self.painter.apply_frees(ui.textures);
+            metrics.record(RENDER_UI, stopwatch.elapsed());
         }
         Ok(Presented::Yes)
     }
@@ -305,7 +324,9 @@ mod tests {
     fn a_cleared_frame_reads_back_as_the_srgb_color() {
         let mut target = offscreen(64, 48);
         assert_eq!(
-            target.render(clear_color(), None).expect("render"),
+            target
+                .render(clear_color(), None, &mut Metrics::new())
+                .expect("render"),
             Presented::Yes
         );
         let rgba = read(&target);
@@ -316,7 +337,9 @@ mod tests {
     #[test]
     fn a_one_by_one_target_reads_back_whole() {
         let mut target = offscreen(1, 1);
-        target.render(clear_color(), None).expect("render");
+        target
+            .render(clear_color(), None, &mut Metrics::new())
+            .expect("render");
         let rgba = read(&target);
         assert_eq!(rgba.len(), 4);
         assert_all_pixels_near(&rgba, CLEAR_BYTES, 1);
@@ -327,7 +350,9 @@ mod tests {
         // 101 * 4 = 404 bytes a row, padded to 512 in the staging buffer. Left
         // in, the zeroed padding would show as transparent black pixels.
         let mut target = offscreen(101, 7);
-        target.render(clear_color(), None).expect("render");
+        target
+            .render(clear_color(), None, &mut Metrics::new())
+            .expect("render");
         let rgba = read(&target);
         assert_eq!(rgba.len(), 101 * 7 * 4);
         assert_all_pixels_near(&rgba, CLEAR_BYTES, 1);
@@ -336,9 +361,13 @@ mod tests {
     #[test]
     fn a_later_frame_replaces_the_earlier_one() {
         let mut target = offscreen(8, 8);
-        target.render([1.0, 1.0, 1.0], None).expect("render");
+        target
+            .render([1.0, 1.0, 1.0], None, &mut Metrics::new())
+            .expect("render");
         assert_all_pixels_near(&read(&target), [255, 255, 255, 255], 0);
-        target.render([0.0, 0.0, 0.0], None).expect("render");
+        target
+            .render([0.0, 0.0, 0.0], None, &mut Metrics::new())
+            .expect("render");
         assert_all_pixels_near(&read(&target), [0, 0, 0, 255], 0);
     }
 

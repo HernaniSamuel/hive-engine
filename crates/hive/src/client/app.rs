@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use hive_diagnostics::Metrics;
 use hive_platform::IS_WEB;
 use hive_platform::time::Instant;
 use hive_platform::window::winit::application::ApplicationHandler;
@@ -55,6 +56,9 @@ pub(super) struct App<G: Game> {
     next_hidden_frame: Option<Instant>,
     last_frame: Instant,
     stats: FrameStats,
+    /// What the renderer (and, from the debug panel on, the loop) measured
+    /// over the last second.
+    metrics: Metrics,
 }
 
 impl<G: Game> App<G> {
@@ -80,6 +84,7 @@ impl<G: Game> App<G> {
             next_hidden_frame: None,
             last_frame: now,
             stats: FrameStats::new(now),
+            metrics: Metrics::new(),
         }
     }
 
@@ -153,7 +158,7 @@ impl<G: Game> App<G> {
 
         if let Some(renderer) = &mut self.renderer {
             let color = self.frame.clear_color;
-            match renderer.render([color.r, color.g, color.b], None) {
+            match renderer.render([color.r, color.g, color.b], None, &mut self.metrics) {
                 Ok(presented) => {
                     self.hidden = presented == Presented::Occluded;
                 }
@@ -164,6 +169,9 @@ impl<G: Game> App<G> {
                 }
             }
         }
+        // Closes the metrics frame, so the window of the last second moves on;
+        // nothing reads it until the debug panel.
+        self.metrics.end_frame(Instant::now());
 
         if self.hidden {
             self.next_hidden_frame = Some(Instant::now() + HIDDEN_FRAME_INTERVAL);

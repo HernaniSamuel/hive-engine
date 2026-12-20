@@ -1,7 +1,10 @@
 //! The frame's passes, encoded against any color target.
 
+use hive_diagnostics::{Metrics, Stopwatch};
+
 use crate::UiFrame;
 use crate::device::Gpu;
+use crate::metrics::RENDER_UI;
 use crate::ui::UiPainter;
 
 /// Where a frame is drawn: two views of one texture.
@@ -25,12 +28,16 @@ pub(crate) struct FrameTarget<'a> {
 ///
 /// The one place that knows the pass list; a surface texture and the offscreen
 /// texture are drawn by it alike. Passes that follow the clear go here.
+///
+/// The time spent preparing and encoding `ui` is added to `RENDER_UI` in
+/// `metrics`; with no `ui` nothing is recorded.
 pub(crate) fn encode_frame(
     gpu: &Gpu,
     painter: &mut UiPainter,
     target: &FrameTarget<'_>,
     clear: [f32; 3],
     ui: Option<&UiFrame<'_>>,
+    metrics: &mut Metrics,
 ) -> wgpu::CommandBuffer {
     let mut encoder = gpu
         .device
@@ -61,9 +68,24 @@ pub(crate) fn encode_frame(
 
     // With nothing to draw there is no pass, so a frame without a panel costs
     // what it did before the panel existed.
-    if let Some(ui) = ui
-        && painter.prepare(gpu, ui, [target.size.0, target.size.1], target.ui_format)
-    {
+    if let Some(ui) = ui {
+        let stopwatch = Stopwatch::start();
+        draw_ui(&mut encoder, gpu, painter, target, ui);
+        metrics.record(RENDER_UI, stopwatch.elapsed());
+    }
+    encoder.finish()
+}
+
+/// The egui pass over what the frame already holds: nothing when the painter
+/// finds nothing to draw.
+fn draw_ui(
+    encoder: &mut wgpu::CommandEncoder,
+    gpu: &Gpu,
+    painter: &mut UiPainter,
+    target: &FrameTarget<'_>,
+    ui: &UiFrame<'_>,
+) {
+    if painter.prepare(gpu, ui, [target.size.0, target.size.1], target.ui_format) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("ui"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -79,5 +101,4 @@ pub(crate) fn encode_frame(
         });
         painter.paint(&mut pass, target.ui_format);
     }
-    encoder.finish()
 }
