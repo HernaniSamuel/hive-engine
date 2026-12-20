@@ -1,0 +1,101 @@
+#!/bin/sh
+# The quality gate of CLAUDE.md as one command. It checks formatting instead
+# of applying it, so running it never changes the tree.
+#
+#   (no argument)  prints everything; stops at the first failing gate.
+#   --quiet        for agents, which pay for every line they read: one line
+#                  per gate and, for a failing gate, only the lines that name
+#                  what failed. The whole output is in target/check/.
+#   --wait         waits for a --quiet run that the agent's tool moved to the
+#                  background, and prints its summary. It gives up after
+#                  170 s, before a tool that moves commands at 180 s would
+#                  move it too.
+cd "$(dirname "$0")/.." || exit 1
+dir=target/check
+
+gates() {
+    $1 fmt cargo fmt --all --check
+    $1 clippy cargo clippy --workspace --all-targets -- -D warnings
+    $1 clippy-wasm cargo clippy --workspace --target wasm32-unknown-unknown -- -D warnings
+    $1 test cargo test --workspace
+    $1 doc env "RUSTDOCFLAGS=-D warnings" cargo doc --workspace --no-deps
+}
+
+# Until M0 the workspace has no crates, and cargo refuses to run on it.
+no_crates() {
+    for manifest in crates/*/Cargo.toml examples/*/Cargo.toml; do
+        [ -f "$manifest" ] && return 1
+    done
+    return 0
+}
+
+case "${1:-}" in
+'')
+    if no_crates; then
+        echo "no crates yet: nothing to check"
+        exit 0
+    fi
+    loud() {
+        name=$1
+        shift
+        echo "== $name"
+        "$@" || exit $?
+    }
+    gates loud
+    echo "all gates passed"
+    ;;
+--quiet)
+    mkdir -p "$dir" || exit 1
+    rm -f "$dir/status"
+    : >"$dir/summary"
+    say() { printf '%s\n' "$*" | tee -a "$dir/summary"; }
+    finish() {
+        say "GATES EXIT $1"
+        echo "$1" >"$dir/status"
+        exit "$1"
+    }
+    if no_crates; then
+        say "no crates yet: nothing to check"
+        finish 0
+    fi
+    quiet() {
+        name=$1
+        shift
+        "$@" >"$dir/$name.log" 2>&1
+        code=$?
+        if [ "$code" -eq 0 ]; then
+            say "$name: ok"
+            return
+        fi
+        say "$name: FAILED (the whole output: $dir/$name.log)"
+        {
+            grep -E '^(error|warning|Diff in|test .* FAILED|---- |thread .* panicked|test result: FAILED)' \
+                "$dir/$name.log" | head -n 40
+            echo '[last lines]'
+            tail -n 25 "$dir/$name.log"
+        } | tee -a "$dir/summary"
+        finish "$code"
+    }
+    gates quiet
+    say "$(awk '/^test result: ok/ { n += $4 } END { print "tests passed: " n + 0 }' "$dir/test.log")"
+    finish 0
+    ;;
+--wait)
+    waited=0
+    while [ ! -f "$dir/status" ]; do
+        if [ "$waited" -ge 170 ]; then
+            echo "still running: run 'sh scripts/check.sh --wait' again."
+            echo "If no cargo process is running, the run died: start it again."
+            exit 3
+        fi
+        sleep 5
+        waited=$((waited + 5))
+    done
+    cat "$dir/summary"
+    exit "$(cat "$dir/status")"
+    ;;
+*)
+    echo "usage: sh scripts/check.sh [--quiet | --wait]" >&2
+    exit 2
+    ;;
+esac

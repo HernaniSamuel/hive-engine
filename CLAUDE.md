@@ -10,33 +10,37 @@ commit messages. Talk to the project owner in Brazilian Portuguese.
 
 ## Workflow
 
-Work happens one milestone at a time, in four roles. Each role is a subagent in
-[.claude/agents/](.claude/agents/) with its own context window. When the owner
-asks for one of these steps, delegate to that agent instead of doing the work in
-the main session.
+One milestone at a time, started by the owner:
 
-1. **planner** writes `docs/plans/Mxx-name.md` (Status: Draft). No code.
-2. **The owner** reviews the plan and sets `Status: Approved`.
-3. **implementer** builds exactly the approved plan, keeping the gate green.
-4. **reviewer** reads the change against the plan. Reports; does not fix.
-5. **qa** runs the gate, measures, checks every "Done when" item.
-6. **The owner** commits, ticks the roadmap, and deletes the plan.
+1. **`/plan-milestone Mxx`** — the main session settles the open questions
+   with the owner, writes the plan in `docs/plans/` and any Proposed ADRs,
+   and a fresh **plan-reviewer** reviews them.
+2. **The owner** sets the plan to `Approved` and the ADRs to `Accepted`.
+3. **`/build-milestone Mxx`**, in a new conversation — per plan step, a fresh
+   **implementer** writes it, a fresh **reviewer** reviews it, and it is
+   committed; then a whole review, **qa** verifies "Done when", and the
+   plan is deleted in a `docs: mark Mxx done` commit.
+4. **The owner** merges the branch into `main` and tags it.
 
-Findings from 4 or 5 go back to the implementer; repeat until both pass.
+The agents live in [.claude/agents/](.claude/agents/), the two commands in
+[.claude/skills/](.claude/skills/). Outside a milestone (a quick fix, a
+question), work directly, still within these rules.
+
+When you make a design decision no ADR covers, write a Proposed ADR and flag
+it to the owner. Record smaller choices under the step's `Decisions` in the
+plan, or in the commit body when there is no plan.
 
 ## Quality gate
 
-All must pass before a milestone is done:
-
 ```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy --workspace --target wasm32-unknown-unknown -- -D warnings
-cargo test --workspace
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+sh scripts/check.sh           # everything, as a human reads it
+sh scripts/check.sh --quiet   # for agents: one line per gate, failures only
 ```
 
-Plus any benchmark or manual check the plan names (browser run, visual check).
+It runs `cargo fmt --check`, clippy for native and for `wasm32-unknown-unknown`
+with `-D warnings`, the tests, and rustdoc with `-D warnings`. Run commands in
+the foreground: a hook refuses background commands and `Monitor`, and another
+holds the implementer until the gate passes (`.claude/settings.json`).
 
 ## Rules the lints cannot check
 
@@ -47,14 +51,38 @@ Plus any benchmark or manual check the plan names (browser run, visual check).
 - **Comments say why**, not what. Non-obvious numbers (sizes, thresholds,
   magic constants) name where they come from or how they were measured.
 - **Public items** document `# Panics`, `# Errors` and `# Safety` when they apply.
-- **Dependencies** go in `[workspace.dependencies]`, and only when a plan lists them.
+- **Dependencies** go in `[workspace.dependencies]`, only when a plan lists
+  them, with the reason in the commit body.
 - **Every crate** has `[lints] workspace = true` and `version/edition.workspace = true`.
 - **Layering:** follow the dependency rule in ARCHITECTURE.md. Breaking it needs an ADR.
-- **Performance claims** come with numbers: a benchmark or a metric from
-  `hive-diagnostics`, before and after. Put them in the commit message.
+- **Performance claims** come with numbers, before and after, from a
+  benchmark or a `hive-diagnostics` metric, in the commit body.
 - **ARCHITECTURE.md** changes in the same commit as the code it describes.
+- **Reading:** for Rust symbols prefer the `LSP` tool over text search; read
+  ranges of large files, not whole files; do not reread what has not changed.
 
-## Commits
+## Git
 
-One milestone per branch (`m03-chunk`), merged into `main`. Commit messages
-start with the milestone: `M3: add chunk storage and coordinate types`.
+- **`main` is always green.** Every commit builds and passes the gate, so
+  `git bisect run` can find any regression, including a performance one.
+- **Commits:** [Conventional Commits](https://www.conventionalcommits.org/),
+  one logical change each:
+  `<type>(<scope>): <imperative summary, lowercase, no period>`.
+  Types: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `build`, `ci`,
+  `chore`. Scope: the crate without `hive-` (`world`, `mesh`, `render`, ...),
+  or `adr`, `plan`, `roadmap`. Example: `perf(mesh): binary greedy meshing`.
+- **Branches:** `feat/mxx-short-name` per milestone, merged into `main` with
+  `--no-ff`, then tagged `mxx`. Only commit when asked or inside
+  `/build-milestone`; never push or merge without the owner's word.
+- **Variants:**
+  - *Algorithm variants* (two meshers, two light propagators) live side by
+    side in the code, behind the same trait, measured by the same benchmark.
+    Not in branches.
+  - *Experiments* (a whole technique that may be thrown away) go on
+    `exp/short-name`, in a separate worktree
+    (`git worktree add ../hive-exp-name -b exp/short-name`) so both versions
+    build and run side by side. An abandoned one is tagged
+    `archive/short-name` before its branch is deleted, and its result, with
+    numbers, goes into an ADR's "Alternatives considered".
+- **Binary assets** (textures, sounds) are decided at M5: Git LFS from the
+  first asset, never plain binaries in history.
