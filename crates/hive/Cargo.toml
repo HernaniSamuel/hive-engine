@@ -1,0 +1,9 @@
+[package]
+name = "hive"
+description = "HIVE facade: the Game API, the fixed-tick simulation and the app loop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

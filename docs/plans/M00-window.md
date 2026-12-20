@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0001, 0002, 0003, 0004, 0005
 Implementer model: sonnet
+Base: 33d679f
 Goal: Workspace with `hive`, `hive-platform`, `hive-render`, `examples/sandbox`;
 a test that checks the layer rule; the main loop with a fixed simulation tick
 apart from frames, and input turned into commands (ADR 0004).
@@ -270,7 +271,7 @@ Dependencies (in `[workspace.dependencies]`; all checked to build for
 - `cargo_metadata` 0.23.1 (`hive`, dev-dependency): the layer test.
 
 ## 1. feat(hive): add the game api and the fixed-tick simulation
-- Status: todo
+- Status: done
 - Changes: `crates/hive` (headless part: everything above `Runner` except
   `InputCollector`; no HIVE dependencies), `docs/ARCHITECTURE.md`.
 - Tests: `FixedClock`: the cases of "Done when", including the 5 s frame
@@ -280,6 +281,55 @@ Dependencies (in `[workspace.dependencies]`; all checked to build for
   in declaration order, `tick_rate()` as given. `ActionSet`: ids 0, 63, 64
   and 255. `Simulation`: a test game records ticks and inputs; `step`
   advances `tick()` and hands the game the input given.
+- Decisions:
+  - Modules of `crates/hive/src`: `clock` (`TickRate`, `FixedClock`), `input`
+    (`Tick`, `Button`, `ActionId`, `ActionSet`, `TickInput`), `setup`
+    (`Setup`, `SetupError`, `ActionDef`), `frame` (`Color`, `Frame`), `game`
+    (`Game`), `simulation` (`Simulation`); all re-exported at the crate root.
+    One concept per file, so the later steps (collector, runner, window) add
+    files instead of growing these. No `client` feature yet: it arrives with
+    step 6, when there is something to gate.
+  - `TickRate::new` returns `Option`, not a `Result`: there is one way to fail
+    and the sandbox's message ("expects 1 to 240") is its own. `MIN_HZ` and
+    `MAX_HZ` are public constants, so callers can print the range.
+  - `FixedClock` keeps integer nanoseconds in `u64`: the clamp bounds `elapsed`
+    to 250 ms, so the sum cannot overflow. `alpha` divides in `f64`, then
+    narrows to `f32` and clamps to `f32::from_bits(1.0_f32.to_bits() - 1)`.
+  - The plan says a remainder of one nanosecond less than a tick rounds to
+    1.0 as an `f32`; at 30 Hz it does not (1 ns is 3e-8 of a tick, above half
+    the 6e-8 gap below 1.0, so it rounds down). It does at rates of 29 Hz and
+    below, so the `alpha` test uses 20 Hz, where the clamp is what is tested.
+  - `SetupError` variants carry the offending value (`InvalidName(String)`,
+    `DuplicateName(String)`, `DuplicateButton(Button)`), so a log message
+    names what to fix. `TooManyActions` carries nothing: the limit is a
+    property of the whole list, not of one name, and the 257th action is only
+    where the count overflowed. It implements `Display` and `Error`.
+  - `Setup::action` checks in this order: name format, duplicate name,
+    duplicate default button, 256 limit. `Setup::new` and
+    `Setup::into_actions` are `pub(crate)`: only `Simulation` builds a `Setup`.
+  - `ActionDef { name, default }` is the public type of `Simulation::actions()`;
+    the plan only says "names and default buttons".
+  - `ActionId` has a private field and a `pub(crate)` constructor, so a game
+    cannot invent an id; `index()` is public. `ActionSet` is `Default` with
+    public `contains`, `insert`, `remove`, `is_empty`, so a game's own tests
+    can build a `TickInput` by hand; `TickInput` has public fields (plain
+    data, ADR 0005) and a `Default`.
+  - `Simulation::tick()` is the count of ticks run, which is the number of the
+    next one, and `step` does not check `input.tick` (the caller numbers it).
+    `Simulation::game()` gives read-only access, for tests (the sandbox's
+    tests in step 7 need the ids its game stored).
+  - `Button` variants are named `A`..`Z`, `Digit0`..`Digit9`, `F1`..`F12`,
+    `ArrowUp`.., `LeftShift`.., `MouseLeft`..; position-based like winit's
+    `KeyCode`, which step 6 translates from. The enum has `#[allow(missing_docs)]`
+    because each variant is its own name; rustfmt puts one per line.
+  - `Color::from_srgb` uses the IEC 61966-2-1 curve with `powf`; it is
+    presentation, so platform differences in `powf` do not matter.
+  - Tests of float results compare `to_bits` or a tolerance, because the
+    workspace's clippy denies `float_cmp`. The 257th-action tests fill
+    `Setup::actions` directly, since the 66 buttons cannot give 256 distinct
+    defaults.
+  - ARCHITECTURE.md: `hive` is marked `skeleton` already (the plan's list of
+    changes says "`hive` skeleton"), though the loop arrives in step 5.
 
 ## 2. test(hive): check the layer rule of the architecture
 - Status: todo

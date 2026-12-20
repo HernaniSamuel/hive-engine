@@ -1,0 +1,145 @@
+//! A game together with its tick counter.
+
+use crate::{ActionDef, Frame, Game, Setup, SetupError, Tick, TickInput, TickRate};
+
+/// A [`Game`] after `init`, advancing one tick at a time.
+///
+/// It knows nothing about time: whoever owns the loop decides when to call
+/// [`step`](Self::step) and with which input.
+#[derive(Debug)]
+pub struct Simulation<G: Game> {
+    game: G,
+    tick: Tick,
+    actions: Vec<ActionDef>,
+}
+
+impl<G: Game> Simulation<G> {
+    /// Runs [`Game::init`] with a [`Setup`] for `rate` and keeps the actions it
+    /// declared.
+    ///
+    /// # Errors
+    ///
+    /// The error `init` returned.
+    pub fn new(mut game: G, rate: TickRate) -> Result<Self, SetupError> {
+        let mut setup = Setup::new(rate);
+        game.init(&mut setup)?;
+        Ok(Self {
+            game,
+            tick: Tick(0),
+            actions: setup.into_actions(),
+        })
+    }
+
+    /// Runs one tick with `input`, then advances [`tick`](Self::tick).
+    ///
+    /// `input.tick` is not checked: the caller numbers its inputs with
+    /// [`tick`](Self::tick).
+    pub fn step(&mut self, input: &TickInput) {
+        self.game.tick(input);
+        self.tick = Tick(self.tick.0 + 1);
+    }
+
+    /// Asks the game how it looks between its last two ticks; see
+    /// [`Game::present`].
+    pub fn present(&self, alpha: f32, frame: &mut Frame) {
+        self.game.present(alpha, frame);
+    }
+
+    /// The number of ticks run so far, which is the number of the next one.
+    pub fn tick(&self) -> Tick {
+        self.tick
+    }
+
+    /// The actions the game declared, in the order of their [`ActionId`]s.
+    ///
+    /// [`ActionId`]: crate::ActionId
+    pub fn actions(&self) -> &[ActionDef] {
+        &self.actions
+    }
+
+    /// The game, read-only; for tests and tools, not for presentation.
+    pub fn game(&self) -> &G {
+        &self.game
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ActionId, Button};
+
+    #[derive(Debug, Default)]
+    struct Recorder {
+        jump: Option<ActionId>,
+        seen: Vec<(Tick, bool)>,
+    }
+
+    impl Game for Recorder {
+        fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
+            self.jump = Some(setup.action("test:jump", Button::Space)?);
+            Ok(())
+        }
+
+        fn tick(&mut self, input: &TickInput) {
+            let jump = self.jump.expect("init ran");
+            self.seen.push((input.tick, input.pressed(jump)));
+        }
+
+        fn present(&self, alpha: f32, frame: &mut Frame) {
+            frame.clear_color.r = alpha;
+        }
+    }
+
+    #[derive(Debug)]
+    struct Broken;
+
+    impl Game for Broken {
+        fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
+            setup.action("nonsense", Button::A).map(|_| ())
+        }
+        fn tick(&mut self, _: &TickInput) {}
+        fn present(&self, _: f32, _: &mut Frame) {}
+    }
+
+    #[test]
+    fn new_runs_init_and_keeps_the_actions() {
+        let sim = Simulation::new(Recorder::default(), TickRate::DEFAULT).unwrap();
+        assert_eq!(sim.tick(), Tick(0));
+        assert_eq!(sim.actions().len(), 1);
+        assert_eq!(sim.actions()[0].name, "test:jump");
+        assert_eq!(sim.actions()[0].default, Button::Space);
+    }
+
+    #[test]
+    fn new_returns_the_error_of_init() {
+        let err = Simulation::new(Broken, TickRate::DEFAULT).unwrap_err();
+        assert_eq!(err, SetupError::InvalidName("nonsense".to_owned()));
+    }
+
+    #[test]
+    fn step_hands_the_game_the_input_and_advances_the_tick() {
+        let mut sim = Simulation::new(Recorder::default(), TickRate::DEFAULT).unwrap();
+        let jump = sim.game().jump.unwrap();
+
+        let mut first = TickInput::default();
+        first.pressed.insert(jump);
+        sim.step(&first);
+        assert_eq!(sim.tick(), Tick(1));
+
+        let second = TickInput {
+            tick: Tick(1),
+            ..TickInput::default()
+        };
+        sim.step(&second);
+        assert_eq!(sim.tick(), Tick(2));
+        assert_eq!(sim.game().seen, [(Tick(0), true), (Tick(1), false)]);
+    }
+
+    #[test]
+    fn present_passes_alpha_to_the_game() {
+        let sim = Simulation::new(Recorder::default(), TickRate::DEFAULT).unwrap();
+        let mut frame = Frame::default();
+        sim.present(0.25, &mut frame);
+        assert_eq!(frame.clear_color.r.to_bits(), 0.25_f32.to_bits());
+    }
+}

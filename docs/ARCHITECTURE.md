@@ -32,7 +32,7 @@ A crate is created by the milestone that first needs it, not before.
 | 2 Systems | `hive-persistence` | saving and loading worlds | planned (M11) |
 | 3 Presentation | `hive-platform` | window, input, file access, native/web differences | planned (M0) |
 | 3 Presentation | `hive-render` | wgpu device, render graph, passes, materials | planned (M0) |
-| 4 Facade | `hive` | app loop, wiring, public API games use; hosts game modules from M12 | planned (M0) |
+| 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
 | 5 Games | `examples/sandbox` | test game, native and web | planned (M0) |
 | Boundary | `hive-api` | the Game API: the only crate game modules see (contract 6) | planned (M12) |
 
@@ -67,7 +67,7 @@ Each is defined (in code, with docs) by the milestone listed.
 5. **Metrics** (`hive-diagnostics`, M1). Every system reports its time per frame
    under a stable name (`mesh`, `render.shadows`, ...). Optimization claims are
    backed by these numbers or by benchmarks.
-6. **Game API** (`hive`, from M0; `hive-api`, M12). What games may do, shaped
+6. **Game API** (`hive::Game`, from M0; `hive-api`, M12). What games may do, shaped
    so it can cross a WebAssembly boundary (ADR 0003): handles instead of
    references, fixed entry points instead of callbacks, plain data, batch
    calls, and game state kept outside the game's code. These rules hold for
@@ -110,6 +110,11 @@ logic, physics) advances in fixed ticks and owns the game state; presentation
 (rendering, audio) reads it, interpolates between ticks, and never changes it.
 Input becomes commands that the simulation applies. The simulation and its
 loop build without a window or a GPU.
+
+The default tick rate is 30 Hz (`hive::TickRate`, 1 to 240 Hz). A game
+implements `hive::Game`: `tick` advances the simulation, `present` (which
+takes `&self`) describes the current frame, interpolated by the fraction of a
+tick that has passed. `hive::FixedClock` turns frame times into tick counts.
 
 Simulation code is deterministic where clients must agree: world generation
 gives the same result for the same seed on native and web, so it avoids
