@@ -16,7 +16,7 @@ so it can be shown with a link.
   *You see:* a window cleared to a color, on desktop and in a browser.
 - [x] **M1 Diagnostics and debug UI.** `hive-diagnostics`, the quality-settings pattern, an egui debug panel, and the sandbox's screenshot mode (render a fixed scene, save a PNG, exit).
   *You see:* live FPS, frame time and per-scope timings; a slider that changes the clear color.
-- [ ] **M2 Camera and cube.** Fly camera, one lit cube, WGSL hot reload on desktop, shaders validated with naga in `cargo test`, the first reference-image test.
+- [x] **M2 Camera and cube.** Fly camera, one lit cube, WGSL hot reload on desktop, shaders validated with naga in `cargo test`, the first reference-image test.
   *You see:* fly around the cube; saving a shader changes the picture without restarting.
 
 ## Phase 1 — Skeleton (every module works, basic version)
