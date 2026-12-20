@@ -1,0 +1,383 @@
+# Plan: M1 Diagnostics and debug UI
+
+Status: Draft
+ADRs: 0006, 0007, 0008
+Implementer model: sonnet
+Goal: `hive-diagnostics`, the quality-settings pattern, an egui debug panel,
+and the sandbox's screenshot mode (render a fixed scene, save a PNG, exit).
+
+You see:
+`cargo run -p sandbox` opens the hue-turning window of M0 with a debug panel
+in its top-left corner: FPS, frame time (mean and max over the last second),
+a table of per-scope timings in name order (`frame`, `frame.work`,
+`present`, `render`, `render.acquire`, `render.submit`, `render.ui`, `sim`,
+`ui`) and the gauge `sim.ticks`; under "Settings", the `render` group with a `vsync` checkbox;
+under "Game", the sliders `sandbox:saturation` and `sandbox:value`, which
+change the clear color within a tick. The key left of `1` (`Backquote`
+physically; `'` on ABNT2) hides and shows the panel. `trunk serve
+examples/sandbox/index.html` shows the same in a browser.
+`cargo run -p sandbox -- --screenshot <scene>` writes
+`target/screenshots/<scene>.png` without opening a window, and exits. Scenes:
+`clear` (the clear color at a fixed tick, no panel) and `panel` (the same
+with the debug panel, its table filled with the real timings of the
+screenshot's own frames). Agents use them from step 6 on.
+
+Done when:
+- `sh scripts/check.sh` passes; the layer test passes with `hive-render` and
+  `hive` depending on `hive-diagnostics`.
+- Metric names: `Metric::new` accepts `frame`, `render.ui`, `a_1.b2`, and
+  panics on `""`, `Frame`, `.a`, `a.`, `a..b`, `a-b`; a `const` with a bad
+  name fails to compile (a `compile_fail` doctest).
+- `Metrics`, fed frames at known instants: mean and max exact; a metric
+  recorded twice in a frame counts as the sum; frames older than 1 s, or
+  beyond the newest 1024, are dropped; a metric absent from a frame does not
+  count that frame as zero.
+- Parameters: each `SetupError` case has a test; the first `TickInput`
+  carries every default; a change reaches exactly the next tick; values are
+  clamped to the range and NaN is ignored.
+- GPU tests (`cargo test`, desktop): an offscreen frame cleared to
+  `Color::from_srgb(0.2, 0.4, 0.6)` reads back `(51, 102, 153, 255)` ±1; an
+  egui rectangle of `Color32::from_rgb(200, 100, 50)` reads back ±2 inside
+  it and the clear color outside; a white egui rectangle at alpha 128 over
+  black reads back 128 ±2 (blended in gamma space; linear blending would
+  give about 188); a mesh clipped away leaves no pixel; a texture update
+  sent with a skipped frame is drawn by a later frame.
+- The `clear` scene's pixel (0, 0) is `(204, 143, 82, 255)` ±1; the `panel`
+  scene differs from `clear` in at least 1% of its pixels; the PNG decodes
+  back to the same size.
+- Manual, desktop (owner), release build: the "You see" above; with `vsync`
+  off, FPS goes above the monitor's refresh rate; `ui` plus `render.ui`
+  stay under 1 ms mean; while a slider's number field has the text cursor
+  (double-click it), Space edits the field instead of pausing the hue, and
+  once the field loses focus Space pauses again.
+- Manual, web (owner): the same in Chrome or Edge (`vsync` changes nothing
+  there: the browser paces frames); `trunk build --release
+  examples/sandbox/index.html` succeeds (qa runs it if `trunk` is installed).
+
+Out of scope:
+- GPU timings (timestamp queries): phase 3, with the render graph.
+- A frame-time graph: M7.
+- Metrics from worker threads: M7 (ADR 0008 says how).
+- Reference-image tests: M2, on top of this milestone's offscreen rendering.
+- Parameter kinds other than `f32` ranges (integers for a seed, toggles):
+  M6, or whichever milestone first needs one (ADR 0007).
+- Saving settings and parameters between runs, or setting them in `Config`:
+  not planned; added when a game needs it.
+- Screenshots on the web: not planned (no file system, no blocking).
+- A build of `hive` without the panel, for shipping games: not planned yet.
+- Game code reporting its own metrics: M12, with `hive-api`.
+- Clipboard and links in egui: not needed by a debug panel.
+- Who may change parameters in multiplayer: the multiplayer phase.
+
+Defaults taken without asking:
+- The settings types (contract 4) live in `hive-diagnostics`, the one layer
+  every crate can see; the crate map's "Owns" changes accordingly.
+- `hive-diagnostics` is a dependency of `hive` only with `client` in M1: the
+  headless part records nothing yet, so it keeps depending on no crate.
+- Statistics over the last second, at most 1024 frames (one second at
+  1024 FPS; uncapped frame rates beyond that shorten the window).
+- Panel visible at start; toggled by the physical `Backquote` key, which is
+  not a `Button`, so no game can bind it.
+- A button release always reaches the game, even when egui takes the event:
+  the collector ignores releases of buttons not held, and a key pressed
+  before egui took the focus must not stay down.
+- `vsync` off means `PresentMode::AutoNoVsync` (immediate or mailbox,
+  falling back to `Fifo`).
+- Screenshots: 1280×720, scale 1.0, written relative to the current
+  directory (agents run from the repository root); the path is logged.
+- GPU tests request the default adapter, then the fallback (software)
+  adapter; with neither they fail, naming the missing adapter, instead of
+  skipping. So from M1 on, `cargo test` (and the gate) needs a machine with
+  a GPU or a software adapter (WARP on Windows, lavapipe on Linux). Step 4's
+  implementer checks the fallback adapter on the owner's machine and records
+  the result under its Decisions. The GPU tests of `hive` are under
+  `cfg(feature = "client")`, so the `headless` gate does not build them.
+- Keyboard routing: keys reach the game unless an egui text field has the
+  focus. Tab is never given to egui, so a game's Tab never moves the focus
+  into the panel. The toggle key is never given to egui or to the game.
+  Hiding the panel clears egui's focus, and no events go to egui while it
+  is hidden.
+- egui's platform output goes to `egui_winit::State::handle_platform_output`,
+  which sets the mouse cursor; with clipboard and links off, the rest does
+  nothing.
+- The once-a-second log line of M0 stays: it is what the browser console
+  and the agents' logs show.
+
+## Design
+
+**`hive-diagnostics` (layer 0, new).** Depends on `web-time` only (ADR 0008).
+- `Metric(&'static str)`, `Copy + Ord + Hash`: `const fn new(name)` panics
+  unless the name is `[a-z0-9_]+` segments joined by single dots, so a bad
+  constant does not compile; `name()`.
+- `Instant` (re-export of `web_time::Instant`); `Stopwatch::start()`,
+  `elapsed() -> Duration`.
+- `Metrics`: `record(metric, Duration)` (summed within a frame),
+  `gauge(metric, u64)` (last value in a frame wins), `end_frame(now:
+  Instant)` closes the frame and drops what left the window;
+  `timings()` and `gauges()` iterate in name order, giving `TimingStats {
+  mean, max, last: Duration, frames: u32 }` and `GaugeStats { last, max }`;
+  `timing(metric)` reads one. The window holds the frames whose `end_frame`
+  instant is less than 1 s before the latest one (strictly), and at most
+  the newest 1024. `frames` counts the frames of the window in which the
+  metric was recorded; `mean` is their sum divided by `frames` (`Duration`
+  division, truncated to the nanosecond). Storage: a `Vec` of metrics kept
+  sorted by name (inserted where it belongs when first seen), each a ring of
+  up to 1024 samples tagged with their frame; no allocation per frame once
+  every metric has been seen; a few dozen names, so lookups by binary search
+  or linear scan are both fine.
+- Settings (contract 4): `Quality { Off, Low, Medium, High, Ultra }` with
+  `ALL`; `trait Settings { fn name(&self) -> &'static str; fn visit(&mut
+  self, visitor: &mut dyn SettingsVisitor); }`; `trait SettingsVisitor {
+  fn toggle(&mut self, label: &'static str, value: &mut bool); fn
+  quality(&mut self, label: &'static str, value: &mut Quality); fn
+  budget(&mut self, metric: Metric, value: &mut Duration); }`. A crate
+  has one settings struct; whoever draws it (the panel) implements the
+  visitor, so no crate knows the UI. A budget is keyed by the metric it
+  limits, and the panel shows that metric red when its mean exceeds it.
+
+**`hive` (layer 4), headless: parameters (ADR 0007).**
+`Setup::param(&mut self, name: &str, range: RangeInclusive<f32>, default:
+f32) -> Result<ParamId, SetupError>`; `ParamDef { name, min, max, default
+}`; `ParamId(u8)`, handed out from 0. `SetupError` gains `InvalidRange(String)`
+(non-finite bounds, `min > max`, or default outside) and `TooManyParams`
+(> 32); `DuplicateName` now covers actions and parameters together. `TickInput`
+gains `params: ParamChanges` (a `u32` mask and 32 values stored as `f32`
+bits, so `TickInput` keeps `Eq`) and `param(id) -> Option<f32>`.
+`InputCollector::new(actions, params)`, `set_param(id, value)` (clamps;
+ignores NaN), `param_value(id)`; its first `take` carries every current
+value. `Simulation::params()`; `Runner::input_param`, `Runner::param_value`,
+and `Runner::step()`, which runs exactly one tick with the input the
+collector holds (unlike `Simulation::step`, which is handed one; its docs
+say so) and leaves the clock alone (so `alpha` stays 0 on a fresh clock): the
+screenshot needs it, since `FixedClock` clamps a frame to 250 ms and a tick
+below 4 Hz is longer than that.
+
+**`hive-render` (layer 3).** Gains `egui` (re-exported as `pub use egui`, so
+`hive` uses the same version), `bytemuck` and `hive-diagnostics`.
+- Internally, the device (instance, adapter, device, queue, device-lost flag)
+  is split from the target, and one private function encodes a frame into a
+  view: the clear, then the egui pass.
+- `Offscreen::new(width, height)` (async): a device with no surface and an
+  `Rgba8UnormSrgb` texture whose `view_formats` list `Rgba8Unorm`;
+  `render(...)` as `Renderer`'s; `read_rgba8()` (async): RGBA8, sRGB, rows
+  top to bottom with the 256-byte row padding removed, done by copying to a
+  buffer, mapping it and polling the device. Native only: it relies on a
+  blocking poll, and `hive` awaits it only through `block_on`, which never
+  runs it on the web; its docs say so.
+- The egui painter (ADR 0006): `UiFrame<'a> { primitives: &'a
+  [egui::ClippedPrimitive], textures: &'a egui::TexturesDelta,
+  pixels_per_point: f32 }`.
+  - Color: the egui pass draws through the plain (non-sRGB) view of the
+    frame's texture, the 3D clear through its sRGB view. The surface is
+    configured with both forms in `view_formats` (the web canvas already is;
+    on desktop the plain form of the sRGB surface format is added). egui
+    textures are `Rgba8Unorm`, and the shader ports the math of
+    `egui-wgpu`'s `fs_main_gamma_framebuffer`: no conversion, premultiplied
+    alpha blending (`One`, `OneMinusSrcAlpha`). If the adapter does not offer
+    the plain form, the pass draws through the sRGB view with the math of
+    `fs_main_linear_framebuffer` and logs it once. How "not offered" is
+    detected is the step 7 implementer's decision, recorded under its
+    Decisions (capabilities list no view formats; a backend that refuses
+    likely fails `configure` with a validation error, which an error scope
+    can catch); a test draws the fallback path offscreen through the sRGB
+    view and checks the opaque rectangle.
+  - Per frame: one vertex and one index buffer, grown to the next power of
+    two when too small, each written once per frame with `write_buffer`
+    (`bytemuck` casts egui's vertices); a uniform with the screen size in
+    points, written per frame; each clipped mesh drawn with its offsets into
+    the two buffers. The pipeline is built for the view format it draws to
+    and cached by format (a desktop surface may be BGRA, the offscreen
+    texture is RGBA).
+  - Textures: one texture and bind group per egui `TextureId`, a sampler per
+    `TextureOptions`, partial updates; a scissor per clipped mesh (clamped
+    to the target; empty ones skipped); paint callbacks skipped with a
+    one-time warning. `max_texture_side()` gives the device limit for egui's
+    `RawInput`.
+  - egui sends each texture set and free once, so every `render` call
+    applies the sets before anything else and the frees before it returns,
+    including every early return (`Skipped`, `Occluded`), through one
+    crate-internal function of the painter. `Offscreen` never skips, so the
+    skipped-frame test calls that function without drawing, then renders a
+    later frame offscreen; `Renderer`'s early returns call the same
+    function.
+- `render(&mut self, clear: [f32; 3], ui: Option<UiFrame<'_>>, metrics:
+  &mut Metrics)` records `render.acquire` (getting the surface texture,
+  where `Fifo` waits; absent offscreen, which has no surface), `render.ui`
+  and `render.submit`.
+- `RenderSettings { vsync: bool }` (default on), `Settings` named `render`;
+  `Renderer::apply_settings(&RenderSettings)` reconfigures the surface when
+  the present mode changes.
+- The crate's `//!` docs change with each step: no longer "depends on no
+  HIVE crate" (step 8), no longer one `render(clear)` per frame (steps 7
+  and 8), the present mode now a setting (step 8), and `Offscreen` (step 4).
+
+**`hive-platform` (layer 3).** `window::block_on(future) ->
+Option<Output>`: `pollster` on desktop, `None` on the web, where the page's
+thread cannot block.
+
+**`hive` client.** Gains `hive-diagnostics`, `egui-winit` and `png` under
+the feature `client`. It uses egui as `hive_render::egui`, never as a
+dependency of its own, the way it uses winit through `hive-platform`.
+- `screenshot<G: Game>(game, &Screenshot) -> Result<Image, ScreenshotError>`;
+  `Screenshot { width, height, tick_rate, ticks, debug_panel }`; `Image {
+  width, height, rgba: Vec<u8> }` with `pixel(x, y)` and `to_png()`;
+  `ScreenshotError { Setup, Render, Size, Unsupported }` (`Size`: zero or
+  over the device's limit; `Unsupported`: the web, returned before any
+  rendering). It calls `Runner::step` `ticks` times (exactly `ticks` ticks,
+  `alpha` 0, at any tick rate), each recorded as a frame of the loop below
+  with its real timings, then presents and renders offscreen. With
+  `debug_panel` it renders twice and keeps the second image, so the panel
+  also lists the `ui` and `render.*` timings of the first.
+- The panel is a function of egui and plain data (metrics, settings,
+  parameter definitions and values, tick rate and tick), shared by the
+  window and by `screenshot`. With no frame in the window it shows "no
+  frames yet" instead of FPS and timings. In the window, the panel runs only
+  once the renderer exists (on the web it arrives a few frames late), so
+  egui's first texture upload, sent once, is never lost. Every event goes
+  to `egui_winit::State` first while the panel is visible; what egui
+  consumes does not reach the game, except releases and keys outside a text
+  field (see the defaults). Panel changes are applied after the panel runs:
+  parameters through `Runner::input_param`, settings through
+  `Renderer::apply_settings`. The app owns the `RenderSettings` value and
+  applies it once more when the renderer arrives.
+- The loop's metrics, each recorded in the frame it describes:
+  `frame`, the time from the previous redraw's start to this one's (not
+  recorded on the first frame, nor on the first after the loop wakes);
+  `frame.work`, from this redraw's start to the return of `render`; `sim`,
+  the time in `Runner::frame`, recorded only when at least one tick ran (at
+  high frame rates most frames run none, which would drag the mean to
+  zero); `sim.ticks`, a gauge of the ticks run this frame, recorded every
+  frame; `present`; `ui` (building and tessellating the panel); `render`.
+  `Metrics::end_frame` closes each frame. FPS is `1 / mean(frame)`.
+
+**`examples/sandbox`.** Parameters `sandbox:saturation` (`0..=1`, 0.6) and
+`sandbox:value` (`0..=1`, 0.8) replace the constants. `--screenshot <scene>`
+(alone; any other argument is a usage error naming the scenes): `clear` runs
+26 ticks at 30 Hz, so the frame shows hue 25 of 300 (with `alpha` 0,
+`present` shows the previous tick's hue), the middle of the first sector,
+orange: sRGB `(0.8, 0.56, 0.32)`, bytes `(204, 143, 82)`. A hue in the middle
+of a sector keeps one ulp of float error from flipping the color to the
+neighbouring sector. `panel` is `clear` with the panel. On success the
+sandbox creates `target/screenshots/` (`create_dir_all`) and writes the
+PNG; on the web `screenshot` returns `Unsupported` before any file is
+touched (and the web has no arguments anyway).
+
+**ARCHITECTURE.md**, by step: 1 — crate map row of `hive-diagnostics`
+(skeleton; owns metrics, the stopwatch, settings types), contract 5; 2 —
+contract 4; 3 — "Simulation and presentation" (parameters); 5 — a
+"Screenshots" paragraph; 7 — a "Debug UI" paragraph (ADR 0006); 9 — "Where
+to start reading" (the panel, `hive_diagnostics::Metrics`, `screenshot`).
+
+Dependencies:
+- `egui` 0.38.1, `default-features = false`, features `default_fonts` and
+  `bytemuck`: a dependency of `hive-render`, which re-exports it for the
+  panel in `hive`. Builds for `wasm32` (checked).
+- `egui-winit` 0.38.1, `default-features = false` (drops clipboard and
+  links, which pull in arboard, smithay-clipboard and webbrowser): winit
+  events into egui, in `hive`. Uses winit 0.30.13, like `hive-platform`;
+  builds for `wasm32` (checked).
+- `bytemuck` 1.25.2: casts egui's vertices and indices to bytes for upload.
+  Already in the tree through wgpu.
+- `png` 0.18.1: encodes screenshots. Pure Rust; builds for `wasm32`
+  (checked).
+- `web-time` (already in the workspace): the clock of `hive-diagnostics`.
+- `pollster` (already in the workspace): dev-dependency of `hive-render`,
+  for the GPU tests.
+
+## 1. feat(diagnostics): add metric names, the stopwatch and per-frame statistics
+- Status: todo
+- Changes: `crates/hive-diagnostics` (new: `Cargo.toml`, `lib.rs` with its
+  `//!` docs, `metric.rs`, `metrics.rs`); ARCHITECTURE.md (crate map,
+  contract 5).
+- Tests: name validation (accepted, rejected, the `compile_fail` doctest);
+  `Metrics` statistics at constructed instants (mean, max, sum within a
+  frame, the 1 s window, the 1024-frame cap, absent frames); `Stopwatch`
+  advances across a sleep.
+
+## 2. feat(diagnostics): add the quality-settings pattern
+- Status: todo
+- Changes: `crates/hive-diagnostics/src/settings.rs`; ARCHITECTURE.md
+  (contract 4).
+- Tests: a test settings struct with one field of each kind, visited by a
+  recording visitor: labels, order, and a change made by the visitor lands
+  in the struct; `Quality::ALL` is in order.
+
+## 3. feat(hive): let games declare parameters, changed on ticks
+- Status: todo
+- Changes: `crates/hive/src/{setup,input,collector,simulation,runner}.rs`
+  (a new `param.rs` if it reads better), `lib.rs` exports and docs;
+  ARCHITECTURE.md.
+- Tests: every `SetupError` of `param`; names shared with actions; the first
+  `take` carries all defaults, the next none; a change shows once; clamping
+  and NaN; through `Runner`, a game sees the change on the next tick;
+  `Runner::step` runs one tick at 1 Hz and at 240 Hz and leaves `alpha` at 0.
+
+## 4. feat(render): render offscreen and read the pixels back
+- Status: todo
+- Changes: `crates/hive-render` (device/target split, `Offscreen`,
+  `RenderError` gains what readback needs, `//!` docs), dev-dependency
+  `pollster`.
+- Tests: the clear-color readback of "Done when"; a size of 1×1 and an odd
+  width (row padding) read back whole.
+
+## 5. feat(hive): render a game to an image
+- Status: todo
+- Changes: `crates/hive-platform/src/window.rs` (`block_on`);
+  `crates/hive/src/client/screenshot.rs` (`Screenshot` with
+  `debug_panel`, ignored until step 9 so the sandbox's literal of step 6
+  keeps building, `Image`, `screenshot`, `ScreenshotError`); `png`;
+  ARCHITECTURE.md.
+- Tests: a test game's clear color after N ticks is the image's color; a
+  zero size is `ScreenshotError::Size`; `to_png` decodes back (`png`'s
+  decoder) to the same size and pixels.
+
+## 6. feat(sandbox): add the screenshot mode
+- Status: todo
+- Changes: `examples/sandbox/src/main.rs` (scene `clear`, argument
+  parsing); CLAUDE.md, "Seeing the result" (the command line).
+- Tests: argument parsing (scene, unknown scene, mixed arguments); the
+  `clear` scene's pixel of "Done when".
+
+## 7. feat(render): paint egui over the frame
+- Status: todo
+- Changes: `crates/hive-render/src/ui.rs` and `ui.wgsl` (credited to
+  `egui-wgpu`), `UiFrame`, `render` gains `ui` (`hive` passes `None` until
+  step 9), surface `view_formats` with both forms, `//!` docs; `egui`,
+  `bytemuck`; ARCHITECTURE.md ("Debug UI").
+- Tests: offscreen, with an `egui::Context` run on a fixed `RawInput`: the
+  opaque and the half-transparent rectangles, the clipped mesh, and the
+  skipped frame of "Done when"; a texture freed and set again in a later
+  frame draws.
+
+## 8. feat(render): report frame timings and take render settings
+- Status: todo
+- Changes: `crates/hive-render` (`render` gains `metrics`, `RenderSettings`,
+  `apply_settings`, `//!` docs; `Renderer` and `Offscreen` change together),
+  dependency on `hive-diagnostics`; `hive` gains `hive-diagnostics` under
+  `client`, and its window loop and `screenshot` pass a `Metrics` along
+  (shown in step 9).
+- Tests: an offscreen frame records `render.ui` and `render.submit`;
+  `RenderSettings` visits one toggle named `vsync`; the present mode chosen
+  for each `vsync` value (a pure function).
+
+## 9. feat(hive): show the debug panel
+- Status: todo
+- Changes: `crates/hive/src/client/{panel,debug}.rs`, `app.rs` (metrics,
+  routing, toggle, settings), `screenshot.rs` (`debug_panel` takes
+  effect); `egui-winit`; ARCHITECTURE.md.
+- Tests: the panel function on a fixed `RawInput` lists every metric it is
+  given, a slider per parameter, and, for a test settings struct with a
+  toggle, a quality and a budget, a checkbox, a choice of the five levels
+  and a budget field, with a metric over its budget marked; with an empty
+  `Metrics` it shows "no frames yet"; a screenshot with `debug_panel`
+  differs from one without; routing as a pure function: a consumed mouse
+  press is dropped, a release always passes, a key passes unless a text
+  field has the focus, Tab never reaches egui, the toggle key reaches
+  neither.
+
+## 10. feat(sandbox): tune the clear color from the debug panel
+- Status: todo
+- Changes: `examples/sandbox/src/main.rs` (parameters, scene `panel`, docs).
+- Tests: saturation 0 gives a grey clear color on the next tick; the
+  defaults reach the game on the first tick; `clear` is unchanged; `panel`
+  differs from `clear` as "Done when" says.
