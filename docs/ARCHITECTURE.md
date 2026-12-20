@@ -31,7 +31,7 @@ A crate is created by the milestone that first needs it, not before.
 | 2 Systems | `hive-audio` | sound playback, 3D positioning, voxel occlusion | planned (M10) |
 | 2 Systems | `hive-persistence` | saving and loading worlds | planned (M11) |
 | 3 Presentation | `hive-platform` | window, events, time, logging, file access, native/web differences | skeleton |
-| 3 Presentation | `hive-render` | wgpu device, render graph, passes, materials | planned (M0) |
+| 3 Presentation | `hive-render` | wgpu device, surface, render graph, passes, materials | skeleton |
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
 | 5 Games | `examples/sandbox` | test game, native and web | planned (M0) |
 | Boundary | `hive-api` | the Game API: the only crate game modules see (contract 6) | planned (M12) |

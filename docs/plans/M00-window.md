@@ -419,7 +419,7 @@ Dependencies (in `[workspace.dependencies]`; all checked to build for
     says so).
 
 ## 4. feat(render): clear the window to a color
-- Status: todo
+- Status: done
 - Changes: `crates/hive-render`, `docs/ARCHITECTURE.md`.
 - Tests: `surface_formats` with `[Bgra8UnormSrgb, Bgra8Unorm]` and with
   `[Bgra8Unorm, Bgra8UnormSrgb]`, both giving `Bgra8UnormSrgb` viewed as
@@ -429,6 +429,57 @@ Dependencies (in `[workspace.dependencies]`; all checked to build for
   `Bgra8Unorm` (`Bgra8Unorm` chosen); with only `Rgba16Float` (kept as is).
   `surface_action` for each of the seven statuses. Size clamping with zero
   width, zero height, and sizes over the limit.
+- Decisions:
+  - Layout of `crates/hive-render/src`: `lib.rs` (docs and re-exports),
+    `surface.rs` (the pure, tested part: `surface_formats`, `clamp_size`,
+    `SurfaceStatus`, `SurfaceAction`, `surface_action`) and `renderer.rs`
+    (`Renderer`, `Presented`, `RenderError`, the only code that touches the
+    GPU). The split keeps everything testable without a GPU in one file.
+  - `surface_formats` returns `Option<(format, view_format)>`, `None` for an
+    empty list; the plan's signature has no failure case, but wgpu can in
+    principle offer no formats, and `Renderer::new` turns `None` into
+    `RenderError::NoSurfaceFormat` instead of panicking. When the format is
+    its own view, `view_formats` of the configuration stays empty; otherwise
+    it lists the sRGB view (the web case).
+  - `clamp_size(width, height, max) -> Option<(u32, u32)>` is the pure form of
+    "zero leaves the surface unconfigured, larger sizes are clamped to
+    `max_texture_dimension_2d`"; each side is clamped on its own (no aspect
+    ratio is kept). The plan only names the behavior of `resize`.
+  - `RenderError` has `Surface`, `Adapter`, `Device` (each wrapping wgpu's
+    error, also as `source()`), `NoSurfaceFormat` and `DeviceLost`; `Display`
+    and `Error` are implemented by hand, since no error-derive dependency is in
+    the plan's list.
+  - `Renderer` is not `Send` (the surface factory closure has no `Send`
+    bound): on the web a wgpu surface belongs to the page's thread anyway, and
+    step 6 sends it through winit's user event, which needs no `Send`. If step
+    6 finds otherwise, it adds the bound here.
+  - The surface is created by a boxed `Fn(&Instance)` closure that owns the
+    `Arc` of the window, as the plan says; a lost surface (`RecreateAndSkip`)
+    calls it again, and a failure there is `RenderError::Surface`, fatal.
+  - `render` on an unconfigured surface (zero size) returns `Skipped` without
+    asking the surface for a texture. A texture acquired as `Suboptimal` is
+    drawn and presented first, then the surface is configured again.
+  - Configuration constants: `PresentMode::Fifo` and `alpha_mode: Auto` (the
+    plan's default and wgpu's own); `desired_maximum_frame_latency: 2` is the
+    value `Surface::get_default_config` uses; `SurfaceColorSpace::Auto`, which
+    gives sRGB for the formats chosen. The device is requested with
+    `DeviceDescriptor::default()` plus a label: no features, `Limits::default()`.
+  - The clear color is written through a view of `view_format`, as `a: 1.0`;
+    the `f32` components widen losslessly to wgpu's `f64`.
+  - The device-lost callback logs the reason at `error` and sets an
+    `AtomicBool` (`Release`/`Acquire`); `render` checks it first. It also fires
+    with reason `Destroyed` when the renderer is dropped, which nobody
+    observes since the flag dies with it.
+  - The adapter is requested with `compatible_surface` and default power
+    preference; the chosen adapter's info is logged once at `info`, with the
+    surface format.
+  - ARCHITECTURE.md: `hive-render` marked `skeleton`; its "Owns" cell gained
+    "surface" next to "wgpu device", since the crate owns the surface.
+  - Tests are the plan's, one `#[test]` per case; `surface_formats` also gets
+    the empty list, and `clamp_size` the exact limit and each side alone.
+    `Renderer` itself has no test: it needs a GPU and a window; the sandbox's
+    manual checks cover it. Both targets compile it under the gate
+    (clippy and clippy-wasm).
 
 ## 5. feat(hive): collect input into tick commands and run frames headless
 - Status: todo

@@ -1,0 +1,13 @@
+[package]
+name = "hive-render"
+description = "HIVE presentation layer: the wgpu device, the surface and the frame"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+log.workspace = true
+wgpu.workspace = true
