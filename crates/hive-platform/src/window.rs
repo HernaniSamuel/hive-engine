@@ -1,0 +1,108 @@
+//! The window, the event loop and the helpers that differ per platform.
+//!
+//! winit is re-exported as [`winit`], so a crate that needs a window depends on
+//! `hive-platform` alone and always gets the version this crate was built
+//! against.
+
+pub use winit;
+
+use std::future::Future;
+use winit::application::ApplicationHandler;
+use winit::error::EventLoopError;
+use winit::event_loop::EventLoop;
+use winit::window::WindowAttributes;
+
+/// Attributes for the game window, with the given title.
+///
+/// On the web winit makes a canvas; this appends it to the page body and
+/// makes it focusable (a canvas gets keyboard events only with a `tabindex`),
+/// and winit focuses it when the window is created. The user may still need
+/// to click it once for the browser to keep focus there.
+pub fn window_attributes(title: &str) -> WindowAttributes {
+    let attributes = WindowAttributes::default().with_title(title);
+    #[cfg(target_arch = "wasm32")]
+    let attributes = {
+        use winit::platform::web::WindowAttributesExtWebSys;
+        attributes.with_append(true).with_focusable(true)
+    };
+    attributes
+}
+
+/// Runs `app` on `event_loop`.
+///
+/// Native: blocks until the loop exits (the window closes) and returns its
+/// result. Web: the browser owns the loop, so this returns `Ok(())` at once,
+/// and `app` lives on for as long as the page does.
+///
+/// # Errors
+///
+/// Returns winit's error when the loop cannot run or ends abnormally (native
+/// only).
+pub fn run_event_loop<T, A>(event_loop: EventLoop<T>, app: A) -> Result<(), EventLoopError>
+where
+    T: 'static,
+    A: ApplicationHandler<T> + 'static,
+{
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut app = app;
+        event_loop.run_app(&mut app)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        use winit::platform::web::EventLoopExtWebSys;
+        event_loop.spawn_app(app);
+        Ok(())
+    }
+}
+
+/// Runs a future that has no way to be awaited by its caller.
+///
+/// Native: blocks the calling thread until the future completes
+/// (`pollster`). Web: schedules it on the browser's event queue and returns
+/// at once, since the main thread cannot block there. The future therefore
+/// reports its result by sending an event, never by a return value.
+pub fn spawn<F>(future: F)
+where
+    F: Future<Output = ()> + 'static,
+{
+    #[cfg(not(target_arch = "wasm32"))]
+    pollster::block_on(future);
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_futures::spawn_local(future);
+}
+
+/// Tells the user that the program cannot go on.
+///
+/// Always logs `message` as an error. On the web it also writes it into the
+/// page, in a `<p id="hive-error">` laid over the canvas, because a user
+/// looking at a blank canvas does not open the console. Native users see the
+/// log; a dialog would need a dependency this milestone does not justify.
+pub fn show_fatal_error(message: &str) {
+    log::error!("{message}");
+    #[cfg(target_arch = "wasm32")]
+    show_in_page(message);
+}
+
+#[cfg(target_arch = "wasm32")]
+fn show_in_page(message: &str) {
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    let Some(body) = document.body() else {
+        return;
+    };
+    let Ok(paragraph) = document.create_element("p") else {
+        return;
+    };
+    paragraph.set_id("hive-error");
+    paragraph.set_text_content(Some(message));
+    // Inline style: the page's own CSS (a canvas that fills it) must not hide
+    // the message, and the crate must not require a stylesheet.
+    let _ = paragraph.set_attribute(
+        "style",
+        "position:fixed;top:0;left:0;right:0;margin:0;padding:1em;z-index:1;\
+         background:#300;color:#fff;font-family:sans-serif",
+    );
+    let _ = body.append_child(&paragraph);
+}

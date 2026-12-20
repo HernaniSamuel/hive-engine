@@ -371,11 +371,52 @@ Dependencies (in `[workspace.dependencies]`; all checked to build for
     without asking.
 
 ## 3. feat(platform): add time, logging, windows and the event loop
-- Status: todo
+- Status: done
 - Changes: `crates/hive-platform`, `docs/ARCHITECTURE.md`.
 - Tests: `Instant` advances across a short sleep (desktop). The rest wraps
   platform APIs and is checked by the sandbox's manual checks; the web half
-  compiles in the `clippy-wasm` gate.
+  compiles in the `clippy-wasm` gate. Caveat (from review): `window` is off by
+  default and no crate enables it until `hive` gets its `client` feature in
+  step 6, so until then no gate compiles `window.rs` (clippy, wasm clippy or
+  rustdoc); step 3 was checked by hand with `--features window` on both
+  targets, and step 6 brings it under the gate.
+- Decisions:
+  - Layout: `lib.rs` (always built: `time` as an inline module re-exporting
+    `web_time::Instant`, and `init_logging`) and `window.rs` behind the
+    feature `window` (`window_attributes`, `run_event_loop`, `spawn`,
+    `show_fatal_error`, `pub use winit`). The feature is off by default, so
+    `hive`'s headless build (step 6) never compiles winit; `hive` will enable
+    it from its `client` feature.
+  - `window` also switches on `pollster` (native), `wasm-bindgen-futures` and
+    `web-sys` (web): they exist only for the window helpers, so they are
+    optional dependencies in the target tables, not built for a headless
+    build. `wasm-bindgen` is not a direct dependency: no code here needs it.
+    The workspace's `web-sys` entry carries the four features of the plan.
+  - `init_logging` uses a `std::sync::Once`, and ignores the error of
+    `try_init`/`console_log::init_with_level`: if the application installed a
+    logger first, it wins.
+  - `window_attributes` on the web sets `with_append(true)` and
+    `with_focusable(true)`; the "focused once created" of the plan is winit's
+    own `WindowAttributes::active` (true by default), which calls
+    `canvas.focus()` on creation, so no extra code is needed.
+  - `run_event_loop` returns `Result<(), EventLoopError>` on both targets
+    (`Ok(())` right after `spawn_app` on the web), so callers have one
+    signature; it is generic over the user event type `T` because the
+    renderer arrives through a user event (step 6). `spawn` takes
+    `Future<Output = ()> + 'static` on both targets, for the same reason: one
+    signature that the web's `spawn_local` forces.
+  - `show_fatal_error` on the web styles the `<p>` inline (fixed, over the
+    canvas): the page's CSS makes the canvas fill the page, and a message
+    below it would be off screen. Failures to build the element are ignored,
+    since the error is already logged.
+  - Tests: only what runs headless without a display: `Instant` over a 20 ms
+    sleep (`>=`, never an upper bound, to avoid a flaky test) and
+    `init_logging` called twice. The window helpers wrap APIs that need a
+    display or a browser; they are type-checked on both targets by clippy
+    (checked here with `--features window`, native and wasm32).
+  - ARCHITECTURE.md: `hive-platform` marked `skeleton`, "Owns" as in the
+    plan's list ("file access" is named though not built yet, since the plan
+    says so).
 
 ## 4. feat(render): clear the window to a color
 - Status: todo
