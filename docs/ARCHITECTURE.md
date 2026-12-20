@@ -44,8 +44,14 @@ This rule is what makes local optimization possible: `hive-mesh` can be
 rewritten without `hive-physics` noticing.
 
 Games (layer 5) use only `hive`, and from M12 only `hive-api`, which depends
-on no other HIVE crate. A test checks the rule from M0 on. Breaking it needs an ADR, never a change
-to the test's tables alone.
+on no other HIVE crate. `hive-api` is a dependency only of `hive`, which
+hosts it, and of games.
+
+The test `crates/hive/tests/layers.rs` checks the rule on every workspace
+member, for every dependency kind, dev-dependencies included. It also fails
+when its crate → layer table and the crate map above disagree, so neither can
+change alone. Breaking the rule needs an ADR, never a change to the test's
+table alone.
 
 ## Contracts
 

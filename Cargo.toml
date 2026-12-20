@@ -10,6 +10,7 @@ rust-version = "1.95"
 # Every external dependency is declared here, once, with its version.
 # Crates opt in with `name.workspace = true`. Adding one is a plan-level decision.
 [workspace.dependencies]
+cargo_metadata = "0.23.1"
 
 # Lints are the rules a machine can check: they replace prose in CLAUDE.md.
 # Every crate must have `[lints] workspace = true`.

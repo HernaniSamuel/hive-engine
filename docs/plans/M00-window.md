@@ -332,11 +332,43 @@ Dependencies (in `[workspace.dependencies]`; all checked to build for
     changes says "`hive` skeleton"), though the loop arrives in step 5.
 
 ## 2. test(hive): check the layer rule of the architecture
-- Status: todo
+- Status: done
 - Changes: `crates/hive/tests/layers.rs`, `cargo_metadata` dev-dependency,
   `docs/ARCHITECTURE.md`.
 - Tests: the workspace passes; the six violating inputs of "Done when"
   fail, each with a message naming the crates involved.
+- Decisions:
+  - The checker is `check(table, crates) -> Vec<Violation>` and the map
+    comparison is `check_against_map(table, map_rows)`, both pure, with a
+    `Violation` enum whose `Display` names the crates. Tests assert the exact
+    variant and that the message contains the crate names. It all lives in the
+    test file, not in a `hive` module: the rule is a property of the workspace,
+    not API.
+  - `Layer` is `Level(u8) | Boundary`, because `hive-api` has no number. Games
+    are `Level(5)`; the "only `hive` and `hive-api`" check applies to that
+    layer.
+  - Violations beyond the six of "Done when", needed by the defaults: a crate
+    other than `hive` or a game depending on `hive-api`
+    (`ApiUsedByEngineCrate`), and a game depending on another game (caught as
+    `SameLayer`).
+  - A crate unknown to the table is reported once, whether it is a workspace
+    member or only a dependency of one, and its own edges are not checked.
+  - "HIVE dependency" means a dependency whose name is a workspace member;
+    external crates are ignored. Dependencies are deduplicated across kinds
+    (normal, dev, build) with a `BTreeSet`.
+  - The table is keyed by package name: the map's `examples/sandbox` is read
+    as `sandbox` (prefix `examples/` stripped). The map reader takes table rows
+    whose first cell starts with a number or is `Boundary` and whose second
+    cell is a crate; it asserts it found at least as many rows as the table,
+    so a changed map format fails loudly instead of comparing nothing.
+  - `cargo metadata` runs with `--no-deps` from the workspace root found via
+    `CARGO_MANIFEST_DIR/../..`, so it needs no network and no cwd assumption.
+  - The reader of the map and the `Violation` messages have unit tests too
+    (`crate_map_parser_reads_layers_and_package_names`, the four map-comparison
+    tests) so that the second half of the test cannot silently pass.
+  - ARCHITECTURE.md's "Dependency rule" now also states that `hive-api` is a
+    dependency only of `hive` and games; the plan lists this default as taken
+    without asking.
 
 ## 3. feat(platform): add time, logging, windows and the event loop
 - Status: todo
