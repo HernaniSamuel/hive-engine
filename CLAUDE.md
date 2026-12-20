@@ -42,7 +42,9 @@ sh scripts/check.sh --quiet   # for agents: one line per gate, failures only
 It runs `cargo fmt --check`, clippy for native and for `wasm32-unknown-unknown`
 with `-D warnings`, the `headless` gate (`hive` without its `client` feature
 builds and pulls in neither winit nor wgpu: ADR 0004), the tests, and rustdoc
-with `-D warnings`. Run commands in
+with `-D warnings`. From M1 on the tests need a GPU or a software adapter
+(WARP on Windows, lavapipe on Linux); on a machine with neither, `cargo test`
+fails by design. Run commands in
 the foreground: a hook refuses background commands and `Monitor`, and another
 holds the implementer until the gate passes (`.claude/settings.json`).
 
@@ -55,9 +57,10 @@ uses them does not apply.
 - **Screenshots (M1).** The sandbox renders a named scene, saves a PNG and
   exits: `cargo run -p sandbox -- --screenshot <scene>` (alone, no window,
   desktop only) writes `target/screenshots/<scene>.png` and prints the path.
-  Scenes: `clear`. Agents use it whenever a step changes what is drawn, and
-  open the image to look at it. Screenshots go to `target/screenshots/`:
-  never committed.
+  Scenes: `clear` (the clear color, no panel), `panel` (the same with the
+  debug panel and its timings). Agents use it whenever a step changes what
+  is drawn, and open the image to look at it. Screenshots go to
+  `target/screenshots/`: never committed.
 - **Shader validation (M2).** `cargo test` parses and validates every WGSL
   file with naga, so a shader error fails the gate, not the window.
 - **Reference images (M2).** A scene is rendered and compared, within a

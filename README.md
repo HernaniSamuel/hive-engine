@@ -6,6 +6,11 @@ graphics as built-in features, with every subsystem optimizable on its own.
 Early development: a window that clears to a color. See
 [docs/ROADMAP.md](docs/ROADMAP.md).
 
+## Prerequisites
+
+`cargo test` and the quality gate need a GPU or a software adapter (WARP on
+Windows, lavapipe on Linux); without one the tests fail by design.
+
 ## Running the sandbox
 
 The sandbox is the test game: the window is cleared to a color whose hue turns
