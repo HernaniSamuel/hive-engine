@@ -103,6 +103,21 @@ threads by default, no `std::fs`, no `std::time::Instant`, and GPU setup is
 async. Code that differs per platform lives in `hive-platform` or `hive-jobs`,
 behind `cfg(target_arch = "wasm32")`, never scattered through systems.
 
+### Simulation and presentation
+
+Single player is a local server (ADR 0004). The simulation (world, game
+logic, physics) advances in fixed ticks and owns the game state; presentation
+(rendering, audio) reads it, interpolates between ticks, and never changes it.
+Input becomes commands that the simulation applies. The simulation and its
+loop build without a window or a GPU.
+
+Simulation code is deterministic where clients must agree: world generation
+gives the same result for the same seed on native and web, so it avoids
+float math whose result differs between platforms and iteration over
+randomly ordered collections. Content is named (`hive:stone`), with numeric
+ids assigned at run time. Data written to disk or network is encoded
+explicitly, little-endian and versioned, never as raw memory.
+
 ### `unsafe`
 
 Allowed where it buys measured performance. Every block has a `// SAFETY:`

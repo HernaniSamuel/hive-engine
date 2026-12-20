@@ -12,7 +12,7 @@ so it can be shown with a link.
 
 ## Phase 0 — Foundation
 
-- [ ] **M0 Window.** Workspace with `hive`, `hive-platform`, `hive-render`, `examples/sandbox`; a test that checks the layer rule of ARCHITECTURE.md.
+- [ ] **M0 Window.** Workspace with `hive`, `hive-platform`, `hive-render`, `examples/sandbox`; a test that checks the layer rule of ARCHITECTURE.md; the main loop with a fixed simulation tick apart from frames, and input turned into commands (ADR 0004).
   *You see:* a window cleared to a color, on desktop and in a browser.
 - [ ] **M1 Diagnostics and debug UI.** `hive-diagnostics`, the quality-settings pattern, an egui debug panel, and the sandbox's screenshot mode (render a fixed scene, save a PNG, exit).
   *You see:* live FPS, frame time and per-scope timings; a slider that changes the clear color.
@@ -21,23 +21,23 @@ so it can be shown with a link.
 
 ## Phase 1 — Skeleton (every module works, basic version)
 
-- [ ] **M3 Chunk.** `hive-world`: coordinate newtypes, block registry, 32³ chunk, unit tests; the chunk drawn as one instanced cube per block, which needs no mesher.
+- [ ] **M3 Chunk.** `hive-world`: coordinate newtypes, block registry with named blocks (`hive:stone`) and run-time ids, 32³ chunk, unit tests; the chunk drawn as one instanced cube per block, which needs no mesher.
   *You see:* a chunk of test shapes (sphere, stairs, checkerboard), colored by block type, with chunk borders on.
 - [ ] **M4 Mesher.** `hive-mesh`: `Mesher` trait, a naive and a face-culling mesher, benchmark.
   *You see:* the same chunk meshed; switch between instancing and the meshers live, in wireframe, with triangle count and meshing time on the panel.
 - [ ] **M5 Textured chunk.** `hive-assets`, texture array; Git LFS decided for assets and reference images.
   *You see:* blocks with textures.
-- [ ] **M6 Terrain.** `hive-worldgen`: noise terrain, many chunks.
+- [ ] **M6 Terrain.** `hive-worldgen`: noise terrain, many chunks; deterministic, with a test that the same seed gives the same chunks on native and web (ADR 0004).
   *You see:* a hilly landscape to fly over; noise parameters on sliders, the terrain regenerating as they move.
 - [ ] **M7 Streaming.** `hive-jobs`: chunks load and unload around the camera; a recorded camera flight, used as demo and as benchmark.
   *You see:* endless flight with no frame spikes above budget; chunk states as colors in a debug view; a frame-time graph.
 - [ ] **M8 Editing.** `hive-physics` raycast: break and place blocks.
   *You see:* the targeted block outlined; blocks break and appear, the chunk remeshed within one frame.
-- [ ] **M9 Player.** AABB collision, gravity, walking.
+- [ ] **M9 Player.** AABB collision, gravity, walking; movement as a pure function of state and input (ADR 0004).
   *You see:* walk and jump on the terrain without falling through; collision boxes in a debug view.
 - [ ] **M10 Sound.** `hive-audio`: footsteps, block break.
   *You hear:* positional sound that follows the camera, desktop and web.
-- [ ] **M11 Saves.** `hive-persistence`.
+- [ ] **M11 Saves.** `hive-persistence`: a versioned format, every field encoded explicitly, little-endian, with the block name table (ADR 0004).
   *You see:* edits still there after a restart.
 - [ ] **M12 Game modules.** `hive-api`; the sandbox's game logic (editing, walking) moved into a WebAssembly module the engine hosts, on desktop and web (ADR 0003). The web bridge is researched first.
   *You see:* change the game's code and rebuild while it runs; the open game picks up the change, with the world and the player where they were.
@@ -73,5 +73,18 @@ only, ...) and its quality levels to the panel.
 - Water: reflection, refraction, waves
 - Volumetric clouds and light shafts
 
-Later phases (networking, modding beyond M12, tools) are added when phase 1
-is done.
+## Phase 4 — Multiplayer (sketch; planned when phase 1 is done)
+
+Built on the rules of ADR 0004, followed since M0.
+
+- Headless dedicated server
+- Transports: WebSocket or WebTransport on the web, UDP-based on native
+- Connection: protocol version, block name table, seed
+- Replication: player changes over seed-generated terrain, chunk diffs
+- Client-side prediction and reconciliation for the player
+- Interpolation of other players and entities
+
+*You see:* two windows, one on desktop and one in a browser, editing the
+same world, each seeing the other's changes.
+
+Later phases (modding beyond M12, tools) are added when phase 1 is done.
