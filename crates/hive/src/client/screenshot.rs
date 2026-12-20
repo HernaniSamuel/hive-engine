@@ -154,9 +154,9 @@ impl From<RenderError> for ScreenshotError {
 ///
 /// The ticks come from [`Runner::step`], not from a clock, so the count is
 /// exact at any tick rate (a clock clamps a frame to 250 ms, which is shorter
-/// than a tick below 4 Hz). The game is presented with `alpha` 0, and its
-/// clear color is what the picture shows, drawn by the same code as the
-/// window's frame. With `spec.debug_panel` the debug panel is drawn over it,
+/// than a tick below 4 Hz). The game is presented with `alpha` 0 and no
+/// pending look (nothing collects mouse motion here), and its clear color is
+/// what the picture shows, drawn by the same code as the window's frame. With `spec.debug_panel` the debug panel is drawn over it,
 /// listing the timings of the ticks and of the first two of its three renders
 /// (the last render's own are not yet recorded when the panel is built), and
 /// the game's parameters at their defaults.
@@ -268,8 +268,10 @@ mod tests {
             self.ticks += 1;
         }
 
-        fn present(&self, alpha: f32, frame: &mut Frame) {
+        fn present(&self, input: &crate::PresentInput, frame: &mut Frame) {
+            let alpha = input.alpha;
             assert!(alpha.to_bits() == 0.0_f32.to_bits(), "alpha is {alpha}");
+            assert_eq!(input.look, crate::Look::ZERO, "a screenshot has no look");
             let level = f32::from(u8::try_from(self.ticks * 10).unwrap()) / 255.0;
             frame.clear_color = Color::from_srgb(level, level, 0.0);
         }
@@ -286,7 +288,7 @@ mod tests {
 
         fn tick(&mut self, _input: &TickInput) {}
 
-        fn present(&self, _alpha: f32, _frame: &mut Frame) {}
+        fn present(&self, _: &crate::PresentInput, _: &mut Frame) {}
     }
 
     /// Held for the whole of a screenshot in a test, device creation included.

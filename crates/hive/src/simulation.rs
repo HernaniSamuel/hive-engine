@@ -1,6 +1,8 @@
 //! A game together with its tick counter.
 
-use crate::{ActionDef, Frame, Game, ParamDef, Setup, SetupError, Tick, TickInput, TickRate};
+use crate::{
+    ActionDef, Frame, Game, ParamDef, PresentInput, Setup, SetupError, Tick, TickInput, TickRate,
+};
 
 /// A [`Game`] after `init`, advancing one tick at a time.
 ///
@@ -46,8 +48,8 @@ impl<G: Game> Simulation<G> {
 
     /// Asks the game how it looks between its last two ticks; see
     /// [`Game::present`].
-    pub fn present(&self, alpha: f32, frame: &mut Frame) {
-        self.game.present(alpha, frame);
+    pub fn present(&self, input: &PresentInput, frame: &mut Frame) {
+        self.game.present(input, frame);
     }
 
     /// The number of ticks run so far, which is the number of the next one.
@@ -97,8 +99,8 @@ mod tests {
             self.seen.push((input.tick, input.pressed(jump)));
         }
 
-        fn present(&self, alpha: f32, frame: &mut Frame) {
-            frame.clear_color.r = alpha;
+        fn present(&self, input: &PresentInput, frame: &mut Frame) {
+            frame.clear_color.r = input.alpha;
         }
     }
 
@@ -110,7 +112,7 @@ mod tests {
             setup.action("nonsense", Button::A).map(|_| ())
         }
         fn tick(&mut self, _: &TickInput) {}
-        fn present(&self, _: f32, _: &mut Frame) {}
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
     }
 
     #[test]
@@ -131,7 +133,7 @@ mod tests {
                 setup.param("test:speed", 0.0..=2.0, 1.0).map(|_| ())
             }
             fn tick(&mut self, _: &TickInput) {}
-            fn present(&self, _: f32, _: &mut Frame) {}
+            fn present(&self, _: &PresentInput, _: &mut Frame) {}
         }
         let sim = Simulation::new(WithParam, TickRate::DEFAULT).unwrap();
         assert_eq!(sim.params().len(), 1);
@@ -166,10 +168,14 @@ mod tests {
     }
 
     #[test]
-    fn present_passes_alpha_to_the_game() {
+    fn present_passes_its_input_to_the_game() {
         let sim = Simulation::new(Recorder::default(), TickRate::DEFAULT).unwrap();
         let mut frame = Frame::default();
-        sim.present(0.25, &mut frame);
+        let input = PresentInput {
+            alpha: 0.25,
+            ..PresentInput::default()
+        };
+        sim.present(&input, &mut frame);
         assert_eq!(frame.clear_color.r.to_bits(), 0.25_f32.to_bits());
     }
 }

@@ -126,11 +126,12 @@ loop build without a window or a GPU.
 
 The default tick rate is 30 Hz (`hive::TickRate`, 1 to 240 Hz). A game
 implements `hive::Game`: `tick` advances the simulation, `present` (which
-takes `&self`) describes the current frame, interpolated by the fraction of a
-tick that has passed. `hive::FixedClock` turns frame times into tick counts.
-`hive::Runner` is the loop without a window: it takes frame times and button
-events (`InputCollector` folds them into one `TickInput` per tick), runs the
-ticks the clock owes, and fills the `Frame` to draw.
+takes `&self` and a `PresentInput`) describes the current frame, interpolated
+by the fraction of a tick that has passed. `hive::FixedClock` turns frame
+times into tick counts. `hive::Runner` is the loop without a window: it takes
+frame times, button events and mouse motion (`InputCollector` folds them into
+one `TickInput` per tick), runs the ticks the clock owes, and fills the
+`Frame` to draw.
 
 A game also declares **parameters** in `init` (`Setup::param(name, min..=max,
 default)`, ADR 0007): `f32` values that tools, such as the debug panel, change
@@ -156,9 +157,22 @@ field of view; `Camera::look_at` builds one) and a list of `Cube`s;
 `Runner::present` calls `Frame::reset` first, which restores the defaults and
 keeps the cubes' allocation.
 
+**Look conventions** (ADR 0009). Mouse motion is summed between ticks:
+`TickInput::look` is the sum since the previous tick's input was taken (`x` to
+the right, `y` downwards, in the platform's raw motion units, which differ by
+platform and mouse, so a game applies its own sensitivity), and zero while the
+engine has not captured the cursor. `PresentInput { alpha, look }` gives
+`present` the same motion before the tick that will receive it
+(`InputCollector::pending_look`): the game shows its view as the orientation of
+its latest tick plus that motion, through the same function the tick uses
+(clamps included), and does not interpolate orientation, so the view turns on
+the frame the mouse moves at any tick rate. Position is still interpolated.
+Losing the focus drops the pending motion. `Look` stores its two `f32` as bits
+so that `TickInput` stays `Eq`.
+
 **Screenshots.** `hive::screenshot(game, &Screenshot)` (`client` feature, desktop
 only) runs a game for exactly `ticks` ticks (`Runner::step`, so the count does
-not depend on the tick rate), presents it with `alpha` 0, renders it into a
+not depend on the tick rate), presents it with `alpha` 0 and no look, renders it into a
 `hive_render::Offscreen` (a device with no window) and returns an `Image`
 (RGBA8, sRGB, rows top to bottom; `to_png()` encodes it). It blocks on the GPU
 through `hive_platform::window::block_on`, which does not run futures on the

@@ -7,16 +7,18 @@
 //!
 //! - The **Game API**: the [`Game`] trait, [`Setup`] (where a game declares its
 //!   actions and parameters), [`TickInput`] (what the simulation receives each
-//!   tick, ADR 0005, 0007), [`Frame`] with its [`Camera`], [`Cube`]s and
-//!   [`Color`] (what a game hands to presentation), and [`math`], the glam
-//!   types the API uses (ADR 0010).
+//!   tick, ADR 0005, 0007; its [`Look`] is the mouse motion, ADR 0009),
+//!   [`PresentInput`] (what [`Game::present`] receives: the interpolation
+//!   factor and the motion still pending), [`Frame`] with its [`Camera`],
+//!   [`Cube`]s and [`Color`] (what a game hands to presentation), and
+//!   [`math`], the glam types the API uses (ADR 0010).
 //! - The **fixed-tick simulation**: [`TickRate`], [`FixedClock`] (turns elapsed
 //!   time into a number of ticks, and the interpolation factor between ticks)
 //!   and [`Simulation`] (a game plus its tick counter).
 //! - **Input as commands**: [`InputCollector`] folds button events and
 //!   parameter changes into one [`TickInput`] per tick, and [`Runner`] is the
-//!   loop without a window: it takes frame times, button events and parameter
-//!   changes, runs the ticks they owe (or exactly one, with
+//!   loop without a window: it takes frame times, button events, mouse motion
+//!   and parameter changes, runs the ticks they owe (or exactly one, with
 //!   [`Runner::step`]), and produces the [`Frame`] to draw.
 //! - **Parameters** (ADR 0007): `f32` values with a range that a game declares
 //!   with [`Setup::param`] and tools change; a change reaches the game as
@@ -69,7 +71,7 @@ pub use collector::InputCollector;
 pub use frame::{Camera, Color, Cube, Frame};
 pub use game::Game;
 pub use glam as math;
-pub use input::{ActionId, ActionSet, Button, Tick, TickInput};
+pub use input::{ActionId, ActionSet, Button, Look, PresentInput, Tick, TickInput};
 pub use param::{ParamChanges, ParamDef, ParamId};
 pub use runner::Runner;
 pub use setup::{ActionDef, Setup, SetupError};

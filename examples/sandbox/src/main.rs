@@ -27,8 +27,8 @@ use std::io::Write as _;
 use std::path::PathBuf;
 
 use hive::{
-    ActionId, Button, Color, Config, Frame, Game, ParamId, Screenshot, Setup, SetupError,
-    TickInput, TickRate,
+    ActionId, Button, Color, Config, Frame, Game, ParamId, PresentInput, Screenshot, Setup,
+    SetupError, TickInput, TickRate,
 };
 
 /// Seconds the hue takes to turn once, at any tick rate.
@@ -137,7 +137,8 @@ impl Game for Sandbox {
         }
     }
 
-    fn present(&self, alpha: f32, frame: &mut Frame) {
+    fn present(&self, input: &PresentInput, frame: &mut Frame) {
+        let alpha = input.alpha;
         let ticks = if self.interpolate {
             // The short way round: from `turn - 1` to 0 is one step forward,
             // not a trip back through the whole turn.
@@ -344,6 +345,14 @@ mod tests {
 
     use super::*;
 
+    /// A present with no pending look.
+    fn at(alpha: f32) -> PresentInput {
+        PresentInput {
+            alpha,
+            ..PresentInput::default()
+        }
+    }
+
     fn runner(hz: u32) -> Runner<Sandbox> {
         Runner::new(Sandbox::new(), TickRate::new(hz).unwrap()).unwrap()
     }
@@ -422,7 +431,7 @@ mod tests {
     fn present_goes_the_short_way_across_the_wrap() {
         let sim = stepped(30, 300);
         let mut frame = Frame::default();
-        sim.present(0.5, &mut frame);
+        sim.present(&at(0.5), &mut frame);
         assert_close(frame.clear_color, default_color(299.5 / 300.0));
         // Not the long way round (149.5 of 300).
         let long_way = default_color(149.5 / 300.0);
@@ -437,7 +446,7 @@ mod tests {
         r.frame(TickRate::DEFAULT.tick_duration() * 7);
         assert_eq!(r.simulation().game().hue, 8);
         let mut frame = Frame::default();
-        r.simulation().present(0.5, &mut frame);
+        r.simulation().present(&at(0.5), &mut frame);
         assert_close(frame.clear_color, default_color(8.0 / 300.0));
     }
 
@@ -578,10 +587,10 @@ mod tests {
         r.input_param(saturation, 0.0);
         // Not before the tick that sees the change.
         let mut frame = Frame::default();
-        r.simulation().present(0.0, &mut frame);
+        r.simulation().present(&at(0.0), &mut frame);
         assert!((frame.clear_color.r - frame.clear_color.g).abs() > 1e-2);
         r.step();
-        r.simulation().present(0.0, &mut frame);
+        r.simulation().present(&at(0.0), &mut frame);
         let Color { r, g, b, .. } = frame.clear_color;
         assert!(
             (r - g).abs() < 1e-6 && (g - b).abs() < 1e-6,
@@ -599,7 +608,7 @@ mod tests {
         r.input_param(value, 0.0);
         r.step();
         let mut frame = Frame::default();
-        r.simulation().present(0.0, &mut frame);
+        r.simulation().present(&at(0.0), &mut frame);
         assert_close(frame.clear_color, Color::from_srgb(0.0, 0.0, 0.0));
     }
 

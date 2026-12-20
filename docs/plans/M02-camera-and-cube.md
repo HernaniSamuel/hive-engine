@@ -279,7 +279,7 @@ Dependencies:
     invariant.
 
 ## 2. feat(hive): carry mouse motion to ticks and to present
-- Status: todo
+- Status: done
 - Changes: `crates/hive` (`input.rs`, `collector.rs`, `game.rs`,
   `runner.rs`, `simulation.rs`, `lib.rs`, the test games in `client/`);
   `examples/sandbox` (the new `present` signature only);
@@ -288,6 +288,48 @@ Dependencies:
   test game recording what `present` and `tick` receive (pending motion,
   then the same motion on the next tick); `Look` round-trips its values and
   `TickInput` stays `Eq`.
+- Decisions:
+  - `Look` and `PresentInput` live in `input.rs` beside `TickInput`, and are
+    exported from the crate root. `PresentInput` is `Clone + Copy + Debug +
+    Default + PartialEq` (not `Eq`: `alpha` is a float); `Look` is `Clone +
+    Copy + Debug + Default + Eq`, its two `u32` fields private, built with
+    `Look::new(Vec2)` and read with `Look::delta`; both are `const fn`, so
+    `Look::ZERO` is a plain constant. `Look::default() == Look::ZERO`.
+  - Comparison is by bits: `0.0` and `-0.0` are different `Look`s, which the
+    docs say. The collector's sum starts at `+0.0`, so a tick with no motion
+    carries `Look::ZERO` and `TickInput::default()` comparisons in existing
+    tests still hold.
+  - `InputCollector::look` ignores a delta with a NaN or an infinity
+    (`Vec2::is_finite`), as `set_param` ignores NaN: one broken device event
+    must not poison the sum, and with it the game's view, for good. The plan
+    did not say; no test of the capture depends on it.
+  - The collector does not know about capture: whether motion counts is the
+    app's decision (step 3), as ADR 0009 puts it. `Runner::input_look` only
+    forwards.
+  - `Simulation::present` takes `&PresentInput` too (the plan names only
+    `Game::present` and `Runner::present`); it is a pass-through, and keeping
+    `alpha: f32` there would have meant rebuilding the struct. `Game` imports
+    `PresentInput` from the crate root.
+  - `Runner::present` builds `PresentInput { alpha: clock.alpha(), look:
+    collector.pending_look() }`. `screenshot` still calls `Runner::present`,
+    which gives alpha 0 and a zero look there since nothing feeds the
+    collector; its docs say so, and its test game now asserts both, instead
+    of a separate code path as the plan's wording ("presents with alpha 0 and
+    no look") might suggest.
+  - Tests: the collector's three cases (sum and `take`, `focus_lost`, the
+    non-finite delta); in `Runner`, the test game keeps the look it was
+    presented with in a `Cell` (`present` is `&self`) and proves `present`
+    sees the pending motion, repeated presents see the same, a frame owing no
+    tick leaves it pending, the tick that follows receives exactly it, and
+    afterwards it is zero; a second test proves a frame of three ticks gives
+    the motion to the first only; a third that `focus_lost` empties what
+    `present` and the next tick see. `Look` round-trips bit for bit (including
+    `-0.0` and `f32::MAX`) and `TickInput: Eq` is asserted at compile time
+    and by comparison.
+  - The sandbox changed only in the `present` signature and its tests (a
+    helper `at(alpha)` builds a `PresentInput` with no look).
+  - ARCHITECTURE.md gets a "Look conventions" paragraph after the space
+    conventions, rather than inside them, since it is about input.
 
 ## 3. feat(hive): capture the cursor for mouse look
 - Status: todo
