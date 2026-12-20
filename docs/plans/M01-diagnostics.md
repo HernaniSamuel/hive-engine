@@ -378,7 +378,7 @@ Dependencies:
     quality-settings step on".
 
 ## 3. feat(hive): let games declare parameters, changed on ticks
-- Status: todo
+- Status: done
 - Changes: `crates/hive/src/{setup,input,collector,simulation,runner}.rs`
   (a new `param.rs` if it reads better), `lib.rs` exports and docs;
   ARCHITECTURE.md.
@@ -386,6 +386,49 @@ Dependencies:
   `take` carries all defaults, the next none; a change shows once; clamping
   and NaN; through `Runner`, a game sees the change on the next tick;
   `Runner::step` runs one tick at 1 Hz and at 240 Hz and leaves `alpha` at 0.
+- Decisions:
+  - `ParamId`, `ParamDef`, `ParamChanges` and `MAX_PARAMS` live in a new
+    `param.rs`, next to `input.rs` (which holds `ActionId`, `TickInput`): the
+    plan allows it, and `input.rs` is already long. All three types are
+    exported from `lib.rs`: `TickInput` has a public field of the first, and
+    tools need the others.
+  - `ParamChanges` is opaque (private mask and values; `get`, `is_empty`, and
+    a crate-private `set`), unlike `ActionSet`'s public `insert`: only the
+    collector may say a parameter changed, and the game reads it through
+    `TickInput::param`. `TickInput::default()` has an empty one (no
+    parameter changed), which ADR 0007 requires. A test pins its size to the
+    ADR's 132 bytes.
+  - Order of the checks in `Setup::param`: name, range, duplicate name, count.
+    `InvalidRange` carries the parameter's name (the plan gives it a
+    `String`); the numbers are in the game's own call. Infinite bounds are
+    refused as well as NaN: a slider cannot span them. `min == max` is
+    accepted. The `SetupError` texts no longer say "action name" or "action
+    declared twice", since parameters share them.
+  - `Setup::into_actions` became `into_parts` returning both lists, because
+    `Simulation::new` needs both from the one consumed `Setup`.
+  - `InputCollector::new(actions, params)` takes `&[ParamDef]` (the
+    definitions, not only ranges), so it clamps by itself. `set_param` marks a
+    change only when the clamped value differs bit for bit from the current
+    one: a slider re-sent at the bound, or at the same value, does not make
+    the game redo work. `set_param` and `param_value` panic on an id that is
+    not from this game (documented under `# Panics`), like indexing, since
+    a `ParamId` cannot be made outside the crate.
+  - The "changed" mask starts with every declared parameter set, which is how
+    the first `take` carries all current values (a change before it replaces
+    the default in that same delivery). 32 parameters need a 64-bit shift to
+    build the mask.
+  - `Runner::step` returns nothing; `Runner::frame` now calls it for each tick,
+    so the two cannot drift apart. `Simulation::step`'s docs say how it differs.
+  - `Runner::param_value` returns the collector's current value (what the game
+    will have seen after the next tick), not "the last delivered".
+  - Tests of float values compare with `to_bits` (clippy `float_cmp`, as in
+    the clock tests); the `Recorder` games of the `runner` tests declare a
+    parameter `test:speed` (0..=10, default 5), while the `collector`
+    fixture keeps no parameters so its `TickInput::default()` comparisons stay
+    meaningful.
+  - ARCHITECTURE.md: a paragraph in "Simulation and presentation". The `lib.rs`
+    docs gain parameters and the limit of 32; its claim that the headless crate
+    depends on no crate is unchanged.
 
 ## 4. feat(render): render offscreen and read the pixels back
 - Status: todo

@@ -1,4 +1,6 @@
-//! Buttons, actions and the per-tick input snapshot (ADR 0005).
+//! Buttons, actions and the per-tick input snapshot (ADR 0005, 0007).
+
+use crate::param::{ParamChanges, ParamId};
 
 /// The number of actions a game can declare, and the bits of an [`ActionSet`].
 pub(crate) const MAX_ACTIONS: usize = 256;
@@ -148,6 +150,9 @@ pub struct TickInput {
     pub pressed: ActionSet,
     /// Actions that went up at least once since the previous tick.
     pub released: ActionSet,
+    /// Parameters changed since the previous tick; the first tick carries
+    /// every parameter (ADR 0007).
+    pub params: ParamChanges,
 }
 
 impl TickInput {
@@ -164,6 +169,13 @@ impl TickInput {
     /// Whether `id` went up since the previous tick.
     pub const fn released(&self, id: ActionId) -> bool {
         self.released.contains(id)
+    }
+
+    /// The new value of parameter `id` if it changed since the previous tick
+    /// (on the first tick: its value then, which is its default unless a tool
+    /// changed it before), and `None` otherwise.
+    pub fn param(&self, id: ParamId) -> Option<f32> {
+        self.params.get(id)
     }
 }
 
@@ -201,5 +213,14 @@ mod tests {
         assert!(input.down(a) && !input.down(b) && !input.down(c));
         assert!(input.pressed(b) && !input.pressed(a));
         assert!(input.released(c) && !input.released(a));
+    }
+
+    #[test]
+    fn tick_input_reads_a_changed_parameter() {
+        let (a, b) = (ParamId::new(0), ParamId::new(31));
+        let mut input = TickInput::default();
+        assert_eq!((input.param(a), input.param(b)), (None, None));
+        input.params.set(b, 0.25);
+        assert_eq!((input.param(a), input.param(b)), (None, Some(0.25)));
     }
 }

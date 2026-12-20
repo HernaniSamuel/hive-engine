@@ -1,6 +1,6 @@
 //! A game together with its tick counter.
 
-use crate::{ActionDef, Frame, Game, Setup, SetupError, Tick, TickInput, TickRate};
+use crate::{ActionDef, Frame, Game, ParamDef, Setup, SetupError, Tick, TickInput, TickRate};
 
 /// A [`Game`] after `init`, advancing one tick at a time.
 ///
@@ -11,11 +11,12 @@ pub struct Simulation<G: Game> {
     game: G,
     tick: Tick,
     actions: Vec<ActionDef>,
+    params: Vec<ParamDef>,
 }
 
 impl<G: Game> Simulation<G> {
-    /// Runs [`Game::init`] with a [`Setup`] for `rate` and keeps the actions it
-    /// declared.
+    /// Runs [`Game::init`] with a [`Setup`] for `rate` and keeps the actions and
+    /// parameters it declared.
     ///
     /// # Errors
     ///
@@ -23,17 +24,21 @@ impl<G: Game> Simulation<G> {
     pub fn new(mut game: G, rate: TickRate) -> Result<Self, SetupError> {
         let mut setup = Setup::new(rate);
         game.init(&mut setup)?;
+        let (actions, params) = setup.into_parts();
         Ok(Self {
             game,
             tick: Tick(0),
-            actions: setup.into_actions(),
+            actions,
+            params,
         })
     }
 
     /// Runs one tick with `input`, then advances [`tick`](Self::tick).
     ///
-    /// `input.tick` is not checked: the caller numbers its inputs with
-    /// [`tick`](Self::tick).
+    /// `input` is handed to the game as it is: unlike
+    /// [`Runner::step`](crate::Runner::step), which takes it from its
+    /// collector, nothing here decides what it carries. `input.tick` is not
+    /// checked: the caller numbers its inputs with [`tick`](Self::tick).
     pub fn step(&mut self, input: &TickInput) {
         self.game.tick(input);
         self.tick = Tick(self.tick.0 + 1);
@@ -55,6 +60,13 @@ impl<G: Game> Simulation<G> {
     /// [`ActionId`]: crate::ActionId
     pub fn actions(&self) -> &[ActionDef] {
         &self.actions
+    }
+
+    /// The parameters the game declared, in the order of their [`ParamId`]s.
+    ///
+    /// [`ParamId`]: crate::ParamId
+    pub fn params(&self) -> &[ParamDef] {
+        &self.params
     }
 
     /// The game, read-only; for tests and tools, not for presentation.
@@ -108,6 +120,24 @@ mod tests {
         assert_eq!(sim.actions().len(), 1);
         assert_eq!(sim.actions()[0].name, "test:jump");
         assert_eq!(sim.actions()[0].default, Button::Space);
+    }
+
+    #[test]
+    fn new_keeps_the_params() {
+        #[derive(Debug)]
+        struct WithParam;
+        impl Game for WithParam {
+            fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
+                setup.param("test:speed", 0.0..=2.0, 1.0).map(|_| ())
+            }
+            fn tick(&mut self, _: &TickInput) {}
+            fn present(&self, _: f32, _: &mut Frame) {}
+        }
+        let sim = Simulation::new(WithParam, TickRate::DEFAULT).unwrap();
+        assert_eq!(sim.params().len(), 1);
+        assert_eq!(sim.params()[0].name, "test:speed");
+        assert_eq!(sim.params()[0].default.to_bits(), 1.0_f32.to_bits());
+        assert!(sim.actions().is_empty());
     }
 
     #[test]

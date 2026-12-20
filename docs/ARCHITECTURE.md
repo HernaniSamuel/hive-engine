@@ -132,6 +132,14 @@ tick that has passed. `hive::FixedClock` turns frame times into tick counts.
 events (`InputCollector` folds them into one `TickInput` per tick), runs the
 ticks the clock owes, and fills the `Frame` to draw.
 
+A game also declares **parameters** in `init` (`Setup::param(name, min..=max,
+default)`, ADR 0007): `f32` values that tools, such as the debug panel, change
+while it runs. A change is clamped to the range and reaches the game as
+`TickInput::param(id)` on the next tick, never in the middle of one; the first
+tick carries every parameter. Names are shared with actions. `Runner::step`
+runs exactly one tick with the collector's input and leaves the clock alone,
+for callers that need a tick count regardless of the tick rate (screenshots).
+
 `hive` has a Cargo feature `client`, on by default: it adds `hive::run`, which
 opens the window (`hive-platform`), starts the renderer (`hive-render`) and
 runs a `Runner` frame by frame, for desktop and web alike. Without it `hive`
