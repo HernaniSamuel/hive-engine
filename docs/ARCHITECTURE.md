@@ -22,7 +22,7 @@ A crate is created by the milestone that first needs it, not before.
 |---|---|---|---|
 | 0 Foundation | `hive-diagnostics` | metric names, the stopwatch, per-frame statistics, settings types | skeleton |
 | 0 Foundation | `hive-jobs` | background work on threads (native) or time-sliced (web) | planned (M7) |
-| 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | planned (M3) |
+| 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | skeleton |
 | 1 Data | `hive-assets` | textures, block models, shader sources, hot reload | planned (M5) |
 | 2 Systems | `hive-worldgen` | terrain, biomes, structures | planned (M6) |
 | 2 Systems | `hive-mesh` | chunk → GPU-ready geometry | planned (M4) |
@@ -110,9 +110,14 @@ The old implementation stays as long as it is useful as a reference in tests.
 
 ### Coordinates
 
-Each coordinate space is its own type: `WorldPos` (block in the world),
-`ChunkPos` (which chunk), `LocalPos` (block inside a chunk). Conversions are
-explicit functions. Mixing spaces is a compile error, not a visual bug.
+Each coordinate space is its own type, in `hive-world`: `WorldPos` (block in
+the world, any `i32` on each axis), `ChunkPos` (which chunk, a cube of
+`CHUNK_SIZE` = 32 blocks, ordered by x, then y, then z) and `LocalPos` (block
+inside a chunk, `0..32`). Conversions are explicit functions
+(`WorldPos::chunk`, `WorldPos::local`, `ChunkPos::origin`, `ChunkPos::block`);
+negative positions floor, and `ChunkPos` only holds the chunks that contain an
+`i32` block, so no conversion overflows. Mixing spaces is a compile error,
+not a visual bug.
 
 ### Native and web
 

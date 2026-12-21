@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0012, 0013
 Implementer model: sonnet
+Base: 1e6a500
 Goal: `hive-world` with coordinate newtypes, a block registry of named blocks
 declared by the game, and a 32³ chunk, drawn as one instanced cube per block.
 
@@ -165,7 +166,7 @@ Dependencies: none new. `hive-world` uses the workspace's glam (0.34.3, pure
 Rust, builds for `wasm32-unknown-unknown`) for the `IVec3` conversions.
 
 ## 1. feat(world): add coordinate types and names
-- Status: todo
+- Status: done
 - Changes: new `crates/hive-world` (`Cargo.toml`, `lib.rs` with the crate's
   `//!` docs, `coords.rs`, `name.rs`); ARCHITECTURE.md (crate map: skeleton;
   "Coordinates").
@@ -176,6 +177,37 @@ Rust, builds for `wasm32-unknown-unknown`) for the `IVec3` conversions.
   `LocalPos::new` refuses 32 and accepts 0 and 31; `IVec3` round-trips;
   `ChunkPos` sorts by x, then y, then z; the name rule's cases (moved with
   the existing ones from `hive`'s tests in step 4).
+- Decisions:
+  - `ChunkPos::MIN` and `ChunkPos::MAX` are per-axis `i32` constants
+    (`i32::MIN >> 5`, `i32::MAX >> 5`), not `ChunkPos` values: the plan
+    writes them as a range, and a per-axis bound is what `new` checks.
+  - `LocalPos::new` takes `u8` arguments and `LocalPos`'s accessors return
+    `u8`; `WorldPos` and `ChunkPos` use `i32`. `LocalPos` has no `Ord`: the
+    field order would differ from the storage index order (`x + 32z + 1024y`)
+    and mislead.
+  - Derives: all three have `Debug, Clone, Copy, PartialEq, Eq, Hash`;
+    `ChunkPos` adds `PartialOrd, Ord` (fields in x, y, z order, as the plan
+    says); `WorldPos` adds `Default` (the origin) and a `const fn new`. `Hash`
+    is derived so games may key their own tables; the engine's own maps stay
+    ordered (ADR 0004).
+  - The conversions and constructors are `const fn`, so tests of the limits
+    and later constants can use them. `ChunkPos::new` uses a private
+    `axis_ok` helper because closures cannot be called in `const fn`.
+  - `CHUNK_SHIFT` (5) and `LOCAL_MASK` (31) are private, derived from
+    `CHUNK_SIZE`, with a compile-time assert that they agree.
+  - `is_valid_name` is `pub` and re-exported; step 4 makes `hive` use it. Its
+    tests are new ones in `hive-world` (the valid cases, the malformed list of
+    `hive`'s tests plus a non-ASCII letter); `hive`'s own test of the same
+    list stays until step 4 switches `setup.rs`, so the rule is not copied
+    twice for long.
+  - The conversion test of `chunk.block(local)` runs over a grid of 15
+    coordinates per axis (3375 positions) chosen at both ends of `i32`, around
+    chunk borders and across zero, instead of random values.
+  - `lib.rs` docs describe only what exists after this step (coordinates and
+    the name rule) and say the registry, chunks and world come in the next
+    steps; later steps extend them. ARCHITECTURE.md's crate map says
+    `skeleton` now (the plan's step lists it); contract 1's text waits for
+    step 3.
 
 ## 2. feat(world): add the block registry
 - Status: todo
