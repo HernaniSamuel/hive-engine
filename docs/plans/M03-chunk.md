@@ -262,7 +262,7 @@ Rust, builds for `wasm32-unknown-unknown`) for the `IVec3` conversions.
     ARCHITECTURE.md.
 
 ## 3. feat(world): add chunks and the world
-- Status: todo
+- Status: done
 - Changes: `hive-world` `chunk.rs`, `world.rs`; ARCHITECTURE.md (contract 1).
 - Tests: the world reads air where it has no chunk; writing air there
   creates none; writes on both sides of a chunk border land in two chunks;
@@ -272,6 +272,56 @@ Rust, builds for `wasm32-unknown-unknown`) for the `IVec3` conversions.
   chunk it changed a version above every earlier one, and a call that
   changes nothing leaves versions alone; `chunks()` comes in `ChunkPos`
   order; `Debug` of a full chunk is short.
+- Decisions:
+  - Chunk storage is a `Box<[BlockId]>` of 32 768 ids (made from a `Vec`), not
+    a `Box<[BlockId; N]>`: building the array by value would put 64 KiB on the
+    stack, which is small on the web. The length is fixed by `Chunk::new`, the
+    only constructor, and the type is still private to `chunk.rs`.
+  - `LocalPos` gains `pub(crate)` `index()` and `from_index()` in `coords.rs`
+    (`x + 32z + 1024y`, built from `CHUNK_SHIFT` and `LOCAL_MASK`): the fields
+    are private to that module, and the storage order is one place. Tested for
+    all 32 768 indices. `from_index` masks, so it cannot produce an invalid
+    position whatever it is given.
+  - `Chunk::new`, `set` and `set_version` are `pub(crate)`: only the world
+    writes (the plan: read-only outside the crate). A new chunk has version 0;
+    the world stamps it in the same call that writes into it, so a chunk the
+    world holds never has version 0, which the docs state.
+  - `Chunk::blocks` and `World::chunks` return `impl Iterator`, not
+    `btree_map::Iter`, so the map type stays private (contract 1). `chunks()`
+    yields `(ChunkPos, &Chunk)`: the plan did not name the item.
+  - `Chunk`'s `Debug` counts the non-air blocks with a pass over the 32 768
+    entries instead of a counter kept up to date: a debug-only cost, and one
+    less invariant for `set` to keep.
+  - `set_block` is `set_blocks(&[(pos, id)])`: one code path for versions and
+    chunk creation.
+  - `set_blocks` takes the version `world.version + 1` up front and stores it
+    in the counter only if some write changed a block, so a refused call or a
+    no-op call leaves the counter alone (tested: the next change is the next
+    version). The unknown-id check runs first over the whole slice and reports
+    the first offending id; the registry check is `id.index() < registry.len()`.
+  - "Keeps the last chunk it touched" is done by runs: the loop takes the
+    adjacent edits that share a chunk, does one `BTreeMap` lookup for the run
+    and applies it. Same saving as a one-entry cache without holding a
+    `&mut Chunk` across `BTreeMap` lookups, which the borrow checker refuses.
+    A run with no non-air id uses `get_mut` (no chunk made); one with at least
+    one uses `entry`, so a run `[stone, air]` on the same block leaves an
+    existing, all-air chunk: the same as applying the edits one by one.
+  - A chunk is stamped when any write in its run changed a block, even if a
+    later write in the same call put the old block back: a version may be
+    conservative (a reader rebuilds once for nothing), never missing. A chunk
+    touched by two separate runs of one call gets the same stamp both times.
+  - `WorldError` has `UnknownBlock(BlockId)` only, with `Display` and
+    `std::error::Error` like `RegistryError`. `World` has no `chunk_count`: not
+    named by the plan, and `chunks().count()` does it.
+  - Tests beyond the plan's list: extreme blocks (`i32::MIN`, `i32::MAX`) can
+    be written; a batch scattered over 20 chunks, which exercises the run
+    split; only the chunks a call changed are stamped; the counter does not
+    move on a refused batch; `Chunk::set` reports changes. The unknown id in
+    tests is one of a larger registry, the only way to get one (ids have no
+    public constructor).
+  - ARCHITECTURE.md: contract 1's text now says what exists. The crate map row
+    already said `skeleton` since step 1; `lib.rs` docs now include chunks and
+    the world and their invariants.
 
 ## 4. feat(hive): let games declare blocks and edit the world
 - Status: todo

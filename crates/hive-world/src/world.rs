@@ -1,0 +1,392 @@
+//! The world: the chunks that exist, the registry that names their blocks, and
+//! the one counter that versions every change (ADR 0013).
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use crate::chunk::Chunk;
+use crate::coords::{ChunkPos, WorldPos};
+use crate::registry::{BlockId, BlockRegistry};
+
+/// Why a write was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorldError {
+    /// The id is not one of the world's registry: it came from another
+    /// registry.
+    UnknownBlock(BlockId),
+}
+
+impl fmt::Display for WorldError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownBlock(id) => write!(
+                f,
+                "block id {} is not in the world's registry (an id of another registry?)",
+                id.index()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for WorldError {}
+
+/// The blocks of a game, in chunks, unbounded on every axis within `i32`
+/// block coordinates.
+///
+/// A chunk exists once a non-air block was written into it; reading anywhere
+/// else gives air. Chunks live in a `BTreeMap`, so [`World::chunks`] has the
+/// same order on every platform (ADR 0004).
+///
+/// # Versions
+///
+/// The world has one counter, starting at 0. Each call that changes at least
+/// one block takes the next value and stamps every chunk it changed with it; a
+/// call that changes nothing (air into air, a block into itself) takes no
+/// value and stamps nothing. A chunk's [`version`](Chunk::version) is therefore
+/// above every earlier change's, and a reader that kept the version it last saw
+/// finds changed chunks by comparing.
+pub struct World {
+    registry: BlockRegistry,
+    chunks: BTreeMap<ChunkPos, Chunk>,
+    /// The version of the latest change; the next one is this plus one.
+    version: u64,
+}
+
+impl World {
+    /// An empty world (all air) whose blocks are those of `registry`.
+    pub fn new(registry: BlockRegistry) -> Self {
+        Self {
+            registry,
+            chunks: BTreeMap::new(),
+            version: 0,
+        }
+    }
+
+    /// The registry that names this world's blocks.
+    pub fn registry(&self) -> &BlockRegistry {
+        &self.registry
+    }
+
+    /// The block at `pos`: air where there is no chunk.
+    ///
+    /// One `BTreeMap` lookup per call: not for hot loops (the first milestone
+    /// that needs one adds a faster path).
+    pub fn block(&self, pos: WorldPos) -> BlockId {
+        self.chunks
+            .get(&pos.chunk())
+            .map_or(BlockId::AIR, |chunk| chunk.get(pos.local()))
+    }
+
+    /// Writes one block, creating its chunk if `id` is not air and the chunk
+    /// does not exist (air into a missing chunk creates nothing).
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownBlock`] if `id` is not in this world's registry;
+    /// nothing is written.
+    pub fn set_block(&mut self, pos: WorldPos, id: BlockId) -> Result<(), WorldError> {
+        self.set_blocks(&[(pos, id)])
+    }
+
+    /// Writes blocks in order, so a later entry for a position wins, as one
+    /// change with one version (see [`World`]).
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownBlock`] for the first id (in the slice's order) not
+    /// in this world's registry; the batch is checked whole before anything is
+    /// written, so on error the world is unchanged.
+    pub fn set_blocks(&mut self, edits: &[(WorldPos, BlockId)]) -> Result<(), WorldError> {
+        if let Some(&(_, id)) = edits
+            .iter()
+            .find(|(_, id)| id.index() >= self.registry.len())
+        {
+            return Err(WorldError::UnknownBlock(id));
+        }
+
+        let stamp = self.version + 1;
+        let mut changed_any = false;
+        let mut rest = edits;
+        while let Some(&(first, _)) = rest.first() {
+            // One lookup for a run of edits in the same chunk (`WorldPos`
+            // order is free, so only adjacent edits share it).
+            let cp = first.chunk();
+            let run_len = rest.iter().take_while(|(p, _)| p.chunk() == cp).count();
+            let (run, after) = rest.split_at(run_len);
+            rest = after;
+
+            // A run of air only never makes a chunk.
+            let chunk = if run.iter().any(|&(_, id)| id != BlockId::AIR) {
+                self.chunks.entry(cp).or_insert_with(Chunk::new)
+            } else if let Some(chunk) = self.chunks.get_mut(&cp) {
+                chunk
+            } else {
+                continue;
+            };
+            let mut changed = false;
+            for &(pos, id) in run {
+                changed |= chunk.set(pos.local(), id);
+            }
+            if changed {
+                chunk.set_version(stamp);
+                changed_any = true;
+            }
+        }
+        if changed_any {
+            self.version = stamp;
+        }
+        Ok(())
+    }
+
+    /// The chunk at `pos`, or `None` if no non-air block was ever written
+    /// there.
+    pub fn chunk(&self, pos: ChunkPos) -> Option<&Chunk> {
+        self.chunks.get(&pos)
+    }
+
+    /// Every chunk the world holds, in [`ChunkPos`] order (x, then y, then z).
+    pub fn chunks(&self) -> impl Iterator<Item = (ChunkPos, &Chunk)> + '_ {
+        self.chunks.iter().map(|(&pos, chunk)| (pos, chunk))
+    }
+}
+
+impl fmt::Debug for World {
+    // Not the chunks: each is 64 KiB.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("World")
+            .field("chunks", &self.chunks.len())
+            .field("registry_len", &self.registry.len())
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BlockProperties, LocalPos, RegistryBuilder};
+
+    const GREY: BlockProperties = BlockProperties { color: [0.5; 3] };
+
+    /// A world with `game:stone` and `game:dirt`.
+    fn world() -> (World, BlockId, BlockId) {
+        let mut builder = RegistryBuilder::new();
+        let stone = builder.register("game:stone", GREY).unwrap();
+        let dirt = builder.register("game:dirt", GREY).unwrap();
+        (World::new(builder.build()), stone, dirt)
+    }
+
+    fn at(x: i32, y: i32, z: i32) -> WorldPos {
+        WorldPos::new(x, y, z)
+    }
+
+    fn chunk_at(x: i32, y: i32, z: i32) -> ChunkPos {
+        ChunkPos::new(x, y, z).unwrap()
+    }
+
+    #[test]
+    fn a_world_reads_air_where_it_has_no_chunk() {
+        let (world, _, _) = world();
+        assert_eq!(world.block(at(5, 5, 5)), BlockId::AIR);
+        assert_eq!(world.block(at(i32::MIN, i32::MAX, -1)), BlockId::AIR);
+        assert!(world.chunk(chunk_at(0, 0, 0)).is_none());
+        assert_eq!(world.chunks().count(), 0);
+    }
+
+    #[test]
+    fn a_written_block_reads_back() {
+        let (mut world, stone, dirt) = world();
+        world.set_block(at(1, 2, 3), stone).unwrap();
+        world.set_block(at(-1, -2, -3), dirt).unwrap();
+        assert_eq!(world.block(at(1, 2, 3)), stone);
+        assert_eq!(world.block(at(-1, -2, -3)), dirt);
+        assert_eq!(world.block(at(1, 2, 4)), BlockId::AIR);
+        let chunk = world.chunk(chunk_at(-1, -1, -1)).unwrap();
+        assert_eq!(chunk.get(LocalPos::new(31, 30, 29).unwrap()), dirt);
+    }
+
+    #[test]
+    fn writing_air_where_there_is_no_chunk_creates_none() {
+        let (mut world, _, _) = world();
+        world.set_block(at(40, 0, 0), BlockId::AIR).unwrap();
+        world
+            .set_blocks(&[(at(0, 0, 0), BlockId::AIR), (at(-9, 9, 9), BlockId::AIR)])
+            .unwrap();
+        assert_eq!(world.chunks().count(), 0);
+        assert!(format!("{world:?}").contains("chunks: 0"));
+    }
+
+    #[test]
+    fn writes_on_both_sides_of_a_chunk_border_land_in_two_chunks() {
+        let (mut world, stone, dirt) = world();
+        world.set_block(at(31, 0, 0), stone).unwrap();
+        world.set_block(at(32, 0, 0), dirt).unwrap();
+        world.set_block(at(-1, 0, 0), dirt).unwrap();
+        world.set_block(at(0, 0, 0), stone).unwrap();
+        assert_eq!(world.chunks().count(), 3);
+        let local = |x| LocalPos::new(x, 0, 0).unwrap();
+        let c0 = world.chunk(chunk_at(0, 0, 0)).unwrap();
+        assert_eq!(c0.get(local(31)), stone);
+        assert_eq!(c0.get(local(0)), stone);
+        let c1 = world.chunk(chunk_at(1, 0, 0)).unwrap();
+        assert_eq!(c1.get(local(0)), dirt);
+        assert_eq!(c1.get(local(31)), BlockId::AIR);
+        let cm = world.chunk(chunk_at(-1, 0, 0)).unwrap();
+        assert_eq!(cm.get(local(31)), dirt);
+    }
+
+    #[test]
+    fn the_extreme_blocks_can_be_written() {
+        let (mut world, stone, _) = world();
+        world
+            .set_blocks(&[
+                (at(i32::MIN, i32::MIN, i32::MIN), stone),
+                (at(i32::MAX, i32::MAX, i32::MAX), stone),
+            ])
+            .unwrap();
+        assert_eq!(world.block(at(i32::MIN, i32::MIN, i32::MIN)), stone);
+        assert_eq!(world.block(at(i32::MAX, i32::MAX, i32::MAX)), stone);
+        assert_eq!(world.chunks().count(), 2);
+    }
+
+    #[test]
+    fn an_unknown_id_fails_and_a_batch_holding_one_writes_nothing() {
+        let (mut world, stone, _) = world();
+        // The id of a registry with more blocks than this one's.
+        let mut bigger = RegistryBuilder::new();
+        for name in ["game:a", "game:b", "game:c", "game:d"] {
+            bigger.register(name, GREY).unwrap();
+        }
+        let foreign = bigger.register("game:e", GREY).unwrap();
+
+        assert_eq!(
+            world.set_block(at(0, 0, 0), foreign),
+            Err(WorldError::UnknownBlock(foreign))
+        );
+        let batch = [(at(0, 0, 0), stone), (at(100, 0, 0), foreign)];
+        assert_eq!(
+            world.set_blocks(&batch),
+            Err(WorldError::UnknownBlock(foreign))
+        );
+        assert_eq!(world.block(at(0, 0, 0)), BlockId::AIR);
+        assert_eq!(world.chunks().count(), 0);
+        // The counter did not move either: the next change is version 1.
+        world.set_block(at(0, 0, 0), stone).unwrap();
+        assert_eq!(world.chunk(chunk_at(0, 0, 0)).unwrap().version(), 1);
+        assert!(
+            WorldError::UnknownBlock(foreign)
+                .to_string()
+                .contains("registry")
+        );
+    }
+
+    #[test]
+    fn in_a_batch_the_later_entry_for_a_position_wins() {
+        let (mut world, stone, dirt) = world();
+        world
+            .set_blocks(&[
+                (at(3, 3, 3), stone),
+                (at(70, 0, 0), stone),
+                (at(3, 3, 3), dirt),
+                (at(70, 0, 0), BlockId::AIR),
+            ])
+            .unwrap();
+        assert_eq!(world.block(at(3, 3, 3)), dirt);
+        assert_eq!(world.block(at(70, 0, 0)), BlockId::AIR);
+    }
+
+    #[test]
+    fn a_batch_scattered_over_chunks_writes_all_of_them() {
+        let (mut world, stone, dirt) = world();
+        // Alternating chunks: no two neighbours share one.
+        let edits: Vec<_> = (0..20)
+            .map(|i| (at(i * 32, 0, 0), if i % 2 == 0 { stone } else { dirt }))
+            .chain((0..20).map(|i| (at(i * 32 + 1, 0, 0), stone)))
+            .collect();
+        world.set_blocks(&edits).unwrap();
+        assert_eq!(world.chunks().count(), 20);
+        for &(pos, id) in &edits {
+            assert_eq!(world.block(pos), id);
+        }
+    }
+
+    #[test]
+    fn a_call_that_changes_blocks_versions_each_chunk_it_changed_above_all_earlier() {
+        let (mut world, stone, dirt) = world();
+        world.set_block(at(0, 0, 0), stone).unwrap();
+        let v_a = world.chunk(chunk_at(0, 0, 0)).unwrap().version();
+        assert!(v_a > 0);
+
+        // One batch over two chunks: both stamped, with one value above v_a.
+        world
+            .set_blocks(&[(at(1, 0, 0), stone), (at(32, 0, 0), dirt)])
+            .unwrap();
+        let v_b = world.chunk(chunk_at(0, 0, 0)).unwrap().version();
+        let v_c = world.chunk(chunk_at(1, 0, 0)).unwrap().version();
+        assert!(v_b > v_a);
+        assert_eq!(v_b, v_c);
+
+        // Another call on the second chunk only: the first keeps its version.
+        world.set_block(at(33, 0, 0), dirt).unwrap();
+        assert!(world.chunk(chunk_at(1, 0, 0)).unwrap().version() > v_b);
+        assert_eq!(world.chunk(chunk_at(0, 0, 0)).unwrap().version(), v_b);
+    }
+
+    #[test]
+    fn only_the_chunks_a_call_changed_are_stamped() {
+        let (mut world, stone, _) = world();
+        world.set_block(at(0, 0, 0), stone).unwrap();
+        let before = world.chunk(chunk_at(0, 0, 0)).unwrap().version();
+        // The same block again in chunk 0, a real change in chunk 1.
+        world
+            .set_blocks(&[(at(0, 0, 0), stone), (at(32, 0, 0), stone)])
+            .unwrap();
+        assert_eq!(world.chunk(chunk_at(0, 0, 0)).unwrap().version(), before);
+        assert!(world.chunk(chunk_at(1, 0, 0)).unwrap().version() > before);
+    }
+
+    #[test]
+    fn a_call_that_changes_nothing_leaves_versions_alone() {
+        let (mut world, stone, _) = world();
+        world.set_block(at(0, 0, 0), stone).unwrap();
+        let before = world.chunk(chunk_at(0, 0, 0)).unwrap().version();
+        world.set_block(at(0, 0, 0), stone).unwrap();
+        world.set_block(at(1, 0, 0), BlockId::AIR).unwrap();
+        world.set_blocks(&[]).unwrap();
+        assert_eq!(world.chunk(chunk_at(0, 0, 0)).unwrap().version(), before);
+        // And it took no value: the next change is the very next version.
+        world.set_block(at(1, 0, 0), stone).unwrap();
+        assert_eq!(
+            world.chunk(chunk_at(0, 0, 0)).unwrap().version(),
+            before + 1
+        );
+    }
+
+    #[test]
+    fn chunks_come_in_chunk_pos_order() {
+        let (mut world, stone, _) = world();
+        for (x, y, z) in [(64, 0, 0), (0, 32, 0), (0, 0, 32), (-32, 0, 0), (0, 0, 0)] {
+            world.set_block(at(x, y, z), stone).unwrap();
+        }
+        let order: Vec<_> = world.chunks().map(|(p, _)| (p.x(), p.y(), p.z())).collect();
+        assert_eq!(
+            order,
+            [(-1, 0, 0), (0, 0, 0), (0, 0, 1), (0, 1, 0), (2, 0, 0)]
+        );
+    }
+
+    #[test]
+    fn the_registry_is_the_one_the_world_was_made_with() {
+        let (world, stone, _) = world();
+        assert_eq!(world.registry().name(stone), Some("game:stone"));
+    }
+
+    #[test]
+    fn debug_of_a_world_is_short() {
+        let (mut world, stone, _) = world();
+        world.set_block(at(0, 0, 0), stone).unwrap();
+        let text = format!("{world:?}");
+        assert!(text.contains("chunks: 1"), "{text}");
+        assert!(text.contains("registry_len: 3"), "{text}");
+        assert!(text.len() < 100, "{text}");
+    }
+}

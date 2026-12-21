@@ -174,6 +174,23 @@ impl LocalPos {
     pub const fn z(self) -> u8 {
         self.z
     }
+
+    /// The place of this block in a chunk's flat storage: `x + 32·z + 1024·y`
+    /// (`y` is the slowest axis, so a horizontal layer is contiguous).
+    pub(crate) const fn index(self) -> usize {
+        self.x as usize | (self.z as usize) << CHUNK_SHIFT | (self.y as usize) << (2 * CHUNK_SHIFT)
+    }
+
+    /// The inverse of [`LocalPos::index`]. Bits above the 15 of an index are
+    /// ignored by the masks, so every `usize` gives a valid position.
+    pub(crate) const fn from_index(index: usize) -> Self {
+        const MASK: usize = LOCAL_MASK as usize;
+        Self {
+            x: (index & MASK) as u8,
+            z: ((index >> CHUNK_SHIFT) & MASK) as u8,
+            y: ((index >> (2 * CHUNK_SHIFT)) & MASK) as u8,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -219,6 +236,18 @@ mod tests {
             chunk(ChunkPos::MAX, ChunkPos::MAX, ChunkPos::MAX)
         );
         assert_eq!(max.local(), local(31, 31, 31));
+    }
+
+    #[test]
+    fn a_local_position_and_its_storage_index_give_each_other_back() {
+        assert_eq!(local(0, 0, 0).index(), 0);
+        assert_eq!(local(1, 0, 0).index(), 1);
+        assert_eq!(local(0, 0, 1).index(), 32);
+        assert_eq!(local(0, 1, 0).index(), 1024);
+        assert_eq!(local(31, 31, 31).index(), 32_767);
+        for i in 0..32_768 {
+            assert_eq!(LocalPos::from_index(i).index(), i);
+        }
     }
 
     #[test]

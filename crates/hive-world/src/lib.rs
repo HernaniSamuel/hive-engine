@@ -1,11 +1,12 @@
 //! `hive-world`, the data every system reads about the world: where a block
-//! is, and what a name may look like.
+//! is, what it is, and the chunks that hold it.
 //!
-//! This crate is layer 1 and will implement contract 1 of
-//! `docs/ARCHITECTURE.md` (world access) with ADRs 0012 and 0013. It depends
-//! on `glam` and on no HIVE crate. Today it holds the coordinate types, the
-//! name rule and the block registry; chunks and the world itself arrive in the
-//! next steps of M3 and are documented here as they do.
+//! This crate is layer 1 and implements contract 1 of `docs/ARCHITECTURE.md`
+//! (world access) with ADRs 0012 and 0013. It depends on `glam` and on no
+//! HIVE crate. Entry points: build a [`BlockRegistry`] with a
+//! [`RegistryBuilder`], make a [`World`] from it, and write and read blocks by
+//! [`WorldPos`]; readers that work per chunk use [`World::chunks`] and
+//! [`Chunk::version`].
 //!
 //! # What it does
 //!
@@ -20,6 +21,13 @@
 //!   block gets a [`BlockId`] assigned at run time, with its
 //!   [`BlockProperties`]. `hive:air` is always [`BlockId::AIR`], and the `hive`
 //!   namespace is reserved for it.
+//! - [`Chunk`]: [`CHUNK_SIZE`]³ blocks, read-only outside the crate, with the
+//!   version of its last change.
+//! - [`World`]: the chunks of a game, made by the first non-air write into
+//!   them, read and written by position (one block or a batch). One counter
+//!   versions the changes: each call that changes a block stamps the chunks it
+//!   changed, so a reader finds what changed since it last looked by comparing
+//!   versions (ADR 0013). Single-block change events are not here yet.
 //!
 //! # What it deliberately does not do
 //!
@@ -36,13 +44,24 @@
 //!   the chunks that contain an `i32` block, so no conversion between spaces
 //!   can overflow.
 //! - A [`LocalPos`] only holds coordinates in `0..32`.
+//! - Chunk storage is private to [`Chunk`]: nothing outside it depends on the
+//!   array's layout, so it can become a palette or a tree (contract 1).
+//! - Chunk versions are above 0 and no two changes of one world share one,
+//!   even for the same chunk; reading a missing chunk gives air, and a chunk
+//!   is never made by writing air.
+//! - A write with an id the world's registry did not give is refused, and a
+//!   batch containing one writes nothing.
 //! - Only a registry makes a [`BlockId`]; ids follow declaration order, and a
 //!   [`BlockRegistry`] never changes.
 
+mod chunk;
 mod coords;
 mod name;
 mod registry;
+mod world;
 
+pub use chunk::Chunk;
 pub use coords::{CHUNK_SIZE, ChunkPos, LocalPos, WorldPos};
 pub use name::is_valid_name;
 pub use registry::{BlockId, BlockProperties, BlockRegistry, RegistryBuilder, RegistryError};
+pub use world::{World, WorldError};

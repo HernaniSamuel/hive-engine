@@ -63,9 +63,13 @@ table alone.
 The interfaces that stay stable while implementations behind them change.
 Each is defined (in code, with docs) by the milestone listed.
 
-1. **World access** (`hive-world`, M3). Read and write blocks, iterate a chunk,
-   learn which chunks changed. No system reads chunk storage directly, so the
-   storage format can change (flat array → palette → octree) freely.
+1. **World access** (`hive-world`, M3). `World` reads and writes blocks by
+   `WorldPos` (one at a time or in batches), `Chunk` lets a reader get a block
+   or iterate all of them, and every chunk carries a version from one counter
+   of the world, so a reader that kept the version it saw learns which chunks
+   changed (ADR 0013; events for single blocks come with the first consumer).
+   No system reads chunk storage directly, so the storage format can change
+   (flat array → palette → octree) freely.
 2. **Jobs** (`hive-jobs`, M7). Heavy work (generation, meshing, light
    propagation) is submitted as jobs. Systems never spawn threads, so the same
    code runs on native (thread pool) and web (time-sliced).
