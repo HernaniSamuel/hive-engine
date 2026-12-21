@@ -14,10 +14,14 @@ use std::fmt;
 
 use crate::cube::CubePainter;
 use crate::device::Gpu;
+use crate::lines::LinePainter;
 use crate::ui::UiPainter;
 
 /// The cube shader as it was built into the binary.
 pub(crate) const CUBE_SOURCE: &str = include_str!("cube.wgsl");
+
+/// The chunk borders' shader as it was built into the binary.
+pub(crate) const LINES_SOURCE: &str = include_str!("lines.wgsl");
 
 /// The egui painter's shader as it was built into the binary.
 pub(crate) const UI_SOURCE: &str = include_str!("ui.wgsl");
@@ -41,6 +45,10 @@ pub const SHADER_FILES: &[ShaderFile] = &[
     ShaderFile {
         name: "cube",
         path: concat!(env!("CARGO_MANIFEST_DIR"), "/src/cube.wgsl"),
+    },
+    ShaderFile {
+        name: "lines",
+        path: concat!(env!("CARGO_MANIFEST_DIR"), "/src/lines.wgsl"),
     },
     ShaderFile {
         name: "ui",
@@ -128,13 +136,15 @@ pub(crate) async fn checked<T>(
 
 /// Replaces the shader called `name` with `source`, if `source` works.
 ///
-/// For `cube`, builds the module and the pipeline with it; for `ui`, the
-/// module and the pipeline for `ui_format`, the format its pass draws in.
+/// For `cube` and `lines`, builds the module and the pipeline with it; for
+/// `ui`, the module and the pipeline for `ui_format`, the format its pass draws
+/// in.
 /// Nothing is swapped in unless both are made without a validation error, so
 /// a bad source leaves the old shader drawing.
 pub(crate) async fn reload(
     gpu: &Gpu,
     cubes: &mut CubePainter,
+    lines: &mut LinePainter,
     ui: &mut UiPainter,
     ui_format: wgpu::TextureFormat,
     name: &str,
@@ -145,6 +155,11 @@ pub(crate) async fn reload(
             let (_, pipeline) =
                 checked(&gpu.device, || cubes.build_pipeline(&gpu.device, source)).await?;
             cubes.set_pipeline(pipeline);
+        }
+        "lines" => {
+            let (_, pipeline) =
+                checked(&gpu.device, || lines.build_pipeline(&gpu.device, source)).await?;
+            lines.set_pipeline(pipeline);
         }
         "ui" => {
             let built = checked(&gpu.device, || ui.build(&gpu.device, source, ui_format)).await?;
@@ -286,7 +301,11 @@ mod tests {
 
     #[test]
     fn the_listed_files_are_the_embedded_sources() {
-        for (name, embedded) in [("cube", CUBE_SOURCE), ("ui", UI_SOURCE)] {
+        for (name, embedded) in [
+            ("cube", CUBE_SOURCE),
+            ("lines", LINES_SOURCE),
+            ("ui", UI_SOURCE),
+        ] {
             let file = SHADER_FILES
                 .iter()
                 .find(|file| file.name == name)
@@ -351,6 +370,23 @@ mod tests {
         assert!(matches!(error, ShaderError::Invalid(_)), "{error:?}");
 
         assert_eq!(draw_cube(&mut target), before);
+    }
+
+    #[test]
+    fn a_lines_source_with_a_type_error_is_refused_and_a_bad_pipeline_too() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let broken = edited(
+            LINES_SOURCE,
+            "return vec4<f32>(BORDER_COLOR, 1.0);",
+            "return 1.0;",
+        );
+        let error = block_reload(&mut target, "lines", &broken).expect_err("type error");
+        assert!(matches!(error, ShaderError::Invalid(_)), "{error:?}");
+        // A module with no `vs_main`: the module is fine, the pipeline is not.
+        let no_vertex = edited(LINES_SOURCE, "fn vs_main", "fn vertex_main");
+        let error = block_reload(&mut target, "lines", &no_vertex).expect_err("no vs_main");
+        assert!(matches!(error, ShaderError::Invalid(_)), "{error:?}");
+        block_reload(&mut target, "lines", LINES_SOURCE).expect("the shipped source");
     }
 
     #[test]

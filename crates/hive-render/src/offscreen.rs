@@ -12,9 +12,11 @@ use crate::RenderError;
 use crate::cube::CubePainter;
 use crate::depth::DepthBuffer;
 use crate::device::Gpu;
-use crate::frame::{FrameTarget, encode_frame};
+use crate::frame::{FrameTarget, Painters, encode_frame};
+use crate::lines::LinePainter;
 use crate::metrics::{RENDER_SUBMIT, RENDER_UI};
 use crate::scene::Scene;
+use crate::settings::RenderSettings;
 use crate::shaders::{ShaderError, reload};
 use crate::ui::{UiFrame, UiPainter};
 
@@ -38,6 +40,7 @@ pub struct Offscreen {
     pub(crate) gpu: Gpu,
     pub(crate) painter: UiPainter,
     pub(crate) cubes: CubePainter,
+    lines: LinePainter,
     /// Made once: the texture never changes size. In an `Option` because
     /// that is what [`DepthBuffer::view_for`] takes.
     depth: Option<DepthBuffer>,
@@ -92,11 +95,18 @@ impl Offscreen {
         });
         let painter = UiPainter::new(&gpu.device);
         let cubes = CubePainter::new(&gpu.device, FORMAT);
+        let lines = LinePainter::new(
+            &gpu.device,
+            FORMAT,
+            cubes.camera_layout(),
+            RenderSettings::default().chunk_borders,
+        );
         let depth = Some(DepthBuffer::new(&gpu.device, (width, height)));
         Ok(Self {
             gpu,
             painter,
             cubes,
+            lines,
             depth,
             texture,
             ui_format: PLAIN_FORMAT,
@@ -116,10 +126,21 @@ impl Offscreen {
         self.gpu.device.limits().max_texture_dimension_2d
     }
 
+    /// Applies `settings` to the frames after this call, as
+    /// [`Renderer::apply_settings`](crate::Renderer::apply_settings) does for a
+    /// window: here only [`RenderSettings::chunk_borders`] means anything,
+    /// since there is no surface to present (`vsync` is ignored). Until called,
+    /// the target runs with [`RenderSettings::default`], so a picture of a
+    /// scene with chunks depends on the build profile unless the caller
+    /// applies its own settings.
+    pub fn apply_settings(&mut self, settings: &RenderSettings) {
+        self.lines.set_enabled(settings.chunk_borders);
+    }
+
     /// Draws one frame: the scene (the whole texture cleared to its color,
-    /// linear RGB, and its cubes and chunks drawn with a depth test), then `ui`
-    /// over it, as [`Renderer::render`](crate::Renderer::render) does. It never
-    /// skips: the result is [`Presented::Yes`] and the pixels are ready for
+    /// linear RGB, its cubes and chunks drawn with a depth test, and the
+    /// chunks' borders over them when they are on), then `ui` over it, as
+    /// [`Renderer::render`](crate::Renderer::render) does. It never skips: the result is [`Presented::Yes`] and the pixels are ready for
     /// [`read_rgba8`](Self::read_rgba8) once the work finishes (reading waits
     /// for it).
     ///
@@ -163,8 +184,11 @@ impl Offscreen {
         };
         let commands = encode_frame(
             &self.gpu,
-            &mut self.cubes,
-            &mut self.painter,
+            &mut Painters {
+                cubes: &mut self.cubes,
+                lines: &mut self.lines,
+                ui: &mut self.painter,
+            },
             &target,
             scene,
             ui.as_ref(),
@@ -181,7 +205,7 @@ impl Offscreen {
         Ok(Presented::Yes)
     }
 
-    /// Replaces the shader called `name` (`cube` or `ui`, see
+    /// Replaces the shader called `name` (`cube`, `lines` or `ui`, see
     /// [`SHADER_FILES`](crate::SHADER_FILES)) with `source`, WGSL text, for
     /// the frames after this call. The new source is built inside a
     /// validation error scope and swapped in only if that made no error; the
@@ -199,6 +223,7 @@ impl Offscreen {
         reload(
             &self.gpu,
             &mut self.cubes,
+            &mut self.lines,
             &mut self.painter,
             self.ui_format,
             name,

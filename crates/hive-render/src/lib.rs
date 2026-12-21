@@ -4,8 +4,9 @@
 //! This crate implements the "Presentation" layer of `docs/ARCHITECTURE.md`
 //! and, from phase 3, its contract 3 (the render graph). Until the graph
 //! exists its pass list is two passes: the scene (clear the target, then draw
-//! lit cubes with a depth buffer), then the debug UI over it (ADR 0006). It reports its timings as metrics
-//! (contract 5) and takes its quality settings as a struct (contract 4).
+//! lit cubes with a depth buffer, then the chunks' borders), then the debug UI
+//! over it (ADR 0006). It reports its timings as metrics (contract 5) and takes
+//! its quality settings as a struct (contract 4).
 //!
 //! # What it does
 //!
@@ -16,10 +17,14 @@
 //! - [`Renderer::resize`] and [`Renderer::render`]: one frame is one
 //!   `render(scene, ui, metrics)`; it recovers from an outdated or lost
 //!   surface by itself and reports whether anything was shown ([`Presented`]).
-//! - [`RenderSettings`] and [`Renderer::apply_settings`]: the one setting so
-//!   far is `vsync`, which picks the present mode and reconfigures the
-//!   surface when it changes. `RenderSettings` implements
+//! - [`RenderSettings`] and [`Renderer::apply_settings`]: `vsync` picks the
+//!   present mode and reconfigures the surface when it changes;
+//!   `chunk_borders` draws the twelve edges of each scene chunk's box (1 px
+//!   lines, one color, over everything, `lines.wgsl`; on by default in a debug
+//!   build). `RenderSettings` implements
 //!   [`Settings`](hive_diagnostics::Settings) under the name `render`.
+//!   [`Offscreen::apply_settings`] takes the same struct (`vsync` means
+//!   nothing there).
 //! - The scene: a [`Scene`] is a clear color, a [`SceneCamera`], a slice of
 //!   [`CubeInstance`]s uploaded every frame and a slice of [`SceneChunk`]s,
 //!   in world space (right-handed, +Y up, a camera with the
@@ -48,7 +53,7 @@
 //!   targets encode the frame through one private function, so they cannot
 //!   draw differently.
 //! - Shader reload: [`Renderer::reload_shader`] and [`Offscreen::reload_shader`]
-//!   replace the `cube` or the `ui` shader with a new source while running
+//!   replace the `cube`, `lines` or `ui` shader with a new source while running
 //!   (hot reload). The new source is built inside a validation error scope
 //!   and swapped in only if it made no error, so a bad edit returns a
 //!   [`ShaderError`] and the old shader keeps drawing. [`SHADER_FILES`] lists
@@ -66,9 +71,12 @@
 //! - It does not recover from a lost device: [`RenderError::DeviceLost`] is
 //!   fatal. Recreating the device and its resources waits for the render graph
 //!   (phase 3), when passes own GPU resources.
-//! - `Offscreen` never skips a frame, has no present mode (so it takes no
-//!   settings) and records no `render.acquire`; reading it back
+//! - `Offscreen` never skips a frame, has no present mode (so it ignores
+//!   `vsync`) and records no `render.acquire`; reading it back
 //!   blocks the thread, so it is not meant for the web's page thread.
+//! - It draws no line but the chunk borders, and none wider than 1 px: lines
+//!   drawn by games (block outlines, boxes) come with the milestone that needs
+//!   them.
 //! - It draws no shadows, specular light, more than one light, sky, textures
 //!   or anti-aliasing, and does no culling of cubes or chunks: it draws every cube
 //!   it is given (frustum culling is phase 2, textures M5). It does not know
@@ -102,6 +110,7 @@ mod cube;
 mod depth;
 mod device;
 mod frame;
+mod lines;
 mod metrics;
 mod offscreen;
 mod renderer;

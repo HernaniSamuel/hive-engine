@@ -80,6 +80,9 @@ pub(crate) struct CubePainter {
     layout: wgpu::PipelineLayout,
     color_format: wgpu::TextureFormat,
     camera: wgpu::Buffer,
+    /// Kept so the line pipeline is made with the same layout and binds the
+    /// same group.
+    camera_layout: wgpu::BindGroupLayout,
     camera_group: wgpu::BindGroup,
     instances: GrowBuffer,
     /// Cubes in the instance buffer, set by `prepare` and read by `paint`.
@@ -143,11 +146,24 @@ impl CubePainter {
             layout,
             color_format,
             camera,
+            camera_layout,
             camera_group,
             instances,
             count: 0,
             chunks: BTreeMap::new(),
         }
+    }
+
+    /// The layout of the camera uniform's bind group, which the line pipeline
+    /// shares.
+    pub(crate) fn camera_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.camera_layout
+    }
+
+    /// The bind group of the camera, written by [`prepare`](Self::prepare)
+    /// for every scene.
+    pub(crate) fn camera_group(&self) -> &wgpu::BindGroup {
+        &self.camera_group
     }
 
     /// A module for the cube shader `source` and a pipeline with it, with the

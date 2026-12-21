@@ -460,7 +460,7 @@ Rust, builds for `wasm32-unknown-unknown`) for the `IVec3` conversions.
     docs (`lib.rs`) state the chunk contract and add the gauge.
 
 ## 6. feat(render): draw chunk borders
-- Status: todo
+- Status: done
 - Changes: `hive-render` new `lines.wgsl` and its pipeline, `settings.rs`
   (`chunk_borders`), `shaders.rs` (`SHADER_FILES` and reload for `lines`),
   `offscreen.rs` (`apply_settings`); ARCHITECTURE.md.
@@ -479,6 +479,83 @@ Rust, builds for `wasm32-unknown-unknown`) for the `IVec3` conversions.
   column, and the box spans about a third of the picture, keeping the lines
   well under that count. If another adapter still disagrees, the edge-color
   test above remains the check, and the golden is replaced by the owner.
+- Decisions:
+  - The line painter is `LinePainter` in a new `lines.rs` (next to `lines.wgsl`),
+    like `CubePainter`: pipeline, vertex buffer, `enabled` flag, one constructor
+    for both targets. `CubePainter` now keeps its camera bind group layout and
+    exposes it and the group (`camera_layout()`, `camera_group()`), so the line
+    pipeline is made with the same layout and `paint` takes the group as an
+    argument: one uniform and one bind group for cubes, chunks and lines, as the
+    plan says.
+  - The twelve edges come from the pure `box_edges(origin, size) ->
+    [[f32; 3]; 24]`, grouped by axis (four along x, then y, then z), each edge
+    from its minimum corner. Corners are `origin as f32` and that plus
+    `size as f32` (the plan's "computed in f32"), so they are exact to 2^24 and
+    rounded beyond (ADR 0010 and the plan's out-of-scope line); a test pins the
+    exactness at 2^24.
+  - The borders' vertices are uploaded every frame they are on (24 vertices of
+    12 bytes, 288 bytes a chunk), into a `GrowBuffer` that starts at 16 boxes and
+    grows to powers of two, from a scratch `Vec` kept between frames. Finding out
+    which chunks changed would cost more than the write at the scale of M3; M6
+    (many chunks) may cache them. Nothing is uploaded when the borders are off or
+    the scene has no chunks.
+  - The camera and cube/chunk uploads are unchanged; `LinePainter::prepare` runs
+    right after `CubePainter::prepare`, and `paint` draws last in the scene
+    pass. The line pipeline has depth format `Depth32Float` because the pass has
+    the depth attachment, `Always` compare and no depth write; the color is a
+    constant `BORDER_COLOR` in `lines.wgsl` (linear (1.0, 0.85, 0.1), a warm
+    yellow no sandbox block uses), so hot reload can tune it, and the tests
+    mirror it as a copy, as they do the sun of `cube.wgsl`.
+  - The painters of a frame travel in a new `frame::Painters` struct (cubes,
+    lines, ui) instead of three arguments: `encode_frame` would have 8, over
+    clippy's limit of 7, and the struct is the one place a next painter goes.
+  - `apply_settings` sets `LinePainter::set_enabled` on both targets; the
+    painter starts with `RenderSettings::default().chunk_borders` (on in a debug
+    build, the plan's default) in both. `Offscreen::apply_settings` ignores
+    `vsync` (documented). `reload` takes the line painter and knows `lines`.
+  - The tests' own `offscreen()` (via `test_support::try_offscreen`) turns the
+    borders off after creating the target: step 5's chunk tests use chunks of 32
+    blocks and assert pixels that a debug build's default borders would cross, so
+    a picture would depend on the profile (`cargo test` and `--release`).
+    The tests of the borders turn them on.
+  - `test_support` gained `looking_at(position, target)` (the camera helper that
+    only `lit_cube` had, with a target; `lit_cube` uses it) and `pixel_of(camera,
+    size, point)` (the pixel where a camera shows a point; the cube tests keep
+    their own copy for their fixed size).
+  - Tests: `box_edges` is checked as integers (clippy's `float_cmp` forbids
+    comparing the floats and the values are whole): 24 vertices, all corners,
+    three edges a corner, each edge on one axis of the full size, none twice, the
+    unit box, and exactness at 2^24. The GPU tests, at 64x64 with the near face
+    inside the picture so that all twelve edges are visible (there is no depth
+    test): every edge's 3D midpoint, projected with `pixel_of`, has a pixel of the
+    border color within 1 px (a 3x3 window, +-2 a channel), and the picture's
+    corner is untouched; off draws nothing and on again returns (through
+    `apply_settings`); a scene without chunks draws nothing; a cube that hides
+    an edge does not hide the border and keeps its own color elsewhere; 17 chunks
+    (one past the first buffer) of one block, 2 m apart on a 256x64 target so
+    that the first and the last edge are each their own box's; reloading a red
+    `lines` source changes the color. In `shaders.rs`: a `lines` source with a
+    type error and one with no `vs_main` are refused and the shipped one then
+    loads; the list-of-files test covers `lines`. The shader validation walks
+    every `.wgsl`, so naga checks `lines.wgsl` with no new test.
+  - The golden `chunk_borders` (`lines.rs`): a chunk of 8 blocks at the origin
+    with a checkerboard floor (64 cubes), a red column of 3, a blue one of 2 and
+    two green blocks, seen from (14, 11, 16) looking at (4, 4, 4), 320x180, over
+    the sRGB clear (0.1, 0.1, 0.12), borders on. The box spans about a fifth of
+    the picture's width and over half its height (the plan said about a third). No edge is exactly along a pixel row or column, but the near
+    vertical edge stays in one column for about 50 px and two shallow top edges
+    in one row for about 15, so two adapters may differ by a pixel along them: a
+    few dozen pixels, under the 288 allowed. The plan said "a few cubes"; a
+    floor and towers read as a chunk's blocks, and 74 cubes stay far under the
+    50 KB limit (the file is about 3 KB). The owner accepted it as it is (the
+    view kept, the wording softened after review); before that the test failed
+    with "there is no reference image" and wrote `chunk_borders.new.png`.
+  - Docs: `lib.rs` (the pass list, `chunk_borders`, `Offscreen::apply_settings`,
+    what it does not draw) and the docs of `Renderer::apply_settings`,
+    `Offscreen::apply_settings`, `render` and `reload_shader`;
+    ARCHITECTURE.md (the frame's passes, the shader names). The ARCHITECTURE.md
+    line on the debug panel needs no change: the panel lists whatever
+    `RenderSettings::visit` shows.
 
 ## 7. feat(hive): draw the world's chunks
 - Status: todo

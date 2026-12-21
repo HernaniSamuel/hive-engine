@@ -9,7 +9,8 @@ use wgpu::rwh::HasDisplayHandle;
 use crate::cube::CubePainter;
 use crate::depth::DepthBuffer;
 use crate::device::Gpu;
-use crate::frame::{FrameTarget, encode_frame};
+use crate::frame::{FrameTarget, Painters, encode_frame};
+use crate::lines::LinePainter;
 use crate::metrics::{RENDER_ACQUIRE, RENDER_SUBMIT, RENDER_UI};
 use crate::scene::Scene;
 use crate::settings::{RenderSettings, present_mode};
@@ -110,6 +111,7 @@ pub struct Renderer {
     create_surface: SurfaceFactory,
     painter: UiPainter,
     cubes: CubePainter,
+    lines: LinePainter,
     /// The scene pass's depth buffer, the size of the surface texture drawn
     /// last; made again when that changes.
     depth: Option<DepthBuffer>,
@@ -180,11 +182,18 @@ impl Renderer {
 
         let painter = UiPainter::new(&gpu.device);
         let cubes = CubePainter::new(&gpu.device, view_format);
+        let lines = LinePainter::new(
+            &gpu.device,
+            view_format,
+            cubes.camera_layout(),
+            RenderSettings::default().chunk_borders,
+        );
         let mut renderer = Self {
             surface,
             create_surface,
             painter,
             cubes,
+            lines,
             depth: None,
             gpu,
             format,
@@ -251,9 +260,11 @@ impl Renderer {
     }
 
     /// Applies `settings`: reconfigures the surface when the present mode they
-    /// ask for is not the one it has, and does nothing otherwise. Until
-    /// called, the renderer runs with [`RenderSettings::default`].
+    /// ask for is not the one it has, and turns the chunk borders on or off for
+    /// the frames after this call. Until called, the renderer runs with
+    /// [`RenderSettings::default`].
     pub fn apply_settings(&mut self, settings: &RenderSettings) {
+        self.lines.set_enabled(settings.chunk_borders);
         let mode = present_mode(settings.vsync);
         if mode != self.present_mode {
             self.present_mode = mode;
@@ -261,7 +272,7 @@ impl Renderer {
         }
     }
 
-    /// Replaces the shader called `name` (`cube` or `ui`, see
+    /// Replaces the shader called `name` (`cube`, `lines` or `ui`, see
     /// [`SHADER_FILES`](crate::SHADER_FILES)) with `source`, WGSL text, for
     /// the frames after this call. The new source is built inside a
     /// validation error scope and swapped in only if that made no error; the
@@ -279,6 +290,7 @@ impl Renderer {
         reload(
             &self.gpu,
             &mut self.cubes,
+            &mut self.lines,
             &mut self.painter,
             self.ui_format,
             name,
@@ -288,8 +300,8 @@ impl Renderer {
     }
 
     /// Draws one frame: the scene (the whole window cleared to its color,
-    /// linear RGB, and its cubes and chunks drawn with a depth test), then `ui`
-    /// over it if there is any.
+    /// linear RGB, its cubes and chunks drawn with a depth test, and the chunks'
+    /// borders over them when they are on), then `ui` over it if there is any.
     ///
     /// The time of its parts is added to `metrics`, in the frame the caller
     /// has open: `render.acquire` (the surface texture, where a vsynced
@@ -444,8 +456,11 @@ impl Renderer {
         };
         let commands = encode_frame(
             &self.gpu,
-            &mut self.cubes,
-            &mut self.painter,
+            &mut Painters {
+                cubes: &mut self.cubes,
+                lines: &mut self.lines,
+                ui: &mut self.painter,
+            },
             &target,
             scene,
             ui,
