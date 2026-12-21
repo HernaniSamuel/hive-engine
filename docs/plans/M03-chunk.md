@@ -1,0 +1,293 @@
+# Plan: M3 Chunk
+
+Status: Approved
+ADRs: 0012, 0013
+Implementer model: sonnet
+Goal: `hive-world` with coordinate newtypes, a block registry of named blocks
+declared by the game, and a 32³ chunk, drawn as one instanced cube per block.
+
+You see:
+The sandbox opens on one chunk of test shapes (a checkerboard floor, a
+staircase, a sphere), each block type in its own color, with the chunk's
+twelve edges drawn as lines over it, on the turning-hue background of M2.
+The panel's `render` section has a `chunk borders` toggle and shows
+`render.chunk_uploads`. Agents check it with
+`cargo run -p sandbox -- --screenshot chunk` (the start view, borders on in
+any profile) and `--screenshot panel` (the same with the panel).
+
+Done when:
+- `hive-world` exists, at layer 1, with unit tests for the coordinate
+  conversions (negative coordinates and both ends of each range included),
+  the registry, the chunk and the world (reads, writes across chunk borders,
+  batches, versions).
+- A game declares blocks with `Setup::block` and writes them in `tick`
+  through `&mut World` (ADR 0013); a `hive` test runs a game that does so and
+  reads the blocks back.
+- `scripts/check.sh` passes, including the wasm build and the `headless`
+  gate, which now also fails if `hive` without `client` has a normal
+  dependency other than glam and `hive-world`.
+- The reference image `tests/golden/chunk_borders.png`, accepted by the owner.
+- `--screenshot chunk` shows the three shapes in their colors, with borders.
+- In the sandbox, `render.chunk_uploads` is 1 in the frame after the first
+  tick and 0 afterwards, and the `render.scene` mean stays under 1 ms on the
+  owner's desktop.
+- Manual: the owner flies around the chunk on desktop and in a browser and
+  turns the borders off and on from the panel.
+
+Out of scope:
+- Meshing and hidden-face culling: M4 (every non-air block is one instance).
+- Textures: M5.
+- Many chunks, generation: M6. Unloading chunks and freeing their memory: M7.
+- Events for single block changes (ADR 0013): editing (M8) or replication
+  (phase 4), whichever consumes them first.
+- Fast block access: `World::block` is one `BTreeMap` lookup per call. The
+  first milestone that reads blocks in a hot loop (the raycast of M8)
+  benchmarks it and adds a faster path; palette storage is phase 2.
+- Lines drawn by games (the block outline of M8, the boxes of M9): M8.
+- Batch reads of blocks by games (ADR 0013): when a game needs them.
+- Rendering far from the origin: cube centres and border corners are `f32`
+  world coordinates, exact to 2^23 blocks and imprecise beyond (ADR 0010);
+  camera-relative rendering comes with the later ADR that 0010 names, once a
+  world is that large (M7 at the earliest).
+- Line width or thick lines: borders are 1 px (see step 6).
+- What a module reload does to blocks whose definition changed: M12.
+
+Defaults taken without asking:
+- Chunks are cubic, 32³, and the world is unbounded on every axis within
+  `i32` block coordinates (no height limit).
+- `BlockId` is a `u16`: 65 535 declared blocks besides `hive:air`.
+- Chunk storage is a boxed flat array of `BlockId` (64 KiB), indexed
+  `x + 32·z + 1024·y`; it is private to the chunk (contract 1).
+- The world keeps its chunks in a `BTreeMap<ChunkPos, Chunk>` and the
+  registry its names in a `BTreeMap<String, BlockId>`: fixed order, no
+  `HashMap` (ADR 0004, rule 6). A chunk is created by the first write of a
+  non-air block into it; reading a missing chunk gives air.
+- A block's debug color is linear RGB (`hive::Color` at the API);
+  `hive:air`'s is black and never drawn.
+- Chunk borders are drawn over everything (no depth test), in one fixed
+  color, for every chunk of the scene, empty or not.
+- The sandbox fills its chunk on its first tick, in one batch.
+
+## Design
+
+**`hive-world`** (new, layer 1; depends on glam only). Contract 1, first
+version.
+
+- `coords.rs`: `CHUNK_SIZE: i32 = 32`. `WorldPos { x, y, z: i32 }` (a block;
+  every `i32` is valid). `ChunkPos` (a chunk) has private fields in
+  `ChunkPos::MIN..=ChunkPos::MAX` (−2^26 to 2^26−1, the chunks that hold an
+  `i32` block), `ChunkPos::new(x, y, z) -> Option<Self>` and accessors, and
+  derives `Ord` on (x, y, z), which the docs state. `LocalPos` (a block in
+  its chunk; private `u8` fields, `LocalPos::new(x, y, z) -> Option<Self>`
+  for `0..32`). `WorldPos::chunk()` and `WorldPos::local()` (an arithmetic
+  shift and a mask, so negative positions floor), `ChunkPos::origin() ->
+  WorldPos`, `ChunkPos::block(LocalPos) -> WorldPos`: by the ranges above,
+  none can overflow. `From` both ways between `WorldPos` and `glam::IVec3`.
+- `name.rs`: `is_valid_name` (`namespace:name`, both parts non-empty
+  `[a-z0-9_]`), moved here from `hive`'s `setup.rs`, which uses it for
+  actions and parameters too: one rule for every name.
+- `registry.rs`: `BlockId(u16)` with `BlockId::AIR` (0) and `index()`.
+  `BlockProperties { color: [f32; 3] }` (linear RGB; the engine properties of
+  ADR 0012, which later milestones extend). `RegistryBuilder::new()` holds
+  `hive:air`; `register(name, BlockProperties) -> Result<BlockId,
+  RegistryError>` gives ids in order and checks, in this order, `InvalidName`,
+  `ReservedNamespace` (`hive:`), `DuplicateName`, `TooManyBlocks`. `build() ->
+  BlockRegistry`, which has no way to add blocks (frozen, ADR 0012):
+  `name(id)`, `properties(id)` (both `Option`), `id(name) -> Option<BlockId>`,
+  `len()`.
+- `chunk.rs`: `Chunk`, read-only outside the crate: `get(LocalPos) ->
+  BlockId`, `blocks()` (every `(LocalPos, BlockId)`, in index order),
+  `version() -> u64`. Its `Debug` prints the version and the number of
+  non-air blocks, not the blocks.
+- `world.rs`: `World::new(BlockRegistry)`, `registry()`, `block(WorldPos)`,
+  `set_block(WorldPos, BlockId)`, `set_blocks(&[(WorldPos, BlockId)])` (both
+  `-> Result<(), WorldError>`), `chunk(ChunkPos) -> Option<&Chunk>`,
+  `chunks()` (in `ChunkPos` order). `WorldError::UnknownBlock(BlockId)` for
+  an id its registry did not give; a batch is checked whole first and then
+  writes nothing on error. A batch applies in order (a later entry for the
+  same position wins) and keeps the last chunk it touched to skip repeated
+  lookups. Versions (ADR 0013): the world has one counter; each call that
+  changes at least one block takes its next value and stamps every chunk it
+  changed; a call that changes nothing stamps nothing. `Debug` prints the
+  chunk count and the registry's length.
+
+**`hive`** (layer 4) now depends on `hive-world` in every build.
+
+- `Setup::block(&BlockDef) -> Result<BlockId, SetupError>`; `BlockDef { name:
+  String, color: Color }` with `BlockDef::new(name)` (white). `SetupError`
+  gains `ReservedNamespace(String)` and `TooManyBlocks`; `DuplicateName`'s
+  message no longer says only actions and parameters. Block names do not
+  clash with action and parameter names (ADR 0012); `hive:air` is
+  `ReservedNamespace`.
+- `hive::World` wraps `hive_world::World` and offers `block`, `set_block`,
+  `set_blocks` (ADR 0013). `Simulation` builds it after `init` and owns it;
+  `Game::tick(&mut self, input: &TickInput, world: &mut World)`.
+  `Simulation::world()` and `Runner::world()` give `&hive::World`;
+  presentation inside `hive` reaches the wrapped world through a
+  `pub(crate)` accessor. Re-exported: `BlockId`, `WorldPos`, `ChunkPos`,
+  `LocalPos`, `CHUNK_SIZE`, `WorldError`.
+- `client/chunks.rs`: `ChunkCubes` keeps, per chunk, the version it last
+  saw and the chunk's `CubeInstance`s (one per non-air block, centred at the
+  block's middle, edge 1, its debug color), rebuilt only when the version
+  changed, and drops chunks the world no longer has. `scene_of` takes it;
+  the app and `screenshot` both use it.
+- `Screenshot` gains `chunk_borders: bool`, which `screenshot` applies to its
+  `Offscreen` with the rest of `RenderSettings::default()`, so a picture does
+  not depend on the build profile.
+
+**`hive-render`** (layer 3; does not depend on `hive-world`).
+
+- `Scene` gains `chunks: &[SceneChunk]`; `SceneChunk { origin: [i32; 3],
+  size: u32, version: u64, cubes: &[CubeInstance] }`. The renderer keeps one
+  instance buffer per `origin`, uploads `cubes` only when `version` differs
+  from the stored one, and frees the buffers of origins absent from the
+  scene; the caller promises that one origin and version always mean the
+  same cubes. It records the number of chunks uploaded in a frame as the
+  gauge `render.chunk_uploads`. Chunks are drawn with the cube pipeline,
+  after `Scene::cubes`.
+- The camera uniform is written once per scene, whatever the scene holds
+  (today `CubePainter::prepare` skips it when there are no cubes), and one
+  bind group serves cubes, chunks and lines.
+- `RenderSettings::chunk_borders` (default `cfg!(debug_assertions)`), listed
+  as a toggle. When on, the scene pass ends with the twelve edges of each
+  scene chunk's box, corners computed in `f32` from `origin` and `size`,
+  drawn with a line pipeline (`lines.wgsl`, `LineList`, depth test
+  `Always`, no depth write). `Offscreen::apply_settings` takes the settings
+  (`vsync` means nothing there).
+
+ARCHITECTURE.md: `hive-world` becomes skeleton; contract 1 and
+"Coordinates" describe what exists; the frame's passes gain chunks and
+borders; the headless build's dependencies change (glam, ADR 0010, and
+`hive-world`, ADR 0013); `hive:stone` becomes `sandbox:stone`. ROADMAP.md's
+M3 line too.
+
+Dependencies: none new. `hive-world` uses the workspace's glam (0.34.3, pure
+Rust, builds for `wasm32-unknown-unknown`) for the `IVec3` conversions.
+
+## 1. feat(world): add coordinate types and names
+- Status: todo
+- Changes: new `crates/hive-world` (`Cargo.toml`, `lib.rs` with the crate's
+  `//!` docs, `coords.rs`, `name.rs`); ARCHITECTURE.md (crate map: skeleton;
+  "Coordinates").
+- Tests: `chunk` and `local` of positive, negative (−1 is chunk −1, local
+  31) and extreme (`i32::MIN`, `i32::MAX`) positions; `chunk.block(local)`
+  gives back the position for each; `ChunkPos::new` accepts `MIN` and `MAX`
+  and refuses one past either, and `MAX.block(31, 31, 31)` is `i32::MAX`;
+  `LocalPos::new` refuses 32 and accepts 0 and 31; `IVec3` round-trips;
+  `ChunkPos` sorts by x, then y, then z; the name rule's cases (moved with
+  the existing ones from `hive`'s tests in step 4).
+
+## 2. feat(world): add the block registry
+- Status: todo
+- Changes: `hive-world` `registry.rs`; ARCHITECTURE.md and ROADMAP.md
+  (`sandbox:stone`).
+- Tests: a new registry has `hive:air` as id 0; ids follow declaration
+  order; names and properties come back by id and ids by name; each
+  `RegistryError`, including `hive:stone` and `hive:air` refused as
+  reserved; the 65 535th declared block gets id 65 535 and the 65 536th is
+  `TooManyBlocks`.
+
+## 3. feat(world): add chunks and the world
+- Status: todo
+- Changes: `hive-world` `chunk.rs`, `world.rs`; ARCHITECTURE.md (contract 1).
+- Tests: the world reads air where it has no chunk; writing air there
+  creates none; writes on both sides of a chunk border land in two chunks;
+  a chunk's `blocks()` visits 32 768 positions in index order; an unknown
+  `BlockId` fails and a batch holding one writes nothing; in a batch the
+  later entry for a position wins; a call that changes blocks gives each
+  chunk it changed a version above every earlier one, and a call that
+  changes nothing leaves versions alone; `chunks()` comes in `ChunkPos`
+  order; `Debug` of a full chunk is short.
+
+## 4. feat(hive): let games declare blocks and edit the world
+- Status: todo
+- Changes: `hive` `setup.rs` (uses `hive_world`'s name rule), new
+  `world.rs`, `simulation.rs`, `runner.rs`, `game.rs`, `lib.rs` (docs,
+  re-exports, invariants; the headless sentence cites ADR 0013),
+  `Cargo.toml`; every `Game` implementation in `hive`'s tests and
+  `examples/sandbox` takes the new parameter (the sandbox declares no block
+  yet); `scripts/check.sh` (the `headless` gate also checks `hive`'s direct
+  normal dependencies without `client`, `cargo tree -e normal --depth 1`:
+  glam and `hive-world` only);
+  ARCHITECTURE.md (Game API, headless dependencies).
+- Tests: `Setup::block` gives ids from 1 in order; a block may share its name
+  with an action; `hive:air` is `ReservedNamespace` and a repeated name
+  `DuplicateName`; a game that writes blocks in its first tick reads them
+  back on the next, and `Runner::world()` sees them; the `headless` gate.
+
+## 5. feat(render): keep chunks' cubes on the GPU
+- Status: todo
+- Changes: `hive-render` `scene.rs` (`SceneChunk`), `cube.rs` (camera
+  written for every scene, per-chunk buffers), `frame.rs`, `renderer.rs`,
+  `offscreen.rs`, `metrics.rs` (`render.chunk_uploads`), `lib.rs`;
+  ARCHITECTURE.md (the frame's passes). `hive`'s `scene_of` passes no
+  chunks yet.
+- Tests: the decision of what to upload and free is a pure function, tested
+  without a GPU (new origin: upload; same version: nothing; new version:
+  upload; absent origin: free); a GPU test draws a scene of one chunk and no
+  `Scene::cubes` and finds the chunk's color where `view_projection` puts
+  it; `a_scene_records_its_time_with_or_without_cubes` still passes.
+
+## 6. feat(render): draw chunk borders
+- Status: todo
+- Changes: `hive-render` new `lines.wgsl` and its pipeline, `settings.rs`
+  (`chunk_borders`), `shaders.rs` (`SHADER_FILES` and reload for `lines`),
+  `offscreen.rs` (`apply_settings`); ARCHITECTURE.md.
+- Tests: the settings list two toggles, `vsync` and `chunk borders`, with
+  their defaults; the twelve edges of a box come out as 24 vertices on its
+  corners (pure function); naga validates `lines.wgsl`; a GPU test finds the
+  border color within 1 px of the projected midpoint of each visible edge,
+  and none with borders off; the GPU test `chunk_borders` draws one small
+  chunk of a few cubes with borders on at 320×180 against
+  `tests/golden/chunk_borders.png`, which the owner accepts.
+- Risk: how 1 px lines are rasterized can differ between adapters by a
+  pixel, and the golden comparison (`hive-render`'s `test_support.rs`:
+  `GOLDEN_DIFFERING_DIVISOR` 200, `GOLDEN_CHANNEL_TOLERANCE` 3) allows 0.5%
+  of the pixels to differ, 288 at 320×180.
+  The golden's view is from a corner, so no edge runs along a pixel row or
+  column, and the box spans about a third of the picture, keeping the lines
+  well under that count. If another adapter still disagrees, the edge-color
+  test above remains the check, and the golden is replaced by the owner.
+
+## 7. feat(hive): draw the world's chunks
+- Status: todo
+- Changes: `hive` new `client/chunks.rs`, `client/scene.rs`, `client/app.rs`,
+  `client/screenshot.rs` (`Screenshot::chunk_borders`, settings applied);
+  `examples/sandbox/src/main.rs` (`Scene::spec` sets `chunk_borders: false`,
+  so the struct literal still builds; the `cube` scene has no chunks);
+  ARCHITECTURE.md ("Screenshots").
+- Tests: a chunk becomes one instance per non-air block, centred at
+  `x + 0.5`, with its block's color; an unchanged version rebuilds nothing; a
+  changed one rebuilds; fed a different world without that chunk (the world
+  cannot drop chunks before M7), `ChunkCubes` drops it; a screenshot of
+  a test game that places one block shows the block's color where it should
+  be, with borders on and off as asked.
+
+## 8. feat(sandbox): show a chunk of test shapes
+- Status: todo
+- Changes: `examples/sandbox/src/main.rs`; CLAUDE.md and README.md (the
+  scenes and the sandbox's description).
+  - Blocks: `sandbox:stone` and `sandbox:dirt` (floor), `sandbox:brick`
+    (stairs), `sandbox:grass` (sphere), colors clearly apart.
+  - On its first tick, one batch fills chunk (0, 0, 0), in integer math,
+    every range half-open: floor at y = 0 over x, z in 0..32, stone where
+    x + z is even and dirt elsewhere; stairs of 8 steps, step i (0..8)
+    filling x in 2 + 2i..4 + 2i, z in 2..8, y in 1..i + 2; a sphere of
+    radius 8 centred on the block corner (20, 12, 20): the blocks with
+    (2x + 1 − 40)² + (2y + 1 − 24)² + (2z + 1 − 40)² ≤ 16², which span x and
+    z in 12..28 and y in 4..20, clear of the floor and the stairs.
+  - The lone cube goes. The start view looks at (16, 10, 16) from about
+    (−14, 34, 54), so the whole chunk is in view with the background in the
+    picture's corners; `DEFAULT_SPEED` becomes 10 m/s (about 3 s across
+    the chunk), range unchanged.
+  - Scene `cube` becomes `chunk`, with `chunk_borders: true`; `panel` keeps
+    its relation to it.
+- Tests: the declared blocks and their ids; after one tick, (0, 0, 0) is
+  stone and (1, 0, 0) dirt, (16, 8, 2) brick and (16, 9, 2) air, (20, 12, 20)
+  and (20, 19, 20) grass and (20, 20, 20) and (20, 3, 20) air;
+  `chunk` is a scene name and `cube` no longer is. Updated:
+  `the_cube_scene_has_a_cube_on_an_orange_background` becomes the chunk
+  scene's (orange corners, the sphere's color at the sphere's place in the
+  picture); `the_panel_scene_differs_from_cube` compares with `chunk`;
+  `the_start_view_looks_at_the_cube` becomes the chunk's centre; the
+  `SCENE_TICKS` comment is checked for what it says of the picture.
