@@ -201,7 +201,10 @@ the scene's *chunks* (`SceneChunk`: an origin, a version, a list of cubes) with
 the same pipeline: the renderer keeps one instance buffer per origin, uploads
 a chunk's cubes only when its version differs from the stored one, and frees
 the buffer of an origin the scene no longer has; the gauge
-`render.chunk_uploads` is the number of uploads in the frame. The camera uniform
+`render.chunk_uploads` is the number of uploads in the frame. `hive`'s client
+feeds it from the world: `ChunkCubes` (`client/chunks.rs`) keeps each chunk's
+instances (one per non-air block) and rebuilds them only when the chunk's
+version changes, in the window and in screenshots alike. The camera uniform
 is written for every scene, with cubes or without. The scene pass ends with
 the chunks' *borders* when `RenderSettings::chunk_borders` is on (default: in
 a debug build): the twelve edges of each scene chunk's box, empty chunks too,
@@ -260,6 +263,11 @@ listing the real timings of the screenshot's own frames: every tick is
 recorded as a frame of the loop, and the picture is rendered three times, the
 last one kept, so that egui has sized the panel and it lists the `ui` and
 `render.*` timings of the earlier renders.
+The world's chunks are drawn too, from the world the game's ticks wrote
+(`client/chunks.rs`, the same cache as the window's, so the two pictures are
+drawn alike), and `Screenshot::chunk_borders` says whether their borders are
+on: the screenshot applies it to its `Offscreen`, so a picture does not depend
+on the build profile.
 
 **Debug UI.** The debug panel is egui (ADR 0006). `hive-render` does not run
 egui; it only paints what egui produced: `hive_render::UiFrame` (meshes,

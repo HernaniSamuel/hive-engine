@@ -19,6 +19,7 @@ use hive_platform::window::block_on;
 use hive_render::egui::{Pos2, RawInput, Rect, Vec2};
 use hive_render::{CubeInstance, Offscreen, RenderError, RenderSettings};
 
+use super::chunks::ChunkCubes;
 use super::debug::{DebugPanel, FrameTimer, PanelFrame};
 use super::panel::{PRESENT, RENDER, SIM};
 use super::scene::scene_of;
@@ -43,6 +44,10 @@ pub struct Screenshot {
     /// the panel lists the `ui` and `render.*` timings of the earlier renders
     /// as well as the ticks', in a window egui has had time to size.
     pub debug_panel: bool,
+    /// Draw the twelve edges of each chunk of the world over the picture
+    /// ([`RenderSettings::chunk_borders`]). Set here, not left to the build
+    /// profile, so that a picture does not depend on it.
+    pub chunk_borders: bool,
 }
 
 /// A rendered picture: `width * height` pixels, RGBA, 8 bits per channel,
@@ -157,7 +162,7 @@ impl From<RenderError> for ScreenshotError {
 /// exact at any tick rate (a clock clamps a frame to 250 ms, which is shorter
 /// than a tick below 4 Hz). The game is presented with `alpha` 0 and no
 /// pending look (nothing collects mouse motion here), and its clear color,
-/// camera and cubes are what the picture shows, drawn by the same code as
+/// camera, cubes and the world's chunks are what the picture shows, drawn by the same code as
 /// the window's frame. With `spec.debug_panel` the debug panel is drawn over it,
 /// listing the timings of the ticks and of the first two of its three renders
 /// (the last render's own are not yet recorded when the panel is built), and
@@ -194,12 +199,19 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
     }
 
     let mut panel = spec.debug_panel.then(|| DebugPanel::new(spec.tick_rate));
-    let mut settings = RenderSettings::default();
+    // Every other setting is the default; the borders are the spec's, so the
+    // picture is the same in a debug and a release build.
+    let mut settings = RenderSettings {
+        chunk_borders: spec.chunk_borders,
+        ..RenderSettings::default()
+    };
+    offscreen.apply_settings(&settings);
     let (width, height) = offscreen.size();
     let max_texture_side = offscreen.max_texture_side();
     let renders = if spec.debug_panel { PANEL_RENDERS } else { 1 };
     let mut frame = Frame::default();
     let mut instances: Vec<CubeInstance> = Vec::new();
+    let mut chunk_cubes = ChunkCubes::new();
     for render in 0..renders {
         timer.begin(&mut metrics, Instant::now());
         let stopwatch = Stopwatch::start();
@@ -211,7 +223,9 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
             // A screenshot has no hot reload, so no shader has failed.
             panel.run(input, &mut runner, &mut metrics, &mut [&mut settings], &[])
         });
-        let scene = scene_of(&frame, &mut instances);
+        chunk_cubes.update(runner.world().inner());
+        let chunks = chunk_cubes.scene_chunks();
+        let scene = scene_of(&frame, &mut instances, &chunks);
         let stopwatch = Stopwatch::start();
         offscreen.render(&scene, ui.as_ref().map(PanelFrame::ui), &mut metrics)?;
         metrics.record(RENDER, stopwatch.elapsed());
@@ -331,6 +345,7 @@ mod tests {
             tick_rate: TickRate::new(hz).unwrap(),
             ticks,
             debug_panel: false,
+            chunk_borders: false,
         }
     }
 
@@ -407,6 +422,86 @@ mod tests {
         let image = shoot(Ticker::default(), &spec(7, 30)).unwrap();
         assert_eq!(image.pixel(0, 0)[3], 255);
         assert!(image.pixel(0, 0)[0].abs_diff(70) <= 1);
+    }
+
+    /// Declares a red block and places it, in its first tick, at (16, 16, 16),
+    /// the middle of chunk (0, 0, 0), seen from in front of the chunk at the
+    /// height of the block's centre.
+    #[derive(Default)]
+    struct Block {
+        red: Option<crate::BlockId>,
+    }
+
+    impl Game for Block {
+        fn init(&mut self, setup: &mut crate::Setup) -> Result<(), SetupError> {
+            let mut red = crate::BlockDef::new("test:red");
+            red.color = Color {
+                r: 1.0,
+                g: 0.0,
+                b: 0.0,
+            };
+            self.red = Some(setup.block(&red)?);
+            Ok(())
+        }
+
+        fn tick(&mut self, _input: &TickInput, world: &mut crate::World) {
+            let pos = crate::WorldPos::new(16, 16, 16);
+            world.set_block(pos, self.red.unwrap()).unwrap();
+        }
+
+        fn present(&self, _: &crate::PresentInput, frame: &mut Frame) {
+            frame.clear_color = Color::from_srgb(0.0, 0.0, 1.0);
+            // Straight in front of the block, 23.5 m from its centre and
+            // inside the chunk's box, whose far edges (z = 0) are then 40 m
+            // away and well inside the picture.
+            frame.camera.position = crate::math::Vec3::new(16.5, 16.5, 40.0);
+        }
+    }
+
+    /// How many pixels of `image` are the border color (linear (1, 0.85, 0.1)
+    /// in `lines.wgsl`, here as sRGB 8-bit, a few levels either way).
+    fn border_pixels(image: &Image) -> usize {
+        image
+            .rgba
+            .chunks_exact(4)
+            .filter(|p| p[0] >= 250 && p[1].abs_diff(238) <= 6 && p[2].abs_diff(89) <= 8)
+            .count()
+    }
+
+    #[test]
+    fn a_block_of_the_world_is_drawn_in_its_color_with_the_borders_as_asked() {
+        let spec = |chunk_borders| Screenshot {
+            width: 128,
+            height: 128,
+            chunk_borders,
+            ..spec(1, 30)
+        };
+        let off = shoot(Block::default(), &spec(false)).unwrap();
+        let on = shoot(Block::default(), &spec(true)).unwrap();
+        // The block is the one thing in the middle, lit red: no green, no blue.
+        for image in [&off, &on] {
+            let [r, g, b, a] = image.pixel(64, 64);
+            assert!(r > 100 && g == 0 && b == 0 && a == 255, "{r} {g} {b}");
+            // Above the chunk's far top edge (row 18), between its diagonals: the
+            // clear color.
+            assert_eq!(image.pixel(64, 2), [0, 0, 255, 255]);
+        }
+        assert_eq!(border_pixels(&off), 0, "borders off draw none");
+        assert!(border_pixels(&on) > 100, "{} pixels", border_pixels(&on));
+        assert_ne!(off, on);
+    }
+
+    #[test]
+    fn a_world_with_no_chunks_has_no_borders_even_when_asked() {
+        let image = shoot(
+            Ticker::default(),
+            &Screenshot {
+                chunk_borders: true,
+                ..spec(0, 30)
+            },
+        )
+        .unwrap();
+        assert_eq!(image.pixel(2, 1), [0, 0, 0, 255]);
     }
 
     #[test]

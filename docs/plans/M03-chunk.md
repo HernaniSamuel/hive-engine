@@ -558,7 +558,7 @@ Rust, builds for `wasm32-unknown-unknown`) for the `IVec3` conversions.
     `RenderSettings::visit` shows.
 
 ## 7. feat(hive): draw the world's chunks
-- Status: todo
+- Status: done
 - Changes: `hive` new `client/chunks.rs`, `client/scene.rs`, `client/app.rs`,
   `client/screenshot.rs` (`Screenshot::chunk_borders`, settings applied);
   `examples/sandbox/src/main.rs` (`Scene::spec` sets `chunk_borders: false`,
@@ -570,6 +570,64 @@ Rust, builds for `wasm32-unknown-unknown`) for the `IVec3` conversions.
   cannot drop chunks before M7), `ChunkCubes` drops it; a screenshot of
   a test game that places one block shows the block's color where it should
   be, with borders on and off as asked.
+- Decisions:
+  - `ChunkCubes` is `pub(super)` in `client/chunks.rs`, a `BTreeMap<ChunkPos,
+    Entry { version, cubes: Vec<CubeInstance> }>` (fixed order, ADR 0004).
+    `update(&mut self, &hive_world::World) -> usize` returns how many chunks it
+    rebuilt (the tests' way to see that nothing was rebuilt; the app ignores it);
+    `scene_chunks(&self) -> Vec<SceneChunk<'_>>` is the renderer's view, in
+    `ChunkPos` order. A rebuild reuses the entry's `Vec` allocation.
+  - `scene_chunks` allocates a small `Vec` a frame: `Scene::chunks` borrows
+    the cubes, so a `Vec<SceneChunk>` cannot be kept between frames without
+    unsafe lifetime tricks. One chunk now; M6 may cache it differently if the
+    allocation shows in the timings.
+  - `scene_of` takes the chunks as a third argument (`&'a [SceneChunk<'a>]`)
+    and does not know `ChunkCubes`; the app and `screenshot` each build the
+    slice from their own cache.
+  - Dropping chunks is one `world.chunk(pos)` lookup per cached entry each
+    frame (`retain`), also when nothing changed: a count check would need an
+    O(n) walk of the world anyway. Fine for one chunk; M7 (unloading) may want
+    better once there are many.
+  - The cache is right for one world at a time: versions are compared for
+    equality and a different world may reuse one (documented on `update`). The
+    test that feeds a second world to drop a chunk relies on the dropped chunk
+    simply being absent.
+  - `update` runs every frame in the window, right before `scene_of`, outside
+    the `render` stopwatch (as `scene_of` already was), so a rebuild after a
+    tick is not in the `render` timing; the panel's `render.scene` is the
+    renderer's. The sim is the only writer, so the world is as the last tick
+    left it.
+  - A block id the registry does not know gets magenta instead of a panic
+    (`UNKNOWN_BLOCK_COLOR`): unreachable, as chunks hold only ids their
+    registry gave, and a bug should show in the picture rather than take the
+    window down.
+  - `Screenshot::chunk_borders` sets `RenderSettings::chunk_borders` on top of
+    `RenderSettings::default()`, applied to the `Offscreen` before any render
+    with `apply_settings` (the plan), and the same struct goes to the panel, so
+    a screenshot's panel shows the toggle at the spec's value. The sandbox's
+    `Scene::spec` sets `false` for now (no chunks in its scenes yet; step 8
+    sets `true` for `chunk`).
+  - `World::inner()`'s `#[allow(dead_code)]` (step 4) became
+    `#[cfg_attr(not(feature = "client"), allow(dead_code))]`: the headless build
+    still has no caller, and `-D warnings` would fail it, so the reason is now
+    exact instead of removed.
+  - Tests: in `chunks.rs`, instances of three blocks in storage order with
+    centres at `+ 0.5` and the registry's colors; a chunk at negative
+    coordinates (origin -32, block -1 centres at -0.5); no rebuild for an
+    unchanged version (count 0 and the same buffer address), a rebuild of only
+    the changed chunk, a block turned to air, and a write that changes nothing
+    (the world does not stamp); a chunk absent from a second world dropped;
+    `ChunkPos` order; an empty world. In `screenshot.rs`, a game that declares a
+    red block and places it at (16, 16, 16) is seen at 128x128 from (16.5,
+    16.5, 40): the middle pixel is red (no green or blue) with borders on and
+    off, a pixel above the box is the clear color, borders off have no pixel of
+    the border color, borders on have over 100, and the two pictures differ; a
+    world with no chunks draws no border even when asked. The existing
+    `scene_of` tests pass no chunks. Floats are compared through `to_bits`
+    where not inside a derived `PartialEq` (clippy's `float_cmp`).
+  - Docs: `client.rs` (the chunk cache), `Screenshot`'s docs, and ARCHITECTURE.md
+    ("The frame's passes" says who feeds the chunks, "Screenshots" the chunks and
+    `chunk_borders`).
 
 ## 8. feat(sandbox): show a chunk of test shapes
 - Status: todo

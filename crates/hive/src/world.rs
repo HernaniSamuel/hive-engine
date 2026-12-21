@@ -33,8 +33,8 @@ impl World {
     /// The world `hive-world` stores, for engine systems inside this crate
     /// (presentation reads chunks through it; ADR 0013). Not part of the Game
     /// API.
-    // Nothing in the crate calls it until the client draws the world's chunks.
-    #[allow(dead_code)]
+    // Only the client (feature `client`) reads it outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn inner(&self) -> &hive_world::World {
         &self.inner
     }

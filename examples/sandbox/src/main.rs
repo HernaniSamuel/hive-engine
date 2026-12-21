@@ -420,6 +420,8 @@ impl Scene {
             tick_rate,
             ticks: SCENE_TICKS,
             debug_panel: self == Self::Panel,
+            // Nothing here has chunks yet.
+            chunk_borders: false,
         }
     }
 }
