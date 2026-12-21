@@ -117,17 +117,17 @@ impl Offscreen {
     }
 
     /// Draws one frame: the scene (the whole texture cleared to its color,
-    /// linear RGB, and its cubes drawn with a depth test), then `ui` over it,
-    /// as [`Renderer::render`](crate::Renderer::render) does. It
-    /// never skips: the result is [`Presented::Yes`] and the pixels are ready
-    /// for [`read_rgba8`](Self::read_rgba8) once the work finishes (reading
-    /// waits for it).
+    /// linear RGB, and its cubes and chunks drawn with a depth test), then `ui`
+    /// over it, as [`Renderer::render`](crate::Renderer::render) does. It never
+    /// skips: the result is [`Presented::Yes`] and the pixels are ready for
+    /// [`read_rgba8`](Self::read_rgba8) once the work finishes (reading waits
+    /// for it).
     ///
     /// The texture changes of `ui` are applied before drawing and the frees
     /// after it, as `Renderer::render` does, and the time of the frame is
-    /// added to `metrics` as there: `render.scene`, `render.ui` (only when `ui`
-    /// is given) and `render.submit`; there is no surface, so no
-    /// `render.acquire`.
+    /// added to `metrics` as there: `render.scene`, the gauge
+    /// `render.chunk_uploads`, `render.ui` (only when `ui` is given) and
+    /// `render.submit`; there is no surface, so no `render.acquire`.
     ///
     /// # Errors
     ///

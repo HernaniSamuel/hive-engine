@@ -20,17 +20,22 @@
 //!   far is `vsync`, which picks the present mode and reconfigures the
 //!   surface when it changes. `RenderSettings` implements
 //!   [`Settings`](hive_diagnostics::Settings) under the name `render`.
-//! - The scene: a [`Scene`] is a clear color, a [`SceneCamera`] and a slice of
-//!   [`CubeInstance`]s, in world space (right-handed, +Y up, a camera with the
+//! - The scene: a [`Scene`] is a clear color, a [`SceneCamera`], a slice of
+//!   [`CubeInstance`]s uploaded every frame and a slice of [`SceneChunk`]s,
+//!   in world space (right-handed, +Y up, a camera with the
 //!   identity rotation looks along −Z; ADR 0010). [`view_projection`] is the
 //!   camera's matrix: reverse-Z with an infinite far plane, into a
 //!   `Depth32Float` buffer the size of the target, which the renderer keeps.
 //!   Cubes are instanced and lit by one fixed sun (`cube.wgsl`); front faces
 //!   are counter-clockwise and back faces are culled, so a camera inside a
-//!   cube sees none of it.
+//!   cube sees none of it. A [`SceneChunk`] is cubes the renderer keeps in one
+//!   instance buffer per chunk `origin` and uploads again only when its
+//!   `version` changes; an origin missing from a scene frees its buffer. The
+//!   camera is uploaded for every scene, with cubes or without.
 //! - Timings: `render` adds [`RENDER_ACQUIRE`], [`RENDER_SCENE`], [`RENDER_UI`]
 //!   and [`RENDER_SUBMIT`] to the `Metrics` it is given, in the frame the caller
-//!   has open; the caller closes the frame, and times the whole call itself.
+//!   has open, and sets the gauge [`RENDER_CHUNK_UPLOADS`]; the caller closes
+//!   the frame, and times the whole call itself.
 //! - The egui painter: [`UiFrame`] is what egui produced for a frame (meshes,
 //!   texture changes, scale), and `render` draws it over the scene. egui is
 //!   re-exported as [`egui`], so the caller uses the version this crate was
@@ -65,8 +70,9 @@
 //!   settings) and records no `render.acquire`; reading it back
 //!   blocks the thread, so it is not meant for the web's page thread.
 //! - It draws no shadows, specular light, more than one light, sky, textures
-//!   or anti-aliasing, and does no culling of cubes: it draws every cube it is
-//!   given (frustum culling is phase 2, textures M5).
+//!   or anti-aliasing, and does no culling of cubes or chunks: it draws every cube
+//!   it is given (frustum culling is phase 2, textures M5). It does not know
+//!   what a block is: a chunk is a list of cubes the caller keeps up to date.
 //! - It has no frame pacing and no clock: `hive` decides when a frame happens.
 //! - It does not run egui: `hive` owns the `egui::Context`, its input and its
 //!   widgets, and hands the output over. Paint callbacks (custom GPU drawing
@@ -110,10 +116,10 @@ mod test_support;
 mod ui;
 
 pub use egui;
-pub use metrics::{RENDER_ACQUIRE, RENDER_SCENE, RENDER_SUBMIT, RENDER_UI};
+pub use metrics::{RENDER_ACQUIRE, RENDER_CHUNK_UPLOADS, RENDER_SCENE, RENDER_SUBMIT, RENDER_UI};
 pub use offscreen::Offscreen;
 pub use renderer::{Presented, RenderError, Renderer};
-pub use scene::{CubeInstance, Scene, SceneCamera, view_projection};
+pub use scene::{CubeInstance, Scene, SceneCamera, SceneChunk, view_projection};
 pub use settings::RenderSettings;
 pub use shaders::{SHADER_FILES, ShaderError, ShaderFile};
 pub use surface::{SurfaceAction, SurfaceStatus, clamp_size, surface_action, surface_formats};

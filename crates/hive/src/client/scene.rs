@@ -29,6 +29,8 @@ pub(super) fn scene_of<'a>(frame: &Frame, instances: &'a mut Vec<CubeInstance>) 
             fov_y: frame.camera.fov_y,
         },
         cubes: instances,
+        // Chunks arrive with the client's chunk cache.
+        chunks: &[],
     }
 }
 

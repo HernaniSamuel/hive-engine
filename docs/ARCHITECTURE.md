@@ -196,11 +196,17 @@ faces with back faces culled, lit by one fixed sun with flat per-face normals
 (constants in the shader). Depth is `Depth32Float`, reverse-Z with an
 infinite far plane (ADR 0010): the projection is `view_projection`, the test
 is `Greater`, the near plane is 0.05 m. The depth buffer is the target's size
-and is made again when it changes. The *ui* pass follows (below). Both
-`Renderer` and `Offscreen` encode them through one function and build the cube
-pipeline through one constructor, so they cannot draw differently. The scene
-pass's CPU time (uploading the camera and the cubes, encoding) is the metric
-`render.scene`.
+and is made again when it changes. After the loose cubes the scene pass draws
+the scene's *chunks* (`SceneChunk`: an origin, a version, a list of cubes) with
+the same pipeline: the renderer keeps one instance buffer per origin, uploads
+a chunk's cubes only when its version differs from the stored one, and frees
+the buffer of an origin the scene no longer has; the gauge
+`render.chunk_uploads` is the number of uploads in the frame. The camera uniform
+is written for every scene, with cubes or without. The *ui* pass follows
+(below). Both `Renderer` and `Offscreen` encode them through one function and
+build the cube pipeline through one constructor, so they cannot draw
+differently. The scene pass's CPU time (uploading the camera, the cubes and the
+changed chunks, encoding) is the metric `render.scene`.
 
 **Look conventions** (ADR 0009). Mouse motion is summed between ticks:
 `TickInput::look` is the sum since the previous tick's input was taken (`x` to

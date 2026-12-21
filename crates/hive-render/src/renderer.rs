@@ -288,13 +288,14 @@ impl Renderer {
     }
 
     /// Draws one frame: the scene (the whole window cleared to its color,
-    /// linear RGB, and its cubes drawn with a depth test), then `ui` over it
-    /// if there is any.
+    /// linear RGB, and its cubes and chunks drawn with a depth test), then `ui`
+    /// over it if there is any.
     ///
     /// The time of its parts is added to `metrics`, in the frame the caller
     /// has open: `render.acquire` (the surface texture, where a vsynced
-    /// present waits), `render.scene`, `render.ui` (only when `ui` is given)
-    /// and `render.submit`. A skipped frame records what it did.
+    /// present waits), `render.scene`, the gauge `render.chunk_uploads`,
+    /// `render.ui` (only when `ui` is given) and `render.submit`. A skipped
+    /// frame records what it did.
     ///
     /// An outdated or lost surface is recovered here, and that frame is
     /// skipped; the caller keeps calling once per frame.

@@ -392,7 +392,7 @@ Rust, builds for `wasm32-unknown-unknown`) for the `IVec3` conversions.
     the sandbox takes `_world: &mut World` and ignores it.
 
 ## 5. feat(render): keep chunks' cubes on the GPU
-- Status: todo
+- Status: done
 - Changes: `hive-render` `scene.rs` (`SceneChunk`), `cube.rs` (camera
   written for every scene, per-chunk buffers), `frame.rs`, `renderer.rs`,
   `offscreen.rs`, `metrics.rs` (`render.chunk_uploads`), `lib.rs`;
@@ -403,6 +403,61 @@ Rust, builds for `wasm32-unknown-unknown`) for the `IVec3` conversions.
   upload; absent origin: free); a GPU test draws a scene of one chunk and no
   `Scene::cubes` and finds the chunk's color where `view_projection` puts
   it; `a_scene_records_its_time_with_or_without_cubes` still passes.
+- Decisions:
+  - The chunk buffers live in `CubePainter` (`cube.rs`), next to the loose
+    cubes' buffer and the pipeline they share, as a
+    `BTreeMap<[i32; 3], ChunkBuffer>` (fixed draw order, ADR 0004). A
+    `ChunkBuffer` is the stored version, a `GrowBuffer` (made on the first
+    non-empty upload, so an empty chunk has none) and the instance count.
+    `GrowBuffer` is reused so a chunk that grows reallocates to a power of two,
+    as the loose buffer does. A chunk that shrinks keeps its buffer.
+  - The pure decision is `plan_chunks(scene, stored, version) -> ChunkPlan
+    { upload: Vec<usize>, free: Vec<[i32; 3]> }`: generic over the stored value
+    with a version accessor, so the tests use a `BTreeMap<[i32; 3], u64>` and no
+    GPU. Versions are compared for equality, not order (a lower version is
+    uploaded too): the renderer cannot know what the caller's counter means.
+    To find what to free it sorts a copy of the scene's origins and binary
+    searches it for each stored one: one allocation a frame. (A first version
+    skipped the set when as many scene origins were stored as there were
+    stored chunks; the review showed a repeated origin breaks that count, so
+    `[A, A]` over stored `{A, B}` left B drawn. Correct for any scene was
+    preferred to saving one allocation.) Distinct origins are still the
+    caller's promise (documented on `Scene::chunks`); a repeated one shares one
+    buffer, is drawn once, and does not keep another chunk alive.
+  - `CubePainter::prepare` writes the camera first and always (the plan), then
+    the loose cubes only when there are some, then frees, then uploads;
+    it returns the number of chunks uploaded as a `u32`. `encode_frame` sets
+    the gauge `RENDER_CHUNK_UPLOADS` (`render.chunk_uploads`, in `metrics.rs`,
+    exported) every frame, 0 included, since a gauge keeps only the frames that
+    set it and the panel must show the 0. An empty chunk counts as an upload
+    (it stored a version), though it writes no bytes.
+  - The camera bind group stays in `CubePainter`: step 6's line pipeline will
+    reuse it, and moving it now would be an unused indirection. `paint` binds
+    the pipeline and the group once, on the first draw, and draws the loose
+    cubes, then the chunks in origin order.
+  - `SceneChunk` is `Clone, Copy, Debug` with the plan's four fields;
+    `Scene::chunks` is `&'a [SceneChunk<'a>]`. `size` is unused until step 6
+    draws the borders, and its doc says only that the cubes do not depend on
+    it. Every `Scene` literal got `chunks: &[]`, `hive`'s `scene_of` included
+    (the plan: it passes no chunks yet).
+  - `renderer.rs` and `offscreen.rs` change only in the docs of `render`
+    (cubes and chunks): they pass the scene through `encode_frame`, which does
+    the work, so the two targets still cannot differ.
+  - Tests: pure tests (the plan's cases and more) (new origin, same version, version
+    changed up and down, absent origin, an empty scene, a swapped origin, and
+    a repeated origin that must not keep another chunk stored); GPU
+    tests find the pixel of a chunk's cube at the point `view_projection` gives
+    for its centre (off the axis, so it is not the middle by luck), in a scene
+    with no `Scene::cubes`, which also proves the camera is written then;
+    a changed cube list under the same version is not seen (proof that nothing
+    was uploaded) while the gauge says 0, and a new version is; a chunk left
+    out of a scene is freed (the map is empty and the pixels are the clear
+    color) and uploaded again when it returns; an empty chunk counts and draws
+    nothing; a chunk that grows past its buffer draws all its cubes; a chunk
+    and a loose cube share the depth buffer. The gauge is read through a
+    `Metrics` the test closes, as the sandbox does.
+  - ARCHITECTURE.md: only "The frame's passes" changed. The `hive-render` crate
+    docs (`lib.rs`) state the chunk contract and add the gauge.
 
 ## 6. feat(render): draw chunk borders
 - Status: todo

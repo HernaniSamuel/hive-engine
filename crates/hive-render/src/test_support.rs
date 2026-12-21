@@ -99,6 +99,7 @@ pub(crate) fn clear_scene(clear: [f32; 3]) -> Scene<'static> {
         clear,
         camera: origin_camera(),
         cubes: &[],
+        chunks: &[],
     }
 }
 
@@ -421,6 +422,7 @@ mod tests {
                         size: 1.0,
                         color: [grey, grey, grey, 1.0],
                     }],
+                    chunks: &[],
                 },
                 None,
                 &mut Metrics::new(),

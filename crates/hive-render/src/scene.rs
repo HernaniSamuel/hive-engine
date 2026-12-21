@@ -1,4 +1,5 @@
-//! What the renderer is asked to draw: a camera, some cubes, a clear color.
+//! What the renderer is asked to draw: a camera, some cubes, chunks of cubes
+//! kept on the GPU, a clear color.
 //!
 //! Plain data in world space (ADR 0010: right-handed, +Y up, a camera with the
 //! identity rotation looks along −Z), and the one function that turns the
@@ -47,7 +48,36 @@ pub struct Scene<'a> {
     pub clear: [f32; 3],
     /// Where the scene is seen from.
     pub camera: SceneCamera,
-    /// The cubes, drawn with a depth test, in any order.
+    /// The cubes, drawn with a depth test, in any order. Uploaded every frame:
+    /// for cubes that change all the time.
+    pub cubes: &'a [CubeInstance],
+    /// The chunks, drawn after `cubes` with the same pipeline. Their cubes stay
+    /// on the GPU between frames (see [`SceneChunk`]). Origins must be
+    /// distinct: a repeated one shares one buffer, drawn once, and uploads on
+    /// every frame its versions differ. Chunks the scene lacks are freed
+    /// whatever else it holds.
+    pub chunks: &'a [SceneChunk<'a>],
+}
+
+/// A chunk of cubes the renderer keeps on the GPU between frames.
+///
+/// The renderer holds one instance buffer per `origin`, and uploads `cubes`
+/// only in a frame where `version` differs from the one it stored; a frame
+/// whose scene lacks an `origin` frees that buffer. So the caller promises that
+/// one `origin` and `version` always mean the same `cubes` (a version never
+/// reused for other cubes), and the cost of a chunk that does not change is a
+/// draw call, not an upload.
+#[derive(Clone, Copy, Debug)]
+pub struct SceneChunk<'a> {
+    /// The chunk's minimum corner, in blocks: the key its buffer is kept under.
+    pub origin: [i32; 3],
+    /// The length of the chunk's edge, in blocks. The cubes do not depend on
+    /// it.
+    pub size: u32,
+    /// What the caller says `cubes` are a version of; compared for equality
+    /// only (it need not grow).
+    pub version: u64,
+    /// The chunk's cubes, in world space like [`Scene::cubes`].
     pub cubes: &'a [CubeInstance],
 }
 

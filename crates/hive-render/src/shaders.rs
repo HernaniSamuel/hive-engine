@@ -209,6 +209,7 @@ mod tests {
             clear: clear_color(),
             camera: origin_camera(),
             cubes,
+            chunks: &[],
         }
     }
 
