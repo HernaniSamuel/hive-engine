@@ -210,7 +210,7 @@ Rust, builds for `wasm32-unknown-unknown`) for the `IVec3` conversions.
     step 3.
 
 ## 2. feat(world): add the block registry
-- Status: todo
+- Status: done
 - Changes: `hive-world` `registry.rs`; ARCHITECTURE.md and ROADMAP.md
   (`sandbox:stone`).
 - Tests: a new registry has `hive:air` as id 0; ids follow declaration
@@ -218,6 +218,48 @@ Rust, builds for `wasm32-unknown-unknown`) for the `IVec3` conversions.
   `RegistryError`, including `hive:stone` and `hive:air` refused as
   reserved; the 65 535th declared block gets id 65 535 and the 65 536th is
   `TooManyBlocks`.
+- Decisions:
+  - `BlockId` has a private field and no public constructor: only a registry
+    makes ids (so `BlockId::AIR` and the ones `register` returns are the only
+    ones). An id of another registry can still be passed in, which is why
+    `name` and `properties` return `Option` and the world checks ids
+    (`UnknownBlock`, step 3). `BlockId` derives `Debug, Clone, Copy, PartialEq,
+    Eq, Hash, PartialOrd, Ord`; `Ord` is the numeric order, which equals the
+    declaration order.
+  - `BlockProperties` derives `Debug, Clone, Copy, PartialEq` (no `Eq`: `f32`)
+    and no `Default`: a default color would be arbitrary; `properties` returns
+    `Option<&BlockProperties>`, not a copy, so the struct can grow past `Copy`.
+  - `RegistryError` has the plan's four variants, each carrying the offending
+    name where there is one (`InvalidName`, `ReservedNamespace`,
+    `DuplicateName`), with `Display` and `std::error::Error`, like
+    `SetupError`. The reserved check compares the namespace exactly with
+    `hive`, so `hivemind:x` and `game:hive` are fine.
+  - `register` takes `&str` (the name is copied once into the id-indexed
+    `Vec` and once into the by-name `BTreeMap`; 65 536 short strings at most)
+    and leaves the builder unchanged on error. The capacity check is
+    `len >= 65_536` after the name checks, so a duplicate on a full registry
+    still says `DuplicateName`, as the plan's order says.
+  - `RegistryBuilder` and `BlockRegistry` derive `Clone` (a test world can
+    reuse a registry) and implement `Debug` by hand, printing only `len`: the
+    derived one would print up to 65 536 blocks. `RegistryBuilder` also
+    implements `Default` (clippy's `new_without_default`).
+  - `BlockRegistry::len` has no `is_empty` (it is at least 1 by `hive:air`),
+    with a targeted `#[allow(clippy::len_without_is_empty)]` and the reason
+    written beside it.
+  - `hive:air`'s color is black `[0.0; 3]`, as the plan's defaults say; the
+    builder inserts it directly, not through `register`, since `register`
+    refuses the `hive` namespace.
+  - Tests beyond the plan's list: the order the errors are checked in (invalid
+    before reserved before duplicate, and duplicate before full), a failed
+    `register` changes nothing, an id from a larger registry is unknown to a
+    smaller one, `Debug` is short. The 65 535-block test registers them all in
+    a loop (about 65k small allocations, well under a second) rather than
+    faking a full registry, so it exercises the real code path.
+  - ARCHITECTURE.md: only the `hive:stone` example became `sandbox:stone`;
+    contract 1's text and the crate map wait for step 3 (as step 1 recorded).
+    ROADMAP.md's M3 line got the same example. ADR 0004's own `hive:stone` is
+    left alone: an accepted ADR, and ADR 0012 names only the roadmap and
+    ARCHITECTURE.md.
 
 ## 3. feat(world): add chunks and the world
 - Status: todo

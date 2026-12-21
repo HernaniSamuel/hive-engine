@@ -286,8 +286,8 @@ forgotten entry fails the gate, not the window. Hot reload of game code is M12.
 Simulation code is deterministic where clients must agree: world generation
 gives the same result for the same seed on native and web, so it avoids
 float math whose result differs between platforms and iteration over
-randomly ordered collections. Content is named (`hive:stone`), with numeric
-ids assigned at run time. Data written to disk or network is encoded
+randomly ordered collections. Content is named (`sandbox:stone`, declared by
+the game, ADR 0012), with numeric ids assigned at run time. Data written to disk or network is encoded
 explicitly, little-endian and versioned, never as raw memory.
 
 ### `unsafe`
