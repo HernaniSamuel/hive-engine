@@ -915,6 +915,7 @@ dependencies = [
  "hive-diagnostics",
  "hive-platform",
  "hive-render",
+ "hive-world",
  "log",
  "png",
 ]

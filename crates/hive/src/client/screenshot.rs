@@ -264,7 +264,7 @@ mod tests {
             Ok(())
         }
 
-        fn tick(&mut self, _input: &TickInput) {
+        fn tick(&mut self, _input: &TickInput, _world: &mut crate::World) {
             self.ticks += 1;
         }
 
@@ -285,7 +285,7 @@ mod tests {
             Ok(())
         }
 
-        fn tick(&mut self, _input: &TickInput) {}
+        fn tick(&mut self, _input: &TickInput, _world: &mut crate::World) {}
 
         fn present(&self, _: &crate::PresentInput, frame: &mut Frame) {
             frame.clear_color = Color::from_srgb(0.0, 0.0, 1.0);
@@ -306,7 +306,7 @@ mod tests {
             Ok(())
         }
 
-        fn tick(&mut self, _input: &TickInput) {}
+        fn tick(&mut self, _input: &TickInput, _world: &mut crate::World) {}
 
         fn present(&self, _: &crate::PresentInput, _: &mut Frame) {}
     }

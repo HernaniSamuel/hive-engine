@@ -6,7 +6,10 @@
 //! # What it does
 //!
 //! - The **Game API**: the [`Game`] trait, [`Setup`] (where a game declares its
-//!   actions and parameters), [`TickInput`] (what the simulation receives each
+//!   actions, parameters and blocks), [`World`] (the blocks, which the engine
+//!   owns and a game reads and writes in [`Game::tick`], ADR 0013), with the
+//!   coordinate and handle types it uses ([`WorldPos`], [`ChunkPos`],
+//!   [`LocalPos`], [`BlockId`], [`CHUNK_SIZE`]), [`TickInput`] (what the simulation receives each
 //!   tick, ADR 0005, 0007; its [`Look`] is the mouse motion, ADR 0009),
 //!   [`PresentInput`] (what [`Game::present`] receives: the interpolation
 //!   factor and the motion still pending), [`Frame`] with its [`Camera`],
@@ -20,6 +23,12 @@
 //!   loop without a window: it takes frame times, button events, mouse motion
 //!   and parameter changes, runs the ticks they owe (or exactly one, with
 //!   [`Runner::step`]), and produces the [`Frame`] to draw.
+//! - **Blocks** (ADR 0012): the engine ships none except `hive:air`; a game
+//!   declares each with [`Setup::block`] and a [`BlockDef`] (name and debug
+//!   color) in [`Game::init`], gets its [`BlockId`], and after `init` the
+//!   registry is frozen. [`Simulation`] makes the [`World`] from it and passes
+//!   it to every [`Game::tick`]; [`Simulation::world`] and [`Runner::world`]
+//!   read it back.
 //! - **Parameters** (ADR 0007): `f32` values with a range that a game declares
 //!   with [`Setup::param`] and tools change; a change reaches the game as
 //!   [`TickInput::param`] on the next tick.
@@ -36,9 +45,10 @@
 //! Everything except `client` has no window, no GPU and no clock access: time
 //! comes in as [`std::time::Duration`]s, so every test is exact and the
 //! simulation can run on a dedicated server (ADR 0004). Built with
-//! `--no-default-features`, this crate depends on glam and no other crate
-//! (ADR 0010); the gate `headless` of `scripts/check.sh` checks that winit and
-//! wgpu stay out.
+//! `--no-default-features`, this crate depends on glam (ADR 0010) and
+//! `hive-world` (the world, ADR 0013) and no other crate; the gate `headless`
+//! of `scripts/check.sh` checks that winit and wgpu stay out and that these are
+//! its only direct dependencies.
 //!
 //! # Invariants
 //!
@@ -46,11 +56,15 @@
 //!   ([`ActionId`], [`ParamId`]) instead of references, fixed entry points ([`Game`])
 //!   instead of callbacks, plain data, and one [`TickInput`] per tick.
 //! - [`Game::tick`] is the only place game state changes; [`Game::present`]
-//!   takes `&self`.
+//!   takes `&self`. The world is changed only through the `&mut World` that
+//!   [`Game::tick`] receives, so every change goes through `hive-world` and is
+//!   versioned (ADR 0013, ADR 0004 rule 4).
 //! - World space is right-handed with +Y up, one unit a metre, angles in
 //!   radians; a camera with the identity rotation looks along −Z (ADR 0010).
 //! - A game has at most 256 actions and 32 parameters, all declared in
-//!   [`Game::init`]; actions and parameters share one namespace of names.
+//!   [`Game::init`]; actions and parameters share one namespace of names, and
+//!   blocks have their own, with the `hive` namespace reserved for the engine
+//!   (ADR 0012).
 
 #[cfg(feature = "client")]
 mod client;
@@ -63,6 +77,7 @@ mod param;
 mod runner;
 mod setup;
 mod simulation;
+mod world;
 
 #[cfg(feature = "client")]
 pub use client::{Config, Image, RunError, Screenshot, ScreenshotError, run, screenshot};
@@ -71,8 +86,10 @@ pub use collector::InputCollector;
 pub use frame::{Camera, Color, Cube, Frame};
 pub use game::Game;
 pub use glam as math;
+pub use hive_world::{BlockId, CHUNK_SIZE, ChunkPos, LocalPos, WorldError, WorldPos};
 pub use input::{ActionId, ActionSet, Button, Look, PresentInput, Tick, TickInput};
 pub use param::{ParamChanges, ParamDef, ParamId};
 pub use runner::Runner;
-pub use setup::{ActionDef, Setup, SetupError};
+pub use setup::{ActionDef, BlockDef, Setup, SetupError};
 pub use simulation::Simulation;
+pub use world::World;

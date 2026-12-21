@@ -1,11 +1,16 @@
-//! What a game declares before its first tick: its actions and parameters.
+//! What a game declares before its first tick: its actions, parameters and
+//! blocks.
 
 use std::fmt;
 use std::ops::RangeInclusive;
 
-use crate::TickRate;
+use hive_world::{
+    BlockId, BlockProperties, BlockRegistry, RegistryBuilder, RegistryError, is_valid_name,
+};
+
 use crate::input::{ActionId, Button, MAX_ACTIONS};
 use crate::param::{MAX_PARAMS, ParamDef, ParamId};
+use crate::{Color, TickRate};
 
 /// An action as declared: its name and the button it is bound to by default.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,15 +21,45 @@ pub struct ActionDef {
     pub default: Button,
 }
 
+/// A block as declared: its name and what the engine draws it with.
+///
+/// It holds only engine properties (ADR 0012); the game keeps its own rules
+/// for a block (hardness, drops) indexed by the [`BlockId`] that
+/// [`Setup::block`] returns. M3 draws every block as a cube of its debug
+/// color; later milestones add textures and the like here.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlockDef {
+    /// The name, `namespace:name`; the `hive` namespace is the engine's.
+    pub name: String,
+    /// The block's debug color, linear RGB.
+    pub color: Color,
+}
+
+impl BlockDef {
+    /// A block named `name`, white until its fields are set.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            color: Color {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+            },
+        }
+    }
+}
+
 /// A mistake in what a game declared in [`Game::init`](crate::Game::init).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SetupError {
     /// The name is not `namespace:name` with both parts non-empty and made of
     /// `[a-z0-9_]`.
     InvalidName(String),
-    /// An action or a parameter with this name is already declared: they
-    /// share one namespace.
+    /// A declaration of this kind has the name already: actions and parameters
+    /// share one namespace, and blocks have their own (ADR 0012).
     DuplicateName(String),
+    /// The block's name is in the `hive` namespace, which is the engine's.
+    ReservedNamespace(String),
     /// The default button is already the default of another action.
     DuplicateButton(Button),
     /// More than 256 actions.
@@ -34,6 +69,8 @@ pub enum SetupError {
     InvalidRange(String),
     /// More than 32 parameters.
     TooManyParams,
+    /// More than 65 535 blocks besides `hive:air`.
+    TooManyBlocks,
 }
 
 impl fmt::Display for SetupError {
@@ -47,7 +84,14 @@ impl fmt::Display for SetupError {
             Self::DuplicateName(name) => {
                 write!(
                     f,
-                    "{name:?} is declared twice (actions and parameters share names)"
+                    "{name:?} is declared twice (actions and parameters share names, \
+                     blocks have their own)"
+                )
+            }
+            Self::ReservedNamespace(name) => {
+                write!(
+                    f,
+                    "{name:?} is in the `hive` namespace, which is the engine's"
                 )
             }
             Self::DuplicateButton(button) => {
@@ -64,6 +108,9 @@ impl fmt::Display for SetupError {
             Self::TooManyParams => {
                 write!(f, "more than {MAX_PARAMS} parameters declared")
             }
+            Self::TooManyBlocks => {
+                write!(f, "more than 65535 blocks declared besides hive:air")
+            }
         }
     }
 }
@@ -71,12 +118,13 @@ impl fmt::Display for SetupError {
 impl std::error::Error for SetupError {}
 
 /// The engine's side of [`Game::init`](crate::Game::init): where a game
-/// declares its actions and parameters and learns the tick rate.
+/// declares its actions, parameters and blocks and learns the tick rate.
 #[derive(Debug)]
 pub struct Setup {
     tick_rate: TickRate,
     actions: Vec<ActionDef>,
     params: Vec<ParamDef>,
+    blocks: RegistryBuilder,
 }
 
 impl Setup {
@@ -85,6 +133,7 @@ impl Setup {
             tick_rate,
             actions: Vec::new(),
             params: Vec::new(),
+            blocks: RegistryBuilder::new(),
         }
     }
 
@@ -170,26 +219,43 @@ impl Setup {
         Ok(ParamId::new(index))
     }
 
+    /// Declares a block (ADR 0012) and returns its handle.
+    ///
+    /// Ids come in declaration order, from 1: 0 is `hive:air`, which every
+    /// game has and no game declares. Blocks have their own names: one may
+    /// share its name with an action or a parameter. After `init` the blocks
+    /// are frozen.
+    ///
+    /// # Errors
+    ///
+    /// [`SetupError::InvalidName`] if the name is malformed,
+    /// [`SetupError::ReservedNamespace`] if it is in the `hive` namespace,
+    /// [`SetupError::DuplicateName`] if a block has it already,
+    /// [`SetupError::TooManyBlocks`] past 65 535 blocks. They are checked in
+    /// that order.
+    pub fn block(&mut self, def: &BlockDef) -> Result<BlockId, SetupError> {
+        let properties = BlockProperties {
+            color: [def.color.r, def.color.g, def.color.b],
+        };
+        self.blocks
+            .register(&def.name, properties)
+            .map_err(|error| match error {
+                RegistryError::InvalidName(name) => SetupError::InvalidName(name),
+                RegistryError::ReservedNamespace(name) => SetupError::ReservedNamespace(name),
+                RegistryError::DuplicateName(name) => SetupError::DuplicateName(name),
+                RegistryError::TooManyBlocks => SetupError::TooManyBlocks,
+            })
+    }
+
     /// Whether an action or a parameter already has `name`.
     fn is_declared(&self, name: &str) -> bool {
         self.actions.iter().any(|a| a.name == name) || self.params.iter().any(|p| p.name == name)
     }
 
-    pub(crate) fn into_parts(self) -> (Vec<ActionDef>, Vec<ParamDef>) {
-        (self.actions, self.params)
+    /// What `init` declared, with the blocks frozen into a registry.
+    pub(crate) fn into_parts(self) -> (Vec<ActionDef>, Vec<ParamDef>, BlockRegistry) {
+        (self.actions, self.params, self.blocks.build())
     }
-}
-
-fn is_valid_name(name: &str) -> bool {
-    let part_ok = |part: &str| {
-        !part.is_empty()
-            && part
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-    };
-    // A second `:` ends up in the name part, which `part_ok` rejects.
-    name.split_once(':')
-        .is_some_and(|(namespace, name)| part_ok(namespace) && part_ok(name))
 }
 
 #[cfg(test)]
@@ -206,7 +272,7 @@ mod tests {
         let a = s.action("game:jump", Button::Space).unwrap();
         let b = s.action("game:fire", Button::MouseLeft).unwrap();
         assert_eq!((a.index(), b.index()), (0, 1));
-        let (defs, _) = s.into_parts();
+        let (defs, _, _) = s.into_parts();
         assert_eq!(defs[0].name, "game:jump");
         assert_eq!(defs[1].default, Button::MouseLeft);
     }
@@ -218,21 +284,17 @@ mod tests {
     }
 
     #[test]
-    fn malformed_names_are_invalid() {
-        for name in [
-            "",
-            "jump",
-            ":jump",
-            "game:",
-            ":",
-            "Game:jump",
-            "game:Jump",
-            "game:ju mp",
-            "game:jump:high",
-            "game-x:jump",
-        ] {
+    fn actions_and_blocks_use_the_one_name_rule() {
+        // The rule's cases are tested in `hive-world`; here, that every kind of
+        // declaration applies it.
+        for name in ["jump", "Game:jump", "game:jump:high"] {
             assert_eq!(
                 setup().action(name, Button::A),
+                Err(SetupError::InvalidName(name.to_owned())),
+                "{name:?}"
+            );
+            assert_eq!(
+                setup().block(&BlockDef::new(name)),
                 Err(SetupError::InvalidName(name.to_owned())),
                 "{name:?}"
             );
@@ -283,7 +345,7 @@ mod tests {
         let a = s.param("game:speed", 0.0..=10.0, 5.0).unwrap();
         let b = s.param("game:gravity", -2.0..=2.0, -1.0).unwrap();
         assert_eq!((a.index(), b.index()), (0, 1));
-        let (_, params) = s.into_parts();
+        let (_, params, _) = s.into_parts();
         assert_eq!(
             params[1],
             ParamDef {
@@ -395,5 +457,71 @@ mod tests {
             })
             .collect();
         assert_eq!(s.action("t:last", Button::C).unwrap().index(), 255);
+    }
+
+    #[test]
+    fn block_ids_come_in_declaration_order_from_1_with_their_colors() {
+        let mut s = setup();
+        let mut red = BlockDef::new("game:red");
+        red.color = Color {
+            r: 1.0,
+            g: 0.0,
+            b: 0.0,
+        };
+        let a = s.block(&red).unwrap();
+        let b = s.block(&BlockDef::new("game:white")).unwrap();
+        assert_eq!((a.index(), b.index()), (1, 2));
+        let (_, _, registry) = s.into_parts();
+        assert_eq!(registry.len(), 3);
+        assert_eq!(registry.id("game:white"), Some(b));
+        let bits = |id| registry.properties(id).unwrap().color.map(f32::to_bits);
+        assert_eq!(bits(a), [1.0_f32, 0.0, 0.0].map(f32::to_bits));
+        assert_eq!(bits(b), [1.0_f32; 3].map(f32::to_bits));
+    }
+
+    #[test]
+    fn a_block_may_share_its_name_with_an_action_or_a_parameter() {
+        let mut s = setup();
+        s.action("game:jump", Button::Space).unwrap();
+        s.param("game:speed", 0.0..=1.0, 0.5).unwrap();
+        assert!(s.block(&BlockDef::new("game:jump")).is_ok());
+        assert!(s.block(&BlockDef::new("game:speed")).is_ok());
+        // ...and the other way round.
+        s.block(&BlockDef::new("game:stone")).unwrap();
+        s.block(&BlockDef::new("game:dirt")).unwrap();
+        assert!(s.action("game:stone", Button::A).is_ok());
+        assert!(s.param("game:dirt", 0.0..=1.0, 0.5).is_ok());
+    }
+
+    #[test]
+    fn hive_air_is_reserved_and_a_repeated_block_is_a_duplicate() {
+        let mut s = setup();
+        assert_eq!(
+            s.block(&BlockDef::new("hive:air")),
+            Err(SetupError::ReservedNamespace("hive:air".to_owned()))
+        );
+        assert_eq!(
+            s.block(&BlockDef::new("hive:stone")),
+            Err(SetupError::ReservedNamespace("hive:stone".to_owned()))
+        );
+        s.block(&BlockDef::new("game:stone")).unwrap();
+        assert_eq!(
+            s.block(&BlockDef::new("game:stone")),
+            Err(SetupError::DuplicateName("game:stone".to_owned()))
+        );
+        // A failed declaration takes no id.
+        assert_eq!(s.block(&BlockDef::new("game:dirt")).unwrap().index(), 2);
+    }
+
+    #[test]
+    fn the_65536th_block_is_refused_with_too_many_blocks() {
+        let mut s = setup();
+        for i in 0..65_535 {
+            s.block(&BlockDef::new(format!("t:b{i}"))).unwrap();
+        }
+        assert_eq!(
+            s.block(&BlockDef::new("t:extra")),
+            Err(SetupError::TooManyBlocks)
+        );
     }
 }

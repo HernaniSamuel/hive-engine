@@ -324,7 +324,7 @@ Rust, builds for `wasm32-unknown-unknown`) for the `IVec3` conversions.
     the world and their invariants.
 
 ## 4. feat(hive): let games declare blocks and edit the world
-- Status: todo
+- Status: done
 - Changes: `hive` `setup.rs` (uses `hive_world`'s name rule), new
   `world.rs`, `simulation.rs`, `runner.rs`, `game.rs`, `lib.rs` (docs,
   re-exports, invariants; the headless sentence cites ADR 0013),
@@ -338,6 +338,58 @@ Rust, builds for `wasm32-unknown-unknown`) for the `IVec3` conversions.
   with an action; `hive:air` is `ReservedNamespace` and a repeated name
   `DuplicateName`; a game that writes blocks in its first tick reads them
   back on the next, and `Runner::world()` sees them; the `headless` gate.
+- Decisions:
+  - `hive::World` has a private `inner: hive_world::World` and the three
+    operations as one-line forwards; `Debug` is derived (the wrapped world's is
+    short). `World::new(registry)` is `pub(crate)`: only `Simulation` makes
+    one. The `pub(crate) inner()` accessor of the plan has nothing to call it
+    until the client draws chunks, so it carries `#[allow(dead_code)]` with
+    that reason; step 7 uses it and removes the attribute. A `hive` test reads
+    through it.
+  - `BlockDef { name: String, color: Color }` lives in `setup.rs` beside
+    `ActionDef`. `BlockDef::new` takes `impl Into<String>`, so `&str` and
+    `format!` both work, and starts white (the plan's default).
+    `Setup::block` takes `&BlockDef` (plain data, ADR 0003) and copies the
+    color into `BlockProperties::color` as `[r, g, b]`.
+  - `Setup` holds a `hive_world::RegistryBuilder` and `into_parts` returns the
+    built `BlockRegistry` as a third element; the registry's four errors map
+    one-to-one to `SetupError` variants (`InvalidName`, `ReservedNamespace`,
+    `DuplicateName`, `TooManyBlocks`), so the check order is the registry's:
+    invalid, reserved, duplicate, full. `Setup::block` documents it.
+  - Block names are not checked against action and parameter names, nor the
+    other way round (ADR 0012): `is_declared` still looks only at actions and
+    parameters, and `DuplicateName`'s doc and message now say blocks have their
+    own namespace.
+  - `SetupError::TooManyBlocks`'s message says "65535" as a literal: the
+    registry's `MAX_BLOCKS` is private to `hive-world`, and the number is the
+    plan's (`u16` ids, `hive:air` besides).
+  - `is_valid_name` is gone from `setup.rs`; `Setup` uses `hive_world`'s. The
+    old list test of malformed names (kept in step 1 until now) is replaced by
+    `actions_and_blocks_use_the_one_name_rule`, which checks three malformed
+    names against `action` and `block`; the rule's own cases are tested in
+    `hive-world`. The `param` name test stays as it was.
+  - `Simulation` owns the `World` as a field built in `new` after `init`; `step`
+    passes `&mut self.world`. `Simulation::world()` and `Runner::world()`
+    return `&hive::World`.
+  - Re-exports follow the plan (`BlockId`, `WorldPos`, `ChunkPos`, `LocalPos`,
+    `CHUNK_SIZE`, `WorldError`), plus `BlockDef` and `World`, which the plan's
+    API implies. `hive-world`'s `Chunk`, registry and `BlockProperties` are not
+    re-exported: not Game API (ADR 0013).
+  - `hive` depends on `hive-world` by path, non-optional, so the headless
+    build has it. The `headless` gate reads `cargo tree -p hive
+    --no-default-features -e normal --depth 1 --prefix none`, skips its first
+    line (`hive` itself) and fails on any name other than `glam` and
+    `hive-world`, listing the extra ones. It runs after the winit/wgpu check,
+    which still covers the whole tree. The pipeline was run by hand: it passes
+    now and prints a name that is not one of the two.
+  - Tests: the new `hive` tests are the ones the plan names, in `setup.rs`
+    (ids from 1 with colors read back from the registry, sharing names with
+    actions and parameters in both directions, `hive:air` and `hive:stone`
+    reserved, duplicate, a failed declaration takes no id, the 65 536th block
+    `TooManyBlocks`), `world.rs` (reads, a batch in order, an unknown id writes
+    nothing) and `runner.rs` (a game writes in tick 0, reads back in tick 1,
+    and `Runner::world()` sees the blocks). Every `Game` in `hive`'s tests and
+    the sandbox takes `_world: &mut World` and ignores it.
 
 ## 5. feat(render): keep chunks' cubes on the GPU
 - Status: todo

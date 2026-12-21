@@ -15,12 +15,23 @@ dir=target/check
 
 # ADR 0004, item 9: the simulation builds without a window or a GPU. The
 # headless build of `hive` must compile cleanly and pull in neither winit nor
-# wgpu (the `-w` also catches `wgpu-core` and the like).
+# wgpu (the pattern also catches `wgpu-core` and the like), and its direct
+# dependencies are glam and `hive-world` only.
 headless() {
     cargo clippy -p hive --no-default-features --all-targets -- -D warnings || return $?
     tree=$(cargo tree -p hive --no-default-features -e normal) || return $?
     if printf '%s\n' "$tree" | grep -E '(^|[^[:alnum:]_-])(winit|wgpu)([^[:alnum:]_]|$)'; then
         echo "error: the headless build of hive depends on winit or wgpu"
+        return 1
+    fi
+    # ADR 0013: besides glam (ADR 0010), the headless build may use hive-world
+    # and nothing else. `--depth 1 --prefix none` lists the direct normal
+    # dependencies, one name per line after the first, which is `hive` itself.
+    direct=$(cargo tree -p hive --no-default-features -e normal --depth 1 --prefix none) || return $?
+    extra=$(printf '%s\n' "$direct" | awk 'NR > 1 { print $1 }' | grep -v -x -e glam -e hive-world)
+    if [ -n "$extra" ]; then
+        printf '%s\n' "$extra"
+        echo "error: the headless build of hive has normal dependencies besides glam and hive-world"
         return 1
     fi
 }

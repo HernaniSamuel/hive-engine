@@ -6,7 +6,7 @@ use glam::Vec2;
 
 use crate::{
     Button, FixedClock, Frame, Game, InputCollector, ParamId, PresentInput, SetupError, Simulation,
-    Tick, TickRate,
+    Tick, TickRate, World,
 };
 
 /// Runs a [`Game`] frame by frame: the headless half of the main loop.
@@ -125,6 +125,11 @@ impl<G: Game> Runner<G> {
         self.simulation.tick()
     }
 
+    /// The world, read-only: what the game wrote in its ticks so far.
+    pub fn world(&self) -> &World {
+        self.simulation.world()
+    }
+
     /// The simulation, read-only; for tests and tools.
     pub fn simulation(&self) -> &Simulation<G> {
         &self.simulation
@@ -134,7 +139,7 @@ impl<G: Game> Runner<G> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ActionId, Look, Setup, TickInput};
+    use crate::{ActionId, BlockDef, BlockId, Look, Setup, TickInput, WorldPos};
     use std::cell::Cell;
 
     /// Records every input it ticks with, and the look it is presented with
@@ -154,7 +159,7 @@ mod tests {
             Ok(())
         }
 
-        fn tick(&mut self, input: &TickInput) {
+        fn tick(&mut self, input: &TickInput, _: &mut World) {
             self.inputs.push(*input);
         }
 
@@ -418,10 +423,67 @@ mod tests {
             fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
                 setup.action("nonsense", Button::A).map(|_| ())
             }
-            fn tick(&mut self, _: &TickInput) {}
+            fn tick(&mut self, _: &TickInput, _: &mut World) {}
             fn present(&self, _: &PresentInput, _: &mut Frame) {}
         }
         let err = Runner::new(Broken, TickRate::DEFAULT).unwrap_err();
         assert_eq!(err, SetupError::InvalidName("nonsense".to_owned()));
+    }
+
+    /// Declares two blocks, writes them in its first tick, and in each later
+    /// tick records what it reads back.
+    #[derive(Debug, Default)]
+    struct Builder {
+        stone: Option<BlockId>,
+        dirt: Option<BlockId>,
+        read_back: Vec<[BlockId; 3]>,
+    }
+
+    const STONE_AT: WorldPos = WorldPos::new(-1, 0, 5);
+    const DIRT_AT: WorldPos = WorldPos::new(40, 3, -33);
+    const EMPTY_AT: WorldPos = WorldPos::new(0, 0, 0);
+
+    impl Game for Builder {
+        fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
+            self.stone = Some(setup.block(&BlockDef::new("test:stone"))?);
+            self.dirt = Some(setup.block(&BlockDef::new("test:dirt"))?);
+            Ok(())
+        }
+
+        fn tick(&mut self, input: &TickInput, world: &mut World) {
+            let (stone, dirt) = (self.stone.unwrap(), self.dirt.unwrap());
+            if input.tick == Tick(0) {
+                world
+                    .set_blocks(&[(STONE_AT, stone), (DIRT_AT, dirt)])
+                    .unwrap();
+            } else {
+                self.read_back
+                    .push([STONE_AT, DIRT_AT, EMPTY_AT].map(|pos| world.block(pos)));
+            }
+        }
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+    }
+
+    #[test]
+    fn blocks_a_game_writes_in_a_tick_are_read_back_on_the_next_and_seen_by_the_runner() {
+        let mut runner = Runner::new(Builder::default(), TickRate::DEFAULT).unwrap();
+        assert_eq!(runner.world().block(STONE_AT), BlockId::AIR);
+
+        runner.step();
+        let (stone, dirt) = {
+            let game = runner.simulation().game();
+            (game.stone.unwrap(), game.dirt.unwrap())
+        };
+        assert_eq!((stone.index(), dirt.index()), (1, 2));
+        assert_eq!(runner.world().block(STONE_AT), stone);
+        assert_eq!(runner.world().block(DIRT_AT), dirt);
+
+        runner.step();
+        assert_eq!(
+            runner.simulation().game().read_back,
+            [[stone, dirt, BlockId::AIR]]
+        );
+        assert_eq!(runner.world().block(EMPTY_AT), BlockId::AIR);
     }
 }

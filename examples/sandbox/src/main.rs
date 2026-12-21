@@ -40,7 +40,7 @@ use std::path::PathBuf;
 use hive::math::{Quat, Vec3};
 use hive::{
     ActionId, Button, Camera, Color, Config, Cube, Frame, Game, Look, ParamId, PresentInput,
-    Screenshot, Setup, SetupError, TickInput, TickRate,
+    Screenshot, Setup, SetupError, TickInput, TickRate, World,
 };
 
 /// Seconds the hue takes to turn once, at any tick rate.
@@ -189,7 +189,7 @@ impl Game for Sandbox {
         Ok(())
     }
 
-    fn tick(&mut self, input: &TickInput) {
+    fn tick(&mut self, input: &TickInput, _world: &mut World) {
         self.previous_hue = self.hue;
         self.previous_position = self.position;
         if let Some(actions) = self.actions {

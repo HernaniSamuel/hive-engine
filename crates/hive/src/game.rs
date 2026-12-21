@@ -1,6 +1,6 @@
 //! The trait a game implements.
 
-use crate::{Frame, PresentInput, Setup, SetupError, TickInput};
+use crate::{Frame, PresentInput, Setup, SetupError, TickInput, World};
 
 /// A game: its state, how it advances, and how it looks.
 ///
@@ -10,8 +10,9 @@ use crate::{Frame, PresentInput, Setup, SetupError, TickInput};
 /// `self`, including the values of the previous tick it needs to interpolate.
 pub trait Game: 'static {
     /// Called once, before the first tick: declares the game's actions
-    /// ([`Setup::action`]) and parameters ([`Setup::param`]) and keeps the
-    /// [`ActionId`](crate::ActionId)s and [`ParamId`](crate::ParamId)s.
+    /// ([`Setup::action`]), parameters ([`Setup::param`]) and blocks
+    /// ([`Setup::block`]) and keeps the [`ActionId`](crate::ActionId)s,
+    /// [`ParamId`](crate::ParamId)s and [`BlockId`](crate::BlockId)s.
     ///
     /// # Errors
     ///
@@ -19,11 +20,13 @@ pub trait Game: 'static {
     /// from starting.
     fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError>;
 
-    /// Advances the simulation by one tick, given that tick's input.
+    /// Advances the simulation by one tick, given that tick's input and the
+    /// world, which the engine owns (ADR 0013).
     ///
-    /// This is the only place game state changes. It must not depend on the
-    /// time of the machine: ticks must give the same result for the same input.
-    fn tick(&mut self, input: &TickInput);
+    /// This is the only place game state changes, and the only place a game
+    /// reads or writes blocks. It must not depend on the time of the machine:
+    /// ticks must give the same result for the same input and the same world.
+    fn tick(&mut self, input: &TickInput, world: &mut World);
 
     /// Describes how the game looks now, for presentation.
     ///

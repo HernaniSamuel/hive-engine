@@ -139,13 +139,25 @@ Input becomes commands that the simulation applies. The simulation and its
 loop build without a window or a GPU.
 
 The default tick rate is 30 Hz (`hive::TickRate`, 1 to 240 Hz). A game
-implements `hive::Game`: `tick` advances the simulation, `present` (which
-takes `&self` and a `PresentInput`) describes the current frame, interpolated
+implements `hive::Game`: `tick` advances the simulation and receives the
+world as `&mut hive::World`, `present` (which takes `&self` and a
+`PresentInput`) describes the current frame, interpolated
 by the fraction of a tick that has passed. `hive::FixedClock` turns frame
 times into tick counts. `hive::Runner` is the loop without a window: it takes
 frame times, button events and mouse motion (`InputCollector` folds them into
 one `TickInput` per tick), runs the ticks the clock owes, and fills the
 `Frame` to draw.
+
+A game declares **blocks** in `init` with `Setup::block(&BlockDef)` (a name
+and a debug color; ADR 0012) and gets a `BlockId` for each, from 1: 0 is
+`hive:air`, and the `hive` namespace is the engine's. Blocks have their own
+names, apart from actions and parameters. After `init` the registry is frozen,
+and `Simulation` builds the world from it (ADR 0013). `hive::World` is the
+Game API's face of `hive-world`: `block`, `set_block` and `set_blocks` (a
+batch, applied in order, checked whole first), usable only in `tick`; chunks,
+registry and versions stay behind it for engine systems, which `hive` reaches
+through a `pub(crate)` accessor. `Simulation::world()` and `Runner::world()`
+read it from outside.
 
 A game also declares **parameters** in `init` (`Setup::param(name, min..=max,
 default)`, ADR 0007): `f32` values that tools, such as the debug panel, change
@@ -158,9 +170,11 @@ for callers that need a tick count regardless of the tick rate (screenshots).
 `hive` has a Cargo feature `client`, on by default: it adds `hive::run`, which
 opens the window (`hive-platform`), starts the renderer (`hive-render`) and
 runs a `Runner` frame by frame, for desktop and web alike. Without it `hive`
-depends on glam and no other crate (ADR 0010), so a dedicated server can use
-the simulation and `Runner`. The gate `headless` in `scripts/check.sh` builds
-`hive` that way and fails if winit or wgpu show up in its dependency tree.
+depends on glam (ADR 0010) and `hive-world` (ADR 0013) and no other crate, so
+a dedicated server can use the simulation and `Runner`. The gate `headless` in
+`scripts/check.sh` builds `hive` that way and fails if winit or wgpu show up in
+its dependency tree, or if its direct normal dependencies are anything but
+those two.
 
 **Space conventions** (ADR 0010). World space is right-handed with +Y up; one
 unit is one block, one metre; angles are radians. A camera with the identity

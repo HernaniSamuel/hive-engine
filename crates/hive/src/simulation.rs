@@ -2,9 +2,11 @@
 
 use crate::{
     ActionDef, Frame, Game, ParamDef, PresentInput, Setup, SetupError, Tick, TickInput, TickRate,
+    World,
 };
 
-/// A [`Game`] after `init`, advancing one tick at a time.
+/// A [`Game`] after `init`, with the [`World`] its blocks live in, advancing
+/// one tick at a time.
 ///
 /// It knows nothing about time: whoever owns the loop decides when to call
 /// [`step`](Self::step) and with which input.
@@ -14,11 +16,13 @@ pub struct Simulation<G: Game> {
     tick: Tick,
     actions: Vec<ActionDef>,
     params: Vec<ParamDef>,
+    world: World,
 }
 
 impl<G: Game> Simulation<G> {
-    /// Runs [`Game::init`] with a [`Setup`] for `rate` and keeps the actions and
-    /// parameters it declared.
+    /// Runs [`Game::init`] with a [`Setup`] for `rate`, keeps the actions and
+    /// parameters it declared, and makes the empty [`World`] of the blocks it
+    /// declared (ADR 0013).
     ///
     /// # Errors
     ///
@@ -26,23 +30,24 @@ impl<G: Game> Simulation<G> {
     pub fn new(mut game: G, rate: TickRate) -> Result<Self, SetupError> {
         let mut setup = Setup::new(rate);
         game.init(&mut setup)?;
-        let (actions, params) = setup.into_parts();
+        let (actions, params, registry) = setup.into_parts();
         Ok(Self {
             game,
             tick: Tick(0),
             actions,
             params,
+            world: World::new(registry),
         })
     }
 
-    /// Runs one tick with `input`, then advances [`tick`](Self::tick).
+    /// Runs one tick with `input` and the world, then advances [`tick`](Self::tick).
     ///
     /// `input` is handed to the game as it is: unlike
     /// [`Runner::step`](crate::Runner::step), which takes it from its
     /// collector, nothing here decides what it carries. `input.tick` is not
     /// checked: the caller numbers its inputs with [`tick`](Self::tick).
     pub fn step(&mut self, input: &TickInput) {
-        self.game.tick(input);
+        self.game.tick(input, &mut self.world);
         self.tick = Tick(self.tick.0 + 1);
     }
 
@@ -71,6 +76,11 @@ impl<G: Game> Simulation<G> {
         &self.params
     }
 
+    /// The world, read-only: what the game wrote in its ticks so far.
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+
     /// The game, read-only; for tests and tools, not for presentation.
     pub fn game(&self) -> &G {
         &self.game
@@ -94,7 +104,7 @@ mod tests {
             Ok(())
         }
 
-        fn tick(&mut self, input: &TickInput) {
+        fn tick(&mut self, input: &TickInput, _: &mut World) {
             let jump = self.jump.expect("init ran");
             self.seen.push((input.tick, input.pressed(jump)));
         }
@@ -111,7 +121,7 @@ mod tests {
         fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
             setup.action("nonsense", Button::A).map(|_| ())
         }
-        fn tick(&mut self, _: &TickInput) {}
+        fn tick(&mut self, _: &TickInput, _: &mut World) {}
         fn present(&self, _: &PresentInput, _: &mut Frame) {}
     }
 
@@ -132,7 +142,7 @@ mod tests {
             fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
                 setup.param("test:speed", 0.0..=2.0, 1.0).map(|_| ())
             }
-            fn tick(&mut self, _: &TickInput) {}
+            fn tick(&mut self, _: &TickInput, _: &mut World) {}
             fn present(&self, _: &PresentInput, _: &mut Frame) {}
         }
         let sim = Simulation::new(WithParam, TickRate::DEFAULT).unwrap();
