@@ -36,8 +36,8 @@ impl std::error::Error for WorldError {}
 /// A chunk exists once a non-air block was written into it; reading anywhere
 /// else gives air. Writing air block by block leaves an emptied chunk in place.
 /// [`World::replace_chunk`] with all air removes a chunk that has non-air
-/// blocks, but an already emptied one stays. Chunks live in a `BTreeMap`, so [`World::chunks`] has the
-/// same order on every platform (ADR 0004).
+/// blocks, but an already emptied one stays. Chunks live in a `BTreeMap`, so
+/// [`World::chunks`] has the same order on every platform (ADR 0004).
 ///
 /// # Versions
 ///

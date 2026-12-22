@@ -10,7 +10,8 @@ pub const RENDER_ACQUIRE: Metric = Metric::new("render.acquire");
 
 /// The CPU time of the scene in a frame: uploading the camera, the cubes and
 /// the chunks that changed, and encoding the scene pass (clear, depth, the
-/// cubes and the chunks, as cubes or meshes). Recorded every frame, with or without cubes.
+/// cubes and the chunks, as cubes or meshes). Recorded every frame, with or
+/// without cubes.
 pub const RENDER_SCENE: Metric = Metric::new("render.scene");
 
 /// The CPU time of the debug UI in a frame: applying its texture changes,

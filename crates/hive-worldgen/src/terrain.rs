@@ -217,18 +217,15 @@ mod tests {
         out
     }
 
-    /// The column at local `(x, z)` of the chunks `ys` stacked at `(cx, cz)`,
-    /// bottom up, with the height of its lowest block.
-    fn column(generator: &Generator, cx: i32, cz: i32, x: u8, z: u8) -> (i64, Vec<BlockId>) {
-        let ys = -2..=1;
-        let bottom = i64::from(*ys.start()) * i64::from(CHUNK_SIZE);
-        let ids = ys
+    /// The column at local `(x, z)` of four chunks stacked at `(cx, cz)`,
+    /// bottom up.
+    fn column(generator: &Generator, cx: i32, cz: i32, x: u8, z: u8) -> Vec<BlockId> {
+        (-2..=1)
             .flat_map(|cy| {
                 let chunk = generate(generator, pos(cx, cy, cz));
                 (0..32).map(move |y| chunk.get(LocalPos::new(x, y, z).expect("local")))
             })
-            .collect();
-        (bottom, ids)
+            .collect()
     }
 
     #[test]
@@ -240,7 +237,7 @@ mod tests {
             };
             let generator = generator(def);
             for (x, z) in [(0, 0), (5, 31), (31, 7), (16, 16)] {
-                let (_, ids) = column(&generator, -1, 0, x, z);
+                let ids = column(&generator, -1, 0, x, z);
                 let solid = ids.iter().take_while(|&&id| id != BlockId::AIR).count();
                 assert!(ids[solid..].iter().all(|&id| id == BlockId::AIR));
                 let depth = usize::from(soil_depth);
@@ -438,6 +435,7 @@ mod tests {
     struct Marker(BlockId);
 
     impl Stage for Marker {
+        // As in `Terrain`: the trait ties the name to `self`.
         #[allow(clippy::unnecessary_literal_bound)]
         fn name(&self) -> &str {
             "test:marker"
@@ -452,6 +450,7 @@ mod tests {
     struct Idle;
 
     impl Stage for Idle {
+        // As in `Terrain`: the trait ties the name to `self`.
         #[allow(clippy::unnecessary_literal_bound)]
         fn name(&self) -> &str {
             "test:idle"

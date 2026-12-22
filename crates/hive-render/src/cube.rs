@@ -558,11 +558,11 @@ mod tests {
     use hive_mesh::ChunkMesh;
 
     use super::*;
-    use crate::Scene;
     use crate::test_support::{
         CLEAR_BYTES, assert_all_pixels_near, clear_color, gauge, linear_to_srgb_byte, offscreen,
         origin_camera, read, render_frame, set_wireframe, srgb_to_linear,
     };
+    use crate::{Scene, test_support};
 
     const WIDTH: u32 = 64;
     const HEIGHT: u32 = 64;
@@ -769,7 +769,7 @@ mod tests {
         // what keeps it from drawing grey over the black.
         let cubes = [cube([0.0; 3], 1.0, RED)];
         for eye in [[0.9, 1.8, 1.5], [-1.4, 0.8, 1.9], [1.8, -1.2, -1.0]] {
-            let camera = crate::test_support::looking_at(Vec3::from(eye), Vec3::ZERO);
+            let camera = test_support::looking_at(Vec3::from(eye), Vec3::ZERO);
             let on = draw_with(camera, &cubes, Wireframe::On);
             let xray = draw_with(camera, &cubes, Wireframe::XRay);
             // The silhouette's pixels: black ones next to the clear color.
@@ -1049,12 +1049,7 @@ mod tests {
     /// The pixel of `WIDTH`x`HEIGHT` where `view_projection` puts `point`
     /// seen by `origin_camera`.
     fn pixel_of(point: [f32; 3]) -> (u32, u32) {
-        let matrix = view_projection(&origin_camera(), WIDTH as f32 / HEIGHT as f32);
-        let clip = matrix * Vec3::from(point).extend(1.0);
-        let ndc = clip.truncate() / clip.w;
-        let x = (ndc.x * 0.5 + 0.5) * WIDTH as f32;
-        let y = (0.5 - ndc.y * 0.5) * HEIGHT as f32;
-        (x as u32, y as u32)
+        test_support::pixel_of(&origin_camera(), (WIDTH, HEIGHT), point)
     }
 
     fn pixel_at(rgba: &[u8], (x, y): (u32, u32)) -> [u8; 4] {

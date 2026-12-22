@@ -2,12 +2,12 @@
 //! the frame.
 //!
 //! This crate implements the "Presentation" layer of `docs/ARCHITECTURE.md`
-//! and, from phase 3, its contract 3 (the render graph). Until the graph
-//! exists its pass list is two passes: the scene (clear the target, then draw
-//! lit cubes and chunk meshes with a depth buffer, then the x-ray edges when
-//! asked, then the chunks' borders),
-//! then the debug UI over it (ADR 0006). It reports its timings as metrics (contract 5) and takes
-//! its quality settings as a struct (contract 4).
+//! and, from phase 3, its contract 3 (the render graph). Until the graph exists
+//! its pass list is two passes: the scene (clear the target, then draw lit
+//! cubes and chunk meshes with a depth buffer, then the x-ray edges when asked,
+//! then the chunks' borders), then the debug UI over it (ADR 0006). It reports
+//! its timings as metrics (contract 5) and takes its quality settings as a
+//! struct (contract 4).
 //!
 //! # What it does
 //!
@@ -20,13 +20,14 @@
 //!   surface by itself and reports whether anything was shown ([`Presented`]).
 //! - [`Renderer::set_block_textures`] takes a `hive-assets` `TextureArray`
 //!   (also on [`Offscreen`]): the pictures the faces of blocks show. A mesh
-//!   vertex and a face of a [`CubeInstance`] name a layer of it; a layer in
-//!   use is sampled (nearest when magnified, linear between mip levels when
-//!   minified, repeating), any other number, [`NO_TEXTURE`](hive_mesh::NO_TEXTURE)
-//!   included, shows the face's color. With no array, an empty one or the
-//!   setting `textures` off, every face shows its color. Where each point of a
-//!   face falls in its picture is the orientation table of
-//!   `docs/ARCHITECTURE.md`, computed in `cube.wgsl` and `mesh.wgsl`.
+//!   vertex and a face of a [`CubeInstance`] name a layer of it; a layer in use
+//!   is sampled (nearest when magnified, linear between mip levels when
+//!   minified, repeating), any other number,
+//!   [`NO_TEXTURE`](hive_mesh::NO_TEXTURE) included, shows the face's color.
+//!   With no array, an empty one or the setting `textures` off, every face
+//!   shows its color. Where each point of a face falls in its picture is the
+//!   orientation table of `docs/ARCHITECTURE.md`, computed in `cube.wgsl` and
+//!   `mesh.wgsl`.
 //! - [`RenderSettings`] and [`Renderer::apply_settings`]: `vsync` picks the
 //!   present mode and reconfigures the surface when it changes;
 //!   `chunk_borders` draws the twelve edges of each scene chunk's box (1 px
@@ -75,12 +76,12 @@
 //!   targets encode the frame through one private function, so they cannot
 //!   draw differently.
 //! - Shader reload: [`Renderer::reload_shader`] and
-//!   [`Offscreen::reload_shader`] replace the `cube`, `mesh`, `lines` or `ui` shader
-//!   with a new source while running (hot reload). The new source is built
-//!   inside a validation error scope and swapped in only if it made no error,
-//!   so a bad edit returns a [`ShaderError`] and the old shader keeps drawing.
-//!   [`SHADER_FILES`] lists the shaders' names and source paths for a caller
-//!   that watches them; the crate does not watch files itself.
+//!   [`Offscreen::reload_shader`] replace the `cube`, `mesh`, `lines` or `ui`
+//!   shader with a new source while running (hot reload). The new source is
+//!   built inside a validation error scope and swapped in only if it made no
+//!   error, so a bad edit returns a [`ShaderError`] and the old shader keeps
+//!   drawing. [`SHADER_FILES`] lists the shaders' names and source paths for a
+//!   caller that watches them; the crate does not watch files itself.
 //! - Pure helpers, tested without a GPU: [`surface_formats`], [`clamp_size`],
 //!   [`surface_action`] and [`view_projection`].
 //!
@@ -94,23 +95,23 @@
 //!   fatal. Recreating the device and its resources waits for the render graph
 //!   (phase 3), when passes own GPU resources.
 //! - `Offscreen` never skips a frame, has no present mode (so it ignores
-//!   `vsync`) and records no `render.acquire`; reading it back
-//!   blocks the thread, so it is not meant for the web's page thread.
+//!   `vsync`) and records no `render.acquire`; reading it back blocks the
+//!   thread, so it is not meant for the web's page thread.
 //! - It draws no line but the chunk borders, and none wider than 1 px: lines
 //!   drawn by games (block outlines, boxes) come with the milestone that needs
 //!   them. The wireframe's edges are the fill's own shading (and, in x-ray, the
-//!   second pass's), about 1 to 2 px wide, and rely on every drawn face being a quad (a [`ChunkMesh`](hive_mesh::ChunkMesh)'s
-//!   or a cube's): geometry that is not quads, such as block models, needs
-//!   another way to find its edges.
+//!   second pass's), about 1 to 2 px wide, and rely on every drawn face being a
+//!   quad (a [`ChunkMesh`](hive_mesh::ChunkMesh)'s or a cube's): geometry that
+//!   is not quads, such as block models, needs another way to find its edges.
 //! - It draws no shadows, specular light, more than one light, sky or
-//!   anti-aliasing, and does no culling of cubes or chunks: it draws every
-//!   cube and mesh it is given (frustum culling is phase 2). Its textures are
-//!   the block faces' color only: no transparency, normal or roughness maps,
-//!   anisotropic filtering or animation, and it decodes no picture and makes
-//!   no mip level (`hive-assets` does). It does not read chunks or the block
-//!   registry: a chunk is a list of cubes or
-//!   a mesh the caller keeps up to date, and it draws the geometry `hive-mesh`
-//!   makes without knowing which blocks it came from (ADR 0014).
+//!   anti-aliasing, and does no culling of cubes or chunks: it draws every cube
+//!   and mesh it is given (frustum culling is phase 2). Its textures are the
+//!   block faces' color only: no transparency, normal or roughness maps,
+//!   anisotropic filtering or animation, and it decodes no picture and makes no
+//!   mip level (`hive-assets` does). It does not read chunks or the block
+//!   registry: a chunk is a list of cubes or a mesh the caller keeps up to
+//!   date, and it draws the geometry `hive-mesh` makes without knowing which
+//!   blocks it came from (ADR 0014).
 //! - It has no frame pacing and no clock: `hive` decides when a frame happens.
 //! - It does not run egui: `hive` owns the `egui::Context`, its input and its
 //!   widgets, and hands the output over. Paint callbacks (custom GPU drawing

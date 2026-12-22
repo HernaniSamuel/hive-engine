@@ -25,8 +25,9 @@ headless() {
         return 1
     fi
     # Besides glam (ADR 0010), the headless build may use hive-world (ADR 0013)
-    # and hive-worldgen (ADR 0018), and nothing else. `--depth 1 --prefix none` lists the direct normal
-    # dependencies, one name per line after the first, which is `hive` itself.
+    # and hive-worldgen (ADR 0018), and nothing else. `--depth 1 --prefix none`
+    # lists the direct normal dependencies, one name per line after the first,
+    # which is `hive` itself.
     direct=$(cargo tree -p hive --no-default-features -e normal --depth 1 --prefix none) || return $?
     extra=$(printf '%s\n' "$direct" | awk 'NR > 1 { print $1 }' | grep -v -x -e glam -e hive-world -e hive-worldgen)
     if [ -n "$extra" ]; then

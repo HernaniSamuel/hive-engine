@@ -670,7 +670,7 @@ mod tests {
         let (rgba, uploads) = draw_on(&mut target, &[with(ORIGIN, 2, &mesh)]);
         assert!(block_is_drawn(&rgba, ORIGIN, [0, 0, 0]));
         assert_eq!(uploads, 1);
-        assert!(target.cubes.chunk_count() == 0);
+        assert_eq!(target.cubes.chunk_count(), 0);
         assert_eq!(target.meshes.chunks.len(), 1);
 
         // And back.
