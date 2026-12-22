@@ -478,8 +478,10 @@ run their tests under Miri.
   `NaiveMesher` and `CullingMesher` implement it, and the shared test suite
   is `crates/hive-mesh/tests/meshers.rs`.
 - `hive_worldgen::Generator` (`crates/hive-worldgen/src/generator.rs`): runs
-  named `Stage`s over one chunk, each with seeds of its own (ADR 0019); no
-  terrain stage yet, and `hive` does not use it yet.
+  named `Stage`s over one chunk, each with seeds of its own (ADR 0019).
+  `Generator::new` takes a `WorldGenDef` (ADR 0018) and runs the terrain stage
+  (`src/terrain.rs`, noise in `src/noise.rs`); `cargo bench -p hive-worldgen`
+  times it. `hive` does not use it yet.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
   and the model for the next ones; it declares four blocks and fills one chunk
   of test shapes (`--screenshot chunk`, `panel`, `wireframe`, `xray`).

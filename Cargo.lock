@@ -1097,6 +1097,7 @@ dependencies = [
 name = "hive-worldgen"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "hive-world",
 ]
 

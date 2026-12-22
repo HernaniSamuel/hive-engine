@@ -5,12 +5,17 @@
 //! [`hive_world::ChunkBlocks`], which its caller hands to
 //! [`hive_world::World::replace_chunk`] (contract 1 of
 //! `docs/ARCHITECTURE.md`). It follows ADRs 0018 and 0019. Entry point: build
-//! a [`Generator`] from [`Stage`]s with [`Generator::with_stages`] and call
+//! a [`Generator`] from a [`WorldGenDef`] with [`Generator::new`], or from
+//! [`Stage`]s of its own with [`Generator::with_stages`], and call
 //! [`Generator::generate`] for each chunk.
 //!
 //! # What it does
 //!
 //! - [`Generator`]: an ordered list of stages run over one chunk.
+//! - [`WorldGenDef`] and [`TerrainDef`]: the seed and the settings of the
+//!   engine's stages, as plain data.
+//! - The stage `hive:terrain`: hills from gradient noise, a surface block over
+//!   soil over rock.
 //! - [`Stage`] and [`StageContext`]: a named step of generation, and what it
 //!   sees: the chunk's position and two seeds of its own.
 //!
@@ -20,7 +25,8 @@
 //!   does both.
 //! - It uses no thread, clock or file, and builds for the web like everything
 //!   else.
-//! - It has no terrain of its own yet.
+//! - Its terrain is a heightmap, one height per column: no overhangs, caves,
+//!   ores, structures, biomes or water.
 //!
 //! # Invariants
 //!
@@ -38,8 +44,11 @@
 //! - A stage writes only the chunk it is given.
 
 mod generator;
+mod noise;
 mod seed;
 mod stage;
+mod terrain;
 
-pub use generator::Generator;
+pub use generator::{Generator, WorldGenDef};
 pub use stage::{Stage, StageContext};
+pub use terrain::TerrainDef;

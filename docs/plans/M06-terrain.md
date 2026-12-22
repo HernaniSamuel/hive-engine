@@ -209,7 +209,7 @@ Node, any version since 18, for the gate.
     block can depend on after `floor` and a cast to an integer.
 
 ## 3. feat(worldgen): generate hilly terrain
-- Status: todo
+- Status: done
 - Changes: `noise.rs`, `terrain.rs`, `WorldGenDef`, `Generator::new`,
   `benches/generate.rs` (`surface`, `sky`, `deep`).
 - Tests: noise is within -1..=1 and continuous across cells and at negative
@@ -219,6 +219,48 @@ Node, any version since 18, for the gate.
   shortcut chunks equal the ones computed block by block; amplitude 0 is flat;
   NaN, infinite and out-of-range settings are clamped; the extreme `ChunkPos`
   do not overflow; another stage before or after changes nothing in this one.
+- Decisions:
+  - Measured on the development machine (`cargo bench -p hive-worldgen`,
+    release, medians): `generate/surface` 109 µs (chunk (0, 1, 0), which the
+    surface crosses; at most 250 µs is asked), `generate/sky` 0.52 µs,
+    `generate/deep` 1.43 µs. New code, so there is no "before".
+  - The benchmark asserts that each chunk is what its name says (mixed, all
+    air, no air), so a change of the noise cannot make it time another path.
+    `sky` is chunk (0, 4, 0) and `deep` (0, -1, 0). The crate takes `[lib]
+    bench = false`, as `hive-mesh` does.
+  - `WorldGenDef` lives in `generator.rs` beside `Generator::new`, `TerrainDef`
+    with the stage in `terrain.rs`. Both derive `Debug`, `Clone`, `Copy` and
+    `PartialEq`, which `hive` needs to compare a repeated request, and have no
+    `Default`: the block ids have none.
+  - The 3 bits pick a gradient counterclockwise from +x: (1, 0), (d, d),
+    (0, 1), (-d, d), (-1, 0), (-d, -d), (0, -1), (d, -d), d being
+    `FRAC_1_SQRT_2`.
+  - The offsets come from `mix(octave_seed)`: x from its high 32 bits and z
+    from its low 32 bits, each divided by 2^32. One word, exact in `f64`, and
+    a corner's hash mixes again before use.
+  - A block column samples the noise at its integer block coordinates, not at
+    the block's centre.
+  - `noise.rs` sums the octaves in `Fractal`, built once per chunk from the
+    stage seed, which the stage learns only when it runs. The factor sqrt(2)
+    can give 1 plus one rounding step for a single octave; only the sum is
+    clamped, as the plan says.
+  - The terrain stage writes only the blocks at and below the height and leaves
+    the rest of the chunk as it found it. The shortcut bounds are the height at
+    noise -1 and 1, computed by the same function as every column's, and
+    rounding and `floor` never decrease, so they bound exactly.
+  - `TerrainDef` is clamped in `Terrain::new` too, so the stage never holds a
+    setting out of range; `WorldGenDef::clamped` is `#[must_use]`.
+  - Tests of the terrain compare whole chunks with one computed block by block,
+    with bases that put the shortcut bounds on and beside chunk borders. The
+    heights across borders are read back from generated chunks: one surface
+    per column of stacked chunks and no step above 1 between neighbours, with
+    settings whose slope is below 1. The noise's continuity is a bound on the
+    jump over 2e-6 cells at cell edges.
+  - From the review: the octaves are checked against `noise` summed by hand
+    with each octave's seed, offsets and wavelength, and the definition's
+    settings by scaling: four times the wavelength gives the same heights at
+    four times the coordinates. Step 4's hashes would only pin what the code
+    does.
 
 ## 4. test(worldgen): check that native and web generate the same chunks
 - Status: todo

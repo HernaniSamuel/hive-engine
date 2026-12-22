@@ -1,9 +1,34 @@
-//! The ordered stages that make a chunk (ADR 0019).
+//! The ordered stages that make a chunk (ADR 0019), and the definition a game
+//! gives to get the engine's own (ADR 0018).
 
 use hive_world::{BlockId, ChunkBlocks, ChunkPos, is_valid_name};
 
 use crate::seed;
 use crate::stage::{Stage, StageContext};
+use crate::terrain::{Terrain, TerrainDef};
+
+/// What a game says about the world to generate: the seed and each engine
+/// stage's settings, as plain data (ADR 0018).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorldGenDef {
+    /// The world's seed: every stage's seeds come from it.
+    pub seed: u64,
+    /// The settings of the stage `hive:terrain`.
+    pub terrain: TerrainDef,
+}
+
+impl WorldGenDef {
+    /// This definition with every setting brought into its range, a NaN
+    /// becoming the minimum. Two definitions that clamp to the same one
+    /// generate the same world.
+    #[must_use]
+    pub fn clamped(self) -> Self {
+        Self {
+            terrain: self.terrain.clamped(),
+            ..self
+        }
+    }
+}
 
 /// Generates chunks by running an ordered list of [`Stage`]s over each one.
 pub struct Generator {
@@ -12,6 +37,12 @@ pub struct Generator {
 }
 
 impl Generator {
+    /// A generator that runs the engine's stages with the settings of `def`,
+    /// clamped to their ranges ([`WorldGenDef::clamped`]).
+    pub fn new(def: &WorldGenDef) -> Self {
+        Self::with_stages(def.seed, vec![Box::new(Terrain::new(def.terrain))])
+    }
+
     /// A generator that runs `stages` in the order given, in the world of seed
     /// `seed`.
     ///
