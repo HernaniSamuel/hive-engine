@@ -1,0 +1,12 @@
+[package]
+name = "hive-worldgen"
+description = "HIVE systems layer: deterministic world generation in named stages"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+hive-world = { path = "../hive-world" }

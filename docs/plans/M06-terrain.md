@@ -176,7 +176,7 @@ Node, any version since 18, for the gate.
     nothing, as the design says first.
 
 ## 2. feat(worldgen): add seeds and generation stages
-- Status: todo
+- Status: done
 - Changes: `crates/hive-worldgen` with `seed.rs`, `stage.rs`,
   `generator.rs` (`with_stages`) and `clippy.toml` (the root one's settings
   repeated, since clippy reads only the nearest); ARCHITECTURE.md, crate map.
@@ -185,6 +185,28 @@ Node, any version since 18, for the gate.
   stage's seeds do not depend on the other stages; a bad or repeated name
   panics. Checked once by hand: `f64::sin` and a `HashMap` in the crate fail
   clippy.
+- Decisions:
+  - The seed derivations, beside `mix` and FNV-1a in `seed.rs`: the stage seed
+    is `mix(world_seed ^ fnv1a(name))`, and the chunk seed mixes the axes in
+    one after another, `mix(mix(mix(stage_seed ^ x) ^ y) ^ z)`, each
+    sign-extended to 64 bits: the shape the plan gives the octaves and the
+    noise's corners.
+  - `mix(x)` is SplitMix64's first output from the state `x`, so the reference
+    implementation's outputs test it. A test also pins one stage seed and one
+    chunk seed, computed apart from the code: step 4's hashes do not reach the
+    chunk seed, which the terrain does not use.
+  - `StageContext` has `position()`, `stage_seed()` and `chunk_seed()`, the
+    last computed when asked; only the generator builds one. `mix` and the
+    derivations stay private until a stage outside the crate needs them.
+  - `Generator` reads each name once, at construction, and keeps the stage's
+    seed beside it, not the world's seed. `hive:` names are not refused: the
+    engine's stages go through `with_stages` too.
+  - `clippy.toml` refuses, on `f32` and `f64`, the trigonometric, hyperbolic,
+    exponential, logarithm and power functions, `cbrt`, `hypot` and `mul_add`.
+    It allows the exact ones the ADR's list does not name (`abs`, `clamp`,
+    `min`, `max`, `round`, `ceil`, `trunc`), which the design needs to clamp.
+    `min` and `max` may return either zero for `+0.0` and `-0.0`, which no
+    block can depend on after `floor` and a cast to an integer.
 
 ## 3. feat(worldgen): generate hilly terrain
 - Status: todo

@@ -24,7 +24,7 @@ A crate is created by the milestone that first needs it, not before.
 | 0 Foundation | `hive-jobs` | background work on threads (native) or time-sliced (web) | planned (M7) |
 | 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | skeleton |
 | 1 Data | `hive-assets` | decoding textures, their mip levels and texture arrays; block models later | skeleton |
-| 2 Systems | `hive-worldgen` | terrain, biomes, structures | planned (M6) |
+| 2 Systems | `hive-worldgen` | terrain, biomes, structures | skeleton |
 | 2 Systems | `hive-mesh` | chunk → GPU-ready geometry | skeleton |
 | 2 Systems | `hive-lighting` | CPU light propagation (block light, skylight) | planned (phase 3) |
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | planned (M8) |
@@ -477,6 +477,9 @@ run their tests under Miri.
   (a chunk, its six neighbours and a `BlockTable`) into a `ChunkMesh`;
   `NaiveMesher` and `CullingMesher` implement it, and the shared test suite
   is `crates/hive-mesh/tests/meshers.rs`.
+- `hive_worldgen::Generator` (`crates/hive-worldgen/src/generator.rs`): runs
+  named `Stage`s over one chunk, each with seeds of its own (ADR 0019); no
+  terrain stage yet, and `hive` does not use it yet.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
   and the model for the next ones; it declares four blocks and fills one chunk
   of test shapes (`--screenshot chunk`, `panel`, `wireframe`, `xray`).
