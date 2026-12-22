@@ -70,10 +70,15 @@ mod tests {
         let mut slot = None;
         DepthBuffer::view_for(&mut slot, device, (16, 9));
         assert_eq!(slot.as_ref().map(DepthBuffer::size), Some((16, 9)));
+        // wgpu compares textures by identity, so a clone of the handle tells
+        // whether `view_for` kept the texture or made another of the same size.
+        let texture = |slot: &Option<DepthBuffer>| slot.as_ref().map(|d| d.texture.clone());
+        let first = texture(&slot);
         // The same size keeps the texture it has; another replaces it.
         DepthBuffer::view_for(&mut slot, device, (16, 9));
-        assert_eq!(slot.as_ref().map(DepthBuffer::size), Some((16, 9)));
+        assert_eq!(texture(&slot), first);
         DepthBuffer::view_for(&mut slot, device, (32, 18));
         assert_eq!(slot.as_ref().map(DepthBuffer::size), Some((32, 18)));
+        assert_ne!(texture(&slot), first);
     }
 }
