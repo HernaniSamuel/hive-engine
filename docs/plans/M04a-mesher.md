@@ -550,7 +550,7 @@ workspace) becomes a dependency of `hive-mesh`.
     app yet; step 7 does).
 
 ## 7. feat(hive): mesh the world's chunks and switch how they are drawn
-- Status: todo
+- Status: done
 - Changes: `hive` `Cargo.toml` (`hive-mesh` under `client`),
   `client/chunks.rs` (the cache above), `ChunkDrawing`, `ChunkSettings` on
   the panel, `app.rs` and `screenshot.rs` (`chunk_drawing`); every
@@ -566,3 +566,84 @@ workspace) becomes a dependency of `hive-mesh`.
   a small world in `Cubes`, `NaiveMesh` and `CullingMesh` gives the same
   picture, within a per-channel tolerance and a share of differing pixels
   the step measures and states in a comment.
+- Decisions:
+  - `ChunkDrawing` and `ChunkSettings` live in a new `client/drawing.rs`, apart
+    from the cache in `chunks.rs`: the cache reads them and the panel writes them,
+    and the file is the one place that maps the enum to the panel's index.
+    `ChunkDrawing` is `pub` (a `Screenshot` field, exported from `hive`);
+    `ChunkSettings` is `pub(super)`, since no game has a use for it. Its group name
+    is `chunks` and its two labels `drawing` (a choice: `cubes`, `naive`,
+    `culling`, one word each for the narrow combo box) and `remesh every frame`.
+    `from_index` maps an index out of range to the default (`CullingMesh`), as the
+    contract says; `ChunkSettings::drawing(d)` is the settings of one mode with
+    no remeshing, for screenshots and tests. The group sits after `render` in the
+    panel.
+  - `ChunkCubes` became `ChunkCache`, which holds the `BlockTable` (built in
+    `new(&BlockRegistry)` from the world's registry: the app takes it from the
+    runner's world before the runner moves into the app; `screenshot` likewise) and
+    a counter, `last_version`. The renderer's version for a chunk is the counter's
+    value at its last build, taken at every build of any chunk, so it never repeats
+    for an origin, not even for one that left the world and came back (a test pins
+    it). `update(world, settings, &mut Metrics) -> usize` takes the settings by
+    value (clippy's `trivially_copy_pass_by_ref`: 2 bytes) and records the metrics
+    itself, so the window and the screenshot cannot differ.
+  - A chunk's geometry is an enum `Geometry { Cubes(Vec), Mesh(ChunkMesh) }`, one
+    at a time, not both: a chunk of cubes is a megabyte, and keeping the unused
+    kind would hold it for nothing. Rebuilding in the same kind keeps the
+    allocation (a test compares the buffer's address under `remesh every frame`);
+    a change of kind drops the other and starts a new one. It is moved out with
+    `mem::replace` and put back, which allocates nothing.
+  - The versions a chunk was built from are `[u64; 7]`: its own and the six
+    neighbours' in `Face::ALL` order. A missing neighbour is 0, which is safe
+    because the world stamps a chunk the first time it changes, from 1 (a chunk
+    exists only after a non-air write, which always changes it). `cubes` fills the
+    six with 0, so a neighbour never makes it stale; the mode is kept apart in the
+    entry, so a mode change is stale even when the versions are equal. The
+    neighbour versions are read through `ChunkView::new`, which does six map
+    lookups per chunk per frame in the mesh modes; the same view is then handed to
+    the mesher when the chunk is stale. One chunk now; the lookups are M7's to
+    measure (the `ChunkView` docs already say so). The `(Some(mesher), None)`
+    arm is `unreachable!`: the position comes from `world.chunks()`.
+  - `mesh` is recorded only in a call that built a chunk (as `sim` is only in
+    frames with a tick), and `mesh.chunks` every call. Recording a zero every
+    frame would drag the mean of `mesh` toward nothing and hide what a meshing
+    frame costs; the price is that the `mesh` row leaves the panel a second after
+    the last build. With `remesh every frame` on it is steady. The timer covers
+    the whole call, version checks and the drop of vanished chunks included, since
+    that is what "whatever turns chunks into the renderer's geometry in the frame"
+    means.
+  - `Screenshot::chunk_drawing` has no default (the struct has none), and the
+    sandbox states `CullingMesh`. The screenshot's `ChunkSettings` never has
+    `remesh every frame`. The panel of a screenshot lists both groups, `render` and
+    `chunks`, in that order.
+  - The three-mode test (`the_three_drawing_modes_give_the_same_picture`) renders
+    a 10 x 4 x 6 block region of three colors that crosses the chunk border at
+    x = 32, with two holes that expose inner faces and a floating block in another
+    chunk, from a corner at 12 m, at 320 x 180, borders off, no panel. Measured on
+    the software adapter (WARP): cubes against naive and cubes against culling
+    differ in no pixel at all. The assertion allows 2 levels per channel and 0.5%
+    of the pixels (288) beyond that: slack for another driver, not something this
+    adapter used. The picture cannot show which mode drew it, so the test would
+    still pass if `chunk_drawing` were ignored; that plumbing is one line
+    (`ChunkSettings::drawing(spec.chunk_drawing)`) and the modes themselves are
+    pinned by the cache tests (quad counts, versions, kinds of geometry).
+  - Cache tests beyond the plan's list: the geometry is exactly what the mesher
+    makes for each mode (compared with a direct `Mesher::mesh` on a `ChunkView`);
+    a neighbour that appears hides a face in the culling mode and not in the naive
+    one; a chunk that touches only at an edge is not a neighbour; a change of mode
+    gives a new kind of geometry and a new version; a remesh keeps the allocation;
+    an empty world still sets the gauge. The `update` helper of the tests records
+    one frame of metrics per call, so `mesh.chunks` and the `mesh` timing are read
+    back from a real `Metrics`.
+  - The `hive` crate's `Cargo.toml` takes `hive-mesh` as an optional dependency
+    of `client` (`dep:hive-mesh`); the `headless` gate still passes: it lists
+    `hive`'s direct dependencies without `client` and finds glam and `hive-world`
+    only. `Cargo.lock` gains `hive-mesh` under `hive`.
+  - The plan says the `Screenshot` tests' struct literals change: only `spec()`
+    has a full literal, the rest use `..spec()`, so one literal changed.
+  - Seen in `--screenshot panel` (1280 x 720): the panel is now taller than the
+    picture, so the last two sliders of the game (`sandbox:speed`,
+    `sandbox:sensitivity`) are cut off at the bottom. Nothing the plan's "You see"
+    names is hidden (`mesh`, `mesh.chunks`, `render.triangles` and the `chunks`
+    group are visible), and the size is the sandbox's; left as it is, for the
+    owner to decide whether the panel scene gets a taller picture.

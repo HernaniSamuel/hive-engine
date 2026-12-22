@@ -228,9 +228,20 @@ at one origin is uploaded by one painter and freed by the other. The gauge
 `render.chunk_uploads` is the number of uploads in the frame (of either kind)
 and `render.triangles` the triangles the scene pass's fill draws (12 a cube,
 `indices / 3` a mesh). `hive`'s client
-feeds it from the world: `ChunkCubes` (`client/chunks.rs`) keeps each chunk's
-instances (one per non-air block) and rebuilds them only when the chunk's
-version changes, in the window and in screenshots alike. The camera uniform
+feeds it from the world: `ChunkCache` (`client/chunks.rs`) keeps each chunk's
+geometry in the mode of `ChunkDrawing` (`client/drawing.rs`): `Cubes` (one
+instance per non-air block, M3), `NaiveMesh` or `CullingMesh` (the mesh of
+`hive-mesh`'s mesher of that name; the default is the culling one). It builds a
+chunk only when it has to: the chunk's version changed (the world's), the mode
+changed, `remesh every frame` is on, or (in the mesh modes, which read the six
+face neighbours) a neighbour's version changed or a neighbour appeared. The
+version it hands the renderer is its own counter's, taken at each build, so an
+origin never gets one twice. It records `mesh.chunks` (the chunks built in the
+frame, every frame) and `mesh` (the time of a frame that built any), in the
+window and in screenshots alike. The mode and `remesh every frame` are the
+panel's `chunks` settings group (`ChunkSettings`, next to `render`); the group
+is the app's, not the renderer's, since what a mesher does is not the
+renderer's. The camera uniform
 is written for every scene, with cubes or without. The scene pass ends with
 the chunks' *borders* when `RenderSettings::chunk_borders` is on (default: in
 a debug build): the twelve edges of each scene chunk's box, empty chunks too,
@@ -297,9 +308,13 @@ as a frame of the loop, and the picture is rendered three times, the last one
 kept, so that egui has sized the panel and it lists the `ui` and `render.*`
 timings of the earlier renders. The world's chunks are drawn too, from the world
 the game's ticks wrote (`client/chunks.rs`, the same cache as the window's, so
-the two pictures are drawn alike), and `Screenshot::chunk_borders` says whether
+the two pictures are drawn alike), `Screenshot::chunk_borders` says whether
 their borders are on: the screenshot applies it to its `Offscreen`, so a picture
-does not depend on the build profile.
+does not depend on the build profile, and `Screenshot::chunk_drawing` is the
+`ChunkDrawing` the chunks are built in. A test renders one world in the three
+modes and finds the pictures equal within a stated tolerance. The cache meshes
+in the first of a panel scene's three renders and not in the later two, so the
+panel lists `mesh.chunks` with a maximum of 1.
 
 **Debug UI.** The debug panel is egui (ADR 0006). `hive-render` does not run
 egui; it only paints what egui produced: `hive_render::UiFrame` (meshes,

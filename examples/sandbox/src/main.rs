@@ -1,10 +1,17 @@
 //! The sandbox: HIVE's test game, which runs on desktop and in the browser.
 //!
-//! One chunk of test shapes, lit by the fixed sun of `cube.wgsl`: a
+//! One chunk of test shapes, lit by the fixed sun of the renderer's shaders: a
 //! checkerboard floor of stone and dirt, a staircase of brick and a sphere of
 //! grass, each block type in its own color, with the chunk's edges drawn over
 //! them. The game declares the four blocks in `init` and fills the chunk in one
-//! batch on its first tick (ADR 0012, 0013). Behind it is a background whose
+//! batch on its first tick (ADR 0012, 0013). The engine meshes the chunk and
+//! draws the mesh of the face-culling mesher (ADR 0014); the `chunks` group of
+//! the debug panel switches live between three ways of drawing it, which look
+//! the same: `cubes` (one instanced cube per block, M3), `naive` (a mesh with
+//! every face of every block) and `culling` (a mesh without the faces that
+//! blocks hide), and its `remesh every frame` toggle makes the engine build the
+//! chunk again in every frame, as editing blocks does. The game knows none of
+//! this: it only places blocks. Behind it is a background whose
 //! hue turns once every 10 seconds, and a camera to fly around the chunk. The
 //! simulation computes the hue at the tick rate and the
 //! presentation interpolates it between ticks, so the color glides at any
@@ -26,7 +33,7 @@
 //! slider for each, and a change reaches the game on the next tick.
 //!
 //! `cargo run -p sandbox -- --screenshot chunk` renders the scene `chunk` (the
-//! start view after a fixed number of ticks, chunk borders on) to
+//! start view after a fixed number of ticks, the culling mesh, chunk borders on) to
 //! `target/screenshots/chunk.png` without opening a window, and exits: how
 //! agents see what a step draws. The scene `panel` is the same with the debug
 //! panel. It is desktop only and
@@ -44,8 +51,8 @@ use std::path::PathBuf;
 
 use hive::math::{Quat, Vec3};
 use hive::{
-    ActionId, BlockDef, BlockId, Button, Camera, Color, Config, Frame, Game, Look, ParamId,
-    PresentInput, Screenshot, Setup, SetupError, TickInput, TickRate, World, WorldPos,
+    ActionId, BlockDef, BlockId, Button, Camera, ChunkDrawing, Color, Config, Frame, Game, Look,
+    ParamId, PresentInput, Screenshot, Setup, SetupError, TickInput, TickRate, World, WorldPos,
 };
 
 /// Seconds the hue takes to turn once, at any tick rate.
@@ -539,6 +546,9 @@ impl Scene {
             // On in every profile, so that a picture does not depend on the
             // build (`RenderSettings::chunk_borders` is on in debug only).
             chunk_borders: true,
+            // What the window starts with, stated so that a change of the
+            // default does not change the scenes.
+            chunk_drawing: ChunkDrawing::CullingMesh,
         }
     }
 }

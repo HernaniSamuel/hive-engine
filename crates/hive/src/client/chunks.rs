@@ -1,85 +1,210 @@
-//! The world's chunks as the renderer's cubes: [`ChunkCubes`].
+//! The world's chunks as the renderer's geometry: [`ChunkCache`].
 //!
-//! The renderer keeps each chunk's cubes on the GPU and uploads them only when
+//! The renderer keeps each chunk's geometry on the GPU and uploads it only when
 //! the chunk's version changes (`hive_render::SceneChunk`). This cache is the
-//! other half of that promise: it turns a chunk into its instances once per
-//! version, not once per frame, and hands the renderer the same cubes under the
-//! same version until the world changes the chunk (ADR 0013).
+//! other half of that promise: it turns a chunk into cubes or a mesh once per
+//! version, not once per frame, and hands the renderer the same geometry under
+//! the same version until the world changes the chunk (ADR 0013). One cache
+//! serves the three [`ChunkDrawing`]s, so that the mode can change while the
+//! program runs.
 
 use std::collections::BTreeMap;
+use std::mem;
 
+use hive_diagnostics::{Metrics, Stopwatch};
+use hive_mesh::{
+    BlockTable, ChunkMesh, ChunkView, CullingMesher, Face, MESH, MESH_CHUNKS, Mesher, NaiveMesher,
+};
 use hive_render::{ChunkGeometry, CubeInstance, SceneChunk};
-use hive_world::{BlockId, Chunk, ChunkPos, World};
+use hive_world::{BlockId, BlockRegistry, Chunk, ChunkPos, World};
 
+use super::drawing::{ChunkDrawing, ChunkSettings};
 use crate::CHUNK_SIZE;
 
-/// The color of a block its registry does not know. A chunk only holds ids its
-/// world's registry gave, so this is not reachable; it is magenta, not a panic,
-/// so that a bug shows in the picture and does not take the window down.
-const UNKNOWN_BLOCK_COLOR: [f32; 4] = [1.0, 0.0, 1.0, 1.0];
+/// The versions a chunk was built from: its own and its six neighbours', in the
+/// order of [`Face::ALL`]. A missing neighbour is 0, which no chunk has: the
+/// world stamps a chunk the first time it changes, from 1 (`hive-world`'s
+/// `World` docs), so a neighbour appearing is a difference.
+type SeenVersions = [u64; 7];
 
-/// One chunk's cubes and the version of the chunk they were built from.
+/// What a chunk was built into: cubes or a mesh. Holding one at a time frees
+/// the other's memory (a chunk of cubes is a megabyte) when the mode changes.
 #[derive(Debug)]
-struct Entry {
-    version: u64,
-    cubes: Vec<CubeInstance>,
+enum Geometry {
+    Cubes(Vec<CubeInstance>),
+    Mesh(ChunkMesh),
 }
 
-/// A cache of the cubes of every chunk of a [`World`], one instance per
-/// non-air block, each rebuilt only when its chunk's version changed.
-///
-/// Each frame the app calls [`update`](Self::update) with the world and then
-/// [`scene_chunks`](Self::scene_chunks) for the renderer. Chunks are kept in
-/// [`ChunkPos`] order, so what the renderer is given does not depend on
-/// anything but the world (ADR 0004).
-#[derive(Debug, Default)]
-pub(super) struct ChunkCubes {
-    entries: BTreeMap<ChunkPos, Entry>,
-}
-
-impl ChunkCubes {
-    pub(super) fn new() -> Self {
-        Self::default()
+impl Geometry {
+    /// Replaces the cubes with those of `chunk` (at `pos`). The allocation of
+    /// the cubes already here is kept, so a chunk that is edited again and again
+    /// allocates once; a mesh here is dropped.
+    fn fill_cubes(&mut self, pos: ChunkPos, chunk: &Chunk, table: &BlockTable) {
+        let mut cubes = match mem::replace(self, Self::Cubes(Vec::new())) {
+            Self::Cubes(cubes) => cubes,
+            Self::Mesh(_) => Vec::new(),
+        };
+        cubes.clear();
+        cubes.extend(
+            chunk
+                .blocks()
+                .filter(|&(_, id)| id != BlockId::AIR)
+                .map(|(local, id)| {
+                    let block = pos.block(local);
+                    CubeInstance {
+                        // The block's middle: a block spans [x, x + 1). Exact as
+                        // an `f32` up to 2^24 (see the plan's out-of-scope line
+                        // on rendering far from the origin; ADR 0010).
+                        center: [
+                            block.x as f32 + 0.5,
+                            block.y as f32 + 0.5,
+                            block.z as f32 + 0.5,
+                        ],
+                        size: 1.0,
+                        color: table.color(id),
+                    }
+                }),
+        );
+        *self = Self::Cubes(cubes);
     }
 
-    /// Brings the cache up to `world`: rebuilds the chunks whose version
-    /// differs from the one last seen (or that are new), and drops those the
-    /// world no longer has. Returns how many chunks it rebuilt.
+    /// Replaces the mesh with what `mesher` makes of `view`, in the allocations
+    /// of the mesh already here; cubes here are dropped.
+    fn fill_mesh(&mut self, mesher: &dyn Mesher, view: &ChunkView<'_>) {
+        let mut mesh = match mem::replace(self, Self::Mesh(ChunkMesh::new())) {
+            Self::Mesh(mesh) => mesh,
+            Self::Cubes(_) => ChunkMesh::new(),
+        };
+        mesher.mesh(view, &mut mesh);
+        *self = Self::Mesh(mesh);
+    }
+}
+
+/// One chunk's geometry and what it was built from.
+#[derive(Debug)]
+struct Entry {
+    /// The mode the geometry was built for.
+    drawing: ChunkDrawing,
+    /// The versions of the chunk and its neighbours that the geometry shows.
+    seen: SeenVersions,
+    /// The version handed to the renderer: from the cache's counter, not the
+    /// world's.
+    version: u64,
+    geometry: Geometry,
+}
+
+/// A cache of the geometry of every chunk of a [`World`], in the mode the
+/// settings ask for, each chunk rebuilt only when it has to be.
+///
+/// Each frame the app calls [`update`](Self::update) with the world and the
+/// settings, and then [`scene_chunks`](Self::scene_chunks) for the renderer.
+/// Chunks are kept in [`ChunkPos`] order, so what the renderer is given does not
+/// depend on anything but the world (ADR 0004).
+///
+/// It holds the [`BlockTable`] of the world's registry, which is frozen after
+/// `init`, so a cache is made for one world's registry.
+#[derive(Debug)]
+pub(super) struct ChunkCache {
+    entries: BTreeMap<ChunkPos, Entry>,
+    table: BlockTable,
+    /// The last version handed out. The renderer compares versions for
+    /// equality and trusts that an origin and a version mean one geometry, so
+    /// every build takes the next value, whichever chunk it is for (a chunk
+    /// rebuilt in place by `remesh every frame` still gets a new one).
+    last_version: u64,
+}
+
+impl ChunkCache {
+    /// An empty cache for a world whose blocks are those of `registry`.
+    pub(super) fn new(registry: &BlockRegistry) -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            table: BlockTable::new(registry),
+            last_version: 0,
+        }
+    }
+
+    /// Brings the cache up to `world` in the mode of `settings`, and says how
+    /// many chunks it built.
+    ///
+    /// A chunk is built when it is new to the cache, when its version differs
+    /// from the one last built from, when the mode differs, when (in the mesh
+    /// modes) the version of one of its six face neighbours differs or a
+    /// neighbour appeared (a mesh reads them; `cubes` does not), and in every
+    /// frame with `settings.remesh_every_frame`. Chunks the world no longer has
+    /// are dropped.
+    ///
+    /// Records `mesh.chunks` (a gauge, every call: how many chunks were built)
+    /// and, in a call that built any, `mesh` (the time of the whole call). A
+    /// call that built nothing records no time, as `sim` does for a frame with
+    /// no tick, so the mean of `mesh` is the cost of a frame that meshes and
+    /// not that cost spread over the frames that did not.
     ///
     /// A version is compared for equality, as the renderer does, so the cache
     /// is only right for one world at a time: a different world may reuse a
     /// version for other blocks.
-    pub(super) fn update(&mut self, world: &World) -> usize {
+    pub(super) fn update(
+        &mut self,
+        world: &World,
+        settings: ChunkSettings,
+        metrics: &mut Metrics,
+    ) -> usize {
+        let stopwatch = Stopwatch::start();
+        let drawing = settings.drawing;
+        let mesher: Option<&dyn Mesher> = match drawing {
+            ChunkDrawing::Cubes => None,
+            ChunkDrawing::NaiveMesh => Some(&NaiveMesher),
+            ChunkDrawing::CullingMesh => Some(&CullingMesher),
+        };
         let mut rebuilt = 0;
         for (pos, chunk) in world.chunks() {
-            match self.entries.get_mut(&pos) {
-                Some(entry) if entry.version == chunk.version() => {}
-                Some(entry) => {
-                    fill(entry, world, pos, chunk);
-                    rebuilt += 1;
-                }
-                None => {
-                    let mut entry = Entry {
-                        version: 0,
-                        cubes: Vec::new(),
-                    };
-                    fill(&mut entry, world, pos, chunk);
-                    self.entries.insert(pos, entry);
-                    rebuilt += 1;
-                }
+            // The view's six lookups are what tell the neighbours' versions, so
+            // it is made for every chunk every frame in the mesh modes: one
+            // chunk now, and M7 measures it when there are many.
+            let view = mesher.and_then(|_| ChunkView::new(world, &self.table, pos));
+            let seen = seen_versions(chunk, view.as_ref());
+            let current = self
+                .entries
+                .get(&pos)
+                .is_some_and(|entry| entry.drawing == drawing && entry.seen == seen);
+            if current && !settings.remesh_every_frame {
+                continue;
             }
+
+            self.last_version += 1;
+            let entry = self.entries.entry(pos).or_insert_with(|| Entry {
+                drawing,
+                seen,
+                version: 0,
+                geometry: Geometry::Cubes(Vec::new()),
+            });
+            entry.drawing = drawing;
+            entry.seen = seen;
+            entry.version = self.last_version;
+            match (mesher, &view) {
+                (Some(mesher), Some(view)) => entry.geometry.fill_mesh(mesher, view),
+                (None, _) => entry.geometry.fill_cubes(pos, chunk, &self.table),
+                // `pos` is one of the world's own chunks, so its view exists.
+                (Some(_), None) => unreachable!("the world has the chunk it just listed"),
+            }
+            rebuilt += 1;
         }
         // Every chunk of the world is cached now: what else is kept is gone
         // from the world. One lookup per entry, a frame; M7 (unloading) may
         // want a cheaper way once there are many chunks.
         self.entries.retain(|pos, _| world.chunk(*pos).is_some());
+
+        metrics.gauge(MESH_CHUNKS, rebuilt as u64);
+        if rebuilt > 0 {
+            metrics.record(MESH, stopwatch.elapsed());
+        }
         rebuilt
     }
 
     /// The cached chunks as the renderer takes them, in [`ChunkPos`] order.
     ///
-    /// One small allocation per call: the slice borrows the cubes, so it cannot
-    /// outlive the frame to be reused.
+    /// One small allocation per call: the slice borrows the geometry, so it
+    /// cannot outlive the frame to be reused.
     pub(super) fn scene_chunks(&self) -> Vec<SceneChunk<'_>> {
         self.entries
             .iter()
@@ -89,53 +214,46 @@ impl ChunkCubes {
                     origin: [origin.x, origin.y, origin.z],
                     size: CHUNK_SIZE.unsigned_abs(),
                     version: entry.version,
-                    geometry: ChunkGeometry::Cubes(&entry.cubes),
+                    geometry: match &entry.geometry {
+                        Geometry::Cubes(cubes) => ChunkGeometry::Cubes(cubes),
+                        Geometry::Mesh(mesh) => ChunkGeometry::Mesh(mesh),
+                    },
                 }
             })
             .collect()
     }
 }
 
-/// Replaces `entry`'s cubes with those of `chunk` (at `pos` in `world`) and
-/// its version with the chunk's. The cubes' allocation is kept, so a chunk
-/// that is edited again and again allocates once.
-fn fill(entry: &mut Entry, world: &World, pos: ChunkPos, chunk: &Chunk) {
-    entry.version = chunk.version();
-    let registry = world.registry();
-    entry.cubes.clear();
-    entry.cubes.extend(
-        chunk
-            .blocks()
-            .filter(|&(_, id)| id != BlockId::AIR)
-            .map(|(local, id)| {
-                let block = pos.block(local);
-                let color = registry.properties(id).map_or(UNKNOWN_BLOCK_COLOR, |p| {
-                    [p.color[0], p.color[1], p.color[2], 1.0]
-                });
-                CubeInstance {
-                    // The block's middle: a block spans [x, x + 1). Exact as an
-                    // `f32` up to 2^24 (see the plan's out-of-scope line on
-                    // rendering far from the origin; ADR 0010).
-                    center: [
-                        block.x as f32 + 0.5,
-                        block.y as f32 + 0.5,
-                        block.z as f32 + 0.5,
-                    ],
-                    size: 1.0,
-                    color,
-                }
-            }),
-    );
+/// The versions `chunk` is built from: its own, and its neighbours' when there
+/// is a `view` (the mesh modes); 0 for a neighbour that is missing and for all
+/// six in `cubes`, which reads none.
+fn seen_versions(chunk: &Chunk, view: Option<&ChunkView<'_>>) -> SeenVersions {
+    let mut seen = [0; 7];
+    seen[0] = chunk.version();
+    if let Some(view) = view {
+        for (slot, face) in seen[1..].iter_mut().zip(Face::ALL) {
+            *slot = view.neighbour(face).map_or(0, Chunk::version);
+        }
+    }
+    seen
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hive_diagnostics::Instant;
     use hive_world::{BlockProperties, RegistryBuilder, WorldPos};
 
-    fn world() -> (World, BlockId, BlockId) {
+    const MODES: [ChunkDrawing; 3] = [
+        ChunkDrawing::Cubes,
+        ChunkDrawing::NaiveMesh,
+        ChunkDrawing::CullingMesh,
+    ];
+    const MESH_MODES: [ChunkDrawing; 2] = [ChunkDrawing::NaiveMesh, ChunkDrawing::CullingMesh];
+
+    fn builder() -> RegistryBuilder {
         let mut builder = RegistryBuilder::new();
-        let red = builder
+        builder
             .register(
                 "test:red",
                 BlockProperties {
@@ -144,7 +262,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let blue = builder
+        builder
             .register(
                 "test:blue",
                 BlockProperties {
@@ -153,19 +271,66 @@ mod tests {
                 },
             )
             .unwrap();
-        (World::new(builder.build()), red, blue)
+        builder
+    }
+
+    fn world() -> (World, BlockId, BlockId) {
+        let registry = builder().build();
+        let red = registry.id("test:red").unwrap();
+        let blue = registry.id("test:blue").unwrap();
+        (World::new(registry), red, blue)
     }
 
     fn at(x: i32, y: i32, z: i32) -> WorldPos {
         WorldPos::new(x, y, z)
     }
 
+    fn new_cache(world: &World) -> ChunkCache {
+        ChunkCache::new(world.registry())
+    }
+
+    fn cubes_settings() -> ChunkSettings {
+        ChunkSettings::drawing(ChunkDrawing::Cubes)
+    }
+
+    /// One call of `update` as one frame of metrics, and what it recorded:
+    /// (chunks built, the `mesh.chunks` gauge, whether `mesh` was timed).
+    fn frame(cache: &mut ChunkCache, world: &World, settings: ChunkSettings) -> (usize, u64, bool) {
+        let mut metrics = Metrics::new();
+        let rebuilt = cache.update(world, settings, &mut metrics);
+        metrics.end_frame(Instant::now());
+        let gauge = metrics
+            .gauges()
+            .find(|&(metric, _)| metric == MESH_CHUNKS)
+            .expect("mesh.chunks is set in every call")
+            .1
+            .last;
+        (rebuilt, gauge, metrics.timing(MESH).is_some())
+    }
+
+    /// Builds in `drawing` and returns how many chunks were built.
+    fn update(cache: &mut ChunkCache, world: &World, drawing: ChunkDrawing) -> usize {
+        frame(cache, world, ChunkSettings::drawing(drawing)).0
+    }
+
     /// The cubes of a chunk the cache handed out.
     fn cubes<'a>(chunk: &SceneChunk<'a>) -> &'a [CubeInstance] {
         match chunk.geometry {
             ChunkGeometry::Cubes(cubes) => cubes,
-            ChunkGeometry::Mesh(_) => panic!("this cache makes cubes"),
+            ChunkGeometry::Mesh(_) => panic!("this chunk is a mesh"),
         }
+    }
+
+    /// The mesh of a chunk the cache handed out.
+    fn mesh<'a>(chunk: &SceneChunk<'a>) -> &'a ChunkMesh {
+        match chunk.geometry {
+            ChunkGeometry::Mesh(mesh) => mesh,
+            ChunkGeometry::Cubes(_) => panic!("this chunk is cubes"),
+        }
+    }
+
+    fn versions(cache: &ChunkCache) -> Vec<u64> {
+        cache.scene_chunks().iter().map(|c| c.version).collect()
     }
 
     #[test]
@@ -178,19 +343,12 @@ mod tests {
                 (at(31, 31, 31), red),
             ])
             .unwrap();
-        let mut cache = ChunkCubes::new();
-        assert_eq!(cache.update(&world), 1);
+        let mut cache = new_cache(&world);
+        assert_eq!(update(&mut cache, &world, ChunkDrawing::Cubes), 1);
 
         let chunks = cache.scene_chunks();
         assert_eq!(chunks.len(), 1);
         assert_eq!((chunks[0].origin, chunks[0].size), ([0, 0, 0], 32));
-        assert_eq!(
-            chunks[0].version,
-            world
-                .chunk(ChunkPos::new(0, 0, 0).unwrap())
-                .unwrap()
-                .version()
-        );
         // Storage order: x fastest, then z, then y.
         assert_eq!(
             cubes(&chunks[0]),
@@ -219,8 +377,8 @@ mod tests {
         let (mut world, red, _) = world();
         // Negative coordinates: chunk (-1, 0, 1), local (31, 0, 0).
         world.set_block(at(-1, 0, 32), red).unwrap();
-        let mut cache = ChunkCubes::new();
-        cache.update(&world);
+        let mut cache = new_cache(&world);
+        update(&mut cache, &world, ChunkDrawing::Cubes);
         let chunks = cache.scene_chunks();
         assert_eq!(chunks[0].origin, [-32, 0, 32]);
         assert_eq!(cubes(&chunks[0]).len(), 1);
@@ -228,50 +386,95 @@ mod tests {
             cubes(&chunks[0])[0].center.map(f32::to_bits),
             [-0.5, 0.5, 32.5].map(f32::to_bits)
         );
+        // A mesh is in chunk-local positions: the renderer adds the origin.
+        update(&mut cache, &world, ChunkDrawing::CullingMesh);
+        let chunks = cache.scene_chunks();
+        assert_eq!(chunks[0].origin, [-32, 0, 32]);
+        assert!(
+            mesh(&chunks[0])
+                .vertices
+                .iter()
+                .all(|v| v.position.iter().all(|&c| (0.0..=32.0).contains(&c)))
+        );
     }
 
     #[test]
-    fn an_unchanged_version_rebuilds_nothing() {
-        let (mut world, red, _) = world();
-        world.set_block(at(1, 2, 3), red).unwrap();
-        let mut cache = ChunkCubes::new();
-        assert_eq!(cache.update(&world), 1);
-        let before = cubes(&cache.scene_chunks()[0]).as_ptr();
-        assert_eq!(cache.update(&world), 0);
-        assert_eq!(cache.update(&world), 0);
-        let chunks = cache.scene_chunks();
-        // The same cubes, in the same place.
-        assert_eq!(cubes(&chunks[0]).as_ptr(), before);
-        assert_eq!(cubes(&chunks[0]).len(), 1);
+    fn a_mesh_chunk_is_what_the_mesher_makes_of_it() {
+        let (mut world, red, blue) = world();
+        // Two blocks in a row share a face; a third sits in the next chunk.
+        world
+            .set_blocks(&[(at(1, 2, 3), red), (at(2, 2, 3), blue), (at(32, 0, 0), red)])
+            .unwrap();
+        let table = BlockTable::new(world.registry());
+        for (drawing, mesher) in [
+            (ChunkDrawing::NaiveMesh, &NaiveMesher as &dyn Mesher),
+            (ChunkDrawing::CullingMesh, &CullingMesher),
+        ] {
+            let mut cache = new_cache(&world);
+            update(&mut cache, &world, drawing);
+            for chunk in cache.scene_chunks() {
+                let pos = ChunkPos::new(chunk.origin[0] / 32, 0, 0).unwrap();
+                let view = ChunkView::new(&world, &table, pos).unwrap();
+                let mut expected = ChunkMesh::new();
+                mesher.mesh(&view, &mut expected);
+                assert_eq!(mesh(&chunk), &expected, "{drawing:?} at {:?}", chunk.origin);
+            }
+        }
+        // The two modes differ here (the shared face), so the test cannot pass
+        // with one mesher standing for the other.
+        let mut cache = new_cache(&world);
+        update(&mut cache, &world, ChunkDrawing::NaiveMesh);
+        let naive = mesh(&cache.scene_chunks()[0]).quad_count();
+        update(&mut cache, &world, ChunkDrawing::CullingMesh);
+        let culled = mesh(&cache.scene_chunks()[0]).quad_count();
+        assert_eq!((naive, culled), (12, 10));
+    }
+
+    #[test]
+    fn an_unchanged_world_rebuilds_nothing_in_any_mode() {
+        for drawing in MODES {
+            let (mut world, red, _) = world();
+            world.set_block(at(1, 2, 3), red).unwrap();
+            let mut cache = new_cache(&world);
+            assert_eq!(update(&mut cache, &world, drawing), 1, "{drawing:?}");
+            let version = versions(&cache);
+            assert_eq!(update(&mut cache, &world, drawing), 0, "{drawing:?}");
+            assert_eq!(update(&mut cache, &world, drawing), 0, "{drawing:?}");
+            // The same geometry under the same version.
+            assert_eq!(versions(&cache), version, "{drawing:?}");
+        }
     }
 
     #[test]
     fn a_changed_version_rebuilds_only_the_chunk_that_changed() {
+        for drawing in MODES {
+            let (mut world, red, blue) = world();
+            // Two chunks that are not neighbours, so only one is stale.
+            world
+                .set_blocks(&[(at(1, 2, 3), red), (at(96, 0, 0), red)])
+                .unwrap();
+            let mut cache = new_cache(&world);
+            assert_eq!(update(&mut cache, &world, drawing), 2);
+            let before = versions(&cache);
+
+            world.set_block(at(1, 2, 4), blue).unwrap();
+            assert_eq!(update(&mut cache, &world, drawing), 1, "{drawing:?}");
+            let after = versions(&cache);
+            assert_ne!(after[0], before[0]);
+            assert_eq!(after[1], before[1]);
+        }
+    }
+
+    #[test]
+    fn a_block_turned_to_air_leaves_no_instance() {
         let (mut world, red, blue) = world();
         world
-            .set_blocks(&[(at(1, 2, 3), red), (at(40, 0, 0), red)])
+            .set_blocks(&[(at(1, 2, 3), red), (at(1, 2, 4), blue)])
             .unwrap();
-        let mut cache = ChunkCubes::new();
-        assert_eq!(cache.update(&world), 2);
-        let version_of_far = cache.scene_chunks()[1].version;
-
-        world.set_block(at(1, 2, 4), blue).unwrap();
-        assert_eq!(cache.update(&world), 1);
-        let chunks = cache.scene_chunks();
-        assert_eq!(cubes(&chunks[0]).len(), 2);
-        assert_eq!(cubes(&chunks[1]).len(), 1);
-        assert_eq!(chunks[1].version, version_of_far);
-        assert_eq!(
-            chunks[0].version,
-            world
-                .chunk(ChunkPos::new(0, 0, 0).unwrap())
-                .unwrap()
-                .version()
-        );
-
-        // A block turned to air leaves no instance.
+        let mut cache = new_cache(&world);
+        update(&mut cache, &world, ChunkDrawing::Cubes);
         world.set_block(at(1, 2, 3), BlockId::AIR).unwrap();
-        assert_eq!(cache.update(&world), 1);
+        assert_eq!(update(&mut cache, &world, ChunkDrawing::Cubes), 1);
         assert_eq!(cubes(&cache.scene_chunks()[0]).len(), 1);
     }
 
@@ -279,11 +482,236 @@ mod tests {
     fn a_write_that_changes_nothing_rebuilds_nothing() {
         let (mut world, red, _) = world();
         world.set_block(at(1, 2, 3), red).unwrap();
-        let mut cache = ChunkCubes::new();
-        cache.update(&world);
+        let mut cache = new_cache(&world);
+        update(&mut cache, &world, ChunkDrawing::CullingMesh);
         // The world does not stamp a chunk that did not change (ADR 0013).
         world.set_block(at(1, 2, 3), red).unwrap();
-        assert_eq!(cache.update(&world), 0);
+        assert_eq!(update(&mut cache, &world, ChunkDrawing::CullingMesh), 0);
+    }
+
+    #[test]
+    fn a_neighbour_that_changes_rebuilds_the_chunk_in_the_mesh_modes_only() {
+        for drawing in MODES {
+            let (mut world, red, _) = world();
+            // Chunks (0, 0, 0) and (1, 0, 0), side by side.
+            world
+                .set_blocks(&[(at(31, 0, 0), red), (at(40, 0, 0), red)])
+                .unwrap();
+            let mut cache = new_cache(&world);
+            assert_eq!(update(&mut cache, &world, drawing), 2);
+
+            world.set_block(at(41, 0, 0), red).unwrap();
+            let expected = if drawing == ChunkDrawing::Cubes { 1 } else { 2 };
+            assert_eq!(update(&mut cache, &world, drawing), expected, "{drawing:?}");
+            // And then it is current again.
+            assert_eq!(update(&mut cache, &world, drawing), 0, "{drawing:?}");
+        }
+    }
+
+    #[test]
+    fn a_neighbour_that_appears_rebuilds_the_chunk_and_hides_its_face() {
+        for drawing in MESH_MODES {
+            let (mut world, red, _) = world();
+            world.set_block(at(31, 5, 5), red).unwrap();
+            let mut cache = new_cache(&world);
+            update(&mut cache, &world, drawing);
+            assert_eq!(mesh(&cache.scene_chunks()[0]).quad_count(), 6);
+
+            // A block of the next chunk touches the first one's +X face.
+            world.set_block(at(32, 5, 5), red).unwrap();
+            assert_eq!(update(&mut cache, &world, drawing), 2, "{drawing:?}");
+            let chunks = cache.scene_chunks();
+            let expected = if drawing == ChunkDrawing::CullingMesh {
+                5
+            } else {
+                6
+            };
+            assert_eq!(mesh(&chunks[0]).quad_count(), expected, "{drawing:?}");
+            assert_eq!(mesh(&chunks[1]).quad_count(), expected, "{drawing:?}");
+        }
+    }
+
+    #[test]
+    fn a_neighbour_that_appears_changes_nothing_in_cubes() {
+        let (mut world, red, _) = world();
+        world.set_block(at(31, 5, 5), red).unwrap();
+        let mut cache = new_cache(&world);
+        update(&mut cache, &world, ChunkDrawing::Cubes);
+        world.set_block(at(32, 5, 5), red).unwrap();
+        assert_eq!(update(&mut cache, &world, ChunkDrawing::Cubes), 1);
+    }
+
+    #[test]
+    fn a_chunk_that_touches_only_at_an_edge_is_not_a_neighbour() {
+        let (mut world, red, _) = world();
+        world.set_block(at(1, 0, 0), red).unwrap();
+        world.set_block(at(64, 0, 0), red).unwrap();
+        let mut cache = new_cache(&world);
+        update(&mut cache, &world, ChunkDrawing::CullingMesh);
+        // Chunk (1, 1, 0) shares only an edge with (0, 0, 0), and with (2, 0, 0)
+        // too: neither is rebuilt for it, only the new chunk is built.
+        world.set_block(at(32, 32, 0), red).unwrap();
+        assert_eq!(update(&mut cache, &world, ChunkDrawing::CullingMesh), 1);
+    }
+
+    #[test]
+    fn a_change_of_mode_rebuilds_every_chunk_once() {
+        let (mut world, red, _) = world();
+        world
+            .set_blocks(&[(at(1, 2, 3), red), (at(96, 0, 0), red)])
+            .unwrap();
+        let mut cache = new_cache(&world);
+        let mut previous = None;
+        for drawing in [
+            ChunkDrawing::Cubes,
+            ChunkDrawing::NaiveMesh,
+            ChunkDrawing::CullingMesh,
+            ChunkDrawing::Cubes,
+        ] {
+            assert_eq!(update(&mut cache, &world, drawing), 2, "{drawing:?}");
+            assert_eq!(update(&mut cache, &world, drawing), 0, "{drawing:?}");
+            // What the renderer is given is of the new kind.
+            for chunk in cache.scene_chunks() {
+                let is_cubes = matches!(chunk.geometry, ChunkGeometry::Cubes(_));
+                assert_eq!(is_cubes, drawing == ChunkDrawing::Cubes, "{drawing:?}");
+            }
+            let now = versions(&cache);
+            assert_ne!(Some(&now), previous.as_ref(), "{drawing:?}");
+            previous = Some(now);
+        }
+    }
+
+    #[test]
+    fn remeshing_every_frame_rebuilds_every_chunk_every_frame() {
+        for drawing in MODES {
+            let (mut world, red, _) = world();
+            world
+                .set_blocks(&[(at(1, 2, 3), red), (at(96, 0, 0), red)])
+                .unwrap();
+            let mut cache = new_cache(&world);
+            let settings = ChunkSettings {
+                drawing,
+                remesh_every_frame: true,
+            };
+            for _ in 0..3 {
+                assert_eq!(frame(&mut cache, &world, settings).0, 2, "{drawing:?}");
+            }
+            // Turned off, it stops.
+            assert_eq!(update(&mut cache, &world, drawing), 0, "{drawing:?}");
+        }
+    }
+
+    #[test]
+    fn a_remesh_keeps_the_allocations_of_the_geometry() {
+        for drawing in MODES {
+            let (mut world, red, _) = world();
+            world.set_block(at(1, 2, 3), red).unwrap();
+            let mut cache = new_cache(&world);
+            let settings = ChunkSettings {
+                drawing,
+                remesh_every_frame: true,
+            };
+            frame(&mut cache, &world, settings);
+            let address = |cache: &ChunkCache| {
+                let chunks = cache.scene_chunks();
+                match chunks[0].geometry {
+                    ChunkGeometry::Cubes(cubes) => cubes.as_ptr() as usize,
+                    ChunkGeometry::Mesh(mesh) => mesh.vertices.as_ptr() as usize,
+                }
+            };
+            let before = address(&cache);
+            frame(&mut cache, &world, settings);
+            assert_eq!(address(&cache), before, "{drawing:?}");
+        }
+    }
+
+    #[test]
+    fn a_version_handed_to_the_renderer_is_never_handed_again_for_its_origin() {
+        let (mut world, red, blue) = world();
+        world
+            .set_blocks(&[(at(1, 2, 3), red), (at(96, 0, 0), red)])
+            .unwrap();
+        let mut cache = new_cache(&world);
+        let mut seen: Vec<Vec<u64>> = vec![Vec::new(); 2];
+        let mut push = |cache: &ChunkCache| {
+            for (history, version) in seen.iter_mut().zip(versions(cache)) {
+                // The same version in two frames is the same geometry (nothing
+                // was rebuilt); it must not come back after a different one.
+                if history.last() != Some(&version) {
+                    assert!(
+                        !history.contains(&version),
+                        "{version} was handed twice: {history:?}"
+                    );
+                    history.push(version);
+                }
+            }
+        };
+        let remeshing = ChunkSettings {
+            remesh_every_frame: true,
+            ..ChunkSettings::default()
+        };
+        for step in 0..4 {
+            for settings in [
+                ChunkSettings::drawing(ChunkDrawing::Cubes),
+                ChunkSettings::drawing(ChunkDrawing::CullingMesh),
+                remeshing,
+                remeshing,
+                ChunkSettings::drawing(ChunkDrawing::Cubes),
+            ] {
+                frame(&mut cache, &world, settings);
+                push(&cache);
+            }
+            world
+                .set_block(at(1, 2, 4 + step), if step % 2 == 0 { blue } else { red })
+                .unwrap();
+        }
+        assert!(seen.iter().all(|history| history.len() > 10), "{seen:?}");
+    }
+
+    #[test]
+    fn a_chunk_that_returns_to_an_origin_does_not_reuse_a_version() {
+        let (mut world, red, _) = world();
+        world.set_block(at(0, 0, 0), red).unwrap();
+        let mut cache = new_cache(&world);
+        update(&mut cache, &world, ChunkDrawing::Cubes);
+        let first = versions(&cache)[0];
+
+        // A world cannot drop chunks before M7: another one stands for it.
+        let (empty, _, _) = self::world();
+        update(&mut cache, &empty, ChunkDrawing::Cubes);
+        assert!(cache.scene_chunks().is_empty());
+        update(&mut cache, &world, ChunkDrawing::Cubes);
+        assert_ne!(versions(&cache)[0], first);
+    }
+
+    #[test]
+    fn mesh_chunks_counts_the_chunks_built_and_mesh_is_timed_only_when_some_were() {
+        let (mut world, red, _) = world();
+        world
+            .set_blocks(&[(at(1, 2, 3), red), (at(96, 0, 0), red)])
+            .unwrap();
+        let mut cache = new_cache(&world);
+        let culling = ChunkSettings::default();
+
+        // The first frame builds both chunks.
+        assert_eq!(frame(&mut cache, &world, culling), (2, 2, true));
+        // Nothing changed: a gauge of 0, no time.
+        assert_eq!(frame(&mut cache, &world, culling), (0, 0, false));
+        // One chunk was edited.
+        world.set_block(at(1, 2, 4), red).unwrap();
+        assert_eq!(frame(&mut cache, &world, culling), (1, 1, true));
+        // A switch of mode builds all of them again.
+        let naive = ChunkSettings::drawing(ChunkDrawing::NaiveMesh);
+        assert_eq!(frame(&mut cache, &world, naive), (2, 2, true));
+        assert_eq!(frame(&mut cache, &world, naive), (0, 0, false));
+    }
+
+    #[test]
+    fn an_empty_world_builds_nothing_and_still_sets_the_gauge() {
+        let (world, _, _) = world();
+        let mut cache = new_cache(&world);
+        assert_eq!(frame(&mut cache, &world, cubes_settings()), (0, 0, false));
+        assert!(cache.scene_chunks().is_empty());
     }
 
     #[test]
@@ -292,14 +720,14 @@ mod tests {
         world
             .set_blocks(&[(at(0, 0, 0), red), (at(64, 0, 0), red)])
             .unwrap();
-        let mut cache = ChunkCubes::new();
-        assert_eq!(cache.update(&world), 2);
+        let mut cache = new_cache(&world);
+        assert_eq!(update(&mut cache, &world, ChunkDrawing::Cubes), 2);
         assert_eq!(cache.scene_chunks().len(), 2);
 
         // A world cannot drop chunks before M7: another one stands for it.
         let (mut other, red, _) = self::world();
         other.set_block(at(0, 0, 0), red).unwrap();
-        cache.update(&other);
+        update(&mut cache, &other, ChunkDrawing::Cubes);
         let chunks = cache.scene_chunks();
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].origin, [0, 0, 0]);
@@ -311,17 +739,9 @@ mod tests {
         world
             .set_blocks(&[(at(0, 0, 64), red), (at(-1, 0, 0), red), (at(0, 0, 0), red)])
             .unwrap();
-        let mut cache = ChunkCubes::new();
-        cache.update(&world);
+        let mut cache = new_cache(&world);
+        update(&mut cache, &world, ChunkDrawing::CullingMesh);
         let origins: Vec<[i32; 3]> = cache.scene_chunks().iter().map(|c| c.origin).collect();
         assert_eq!(origins, [[-32, 0, 0], [0, 0, 0], [0, 0, 64]]);
-    }
-
-    #[test]
-    fn an_empty_world_has_no_chunks() {
-        let (world, _, _) = world();
-        let mut cache = ChunkCubes::new();
-        assert_eq!(cache.update(&world), 0);
-        assert!(cache.scene_chunks().is_empty());
     }
 }

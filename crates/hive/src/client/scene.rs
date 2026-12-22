@@ -5,9 +5,9 @@ use hive_render::{CubeInstance, Scene, SceneCamera, SceneChunk};
 use crate::Frame;
 
 /// The renderer's [`Scene`] for `frame`: its clear color, camera and cubes,
-/// and the world's `chunks` (from [`ChunkCubes::scene_chunks`]).
+/// and the world's `chunks` (from [`ChunkCache::scene_chunks`]).
 ///
-/// [`ChunkCubes::scene_chunks`]: super::chunks::ChunkCubes::scene_chunks
+/// [`ChunkCache::scene_chunks`]: super::chunks::ChunkCache::scene_chunks
 ///
 /// The cubes are converted into `instances`, which is emptied first and keeps
 /// its allocation, so a game that shows about the same number of cubes each

@@ -14,7 +14,9 @@
 //! releases it ([`capture`] holds the rules, [`app`] applies them).
 //!
 //! The world's chunks reach the renderer through [`chunks`]: a cache of each
-//! chunk's cubes, rebuilt only when the chunk's version changes.
+//! chunk's geometry, as instanced cubes or as a mesh from `hive-mesh`
+//! ([`ChunkDrawing`], chosen live in the panel's `chunks` group, [`drawing`]),
+//! rebuilt only when the chunk or a neighbour it reads changes.
 //!
 //! With [`Config::shader_reload`] (on in debug builds) [`app`] also watches the
 //! renderer's shader files and reloads one when it is saved; a failure is
@@ -25,6 +27,7 @@ mod buttons;
 mod capture;
 mod chunks;
 mod debug;
+mod drawing;
 mod panel;
 mod scene;
 mod screenshot;
@@ -39,6 +42,7 @@ use hive_platform::window::winit::event_loop::{ControlFlow, EventLoop};
 use hive_platform::window::{run_event_loop, show_fatal_error};
 use hive_render::{RenderError, Renderer};
 
+pub use drawing::ChunkDrawing;
 pub use screenshot::{Image, Screenshot, ScreenshotError, screenshot};
 
 use crate::{Game, Runner, SetupError, TickRate};

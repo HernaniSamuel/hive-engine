@@ -1019,6 +1019,7 @@ dependencies = [
  "egui-winit",
  "glam",
  "hive-diagnostics",
+ "hive-mesh",
  "hive-platform",
  "hive-render",
  "hive-world",
