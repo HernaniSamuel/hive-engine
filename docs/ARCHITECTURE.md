@@ -23,7 +23,7 @@ A crate is created by the milestone that first needs it, not before.
 | 0 Foundation | `hive-diagnostics` | metric names, the stopwatch, per-frame statistics, settings types | skeleton |
 | 0 Foundation | `hive-jobs` | background work on threads (native) or time-sliced (web) | planned (M7) |
 | 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | skeleton |
-| 1 Data | `hive-assets` | textures, block models, shader sources, hot reload | planned (M5) |
+| 1 Data | `hive-assets` | decoding textures, their mip levels and texture arrays; block models later | skeleton |
 | 2 Systems | `hive-worldgen` | terrain, biomes, structures | planned (M6) |
 | 2 Systems | `hive-mesh` | chunk → GPU-ready geometry | skeleton |
 | 2 Systems | `hive-lighting` | CPU light propagation (block light, skylight) | planned (phase 3) |
@@ -36,10 +36,11 @@ A crate is created by the milestone that first needs it, not before.
 | 5 Games | `examples/sandbox` | test game, native and web | skeleton |
 | Boundary | `hive-api` | the Game API: the only crate game modules see (contract 6) | planned (M12) |
 
-`hive-assets` is to own the shaders and their hot reload; until M5 creates it
-the pieces live where they are needed: the file watcher in `hive-platform`
-(`watch.rs`), the reload in `hive-render` (`shaders.rs`) and the wiring in
-`hive` (`client/app.rs`). See "Shader hot reload" below.
+`hive-assets` turns the bytes of asset files into data: it reads and watches no
+file. Shaders are not among them: they and their reload stay in `hive-render`
+(`shaders.rs`), since each `.wgsl` depends on the Rust layouts beside it. The
+file watcher is in `hive-platform` (`watch.rs`) and the wiring in `hive`
+(`client/app.rs`). See "Shader hot reload" below.
 
 ### Dependency rule
 

@@ -208,7 +208,7 @@ Dependencies: no new one. `png` 0.18.1 (pure Rust, already built for wasm by
     and the Game API come with the steps that use them.
 
 ## 2. feat(assets): decode PNG textures and make their mip levels
-- Status: todo
+- Status: done
 - Changes: `crates/hive-assets`; ARCHITECTURE.md (crate map row and status, the
   note on shaders), the comments in `shaders.rs` and `hive-platform` that leave
   this to M5.
@@ -218,6 +218,35 @@ Dependencies: no new one. `png` 0.18.1 (pure Rust, already built for wasm by
   white checkerboard's next level is the linear average (sRGB 188, not 128);
   the level count of 16 is 5 and of 1 is 1; `replace` changes one layer, all
   its levels, and refuses another side.
+- Decisions:
+  - One module each for the picture (`image.rs`, with the decoding), the array
+    (`array.rs`, with the mip levels) and `TextureError` (`error.rs`).
+  - `MAX_SIDE` and `MAX_LAYERS`, both 256 (ADR 0016), are public in
+    `hive-assets`: the messages and later callers read them. `MAX_LAYERS` is
+    not `hive-world`'s `MAX_TEXTURES`, since the crates share a layer and
+    cannot depend on each other.
+  - The decoder asks for `ALPHA | STRIP_16`, which leaves two layouts to
+    handle (RGBA and grey with alpha). Alpha is judged on the 8-bit result, so
+    a 16-bit alpha of 0xFF00 or more counts as opaque.
+  - Text and ICC profile chunks are skipped: they change no pixel and would
+    only allocate.
+  - The decoder reads to the end of the file (`Reader::finish`), so a PNG cut
+    off after its pixels, as one still being saved, is refused; the test cuts
+    a file at every length.
+  - `from_rgba8` checks size, then length, then alpha. A side of 0 is `Size`.
+  - `TextureImage` has no accessors: only `TextureArray` reads it. Both types
+    derive `Clone` and `PartialEq`, for tests and reload.
+  - `replace` and `level` panic on a layer (or level) that does not exist, as
+    indexing does: it is a caller's mistake, not bad input, and `TextureError`
+    has no variant for it. A refused `replace` changes nothing.
+  - An empty array has side 0 and 0 mip levels.
+  - Mip means are carried in linear `f32` from one level to the next and
+    rounded to sRGB bytes only on the way out, so rounding does not add up.
+    The sRGB curve is IEC 61966-2-1, computed directly with no table: textures
+    are few and small.
+  - The huge-size test uses a 2^30 square header with no pixel data: getting
+    `Size`, not `Decode`, shows the header alone refused it.
+  - Interlaced PNGs have no test: the `png` encoder cannot write them.
 
 ## 3. feat(mesh): carry each face's texture in the vertex
 - Status: todo

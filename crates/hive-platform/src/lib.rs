@@ -28,7 +28,7 @@
 //!   (ADR 0005) and this crate sits below it.
 //! - It does not touch the GPU: that is `hive-render`.
 //! - It does not load assets: reading and watching files is all it offers
-//!   (decoding and caching them is `hive-assets`, M5).
+//!   (decoding them is `hive-assets`).
 //!
 //! # Invariants
 //!

@@ -6,9 +6,9 @@
 //! each file is also listed, for a watcher on a machine that has the source
 //! tree ([`SHADER_FILES`]).
 //!
-//! Until M5 the engine's shaders and their reload live here; whether they move
-//! to `hive-assets`, which the crate map says owns them, is left to M5, when
-//! assets get their own loading.
+//! The engine's shaders and their reload live here, not in `hive-assets`: each
+//! `.wgsl` file depends on the Rust layouts (vertices, uniforms, bindings)
+//! beside it, so the two change together.
 
 use std::fmt;
 
