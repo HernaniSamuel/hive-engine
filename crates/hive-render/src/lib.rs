@@ -128,7 +128,9 @@ pub use egui;
 pub use metrics::{RENDER_ACQUIRE, RENDER_CHUNK_UPLOADS, RENDER_SCENE, RENDER_SUBMIT, RENDER_UI};
 pub use offscreen::Offscreen;
 pub use renderer::{Presented, RenderError, Renderer};
-pub use scene::{CubeInstance, Scene, SceneCamera, SceneChunk, view_projection};
+pub use scene::{
+    CubeInstance, FOV_Y_FALLBACK, FOV_Y_RANGE, Scene, SceneCamera, SceneChunk, view_projection,
+};
 pub use settings::RenderSettings;
 pub use shaders::{SHADER_FILES, ShaderError, ShaderFile};
 pub use surface::{SurfaceAction, SurfaceStatus, clamp_size, surface_action, surface_formats};

@@ -184,7 +184,10 @@ fills `hive::Frame` each frame with a `Camera` (position, rotation, vertical
 field of view; `Camera::look_at` builds one) and a list of `Cube`s;
 `Runner::present` calls `Frame::reset` first, which restores the defaults and
 keeps the cubes' allocation (it is built from `Frame::default()`, so a new
-field is reset without being listed). The app turns the `Frame` into a
+field is reset without being listed). `view_projection` sanitises the camera
+it is given (a broken rotation is the identity, a non-finite position the
+origin, the field of view clamped to 1–179 degrees), so a bad camera gives a
+plausible picture rather than a blank frame. The app turns the `Frame` into a
 `hive_render::Scene` (a `SceneCamera`, a slice of `CubeInstance`, the clear
 color), reusing one `Vec<CubeInstance>` between frames; the sandbox's
 screenshot does the same.

@@ -43,7 +43,8 @@ pub struct Camera {
     /// Its orientation: the rotation that takes the camera's own axes (−Z
     /// forward, +X right, +Y up) to the world's.
     pub rotation: Quat,
-    /// The vertical field of view in radians.
+    /// The vertical field of view in radians. The renderer keeps it within
+    /// 1 to 179 degrees (see `hive_render::view_projection`).
     pub fov_y: f32,
 }
 
