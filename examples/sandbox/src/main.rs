@@ -1,8 +1,12 @@
 //! The sandbox: HIVE's test game, which runs on desktop and in the browser.
 //!
-//! A grey cube at the origin, lit by the fixed sun of `cube.wgsl`, on a
-//! background whose hue turns once every 10 seconds, and a camera to fly
-//! around it. The simulation computes the hue at the tick rate and the
+//! One chunk of test shapes, lit by the fixed sun of `cube.wgsl`: a
+//! checkerboard floor of stone and dirt, a staircase of brick and a sphere of
+//! grass, each block type in its own color, with the chunk's edges drawn over
+//! them. The game declares the four blocks in `init` and fills the chunk in one
+//! batch on its first tick (ADR 0012, 0013). Behind it is a background whose
+//! hue turns once every 10 seconds, and a camera to fly around the chunk. The
+//! simulation computes the hue at the tick rate and the
 //! presentation interpolates it between ticks, so the color glides at any
 //! frame rate; at a low tick rate (`--tick-rate 2`) the difference between the
 //! two is easy to see. P pauses and resumes the turning, and I switches
@@ -21,10 +25,11 @@
 //! `sandbox:speed`, `sandbox:sensitivity`, ADR 0007): the debug panel shows a
 //! slider for each, and a change reaches the game on the next tick.
 //!
-//! `cargo run -p sandbox -- --screenshot cube` renders the scene `cube` (the
-//! start view after a fixed number of ticks) to `target/screenshots/cube.png`
-//! without opening a window, and exits: how agents see what a step draws. The
-//! scene `panel` is the same with the debug panel. It is desktop only and
+//! `cargo run -p sandbox -- --screenshot chunk` renders the scene `chunk` (the
+//! start view after a fixed number of ticks, chunk borders on) to
+//! `target/screenshots/chunk.png` without opening a window, and exits: how
+//! agents see what a step draws. The scene `panel` is the same with the debug
+//! panel. It is desktop only and
 //! takes no other argument.
 //!
 //! It depends only on `hive` (layer 5 of `docs/ARCHITECTURE.md`) and has no
@@ -39,27 +44,34 @@ use std::path::PathBuf;
 
 use hive::math::{Quat, Vec3};
 use hive::{
-    ActionId, Button, Camera, Color, Config, Cube, Frame, Game, Look, ParamId, PresentInput,
-    Screenshot, Setup, SetupError, TickInput, TickRate, World,
+    ActionId, BlockDef, BlockId, Button, Camera, Color, Config, Frame, Game, Look, ParamId,
+    PresentInput, Screenshot, Setup, SetupError, TickInput, TickRate, World, WorldPos,
 };
 
 /// Seconds the hue takes to turn once, at any tick rate.
 const TURN_SECONDS: u32 = 10;
 
-/// Where the camera starts: a little above and to the side of the cube, so
-/// three faces show.
-const START_POSITION: Vec3 = Vec3::new(2.5, 2.0, 4.0);
+/// What the camera looks at to start with: near the middle of the chunk,
+/// (16, 16, 16), a little lower so that the floor takes more of the picture
+/// than the empty air above the shapes.
+const START_TARGET: Vec3 = Vec3::new(16.0, 10.0, 16.0);
+
+/// Where the camera starts: above, in front of and to the left of the chunk.
+/// With the default 70 degree field of view and a 16:9 picture, the whole
+/// chunk is in view, with the background in the picture's corners (looked at in
+/// the `chunk` screenshot).
+const START_POSITION: Vec3 = Vec3::new(-14.0, 34.0, 54.0);
 
 /// The pitch limit, 89 degrees: short of straight up or down, where yaw and
 /// pitch stop being independent and the view could flip over.
 const MAX_PITCH: f32 = 89.0_f32.to_radians();
 
 /// Defaults and ranges of `sandbox:speed` (metres per second) and
-/// `sandbox:sensitivity` (radians per unit of mouse motion). Chosen by eye: 5
-/// m/s crosses the start view in about a second; 0.002 rad per unit turns about
-/// 11 degrees per 100 units, a usual mouse feel. The ranges are a factor of 50
-/// around the defaults (speed 1 to 50) and of 100 (sensitivity 0.0001 to 0.01).
-const DEFAULT_SPEED: f32 = 5.0;
+/// `sandbox:sensitivity` (radians per unit of mouse motion). Chosen by eye: 10
+/// m/s crosses the 32-block chunk in about 3 seconds; 0.002 rad per unit turns
+/// about 11 degrees per 100 units, a usual mouse feel. The ranges are 1 to 50
+/// m/s and a factor of 100 around the sensitivity (0.0001 to 0.01).
+const DEFAULT_SPEED: f32 = 10.0;
 const DEFAULT_SENSITIVITY: f32 = 0.002;
 
 /// How much faster Left Control flies.
@@ -93,6 +105,74 @@ struct Params {
     value: ParamId,
     speed: ParamId,
     sensitivity: ParamId,
+}
+
+/// The blocks the game declares in `init`, in this order, so their ids are 1 to
+/// 4 (0 is `hive:air`).
+#[derive(Clone, Copy, Debug)]
+struct Blocks {
+    /// The floor, where `x + z` is even.
+    stone: BlockId,
+    /// The floor, where `x + z` is odd.
+    dirt: BlockId,
+    /// The stairs.
+    brick: BlockId,
+    /// The sphere.
+    grass: BlockId,
+}
+
+/// The sphere's centre, doubled: the block corner (20, 12, 20). Everything is
+/// doubled so that a block's middle (`2x + 1`), the centre and the radius are
+/// all integers.
+const SPHERE_CENTRE_X2: (i32, i32, i32) = (40, 24, 40);
+
+/// The sphere's radius, doubled: 8 blocks.
+const SPHERE_RADIUS_X2: i32 = 16;
+
+/// Every block of the test shapes, in the order of the fill, each with the
+/// block it is. All in integer math, every range half-open:
+///
+/// - the floor, at y = 0 over x and z in 0..32: stone where `x + z` is even,
+///   dirt elsewhere;
+/// - the stairs, 8 steps: step `i` (0..8) fills x in `2 + 2i..4 + 2i`, z in
+///   2..8 and y in `1..i + 2`;
+/// - the sphere, radius 8 around the block corner (20, 12, 20): the blocks with
+///   `(2x + 1 - 40)² + (2y + 1 - 24)² + (2z + 1 - 40)² <= 16²`, which span x
+///   and z in 12..28 and y in 4..20, clear of the floor and the stairs (the
+///   stairs end at z = 8, the sphere starts at z = 12).
+fn shapes(blocks: Blocks) -> Vec<(WorldPos, BlockId)> {
+    let mut edits = Vec::new();
+    for x in 0..32 {
+        for z in 0..32 {
+            let floor = if (x + z) % 2 == 0 {
+                blocks.stone
+            } else {
+                blocks.dirt
+            };
+            edits.push((WorldPos::new(x, 0, z), floor));
+        }
+    }
+    for step in 0..8 {
+        for x in 2 + 2 * step..4 + 2 * step {
+            for z in 2..8 {
+                for y in 1..step + 2 {
+                    edits.push((WorldPos::new(x, y, z), blocks.brick));
+                }
+            }
+        }
+    }
+    let (cx, cy, cz) = SPHERE_CENTRE_X2;
+    for x in 12..28 {
+        for y in 4..20 {
+            for z in 12..28 {
+                let (dx, dy, dz) = (2 * x + 1 - cx, 2 * y + 1 - cy, 2 * z + 1 - cz);
+                if dx * dx + dy * dy + dz * dz <= SPHERE_RADIUS_X2 * SPHERE_RADIUS_X2 {
+                    edits.push((WorldPos::new(x, y, z), blocks.grass));
+                }
+            }
+        }
+    }
+    edits
 }
 
 /// The game: a hue that advances one step per tick, and a camera that flies.
@@ -131,19 +211,23 @@ struct Sandbox {
     actions: Option<Actions>,
     /// Declared by `init`; `None` before it.
     params: Option<Params>,
+    /// Declared by `init`; `None` before it.
+    blocks: Option<Blocks>,
+    /// Whether the first tick has filled the chunk.
+    filled: bool,
 }
 
 impl Sandbox {
     fn new() -> Self {
-        // The start view looks at the cube at the origin. For the rotation
+        // The start view looks at `START_TARGET`. For the rotation
         // `orientation` builds, the view direction is `(-sin(yaw) cos(pitch),
         // sin(pitch), -cos(yaw) cos(pitch))`; this inverts it.
-        let toward_cube = (-START_POSITION).normalize();
+        let toward_target = (START_TARGET - START_POSITION).normalize();
         Self {
             position: START_POSITION,
             previous_position: START_POSITION,
-            yaw: (-toward_cube.x).atan2(-toward_cube.z),
-            pitch: toward_cube.y.asin(),
+            yaw: (-toward_target.x).atan2(-toward_target.z),
+            pitch: toward_target.y.asin(),
             speed: DEFAULT_SPEED,
             sensitivity: DEFAULT_SENSITIVITY,
             tick_hz: TickRate::DEFAULT.hz(),
@@ -161,6 +245,8 @@ impl Sandbox {
             value: DEFAULT_VALUE,
             actions: None,
             params: None,
+            blocks: None,
+            filled: false,
         }
     }
 }
@@ -186,10 +272,34 @@ impl Game for Sandbox {
             speed: setup.param("sandbox:speed", 1.0..=50.0, DEFAULT_SPEED)?,
             sensitivity: setup.param("sandbox:sensitivity", 0.0001..=0.01, DEFAULT_SENSITIVITY)?,
         });
+        // Colors by eye, in sRGB, clearly apart from each other and from the
+        // orange of the first sector of the background.
+        let mut block = |name: &str, (r, g, b): (f32, f32, f32)| {
+            setup.block(&BlockDef {
+                name: name.to_owned(),
+                color: Color::from_srgb(r, g, b),
+            })
+        };
+        self.blocks = Some(Blocks {
+            stone: block("sandbox:stone", (0.55, 0.55, 0.58))?,
+            dirt: block("sandbox:dirt", (0.40, 0.26, 0.15))?,
+            brick: block("sandbox:brick", (0.70, 0.18, 0.18))?,
+            grass: block("sandbox:grass", (0.25, 0.65, 0.20))?,
+        });
         Ok(())
     }
 
-    fn tick(&mut self, input: &TickInput, _world: &mut World) {
+    fn tick(&mut self, input: &TickInput, world: &mut World) {
+        if !self.filled
+            && let Some(blocks) = self.blocks
+        {
+            // One batch, so the engine sees one change and the chunk is
+            // uploaded once. Every id is one `init` declared, which is the
+            // only error a batch has.
+            let written = world.set_blocks(&shapes(blocks));
+            debug_assert!(written.is_ok(), "{written:?}");
+            self.filled = true;
+        }
         self.previous_hue = self.hue;
         self.previous_position = self.position;
         if let Some(actions) = self.actions {
@@ -248,11 +358,7 @@ impl Game for Sandbox {
             rotation: orientation(yaw, pitch),
             ..Camera::default()
         };
-        frame.cubes.push(Cube {
-            center: Vec3::ZERO,
-            size: 1.0,
-            color: Color::from_srgb(0.8, 0.8, 0.8),
-        });
+        // No cubes: the engine draws the world's chunks itself.
         let ticks = if self.interpolate {
             // The short way round: from `turn - 1` to 0 is one step forward,
             // not a trip back through the whole turn.
@@ -365,13 +471,15 @@ fn parse_tick_rate(args: impl IntoIterator<Item = String>) -> Result<TickRate, U
 /// scene is the same image on every run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scene {
-    /// The cube seen from the start view after `SCENE_TICKS` ticks, no panel.
-    Cube,
+    /// The chunk seen from the start view after `SCENE_TICKS` ticks, borders
+    /// on, no panel.
+    Chunk,
     /// The same, with the debug panel over it.
     Panel,
 }
 
-/// Ticks of the scenes `cube` and `panel`, at `SCREENSHOT_HZ`. The picture is
+/// Ticks of the scenes `chunk` and `panel`, at `SCREENSHOT_HZ`; the first one
+/// fills the chunk. The picture is
 /// drawn with `alpha` 0, so it shows the hue of the tick before the last: 25 of
 /// a turn of 300, the middle of the first sector (`sector` = 0.5 in
 /// `hue_color`), whose color is orange, sRGB (0.8, 0.56, 0.32). A hue in the
@@ -392,12 +500,12 @@ const SCREENSHOT_SIZE: (u32, u32) = (1280, 720);
 const SCREENSHOT_DIR: &str = "target/screenshots";
 
 impl Scene {
-    const ALL: [Self; 2] = [Self::Cube, Self::Panel];
+    const ALL: [Self; 2] = [Self::Chunk, Self::Panel];
 
     /// The name on the command line and in the file name.
     fn name(self) -> &'static str {
         match self {
-            Self::Cube => "cube",
+            Self::Chunk => "chunk",
             Self::Panel => "panel",
         }
     }
@@ -420,8 +528,9 @@ impl Scene {
             tick_rate,
             ticks: SCENE_TICKS,
             debug_panel: self == Self::Panel,
-            // Nothing here has chunks yet.
-            chunk_borders: false,
+            // On in every profile, so that a picture does not depend on the
+            // build (`RenderSettings::chunk_borders` is on in debug only).
+            chunk_borders: true,
         }
     }
 }
@@ -649,8 +758,8 @@ mod tests {
             Command::Run(TickRate::new(2).unwrap())
         );
         assert_eq!(
-            parse_command(args(&["--screenshot", "cube"])).unwrap(),
-            Command::Screenshot(Scene::Cube)
+            parse_command(args(&["--screenshot", "chunk"])).unwrap(),
+            Command::Screenshot(Scene::Chunk)
         );
         assert_eq!(
             parse_command(args(&["--screenshot", "panel"])).unwrap(),
@@ -663,12 +772,12 @@ mod tests {
         let message = |a: &[&str]| parse_command(args(a)).unwrap_err().to_string();
         let unknown = message(&["--screenshot", "nope"]);
         assert!(
-            unknown.contains("\"nope\"") && unknown.contains("cube") && unknown.contains("panel"),
+            unknown.contains("\"nope\"") && unknown.contains("chunk") && unknown.contains("panel"),
             "{unknown}"
         );
         let missing = message(&["--screenshot"]);
         assert!(
-            missing.contains("expects a scene") && missing.contains("cube"),
+            missing.contains("expects a scene") && missing.contains("chunk"),
             "{missing}"
         );
     }
@@ -676,16 +785,16 @@ mod tests {
     #[test]
     fn a_screenshot_takes_no_other_argument() {
         for mixed in [
-            &["--screenshot", "cube", "--tick-rate", "2"][..],
-            &["--tick-rate", "2", "--screenshot", "cube"],
-            &["--screenshot", "cube", "extra"],
+            &["--screenshot", "chunk", "--tick-rate", "2"][..],
+            &["--tick-rate", "2", "--screenshot", "chunk"],
+            &["--screenshot", "chunk", "extra"],
             &["--screenshot", "--tick-rate", "2"],
         ] {
             let message = parse_command(args(mixed)).unwrap_err().to_string();
             assert!(message.contains("no other argument"), "{message}");
         }
         // Without `--screenshot`, an unknown argument is still refused.
-        assert!(parse_command(args(&["cube"])).is_err());
+        assert!(parse_command(args(&["chunk"])).is_err());
     }
 
     #[test]
@@ -693,9 +802,10 @@ mod tests {
         for scene in Scene::ALL {
             assert_eq!(Scene::from_name(scene.name()), Some(scene));
         }
-        assert_eq!(Scene::from_name("Cube"), None);
-        // The scene `clear` of M1 became `cube`.
+        assert_eq!(Scene::from_name("Chunk"), None);
+        // The scene `clear` of M1 became `cube`, which became `chunk` in M3.
         assert_eq!(Scene::from_name("clear"), None);
+        assert_eq!(Scene::from_name("cube"), None);
     }
 
     /// The ids the game got from `init`.
@@ -711,7 +821,7 @@ mod tests {
         for (def, name, range, default) in [
             (&params[0], "sandbox:saturation", (0.0, 1.0), 0.6),
             (&params[1], "sandbox:value", (0.0, 1.0), 0.8),
-            (&params[2], "sandbox:speed", (1.0, 50.0), 5.0),
+            (&params[2], "sandbox:speed", (1.0, 50.0), 10.0),
             (&params[3], "sandbox:sensitivity", (0.0001, 0.01), 0.002),
         ] {
             assert_eq!(def.name, name);
@@ -782,53 +892,146 @@ mod tests {
         hive::screenshot(Sandbox::new(), &scene.spec()).unwrap()
     }
 
-    /// The corners of the `cube` scene are the orange of the middle of the
-    /// first hue sector, the background of M1's `clear`; its centre is the
-    /// cube, which is not orange. A GPU test: it renders offscreen, so it
-    /// needs an adapter (ADR 0004: a software adapter will do).
+    /// The pixel where `point` is seen from `camera` in a picture of `width` by
+    /// `height`: the pinhole projection of `Camera`, with its vertical field of
+    /// view and the picture's aspect ratio.
+    fn pixel_of(camera: &Camera, point: Vec3, width: u32, height: u32) -> (u32, u32) {
+        let to_point = camera.rotation.inverse() * (point - camera.position);
+        // Camera space looks down -Z, with +X right and +Y up.
+        let half_height = (camera.fov_y / 2.0).tan();
+        let ndc_x = to_point.x / -to_point.z / (half_height * width as f32 / height as f32);
+        let ndc_y = to_point.y / -to_point.z / half_height;
+        (
+            (f32::midpoint(ndc_x, 1.0) * width as f32) as u32,
+            (f32::midpoint(-ndc_y, 1.0) * height as f32) as u32,
+        )
+    }
+
+    /// The corners of the `chunk` scene are the orange of the middle of the
+    /// first hue sector, the background of M1's `clear`: the whole chunk is in
+    /// view. Where the sphere's centre is seen is green, the color of its block,
+    /// and not the background. A GPU test: it renders offscreen, so it needs an
+    /// adapter (ADR 0004: a software adapter will do).
     #[test]
-    fn the_cube_scene_has_a_cube_on_an_orange_background() {
-        let image = shoot(Scene::Cube);
+    fn the_chunk_scene_has_a_green_sphere_on_an_orange_background() {
+        let image = shoot(Scene::Chunk);
         assert_eq!((image.width, image.height), (1280, 720));
-        for (x, y) in [(0, 0), (1279, 719)] {
+        for (x, y) in [(0, 0), (1279, 0), (0, 719), (1279, 719)] {
             let pixel = image.pixel(x, y);
             for (got, want) in pixel.into_iter().zip([204, 143, 82, 255]) {
                 assert!(got.abs_diff(want) <= 1, "pixel ({x}, {y}) is {pixel:?}");
             }
         }
-        let centre = image.pixel(640, 360);
-        let background = [204, 143, 82];
+        let camera = camera_of(&runner(SCREENSHOT_HZ), 0.0, Vec2::ZERO);
+        let (col, row) = pixel_of(&camera, Vec3::new(20.0, 12.0, 20.0), 1280, 720);
+        assert!(col < 1280 && row < 720, "the sphere is out of the picture");
+        let [red, green, blue, _] = image.pixel(col, row);
         assert!(
-            centre
-                .into_iter()
-                .zip(background)
-                .any(|(got, want)| got.abs_diff(want) > 30),
-            "the centre pixel {centre:?} is the background"
+            green > red.saturating_add(40) && green > blue.saturating_add(40),
+            "the sphere's pixel ({col}, {row}) is [{red}, {green}, {blue}], not green"
         );
     }
 
-    /// The `panel` scene is the `cube` one with the panel over it: the same
+    /// The `panel` scene is the `chunk` one with the panel over it: the same
     /// size, and at least 1% of the pixels differ (enough that the panel is
     /// visibly there, not a rounding difference).
     #[test]
-    fn the_panel_scene_differs_from_cube() {
-        let cube = shoot(Scene::Cube);
+    fn the_panel_scene_differs_from_chunk() {
+        let chunk = shoot(Scene::Chunk);
         let panel = shoot(Scene::Panel);
-        assert_eq!((panel.width, panel.height), (cube.width, cube.height));
-        let differing = cube
+        assert_eq!((panel.width, panel.height), (chunk.width, chunk.height));
+        let differing = chunk
             .rgba
             .chunks_exact(4)
             .zip(panel.rgba.chunks_exact(4))
             .filter(|(a, b)| a != b)
             .count();
-        let pixels = cube.rgba.len() / 4;
+        let pixels = chunk.rgba.len() / 4;
         assert!(
             differing * 100 >= pixels,
             "only {differing} of {pixels} pixels differ"
         );
         // The panel is in the top-left corner; the opposite corner is clear.
-        assert_ne!(cube.pixel(20, 20), panel.pixel(20, 20));
-        assert_eq!(cube.pixel(1279, 719), panel.pixel(1279, 719));
+        assert_ne!(chunk.pixel(20, 20), panel.pixel(20, 20));
+        assert_eq!(chunk.pixel(1279, 719), panel.pixel(1279, 719));
+    }
+
+    /// The blocks `init` declares have the ids 1 to 4 (0 is `hive:air`), in the
+    /// order stone, dirt, brick, grass.
+    #[test]
+    fn the_game_declares_four_blocks() {
+        let r = runner(30);
+        let blocks = r.simulation().game().blocks.unwrap();
+        let ids = [blocks.stone, blocks.dirt, blocks.brick, blocks.grass].map(BlockId::index);
+        assert_eq!(ids, [1, 2, 3, 4]);
+    }
+
+    /// The world before the first tick is empty and after it holds the shapes:
+    /// the checkerboard, the top of the stairs and the sphere's extremes, with
+    /// air just outside each.
+    #[test]
+    fn the_first_tick_fills_the_chunk_with_the_shapes() {
+        let mut r = runner(30);
+        let blocks = r.simulation().game().blocks.unwrap();
+        let at = |r: &Runner<Sandbox>, x, y, z| r.world().block(WorldPos::new(x, y, z));
+        assert_eq!(at(&r, 0, 0, 0), BlockId::AIR);
+        r.step();
+        for ((x, y, z), want) in [
+            // The floor alternates with x + z, up to the far corner.
+            ((0, 0, 0), blocks.stone),
+            ((1, 0, 0), blocks.dirt),
+            ((0, 0, 1), blocks.dirt),
+            ((31, 0, 31), blocks.stone),
+            ((31, 0, 30), blocks.dirt),
+            ((0, 1, 0), BlockId::AIR),
+            // The stairs: step 7 is the highest, at x 16..18.
+            ((16, 8, 2), blocks.brick),
+            ((16, 9, 2), BlockId::AIR),
+            ((2, 1, 2), blocks.brick),
+            ((2, 2, 2), BlockId::AIR),
+            ((17, 8, 7), blocks.brick),
+            ((16, 8, 8), BlockId::AIR),
+            // The sphere, from its top to its bottom.
+            ((20, 12, 20), blocks.grass),
+            ((20, 19, 20), blocks.grass),
+            ((20, 20, 20), BlockId::AIR),
+            ((20, 4, 20), blocks.grass),
+            ((20, 3, 20), BlockId::AIR),
+            ((12, 12, 20), blocks.grass),
+            ((11, 12, 20), BlockId::AIR),
+            // A corner of the sphere's bounding box is outside the sphere.
+            ((12, 4, 12), BlockId::AIR),
+        ] {
+            assert_eq!(at(&r, x, y, z), want, "({x}, {y}, {z})");
+        }
+    }
+
+    /// The fill is one chunk: nothing is written outside (0, 0, 0), and no
+    /// position is written twice, so the shapes do not overlap.
+    #[test]
+    fn the_shapes_stay_in_the_chunk_and_do_not_overlap() {
+        let r = runner(30);
+        let blocks = r.simulation().game().blocks.unwrap();
+        let edits = shapes(blocks);
+        let mut seen = std::collections::BTreeSet::new();
+        for (pos, _) in &edits {
+            assert!(
+                (0..32).contains(&pos.x) && (0..32).contains(&pos.y) && (0..32).contains(&pos.z),
+                "{pos:?}"
+            );
+            assert!(seen.insert((pos.x, pos.y, pos.z)), "{pos:?} written twice");
+        }
+        // The floor is 32 x 32, half of each; the stairs are 8 steps of 2 x 6
+        // columns, 1 to 8 blocks high; a sphere of radius 8 has about
+        // 4/3 * pi * 8^3 = 2145 blocks.
+        let count = |block: BlockId| edits.iter().filter(|(_, id)| *id == block).count();
+        assert_eq!((count(blocks.stone), count(blocks.dirt)), (512, 512));
+        assert_eq!(count(blocks.brick), 2 * 6 * (1..=8).sum::<usize>());
+        assert!(
+            (2000..2300).contains(&count(blocks.grass)),
+            "{}",
+            count(blocks.grass)
+        );
     }
 
     // Flying. `fly` runs one tick with `buttons` held and `look` moved.
@@ -883,19 +1086,23 @@ mod tests {
     }
 
     #[test]
-    fn the_start_view_looks_at_the_cube() {
+    fn the_start_view_looks_at_the_chunk() {
         let r = runner(HZ);
         let camera = camera_of(&r, 0.0, Vec2::ZERO);
         assert_eq!(camera.position, START_POSITION);
-        assert_near(camera.forward(), (-START_POSITION).normalize());
-        assert!(camera.forward().y < 0.0, "looks down at the cube");
+        assert_near(
+            camera.forward(),
+            (START_TARGET - START_POSITION).normalize(),
+        );
+        assert!(camera.forward().y < 0.0, "looks down at the chunk");
+        // The target is inside the chunk, 0..32 on every axis.
+        assert!((0.0..32.0).contains(&START_TARGET.x));
+        assert!((0.0..32.0).contains(&START_TARGET.y));
+        assert!((0.0..32.0).contains(&START_TARGET.z));
+        // The game draws no cubes of its own: the world is the engine's.
         let mut frame = Frame::default();
         r.simulation().present(&at(0.0), &mut frame);
-        assert_eq!(frame.cubes.len(), 1);
-        assert_eq!(
-            (frame.cubes[0].center, frame.cubes[0].size),
-            (Vec3::ZERO, 1.0)
-        );
+        assert!(frame.cubes.is_empty());
     }
 
     #[test]
@@ -905,7 +1112,7 @@ mod tests {
         fly(&mut r, &[Button::W], Vec2::ZERO);
         let moved = r.simulation().game().position - START_POSITION;
         assert_near(moved, view * (DEFAULT_SPEED / HZ as f32));
-        // The pitch counts: the cube is below, so W goes down.
+        // The pitch counts: the chunk is below, so W goes down.
         assert!(moved.y < 0.0);
     }
 

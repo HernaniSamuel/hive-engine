@@ -630,7 +630,7 @@ Rust, builds for `wasm32-unknown-unknown`) for the `IVec3` conversions.
     `chunk_borders`).
 
 ## 8. feat(sandbox): show a chunk of test shapes
-- Status: todo
+- Status: done
 - Changes: `examples/sandbox/src/main.rs`; CLAUDE.md and README.md (the
   scenes and the sandbox's description).
   - Blocks: `sandbox:stone` and `sandbox:dirt` (floor), `sandbox:brick`
@@ -657,3 +657,54 @@ Rust, builds for `wasm32-unknown-unknown`) for the `IVec3` conversions.
   picture); `the_panel_scene_differs_from_cube` compares with `chunk`;
   `the_start_view_looks_at_the_cube` becomes the chunk's centre; the
   `SCENE_TICKS` comment is checked for what it says of the picture.
+- Decisions:
+  - The game keeps the four ids in a `Blocks` struct (`Option<Blocks>` in
+    `Sandbox`, as `Actions` and `Params`) and a `filled: bool`; the first tick
+    with `blocks` set writes the shapes and sets it. The fill is a pure function,
+    `shapes(Blocks) -> Vec<(WorldPos, BlockId)>`, so a test can check it without
+    a tick. The `set_blocks` result goes to a `debug_assert!`: the ids are
+    `init`'s own, so the only error a batch has cannot happen, and `tick` has no
+    way to return one.
+  - The sphere's test is written with everything doubled (`SPHERE_CENTRE_X2`,
+    `SPHERE_RADIUS_X2`), as the plan has it, so a block's middle `2x + 1`, the
+    centre and the radius are integers. The fill loops cover the sphere's
+    bounding box only (x and z in 12..28, y in 4..20).
+  - Colors, in sRGB through `Color::from_srgb` (the plan says only "clearly
+    apart"), chosen by eye and then looked at: stone (0.55, 0.55, 0.58), dirt
+    (0.40, 0.26, 0.15), brick (0.70, 0.18, 0.18), grass (0.25, 0.65, 0.20). None
+    is close to the orange the screenshots have behind them.
+  - The start view is two constants, `START_TARGET` (16, 10, 16) and
+    `START_POSITION` (-14, 34, 54), from which `Sandbox::new` derives yaw and
+    pitch as it did from the origin. In the 1280x720 picture the chunk fills
+    about 40% of the width and the background shows in all four corners; the
+    plan's position kept as written, not moved closer.
+  - `DEFAULT_SPEED` is 10; the parameter's range (1 to 50) and the sensitivity
+    are as before, and its test now expects 10.
+  - Both scenes, `chunk` and `panel`, set `chunk_borders: true` in `Scene::spec`
+    (the panel "keeps its relation": the same picture plus the panel, whose
+    `chunk borders` checkbox then shows checked).
+  - `present` pushes no cubes any more; the chunk is the engine's.
+    `frame.cubes` is empty, which the start-view test asserts.
+  - Tests: `the_chunk_scene_...` takes its sphere pixel from a small
+    `pixel_of` projection in the test (the camera's pinhole model) instead of a
+    hard-coded pixel, so a change of the start view does not silently move the
+    probe off the sphere; it asks only for green over red and blue by 40 or
+    more, which the lighting does not change. The corners are checked at all
+    four, not two. `the_first_tick_fills_the_chunk_with_the_shapes` checks more
+    positions than the plan names (both ends of the floor, the stairs' first and
+    last steps and their sides, the sphere's top, bottom and one side, and a corner of
+    its bounding box), and `the_shapes_stay_in_the_chunk_and_do_not_overlap` checks
+    that no position is written twice and the block counts (512 + 512, 432
+    brick, 2000..2300 grass, around the volume 4/3 pi 8^3 = 2145).
+  - `SCENE_TICKS`'s comment already said only what it should about the picture
+    (the hue of tick 25 of 300, an orange; the camera at the start view); it now
+    adds that the first tick fills the chunk.
+  - Docs: the sandbox's `//!`, `CLAUDE.md` (the scene names), `README.md` (what
+    the sandbox shows, the `chunk borders` toggle), and ARCHITECTURE.md's entry
+    point line for the sandbox. README's opening line ("a window that clears to
+    a color") is older than this step and left alone.
+  - Seen: `--screenshot chunk` shows the checkerboard of grey and brown, a red
+    staircase rising toward the back, a green sphere beside it, the twelve edges
+    in yellow, on the orange background; `--screenshot panel` is the same with
+    the panel, whose `render.chunk_uploads` gauge reads last 0, max 1 and whose
+    `render` settings list the `chunk borders` checkbox, checked.

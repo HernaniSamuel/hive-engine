@@ -354,6 +354,7 @@ run their tests under Miri.
   (`crates/hive-render/src/shaders.rs`), driven by the app
   (`crates/hive/src/client/app.rs`, `reload_shaders`): shader hot reload.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
-  and the model for the next ones.
+  and the model for the next ones; it declares four blocks and fills one chunk
+  of test shapes (`--screenshot chunk`).
 
 This section lists more entry points as code appears.
