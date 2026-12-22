@@ -49,8 +49,8 @@ review approves it. Commit nothing else, never push, and never merge into
    numbers and text, to an implementer ("Continue or spawn again"), then
    continue the same reviewer with what was fixed and which files the fixes
    touched, for a re-check. If the implementer disputes a finding, put both
-   positions to the owner. Keep minor findings for the final report. After
-   two rounds with findings still open, stop and ask the owner.
+   positions to the owner. Keep minor findings for "Open findings" below.
+   After two rounds with findings still open, stop and ask the owner.
 5. **Commit.** Once the reviewer approves, set the step's status to `done`
    in the plan and commit the step with the plan's commit message. The body
    copies the step's `Decisions` list: the plan is deleted when the
@@ -66,15 +66,30 @@ review approves it. Commit nothing else, never push, and never merge into
    open the sandbox (native and web) to see the milestone's "You see", and
    wait for their answer. A changed reference image (`.new.png`) is
    accepted only by the owner, after looking at it.
-3. **Close.** When qa says `DONE` (or `DONE PENDING MANUAL CHECKS` and the
+3. **Open findings.** What stays open must be tracked in a GitHub issue: a
+   list in a commit body cannot be ticked off. Gather the minor findings of
+   every review and of qa, check each against the final code, and drop what
+   is fixed or not worth doing. Read the open issues
+   (`gh issue list --state open`), then propose to the owner, with the manual
+   checks of item 2:
+   - the new issues, grouped by theme: a real bug alone, tidying (comments,
+     long lines, small test helpers) together in one. Each names its files,
+     says what is wrong and why it matters, and ends with `From: Mxx.`;
+   - the open issues this milestone fixed, to close, or changed, to update;
+   - what you dropped, and why.
+
+   Create, change or close issues only after the owner agrees to that list.
+   If `gh` fails, say so and put the findings in the closing commit's body.
+4. **Close.** When qa says `DONE` (or `DONE PENDING MANUAL CHECKS` and the
    owner confirmed them), make one commit `docs: mark Mxx done` that ticks
    the milestone in `docs/ROADMAP.md`, updates crate statuses in
    `docs/ARCHITECTURE.md` if a step did not, and deletes the plan. Its body
-   holds qa's measured numbers and the minor findings left open, each with
-   its file.
-4. **Report** to the owner: the commits, the numbers, the minor findings
-   left open (they decide whether each becomes a GitHub issue), and what
-   was deferred. Offer the merge and tag, for the owner to approve:
+   holds qa's measured numbers and the numbers of the issues opened from this
+   milestone (`Open findings: #13, #14`; no closing keyword such as `fixes`,
+   which would close them on push).
+5. **Report** to the owner: the commits, the numbers, the issues opened,
+   updated and closed, and what was deferred. Offer the merge and tag, for
+   the owner to approve:
    `git switch main && git merge --no-ff feat/mxx-... && git tag mxx`.
    Recommend a new conversation (`/clear`) for the next task.
 
