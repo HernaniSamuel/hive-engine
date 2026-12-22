@@ -274,7 +274,9 @@ impl<G: Game> App<G> {
         };
         self.last_frame = now;
         self.timer.begin(&mut self.metrics, now);
-        // Before the frame is drawn, so a saved shader shows in this one.
+        // Before the frame is drawn, so a saved shader shows in this one. Its
+        // cost (reading the file, building the module and the pipeline) lands
+        // in this frame's time, which can briefly show over budget.
         self.reload_shaders();
 
         let stopwatch = Stopwatch::start();

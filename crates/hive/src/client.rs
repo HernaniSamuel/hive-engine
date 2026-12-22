@@ -116,9 +116,13 @@ enum UserEvent {
 /// over it (FPS, timings, the renderer's settings and the game's parameters;
 /// the key left of `1`, `Backquote` physically, hides and shows it). While the
 /// pointer is over the panel, or a text field of it has the keyboard focus,
-/// the game does not receive that input. While the window is
-/// minimized or hidden the loop sleeps and the simulation pauses; a long
-/// stall drops time instead of catching up (see [`FixedClock`](crate::FixedClock)).
+/// the game does not receive that input. A left click outside the panel
+/// captures the mouse for looking around (that click does not reach the
+/// game); Escape while it is captured releases it and never reaches the game. A shader that fails to hot reload
+/// is listed on the panel and logged, so with the panel hidden the log still
+/// has it. While the window is minimized or hidden the loop sleeps and the
+/// simulation pauses; a long stall drops time instead of catching up (see
+/// [`FixedClock`](crate::FixedClock)).
 ///
 /// Native: returns when the window closes. Web: the browser owns the loop, so
 /// this returns `Ok(())` as soon as the loop is started, and later failures

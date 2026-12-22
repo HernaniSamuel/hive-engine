@@ -70,7 +70,8 @@ const MAX_PITCH: f32 = 89.0_f32.to_radians();
 /// `sandbox:sensitivity` (radians per unit of mouse motion). Chosen by eye: 10
 /// m/s crosses the 32-block chunk in about 3 seconds; 0.002 rad per unit turns
 /// about 11 degrees per 100 units, a usual mouse feel. The ranges are 1 to 50
-/// m/s and a factor of 100 around the sensitivity (0.0001 to 0.01).
+/// m/s and 0.0001 to 0.01 rad per unit: each spans a factor of 50 or 100 from
+/// end to end, with the default inside it.
 const DEFAULT_SPEED: f32 = 10.0;
 const DEFAULT_SENSITIVITY: f32 = 0.002;
 
