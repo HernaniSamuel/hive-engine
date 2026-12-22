@@ -3,9 +3,25 @@
 //! [`ChunkDrawing`] is the choice (M3's instanced cubes, or one of `hive-mesh`'s
 //! two meshers) and [`ChunkSettings`] is the group of the debug panel that
 //! changes it live (contract 4, ADR 0006). The cache in [`super::chunks`]
-//! reads both.
+//! reads both. A world of more than [`MAX_DEBUG_DRAWING_CHUNKS`] chunks is
+//! drawn with the culling mesh whatever the settings ask ([`only_culling`]).
 
 use hive_diagnostics::{Settings, SettingsVisitor};
+use hive_world::World;
+
+/// The most chunks a world may have for `cubes` and `naive` to draw it. They
+/// draw every face of every block, hidden ones included, and a full chunk is
+/// 30 MB in `naive`: the 1024 chunks of M6's terrain would need about 16 GB
+/// (the M6 plan's prototype). Enough for the handful of chunks of test shapes,
+/// which the two modes are there to compare.
+pub(super) const MAX_DEBUG_DRAWING_CHUNKS: usize = 8;
+
+/// Whether `world` has too many chunks for any drawing but
+/// [`ChunkDrawing::CullingMesh`]: more than [`MAX_DEBUG_DRAWING_CHUNKS`].
+pub(super) fn only_culling(world: &World) -> bool {
+    // Stops after the ninth chunk, however many there are.
+    world.chunks().nth(MAX_DEBUG_DRAWING_CHUNKS).is_some()
+}
 
 /// How the chunks of the world are drawn: the three ways M4a has, which give the
 /// same picture (a test of `hive` pins it) and differ in what they cost.
@@ -73,9 +89,15 @@ impl ChunkSettings {
     }
 }
 
+impl ChunkSettings {
+    /// The group's name, by which the panel finds where to say that the
+    /// drawing is [`only_culling`].
+    pub(super) const NAME: &'static str = "chunks";
+}
+
 impl Settings for ChunkSettings {
     fn name(&self) -> &'static str {
-        "chunks"
+        Self::NAME
     }
 
     fn visit(&mut self, visitor: &mut dyn SettingsVisitor) {

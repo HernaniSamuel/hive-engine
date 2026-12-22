@@ -56,6 +56,9 @@ pub struct Screenshot {
     /// the window). The three give the same picture, within what the
     /// rasterizer does with equal triangles. As with the borders, it is set
     /// here and not left to a default, so that a picture says how it was made.
+    /// A world of more than 8 chunks is drawn as culling meshes whatever this
+    /// says, as in the window: the other two draw every face and would not fit
+    /// in memory, so such a picture has no hidden faces for `x-ray` to show.
     pub chunk_drawing: ChunkDrawing,
     /// How the edges of the triangles are drawn over the faces
     /// ([`RenderSettings::wireframe`], the `wireframe` choice of the panel's

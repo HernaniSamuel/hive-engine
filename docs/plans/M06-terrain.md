@@ -344,12 +344,35 @@ Node, any version since 18, for the gate.
     `Simulation`s cover that `step` runs it after the game's tick.
 
 ## 6. feat(hive): draw large worlds with the culling mesh only
-- Status: todo
+- Status: done
 - Changes: `client/chunks.rs`, `client/drawing.rs`, `client/panel.rs`;
   ARCHITECTURE.md (the paragraph on `ChunkCache`).
 - Tests: with 8 chunks each mode is as asked, with 9 the cache holds culling
   meshes; going back to 8 restores the choice; the panel's line appears only
   then.
+- Decisions:
+  - `MAX_DEBUG_DRAWING_CHUNKS` and `only_culling(world)` live in `drawing.rs`,
+    with the choice they limit, since the cache and the panel both ask. It
+    reads no further than the ninth chunk, as `hive_world::World` has no chunk
+    count.
+  - Every held chunk counts, one that `set_blocks` emptied too: it is what
+    `World::chunks` lists and the cache builds.
+  - The cache's entries record the mode built, not the mode asked, so changing
+    the choice in a large world rebuilds nothing.
+  - `DebugPanel::run` (`debug.rs`, besides the files listed) computes
+    `PanelData::only_culling` from the runner's world, so the window and the
+    screenshot need no change and cannot differ.
+  - The line, "over 8 chunks: drawn as culling", shows whenever the world is
+    that large, also when the choice is already `culling`: the design ties it
+    to the world's size, and the choice says nothing about what the other two
+    would do. It follows the group whose name is `ChunkSettings::NAME`.
+  - The test goes back to 8 chunks with `replace_chunk` and air, which removes
+    a chunk.
+  - From the review: `DebugPanel::run` is split, with a private `show` that
+    returns egui's output before tessellation, so a test can read the text and
+    cover the flag's way from the world to the panel.
+  - From the review: `Screenshot::chunk_drawing`'s rustdoc and
+    ARCHITECTURE.md say that the limit applies to screenshots too.
 
 ## 7. refactor(sandbox): move the test shapes to their own module
 - Status: todo

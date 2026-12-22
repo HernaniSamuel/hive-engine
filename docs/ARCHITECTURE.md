@@ -261,7 +261,11 @@ instance per non-air block, M3), `NaiveMesh` or `CullingMesh` (the mesh of
 `hive-mesh`'s mesher of that name; the default is the culling one). It builds a
 chunk only when it has to: the chunk's version changed (the world's), the mode
 changed, `remesh every frame` is on, or (in the mesh modes, which read the six
-face neighbours) a neighbour's version changed or a neighbour appeared. The
+face neighbours) a neighbour's version changed or a neighbour appeared. In a
+world of more than `MAX_DEBUG_DRAWING_CHUNKS` (8) chunks it builds culling
+meshes whatever the mode says, since `cubes` and `naive` draw every face and a
+large world would not fit in memory; the panel then says so under the group
+`chunks`, and the setting keeps the choice for a smaller world. The
 version it hands the renderer is its own counter's, taken at each build, so an
 origin never gets one twice. It records `mesh.chunks` (the chunks built in the
 frame, every frame) and `mesh` (the time of a frame that built any), in the
@@ -382,7 +386,8 @@ the game's ticks wrote (`client/chunks.rs`, the same cache as the window's, so
 the two pictures are drawn alike), `Screenshot::chunk_borders` says whether
 their borders are on: the screenshot applies it to its `Offscreen`, so a picture
 does not depend on the build profile, and `Screenshot::chunk_drawing` is the
-`ChunkDrawing` the chunks are built in. `Screenshot::wireframe` (`Wireframe`,
+`ChunkDrawing` the chunks are built in (culling meshes, whatever it says, in a
+world of more than 8 chunks, as in the window). `Screenshot::wireframe` (`Wireframe`,
 re-exported by `hive`) is applied the same way, so the edges of the triangles
 (`on`) and the hidden ones (`x-ray`) are in a picture only when the spec says.
 A test renders one world in the three modes and finds the pictures equal within
