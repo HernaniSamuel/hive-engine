@@ -13,6 +13,9 @@
 //! A left click outside the panel captures the mouse for mouse look and Escape
 //! releases it ([`capture`] holds the rules, [`app`] applies them).
 //!
+//! The world's chunks reach the renderer through [`chunks`]: a cache of each
+//! chunk's cubes, rebuilt only when the chunk's version changes.
+//!
 //! With [`Config::shader_reload`] (on in debug builds) [`app`] also watches the
 //! renderer's shader files and reloads one when it is saved; a failure is
 //! listed on the panel until that shader loads again.
@@ -20,6 +23,7 @@
 mod app;
 mod buttons;
 mod capture;
+mod chunks;
 mod debug;
 mod panel;
 mod scene;

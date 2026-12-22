@@ -1,11 +1,14 @@
-//! The cube pipeline: instanced, lit, depth-tested cubes.
+//! The cube pipeline: instanced, lit, depth-tested cubes, and the chunks'
+//! instance buffers that stay on the GPU between frames.
 //!
 //! One painter per device, built by one constructor for both
 //! [`Renderer`](crate::Renderer) and [`Offscreen`](crate::Offscreen), so they
 //! cannot draw differently. The shader is `cube.wgsl`.
 
+use std::collections::BTreeMap;
+
 use crate::depth::DEPTH_FORMAT;
-use crate::scene::{CubeInstance, SceneCamera, view_projection};
+use crate::scene::{CubeInstance, SceneCamera, SceneChunk, view_projection};
 use crate::shaders::{CUBE_SOURCE, create_module};
 use crate::ui::GrowBuffer;
 
@@ -21,18 +24,72 @@ const INITIAL_CUBES: u64 = 64;
 /// The size of the camera uniform: one `mat4x4<f32>`.
 const CAMERA_BYTES: u64 = 64;
 
-/// The cube shader's state on one device: pipeline, the camera uniform and the
-/// instance buffer.
+/// One chunk's cubes on the GPU.
+struct ChunkBuffer {
+    /// The `SceneChunk::version` these cubes were uploaded for.
+    version: u64,
+    /// `None` until the chunk has a cube: an empty chunk has no buffer.
+    instances: Option<GrowBuffer>,
+    /// Cubes to draw; may be less than the buffer holds.
+    count: u32,
+}
+
+/// What to do with the chunk buffers for a scene, decided before any GPU call.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ChunkPlan {
+    /// Indices into the scene's chunks whose cubes must be uploaded: new
+    /// origins and changed versions, in scene order.
+    upload: Vec<usize>,
+    /// Stored origins the scene no longer has, in origin order.
+    free: Vec<[i32; 3]>,
+}
+
+/// Compares the scene's chunks with the stored ones (`version` reads the
+/// version a stored value was uploaded for). Pure, so the rule is tested
+/// without a GPU.
+fn plan_chunks<T>(
+    scene: &[SceneChunk<'_>],
+    stored: &BTreeMap<[i32; 3], T>,
+    version: impl Fn(&T) -> u64,
+) -> ChunkPlan {
+    let upload = scene
+        .iter()
+        .enumerate()
+        .filter(|(_, chunk)| stored.get(&chunk.origin).map(&version) != Some(chunk.version))
+        .map(|(index, _)| index)
+        .collect();
+
+    // One sorted copy of the scene's origins, searched for each stored one:
+    // right whatever the scene holds (a repeated origin included), at the cost
+    // of one allocation a frame, small beside the scene's own work.
+    let mut present: Vec<[i32; 3]> = scene.iter().map(|chunk| chunk.origin).collect();
+    present.sort_unstable();
+    let free = stored
+        .keys()
+        .filter(|origin| present.binary_search(origin).is_err())
+        .copied()
+        .collect();
+    ChunkPlan { upload, free }
+}
+
+/// The cube shader's state on one device: pipeline, the camera uniform, the
+/// instance buffer of the scene's loose cubes and one per chunk.
 pub(crate) struct CubePainter {
     pipeline: wgpu::RenderPipeline,
     /// Kept so a reloaded shader gets a pipeline of the same shape.
     layout: wgpu::PipelineLayout,
     color_format: wgpu::TextureFormat,
     camera: wgpu::Buffer,
+    /// Kept so the line pipeline is made with the same layout and binds the
+    /// same group.
+    camera_layout: wgpu::BindGroupLayout,
     camera_group: wgpu::BindGroup,
     instances: GrowBuffer,
     /// Cubes in the instance buffer, set by `prepare` and read by `paint`.
     count: u32,
+    /// The chunks' buffers by origin: the scene's last, in `ChunkPos` order of
+    /// their origins (a fixed draw order, ADR 0004).
+    chunks: BTreeMap<[i32; 3], ChunkBuffer>,
 }
 
 impl CubePainter {
@@ -89,10 +146,24 @@ impl CubePainter {
             layout,
             color_format,
             camera,
+            camera_layout,
             camera_group,
             instances,
             count: 0,
+            chunks: BTreeMap::new(),
         }
+    }
+
+    /// The layout of the camera uniform's bind group, which the line pipeline
+    /// shares.
+    pub(crate) fn camera_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.camera_layout
+    }
+
+    /// The bind group of the camera, written by [`prepare`](Self::prepare)
+    /// for every scene.
+    pub(crate) fn camera_group(&self) -> &wgpu::BindGroup {
+        &self.camera_group
     }
 
     /// A module for the cube shader `source` and a pipeline with it, with the
@@ -115,43 +186,100 @@ impl CubePainter {
         self.pipeline = pipeline;
     }
 
-    /// Uploads the camera for a target of `size` pixels and the `cubes`; what
-    /// [`paint`](Self::paint) then draws. Nothing is uploaded for no cubes.
+    /// Uploads the camera for a target of `size` pixels (for every scene, with
+    /// or without cubes: the lines of the frame read it too), the loose
+    /// `cubes`, and the cubes of the `chunks` whose version changed; frees the
+    /// buffers of chunks the scene no longer has. What
+    /// [`paint`](Self::paint) then draws. Returns how many chunks were
+    /// uploaded.
     pub(crate) fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         camera: &SceneCamera,
         cubes: &[CubeInstance],
+        chunks: &[SceneChunk<'_>],
         size: (u32, u32),
-    ) {
-        self.count = 0;
-        if cubes.is_empty() {
-            return;
-        }
+    ) -> u32 {
         let aspect = size.0 as f32 / size.1 as f32;
         let matrix = view_projection(camera, aspect);
         queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&matrix.to_cols_array()));
 
-        let bytes: &[u8] = bytemuck::cast_slice(cubes);
-        self.instances.reserve(device, bytes.len() as u64);
-        queue.write_buffer(&self.instances.buffer, 0, bytes);
-        // A scene with more than `u32::MAX` cubes would need 128 GiB of them;
-        // the draw call counts instances in a `u32`.
-        self.count = u32::try_from(cubes.len()).unwrap_or(u32::MAX);
+        self.count = 0;
+        if !cubes.is_empty() {
+            let bytes: &[u8] = bytemuck::cast_slice(cubes);
+            self.instances.reserve(device, bytes.len() as u64);
+            queue.write_buffer(&self.instances.buffer, 0, bytes);
+            self.count = instance_count(cubes);
+        }
+
+        let plan = plan_chunks(chunks, &self.chunks, |chunk| chunk.version);
+        for origin in &plan.free {
+            self.chunks.remove(origin);
+        }
+        for &index in &plan.upload {
+            self.upload_chunk(device, queue, &chunks[index]);
+        }
+        // A chunk buffer is written once per upload, so the plan's length is
+        // the frame's count, however many chunks were drawn.
+        u32::try_from(plan.upload.len()).unwrap_or(u32::MAX)
+    }
+
+    /// Writes `chunk`'s cubes into its buffer, making it for a new origin.
+    fn upload_chunk(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, chunk: &SceneChunk<'_>) {
+        let stored = self.chunks.entry(chunk.origin).or_insert(ChunkBuffer {
+            version: chunk.version,
+            instances: None,
+            count: 0,
+        });
+        stored.version = chunk.version;
+        stored.count = instance_count(chunk.cubes);
+        if chunk.cubes.is_empty() {
+            return;
+        }
+        let bytes: &[u8] = bytemuck::cast_slice(chunk.cubes);
+        let buffer = stored.instances.get_or_insert_with(|| {
+            GrowBuffer::new(
+                device,
+                "hive chunk instances",
+                wgpu::BufferUsages::VERTEX,
+                bytes.len() as u64,
+            )
+        });
+        buffer.reserve(device, bytes.len() as u64);
+        queue.write_buffer(&buffer.buffer, 0, bytes);
     }
 
     /// Draws what [`prepare`](Self::prepare) uploaded, into a pass that has
-    /// the depth attachment.
+    /// the depth attachment: the loose cubes, then the chunks.
     pub(crate) fn paint(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if self.count == 0 {
-            return;
+        let mut bound = false;
+        let mut bind = |pass: &mut wgpu::RenderPass<'_>| {
+            if !bound {
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, &self.camera_group, &[]);
+                bound = true;
+            }
+        };
+        if self.count > 0 {
+            bind(pass);
+            pass.set_vertex_buffer(0, self.instances.buffer.slice(..));
+            pass.draw(0..VERTICES_PER_CUBE, 0..self.count);
         }
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.camera_group, &[]);
-        pass.set_vertex_buffer(0, self.instances.buffer.slice(..));
-        pass.draw(0..VERTICES_PER_CUBE, 0..self.count);
+        for chunk in self.chunks.values() {
+            if let (Some(instances), true) = (&chunk.instances, chunk.count > 0) {
+                bind(pass);
+                pass.set_vertex_buffer(0, instances.buffer.slice(..));
+                pass.draw(0..VERTICES_PER_CUBE, 0..chunk.count);
+            }
+        }
     }
+}
+
+/// `cubes.len()` as the draw call counts instances. A slice with more than
+/// `u32::MAX` cubes would be 128 GiB; it is clamped, not an error.
+fn instance_count(cubes: &[CubeInstance]) -> u32 {
+    u32::try_from(cubes.len()).unwrap_or(u32::MAX)
 }
 
 /// The cube pipeline for a target viewed as `color_format`.
@@ -252,6 +380,7 @@ mod tests {
                     clear: clear_color(),
                     camera,
                     cubes,
+                    chunks: &[],
                 },
                 None,
                 &mut Metrics::new(),
@@ -386,6 +515,263 @@ mod tests {
         assert_near(centre(&rgba), shade(grey(0.8), [0.0, 0.0, 1.0]), 2);
     }
 
+    // The decision of what to upload and free.
+
+    fn chunk(origin: [i32; 3], version: u64) -> SceneChunk<'static> {
+        SceneChunk {
+            origin,
+            size: 32,
+            version,
+            cubes: &[],
+        }
+    }
+
+    fn stored(chunks: &[([i32; 3], u64)]) -> BTreeMap<[i32; 3], u64> {
+        chunks.iter().copied().collect()
+    }
+
+    fn plan(scene: &[SceneChunk<'_>], stored: &BTreeMap<[i32; 3], u64>) -> ChunkPlan {
+        plan_chunks(scene, stored, |version| *version)
+    }
+
+    #[test]
+    fn a_new_origin_is_uploaded() {
+        let got = plan(&[chunk([0, 0, 0], 1)], &stored(&[]));
+        assert_eq!(got.upload, [0]);
+        assert!(got.free.is_empty());
+    }
+
+    #[test]
+    fn the_same_version_uploads_nothing() {
+        let got = plan(&[chunk([0, 0, 0], 4)], &stored(&[([0, 0, 0], 4)]));
+        assert_eq!(got, ChunkPlan::default());
+    }
+
+    #[test]
+    fn a_different_version_is_uploaded_whether_higher_or_lower() {
+        // Versions are compared for equality, not order.
+        let scene = [chunk([0, 0, 0], 5), chunk([32, 0, 0], 2)];
+        let got = plan(&scene, &stored(&[([0, 0, 0], 4), ([32, 0, 0], 3)]));
+        assert_eq!(got.upload, [0, 1]);
+        assert!(got.free.is_empty());
+    }
+
+    #[test]
+    fn an_absent_origin_is_freed() {
+        let scene = [chunk([0, 0, 0], 1)];
+        let got = plan(
+            &scene,
+            &stored(&[([-32, 0, 0], 1), ([0, 0, 0], 1), ([64, 0, 0], 7)]),
+        );
+        assert!(got.upload.is_empty());
+        assert_eq!(got.free, [[-32, 0, 0], [64, 0, 0]]);
+    }
+
+    #[test]
+    fn an_empty_scene_frees_everything() {
+        let got = plan(&[], &stored(&[([0, 0, 0], 1), ([32, 0, 0], 1)]));
+        assert_eq!(got.free, [[0, 0, 0], [32, 0, 0]]);
+    }
+
+    #[test]
+    fn a_swapped_origin_uploads_the_new_one_and_frees_the_old_one() {
+        // As many chunks as before, but not the same.
+        let got = plan(&[chunk([32, 0, 0], 1)], &stored(&[([0, 0, 0], 1)]));
+        assert_eq!(got.upload, [0]);
+        assert_eq!(got.free, [[0, 0, 0]]);
+    }
+
+    #[test]
+    fn a_repeated_origin_does_not_keep_another_chunk_alive() {
+        let scene = [chunk([0, 0, 0], 1), chunk([0, 0, 0], 1)];
+        let got = plan(&scene, &stored(&[([0, 0, 0], 1), ([32, 0, 0], 1)]));
+        assert!(got.upload.is_empty());
+        assert_eq!(got.free, [[32, 0, 0]]);
+    }
+
+    // On the GPU.
+
+    /// The cubes of the chunk tests: one per chunk, in front of the camera,
+    /// off the axis so that the centre pixel is not a coincidence.
+    const CHUNK_CUBE: [f32; 3] = [1.0, 0.5, -4.0];
+
+    fn chunk_cube(color: [f32; 3]) -> [CubeInstance; 1] {
+        [cube(CHUNK_CUBE, 1.0, color)]
+    }
+
+    /// A chunk of `cubes` at a fixed origin, as the version says.
+    fn with(version: u64, cubes: &[CubeInstance]) -> SceneChunk<'_> {
+        SceneChunk {
+            origin: [0, 0, -32],
+            size: 32,
+            version,
+            cubes,
+        }
+    }
+
+    /// The pixel of `WIDTH`x`HEIGHT` where `view_projection` puts `point`
+    /// seen by `origin_camera`.
+    fn pixel_of(point: [f32; 3]) -> (u32, u32) {
+        let matrix = view_projection(&origin_camera(), WIDTH as f32 / HEIGHT as f32);
+        let clip = matrix * Vec3::from(point).extend(1.0);
+        let ndc = clip.truncate() / clip.w;
+        let x = (ndc.x * 0.5 + 0.5) * WIDTH as f32;
+        let y = (0.5 - ndc.y * 0.5) * HEIGHT as f32;
+        (x as u32, y as u32)
+    }
+
+    fn pixel_at(rgba: &[u8], (x, y): (u32, u32)) -> [u8; 4] {
+        let i = ((y * WIDTH + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+    }
+
+    /// Renders `scene` on `target` and returns the pixels and the frame's
+    /// `render.chunk_uploads`.
+    fn draw_on(target: &mut crate::Offscreen, chunks: &[SceneChunk<'_>]) -> (Vec<u8>, u64) {
+        use crate::RENDER_CHUNK_UPLOADS;
+        use hive_diagnostics::Instant;
+        let mut metrics = Metrics::new();
+        target
+            .render(
+                &Scene {
+                    clear: clear_color(),
+                    camera: origin_camera(),
+                    cubes: &[],
+                    chunks,
+                },
+                None,
+                &mut metrics,
+            )
+            .expect("render");
+        metrics.end_frame(Instant::now());
+        let uploads = metrics
+            .gauges()
+            .find(|&(metric, _)| metric == RENDER_CHUNK_UPLOADS)
+            .expect("the gauge is set every frame")
+            .1
+            .last;
+        (read(target), uploads)
+    }
+
+    #[test]
+    fn a_chunk_is_drawn_where_the_view_puts_its_cubes() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let red = [1.0, 0.0, 0.0];
+        let cubes = chunk_cube(red);
+        let (rgba, uploads) = draw_on(&mut target, &[with(1, &cubes)]);
+        // The +Z face is the one that covers the cube's middle from here.
+        let want = shade(red, [0.0, 0.0, 1.0]);
+        assert_near(pixel_at(&rgba, pixel_of(CHUNK_CUBE)), want, 2);
+        assert_near([rgba[0], rgba[1], rgba[2], rgba[3]], CLEAR_BYTES, 1);
+        assert_eq!(uploads, 1);
+    }
+
+    #[test]
+    fn a_chunk_is_uploaded_again_only_when_its_version_changes() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let red = chunk_cube([1.0, 0.0, 0.0]);
+        let blue = chunk_cube([0.0, 0.0, 1.0]);
+        let at = pixel_of(CHUNK_CUBE);
+        let face = [0.0, 0.0, 1.0];
+
+        let (rgba, uploads) = draw_on(&mut target, &[with(1, &red)]);
+        assert_near(pixel_at(&rgba, at), shade([1.0, 0.0, 0.0], face), 2);
+        assert_eq!(uploads, 1);
+
+        // Same version, other cubes: the renderer trusts the version, so the
+        // GPU still holds the red ones and nothing is uploaded.
+        let (rgba, uploads) = draw_on(&mut target, &[with(1, &blue)]);
+        assert_near(pixel_at(&rgba, at), shade([1.0, 0.0, 0.0], face), 2);
+        assert_eq!(uploads, 0);
+
+        let (rgba, uploads) = draw_on(&mut target, &[with(2, &blue)]);
+        assert_near(pixel_at(&rgba, at), shade([0.0, 0.0, 1.0], face), 2);
+        assert_eq!(uploads, 1);
+
+        let (_, uploads) = draw_on(&mut target, &[with(2, &blue)]);
+        assert_eq!(uploads, 0);
+    }
+
+    #[test]
+    fn a_chunk_missing_from_the_scene_is_freed_and_not_drawn() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let cubes = chunk_cube([1.0, 0.0, 0.0]);
+        let scene = [with(1, &cubes)];
+        draw_on(&mut target, &scene);
+        assert_eq!(target.cubes.chunks.len(), 1);
+
+        let (rgba, uploads) = draw_on(&mut target, &[]);
+        assert!(target.cubes.chunks.is_empty());
+        assert_all_pixels_near(&rgba, CLEAR_BYTES, 1);
+        assert_eq!(uploads, 0);
+
+        // Back again with the version it had: a new buffer, so it is uploaded.
+        let (rgba, uploads) = draw_on(&mut target, &scene);
+        assert_eq!(uploads, 1);
+        assert_near(
+            pixel_at(&rgba, pixel_of(CHUNK_CUBE)),
+            shade([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+            2,
+        );
+    }
+
+    #[test]
+    fn an_empty_chunk_counts_as_an_upload_and_draws_nothing() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let scene = [chunk([0, 0, 0], 1)];
+        let (rgba, uploads) = draw_on(&mut target, &scene);
+        assert_all_pixels_near(&rgba, CLEAR_BYTES, 1);
+        assert_eq!(uploads, 1);
+        let (_, uploads) = draw_on(&mut target, &scene);
+        assert_eq!(uploads, 0);
+    }
+
+    #[test]
+    fn a_chunk_that_grows_past_its_buffer_draws_all_its_cubes() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let few = [cube([-1.0, 0.0, -5.0], 0.4, grey(0.8))];
+        // A row across the screen, the middle cube the one at the centre pixel.
+        let count = INITIAL_CUBES as usize * 2 + 1;
+        let many: Vec<CubeInstance> = (0..count)
+            .map(|i| {
+                cube(
+                    [(i as f32 - (count / 2) as f32) * 0.5, 0.0, -5.0],
+                    0.4,
+                    grey(0.8),
+                )
+            })
+            .collect();
+        draw_on(&mut target, &[with(1, &few)]);
+        let (rgba, uploads) = draw_on(&mut target, &[with(2, &many)]);
+        assert_eq!(uploads, 1);
+        assert_near(centre(&rgba), shade(grey(0.8), [0.0, 0.0, 1.0]), 2);
+    }
+
+    #[test]
+    fn chunks_and_loose_cubes_draw_in_one_scene_with_depth() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        // A chunk's cube in front of a loose one, on the axis: the chunk's
+        // wins whatever is drawn first.
+        let near = [cube([0.0, 0.0, -3.0], 1.0, [1.0, 0.0, 0.0])];
+        let far = [cube([0.0, 0.0, -6.0], 3.0, [0.0, 0.0, 1.0])];
+        let chunks = [with(1, &near)];
+        let mut metrics = Metrics::new();
+        target
+            .render(
+                &Scene {
+                    clear: clear_color(),
+                    camera: origin_camera(),
+                    cubes: &far,
+                    chunks: &chunks,
+                },
+                None,
+                &mut metrics,
+            )
+            .expect("render");
+        let rgba = read(&target);
+        assert_near(centre(&rgba), shade([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 2);
+    }
+
     #[test]
     fn a_scene_records_its_time_with_or_without_cubes() {
         use crate::RENDER_SCENE;
@@ -398,6 +784,7 @@ mod tests {
                     clear: [0.0; 3],
                     camera: origin_camera(),
                     cubes: &[],
+                    chunks: &[],
                 },
                 None,
                 &mut metrics,

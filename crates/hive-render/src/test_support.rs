@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 
 use glam::{Quat, Vec3};
 
-use crate::{Offscreen, RenderError, Scene, SceneCamera};
+use crate::{Offscreen, RenderError, RenderSettings, Scene, SceneCamera, view_projection};
 
 /// Held while a test creates its device. Creating many wgpu instances at once
 /// (one per test thread, 16 on a typical desktop) intermittently deadlocks in
@@ -21,7 +21,15 @@ pub(crate) fn try_offscreen(width: u32, height: u32) -> Result<Offscreen, Render
     let _one_at_a_time = DEVICE_CREATION
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    pollster::block_on(Offscreen::new(width, height))
+    let mut target = pollster::block_on(Offscreen::new(width, height))?;
+    // Borders off, so that a picture does not depend on the build profile
+    // (`RenderSettings::default` turns them on in a debug build); a test of
+    // the borders turns them on.
+    target.apply_settings(&RenderSettings {
+        chunk_borders: false,
+        ..RenderSettings::default()
+    });
+    Ok(target)
 }
 
 /// The linear value of an sRGB channel in 0..=1 (IEC 61966-2-1); the same
@@ -93,12 +101,39 @@ pub(crate) fn origin_camera() -> SceneCamera {
     }
 }
 
+/// The camera of `hive::Camera::look_at` (this crate cannot depend on
+/// `hive`): at `position`, looking at `target`, no roll, the camera's X
+/// horizontal. `target` must differ from `position` and not lie straight above
+/// or below it.
+pub(crate) fn looking_at(position: Vec3, target: Vec3) -> SceneCamera {
+    let forward = (target - position).normalize();
+    let right = forward.cross(Vec3::Y).normalize();
+    let up = right.cross(forward);
+    SceneCamera {
+        position,
+        rotation: Quat::from_mat3(&glam::Mat3::from_cols(right, up, -forward)),
+        ..origin_camera()
+    }
+}
+
+/// The pixel of a `size` target where `camera` shows `point` (rounded down), for
+/// a point in front of the camera and in view.
+pub(crate) fn pixel_of(camera: &SceneCamera, size: (u32, u32), point: [f32; 3]) -> (u32, u32) {
+    let matrix = view_projection(camera, size.0 as f32 / size.1 as f32);
+    let clip = matrix * Vec3::from(point).extend(1.0);
+    let ndc = clip.truncate() / clip.w;
+    let x = (ndc.x * 0.5 + 0.5) * size.0 as f32;
+    let y = (0.5 - ndc.y * 0.5) * size.1 as f32;
+    (x as u32, y as u32)
+}
+
 /// A scene of nothing but the clear color, seen from [`origin_camera`].
 pub(crate) fn clear_scene(clear: [f32; 3]) -> Scene<'static> {
     Scene {
         clear,
         camera: origin_camera(),
         cubes: &[],
+        chunks: &[],
     }
 }
 
@@ -389,19 +424,6 @@ mod tests {
         assert!(message.contains("cannot read"), "{message}");
     }
 
-    /// The camera of `hive::Camera::look_at` (this crate cannot depend on
-    /// `hive`): no roll, the camera's X horizontal.
-    fn looking_at_the_origin_from(position: Vec3) -> SceneCamera {
-        let forward = (-position).normalize();
-        let right = forward.cross(Vec3::Y).normalize();
-        let up = right.cross(forward);
-        SceneCamera {
-            position,
-            rotation: Quat::from_mat3(&glam::Mat3::from_cols(right, up, -forward)),
-            ..origin_camera()
-        }
-    }
-
     /// The lit cube against `tests/golden/lit_cube.png`: the cube of size 1 at
     /// the origin, sRGB grey 0.8, seen from (1.8, 1.4, 2.4) so that its top
     /// and two sides show three shades, over the sRGB clear (0.1, 0.1, 0.12).
@@ -415,12 +437,13 @@ mod tests {
             .render(
                 &Scene {
                     clear: [0.1, 0.1, 0.12].map(srgb_to_linear),
-                    camera: looking_at_the_origin_from(Vec3::new(1.8, 1.4, 2.4)),
+                    camera: looking_at(Vec3::new(1.8, 1.4, 2.4), Vec3::ZERO),
                     cubes: &[CubeInstance {
                         center: [0.0; 3],
                         size: 1.0,
                         color: [grey, grey, grey, 1.0],
                     }],
+                    chunks: &[],
                 },
                 None,
                 &mut Metrics::new(),

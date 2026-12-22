@@ -8,9 +8,9 @@ use hive_diagnostics::Metric;
 /// [`Offscreen`](crate::Offscreen) has no surface.
 pub const RENDER_ACQUIRE: Metric = Metric::new("render.acquire");
 
-/// The CPU time of the scene in a frame: uploading the camera and the cubes
-/// and encoding the scene pass (clear, depth and the cubes). Recorded every
-/// frame, with or without cubes.
+/// The CPU time of the scene in a frame: uploading the camera, the cubes and
+/// the chunks that changed, and encoding the scene pass (clear, depth, the
+/// cubes and the chunks). Recorded every frame, with or without cubes.
 pub const RENDER_SCENE: Metric = Metric::new("render.scene");
 
 /// The CPU time of the debug UI in a frame: applying its texture changes,
@@ -21,3 +21,8 @@ pub const RENDER_UI: Metric = Metric::new("render.ui");
 /// Handing the frame to the GPU: the queue submit and, for a window, the
 /// present call.
 pub const RENDER_SUBMIT: Metric = Metric::new("render.submit");
+
+/// A gauge: how many chunks of the scene had their cubes uploaded to the GPU in
+/// the frame (a new chunk, or one whose version changed). Set every frame, 0
+/// when nothing changed.
+pub const RENDER_CHUNK_UPLOADS: Metric = Metric::new("render.chunk_uploads");

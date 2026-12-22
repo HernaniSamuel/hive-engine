@@ -15,12 +15,22 @@ pub struct RenderSettings {
     /// `Immediate` or `Mailbox`, else `Fifo` where there is none, as on the
     /// web), which may tear.
     pub vsync: bool,
+    /// Draw the twelve edges of each scene chunk's box, 1 px lines in one
+    /// color over everything: a debug aid to see where chunks begin and end.
+    /// Applies to a [`Renderer`](crate::Renderer) and to an
+    /// [`Offscreen`](crate::Offscreen) alike.
+    pub chunk_borders: bool,
 }
 
 impl Default for RenderSettings {
-    /// Vsync on: the one mode every platform has, and no tearing.
+    /// Vsync on: the one mode every platform has, and no tearing. Chunk
+    /// borders on in a debug build, where they help while developing, and off
+    /// in a release build, which a player runs.
     fn default() -> Self {
-        Self { vsync: true }
+        Self {
+            vsync: true,
+            chunk_borders: cfg!(debug_assertions),
+        }
     }
 }
 
@@ -31,6 +41,7 @@ impl Settings for RenderSettings {
 
     fn visit(&mut self, visitor: &mut dyn SettingsVisitor) {
         visitor.toggle("vsync", &mut self.vsync);
+        visitor.toggle("chunk borders", &mut self.chunk_borders);
     }
 }
 
@@ -74,18 +85,23 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_are_named_render_and_have_one_toggle_named_vsync() {
+    fn the_settings_are_named_render_and_list_the_toggles_vsync_and_chunk_borders() {
         let mut settings = RenderSettings::default();
         assert_eq!(settings.name(), "render");
         let mut fields = Fields::default();
         settings.visit(&mut fields);
-        assert_eq!(fields.toggles, [("vsync", true)]);
+        assert_eq!(
+            fields.toggles,
+            [("vsync", true), ("chunk borders", cfg!(debug_assertions))]
+        );
         assert_eq!(fields.others, 0);
     }
 
     #[test]
-    fn vsync_is_on_by_default() {
-        assert!(RenderSettings::default().vsync);
+    fn vsync_is_on_by_default_and_the_borders_follow_the_build_profile() {
+        let settings = RenderSettings::default();
+        assert!(settings.vsync);
+        assert_eq!(settings.chunk_borders, cfg!(debug_assertions));
     }
 
     #[test]
@@ -99,8 +115,10 @@ mod tests {
             fn budget(&mut self, _: hive_diagnostics::Metric, _: &mut std::time::Duration) {}
         }
         let mut settings = RenderSettings::default();
+        let before = settings;
         settings.visit(&mut Flip);
-        assert!(!settings.vsync);
+        assert_eq!(settings.vsync, !before.vsync);
+        assert_eq!(settings.chunk_borders, !before.chunk_borders);
     }
 
     #[test]

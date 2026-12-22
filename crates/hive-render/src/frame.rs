@@ -6,7 +6,8 @@ use crate::UiFrame;
 use crate::cube::CubePainter;
 use crate::depth::DEPTH_CLEAR;
 use crate::device::Gpu;
-use crate::metrics::{RENDER_SCENE, RENDER_UI};
+use crate::lines::LinePainter;
+use crate::metrics::{RENDER_CHUNK_UPLOADS, RENDER_SCENE, RENDER_UI};
 use crate::scene::Scene;
 use crate::ui::UiPainter;
 
@@ -28,20 +29,28 @@ pub(crate) struct FrameTarget<'a> {
     pub(crate) size: (u32, u32),
 }
 
+/// The painters a frame is drawn with, borrowed from the target that owns them.
+pub(crate) struct Painters<'a> {
+    pub(crate) cubes: &'a mut CubePainter,
+    pub(crate) lines: &'a mut LinePainter,
+    pub(crate) ui: &'a mut UiPainter,
+}
+
 /// Encodes one frame into `target`: the scene pass (the whole target cleared
-/// to the scene's color, the depth buffer cleared, the cubes drawn), then `ui`
-/// over it if there is any.
+/// to the scene's color, the depth buffer cleared, the cubes, the chunks and
+/// then the chunks' borders, if they are on, drawn), then `ui` over it if
+/// there is any.
 ///
 /// The one place that knows the pass list; a surface texture and the offscreen
 /// texture are drawn by it alike. Passes that follow the scene go here.
 ///
 /// The time spent preparing and encoding the scene is added to `RENDER_SCENE`
 /// in `metrics`, and that of `ui` to `RENDER_UI`; with no `ui` nothing is
-/// recorded for it.
+/// recorded for it. `RENDER_CHUNK_UPLOADS` is set every frame, to 0 when no
+/// chunk changed.
 pub(crate) fn encode_frame(
     gpu: &Gpu,
-    cubes: &mut CubePainter,
-    painter: &mut UiPainter,
+    painters: &mut Painters<'_>,
     target: &FrameTarget<'_>,
     scene: &Scene<'_>,
     ui: Option<&UiFrame<'_>>,
@@ -54,35 +63,48 @@ pub(crate) fn encode_frame(
         });
 
     let stopwatch = Stopwatch::start();
-    draw_scene(&mut encoder, gpu, cubes, target, scene);
+    let uploads = draw_scene(
+        &mut encoder,
+        gpu,
+        painters.cubes,
+        painters.lines,
+        target,
+        scene,
+    );
     metrics.record(RENDER_SCENE, stopwatch.elapsed());
+    metrics.gauge(RENDER_CHUNK_UPLOADS, u64::from(uploads));
 
     // With nothing to draw there is no pass, so a frame without a panel costs
     // what it did before the panel existed.
     if let Some(ui) = ui {
         let stopwatch = Stopwatch::start();
-        draw_ui(&mut encoder, gpu, painter, target, ui);
+        draw_ui(&mut encoder, gpu, painters.ui, target, ui);
         metrics.record(RENDER_UI, stopwatch.elapsed());
     }
     encoder.finish()
 }
 
 /// The scene pass: clears the color to the scene's color and the depth to
-/// [`DEPTH_CLEAR`], then draws the cubes, if any.
+/// [`DEPTH_CLEAR`], then draws the cubes and the chunks, if any, and over them
+/// the chunks' borders when they are on. Returns the number of chunks whose
+/// cubes were uploaded for it.
 fn draw_scene(
     encoder: &mut wgpu::CommandEncoder,
     gpu: &Gpu,
     cubes: &mut CubePainter,
+    lines: &mut LinePainter,
     target: &FrameTarget<'_>,
     scene: &Scene<'_>,
-) {
-    cubes.prepare(
+) -> u32 {
+    let uploads = cubes.prepare(
         &gpu.device,
         &gpu.queue,
         &scene.camera,
         scene.cubes,
+        scene.chunks,
         target.size,
     );
+    lines.prepare(&gpu.device, &gpu.queue, scene.chunks);
     let [r, g, b] = scene.clear;
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("scene"),
@@ -112,6 +134,8 @@ fn draw_scene(
         ..wgpu::RenderPassDescriptor::default()
     });
     cubes.paint(&mut pass);
+    lines.paint(&mut pass, cubes.camera_group());
+    uploads
 }
 
 /// The egui pass over what the frame already holds: nothing when the painter

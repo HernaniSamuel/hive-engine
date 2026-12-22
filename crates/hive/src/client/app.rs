@@ -34,6 +34,7 @@ use hive_render::{
 
 use super::buttons::{button_from_key, button_from_mouse};
 use super::capture::{CursorCapture, Grab, hidden_from_egui};
+use super::chunks::ChunkCubes;
 use super::debug::{
     DebugPanel, FrameTimer, PanelFrame, is_toggle_key, key_to_egui, key_to_game, mouse_to_game,
 };
@@ -103,6 +104,8 @@ pub(super) struct App<G: Game> {
     /// The frame's cubes as the renderer takes them, kept between frames to
     /// reuse the allocation.
     instances: Vec<CubeInstance>,
+    /// The world's chunks as cubes, rebuilt when a chunk's version changes.
+    chunk_cubes: ChunkCubes,
     /// The window's size in physical pixels, as of the last event.
     size: PhysicalSize<u32>,
     /// Winit reported `Occluded(true)`.
@@ -154,6 +157,7 @@ impl<G: Game> App<G> {
             renderer: None,
             frame: Frame::default(),
             instances: Vec::new(),
+            chunk_cubes: ChunkCubes::new(),
             size: PhysicalSize::new(0, 0),
             occluded: false,
             asleep: false,
@@ -306,7 +310,11 @@ impl<G: Game> App<G> {
             if self.render_settings != settings_before {
                 renderer.apply_settings(&self.render_settings);
             }
-            let scene = scene_of(&self.frame, &mut self.instances);
+            // The simulation is the only writer, so this finds the world as
+            // the last tick left it.
+            self.chunk_cubes.update(self.runner.world().inner());
+            let chunks = self.chunk_cubes.scene_chunks();
+            let scene = scene_of(&self.frame, &mut self.instances, &chunks);
             let stopwatch = Stopwatch::start();
             let result = renderer.render(
                 &scene,

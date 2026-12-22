@@ -1,0 +1,12 @@
+[package]
+name = "hive-world"
+description = "HIVE data layer: coordinates, block registry and chunk storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+glam.workspace = true

@@ -22,7 +22,7 @@ A crate is created by the milestone that first needs it, not before.
 |---|---|---|---|
 | 0 Foundation | `hive-diagnostics` | metric names, the stopwatch, per-frame statistics, settings types | skeleton |
 | 0 Foundation | `hive-jobs` | background work on threads (native) or time-sliced (web) | planned (M7) |
-| 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | planned (M3) |
+| 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | skeleton |
 | 1 Data | `hive-assets` | textures, block models, shader sources, hot reload | planned (M5) |
 | 2 Systems | `hive-worldgen` | terrain, biomes, structures | planned (M6) |
 | 2 Systems | `hive-mesh` | chunk → GPU-ready geometry | planned (M4) |
@@ -63,9 +63,13 @@ table alone.
 The interfaces that stay stable while implementations behind them change.
 Each is defined (in code, with docs) by the milestone listed.
 
-1. **World access** (`hive-world`, M3). Read and write blocks, iterate a chunk,
-   learn which chunks changed. No system reads chunk storage directly, so the
-   storage format can change (flat array → palette → octree) freely.
+1. **World access** (`hive-world`, M3). `World` reads and writes blocks by
+   `WorldPos` (one at a time or in batches), `Chunk` lets a reader get a block
+   or iterate all of them, and every chunk carries a version from one counter
+   of the world, so a reader that kept the version it saw learns which chunks
+   changed (ADR 0013; events for single blocks come with the first consumer).
+   No system reads chunk storage directly, so the storage format can change
+   (flat array → palette → octree) freely.
 2. **Jobs** (`hive-jobs`, M7). Heavy work (generation, meshing, light
    propagation) is submitted as jobs. Systems never spawn threads, so the same
    code runs on native (thread pool) and web (time-sliced).
@@ -110,9 +114,14 @@ The old implementation stays as long as it is useful as a reference in tests.
 
 ### Coordinates
 
-Each coordinate space is its own type: `WorldPos` (block in the world),
-`ChunkPos` (which chunk), `LocalPos` (block inside a chunk). Conversions are
-explicit functions. Mixing spaces is a compile error, not a visual bug.
+Each coordinate space is its own type, in `hive-world`: `WorldPos` (block in
+the world, any `i32` on each axis), `ChunkPos` (which chunk, a cube of
+`CHUNK_SIZE` = 32 blocks, ordered by x, then y, then z) and `LocalPos` (block
+inside a chunk, `0..32`). Conversions are explicit functions
+(`WorldPos::chunk`, `WorldPos::local`, `ChunkPos::origin`, `ChunkPos::block`);
+negative positions floor, and `ChunkPos` only holds the chunks that contain an
+`i32` block, so no conversion overflows. Mixing spaces is a compile error,
+not a visual bug.
 
 ### Native and web
 
@@ -130,13 +139,25 @@ Input becomes commands that the simulation applies. The simulation and its
 loop build without a window or a GPU.
 
 The default tick rate is 30 Hz (`hive::TickRate`, 1 to 240 Hz). A game
-implements `hive::Game`: `tick` advances the simulation, `present` (which
-takes `&self` and a `PresentInput`) describes the current frame, interpolated
+implements `hive::Game`: `tick` advances the simulation and receives the
+world as `&mut hive::World`, `present` (which takes `&self` and a
+`PresentInput`) describes the current frame, interpolated
 by the fraction of a tick that has passed. `hive::FixedClock` turns frame
 times into tick counts. `hive::Runner` is the loop without a window: it takes
 frame times, button events and mouse motion (`InputCollector` folds them into
 one `TickInput` per tick), runs the ticks the clock owes, and fills the
 `Frame` to draw.
+
+A game declares **blocks** in `init` with `Setup::block(&BlockDef)` (a name
+and a debug color; ADR 0012) and gets a `BlockId` for each, from 1: 0 is
+`hive:air`, and the `hive` namespace is the engine's. Blocks have their own
+names, apart from actions and parameters. After `init` the registry is frozen,
+and `Simulation` builds the world from it (ADR 0013). `hive::World` is the
+Game API's face of `hive-world`: `block`, `set_block` and `set_blocks` (a
+batch, applied in order, checked whole first), usable only in `tick`; chunks,
+registry and versions stay behind it for engine systems, which `hive` reaches
+through a `pub(crate)` accessor. `Simulation::world()` and `Runner::world()`
+read it from outside.
 
 A game also declares **parameters** in `init` (`Setup::param(name, min..=max,
 default)`, ADR 0007): `f32` values that tools, such as the debug panel, change
@@ -149,9 +170,11 @@ for callers that need a tick count regardless of the tick rate (screenshots).
 `hive` has a Cargo feature `client`, on by default: it adds `hive::run`, which
 opens the window (`hive-platform`), starts the renderer (`hive-render`) and
 runs a `Runner` frame by frame, for desktop and web alike. Without it `hive`
-depends on glam and no other crate (ADR 0010), so a dedicated server can use
-the simulation and `Runner`. The gate `headless` in `scripts/check.sh` builds
-`hive` that way and fails if winit or wgpu show up in its dependency tree.
+depends on glam (ADR 0010) and `hive-world` (ADR 0013) and no other crate, so
+a dedicated server can use the simulation and `Runner`. The gate `headless` in
+`scripts/check.sh` builds `hive` that way and fails if winit or wgpu show up in
+its dependency tree, or if its direct normal dependencies are anything but
+those two.
 
 **Space conventions** (ADR 0010). World space is right-handed with +Y up; one
 unit is one block, one metre; angles are radians. A camera with the identity
@@ -173,11 +196,27 @@ faces with back faces culled, lit by one fixed sun with flat per-face normals
 (constants in the shader). Depth is `Depth32Float`, reverse-Z with an
 infinite far plane (ADR 0010): the projection is `view_projection`, the test
 is `Greater`, the near plane is 0.05 m. The depth buffer is the target's size
-and is made again when it changes. The *ui* pass follows (below). Both
-`Renderer` and `Offscreen` encode them through one function and build the cube
-pipeline through one constructor, so they cannot draw differently. The scene
-pass's CPU time (uploading the camera and the cubes, encoding) is the metric
-`render.scene`.
+and is made again when it changes. After the loose cubes the scene pass draws
+the scene's *chunks* (`SceneChunk`: an origin, a version, a list of cubes) with
+the same pipeline: the renderer keeps one instance buffer per origin, uploads
+a chunk's cubes only when its version differs from the stored one, and frees
+the buffer of an origin the scene no longer has; the gauge
+`render.chunk_uploads` is the number of uploads in the frame. `hive`'s client
+feeds it from the world: `ChunkCubes` (`client/chunks.rs`) keeps each chunk's
+instances (one per non-air block) and rebuilds them only when the chunk's
+version changes, in the window and in screenshots alike. The camera uniform
+is written for every scene, with cubes or without. The scene pass ends with
+the chunks' *borders* when `RenderSettings::chunk_borders` is on (default: in
+a debug build): the twelve edges of each scene chunk's box, empty chunks too,
+1 px lines (`LineList`) in one color (`lines.wgsl`), with no depth test so they
+show through the cubes, using the camera uniform and bind group of the cubes.
+The corners are `f32` from `origin` and `size`, uploaded every frame (288 bytes
+a chunk). The *ui* pass follows (below). Both `Renderer` and `Offscreen` encode
+them through one function and build the cube and line pipelines through one
+constructor each, so they cannot draw differently; `Offscreen::apply_settings`
+takes the same `RenderSettings` (only `chunk_borders` means anything there).
+The scene pass's CPU time (uploading the camera, the cubes and the changed
+chunks, encoding) is the metric `render.scene`.
 
 **Look conventions** (ADR 0009). Mouse motion is summed between ticks:
 `TickInput::look` is the sum since the previous tick's input was taken (`x` to
@@ -224,6 +263,11 @@ listing the real timings of the screenshot's own frames: every tick is
 recorded as a frame of the loop, and the picture is rendered three times, the
 last one kept, so that egui has sized the panel and it lists the `ui` and
 `render.*` timings of the earlier renders.
+The world's chunks are drawn too, from the world the game's ticks wrote
+(`client/chunks.rs`, the same cache as the window's, so the two pictures are
+drawn alike), and `Screenshot::chunk_borders` says whether their borders are
+on: the screenshot applies it to its `Offscreen`, so a picture does not depend
+on the build profile.
 
 **Debug UI.** The debug panel is egui (ADR 0006). `hive-render` does not run
 egui; it only paints what egui produced: `hive_render::UiFrame` (meshes,
@@ -254,7 +298,7 @@ key never reaches the game. A changed parameter reaches the game through
 **Shader hot reload** (desktop, debug builds by default). The engine's shaders
 are embedded in the binary with `include_str!`, so a build needs no file at run
 time and the web has the same sources. `hive_render::SHADER_FILES` also lists
-each shader's name (`cube`, `ui`) and its source path at compile time
+each shader's name (`cube`, `lines`, `ui`) and its source path at compile time
 (`CARGO_MANIFEST_DIR`). With `hive::Config::shader_reload` (default
 `cfg!(debug_assertions)`; never on the web) the app watches those files with
 `hive_platform::watch::FileWatcher`, which polls `std::fs::metadata` at most
@@ -281,8 +325,8 @@ forgotten entry fails the gate, not the window. Hot reload of game code is M12.
 Simulation code is deterministic where clients must agree: world generation
 gives the same result for the same seed on native and web, so it avoids
 float math whose result differs between platforms and iteration over
-randomly ordered collections. Content is named (`hive:stone`), with numeric
-ids assigned at run time. Data written to disk or network is encoded
+randomly ordered collections. Content is named (`sandbox:stone`, declared by
+the game, ADR 0012), with numeric ids assigned at run time. Data written to disk or network is encoded
 explicitly, little-endian and versioned, never as raw memory.
 
 ### `unsafe`
@@ -310,6 +354,7 @@ run their tests under Miri.
   (`crates/hive-render/src/shaders.rs`), driven by the app
   (`crates/hive/src/client/app.rs`, `reload_shaders`): shader hot reload.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
-  and the model for the next ones.
+  and the model for the next ones; it declares four blocks and fills one chunk
+  of test shapes (`--screenshot chunk`).
 
 This section lists more entry points as code appears.

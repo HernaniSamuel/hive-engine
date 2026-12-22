@@ -915,6 +915,7 @@ dependencies = [
  "hive-diagnostics",
  "hive-platform",
  "hive-render",
+ "hive-world",
  "log",
  "png",
 ]
@@ -955,6 +956,13 @@ dependencies = [
  "png",
  "pollster",
  "wgpu",
+]
+
+[[package]]
+name = "hive-world"
+version = "0.1.0"
+dependencies = [
+ "glam",
 ]
 
 [[package]]
