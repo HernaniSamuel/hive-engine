@@ -253,6 +253,13 @@ keep a button it saw go down. The rules are `CursorCapture`
 `app.rs` applies to the window. If the window refuses both grab modes the click
 does nothing and the log says so once.
 
+**Browser keys.** winit calls `preventDefault` on every key event of the
+canvas, which would make the browser's own shortcuts unreachable while the
+game has focus. So `hive_platform::run_event_loop` installs, on the web, a
+capture-phase listener on the page's `window` that stops F12, F5, Ctrl/Cmd+R
+and Ctrl+Shift/Cmd+Option with I, J or C before they reach the canvas: the
+browser acts on them, and the game never sees them.
+
 **Screenshots.** `hive::screenshot(game, &Screenshot)` (`client` feature, desktop
 only) runs a game for exactly `ticks` ticks (`Runner::step`, so the count does
 not depend on the tick rate), presents it with `alpha` 0 and no look, renders it into a

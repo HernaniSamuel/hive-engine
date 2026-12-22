@@ -11,6 +11,10 @@ pub(crate) const MAX_ACTIONS: usize = 256;
 ///
 /// Games never see windowing-library key types; the engine translates them
 /// to `Button` and then to actions. Keys are named by position on a US layout.
+///
+/// On the web, the keys the browser keeps for itself never arrive: F5, F12,
+/// and R, I, J or C pressed with the browser's shortcut modifiers (see
+/// `hive_platform::run_event_loop`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[allow(missing_docs)] // The variants are the buttons their names say.
 pub enum Button {

@@ -34,6 +34,13 @@ pub fn window_attributes(title: &str) -> WindowAttributes {
 /// result. Web: the browser owns the loop, so this returns `Ok(())` at once,
 /// and `app` lives on for as long as the page does.
 ///
+/// On the web it also lets the browser's own keys through: winit calls
+/// `preventDefault` on every key event of the canvas, which would leave the
+/// developer tools and reload unreachable while the game has focus. The keys
+/// that open the developer tools or reload (F12, F5, Ctrl+R, Ctrl+Shift+I and
+/// their macOS forms) never reach winit, so the game does not see them
+/// either.
+///
 /// # Errors
 ///
 /// Returns winit's error when the loop cannot run or ends abnormally (native
@@ -51,8 +58,97 @@ where
     #[cfg(target_arch = "wasm32")]
     {
         use winit::platform::web::EventLoopExtWebSys;
+        browser_keys::let_through();
         event_loop.spawn_app(app);
         Ok(())
+    }
+}
+
+/// Whether a key event belongs to the browser rather than the page: the keys
+/// that open the developer tools or reload, which a game must not swallow.
+///
+/// `key` and `code` are the DOM's `KeyboardEvent.key` and `.code`; a letter
+/// matches by either, so a shortcut is found on any keyboard layout and also
+/// with Alt held on macOS, where `key` becomes another character. The keys
+/// are F12 and F5; Ctrl or Cmd with R (reload, also with Shift); and Ctrl+Shift
+/// or Cmd+Option with I, J or C (the developer tools, console and inspector of
+/// Chromium and Firefox).
+///
+/// Built on desktop only for its tests: there it has no use.
+#[cfg(any(target_arch = "wasm32", test))]
+fn is_browser_key(key: &str, code: &str, modifiers: KeyModifiers) -> bool {
+    let letter =
+        |letter: &str| key.eq_ignore_ascii_case(letter) || code.strip_prefix("Key") == Some(letter);
+    let KeyModifiers {
+        ctrl,
+        shift,
+        alt,
+        meta,
+    } = modifiers;
+    let function_key = matches!(code, "F12" | "F5") || matches!(key, "F12" | "F5");
+    let reload = (ctrl || meta) && letter("R");
+    let dev_tools =
+        ((ctrl && shift && !meta) || (meta && alt)) && (letter("I") || letter("J") || letter("C"));
+    function_key || reload || dev_tools
+}
+
+/// The modifier keys held during a key event, as the DOM reports them.
+#[allow(clippy::struct_excessive_bools)] // The DOM's four flags, each independent.
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Clone, Copy, Debug, Default)]
+struct KeyModifiers {
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+    /// Cmd on macOS, the Windows key elsewhere.
+    meta: bool,
+}
+
+#[cfg(target_arch = "wasm32")]
+mod browser_keys {
+    //! A listener that keeps the browser's own keys away from winit.
+
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+    use web_sys::KeyboardEvent;
+
+    use super::{KeyModifiers, is_browser_key};
+
+    /// Installs, on the page's `window` and in the capture phase, a listener
+    /// for key presses and releases that stops the browser's keys before they
+    /// reach the canvas. Stopping propagation does not cancel the browser's
+    /// default action: only `preventDefault` does, and winit's listener, which
+    /// would call it, never runs. Releases are stopped too, so the game does
+    /// not see a release for a press it never had. The closure lives as long
+    /// as the page, so it is leaked on purpose.
+    pub(super) fn let_through() {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let on_key = Closure::<dyn FnMut(KeyboardEvent)>::new(|event: KeyboardEvent| {
+            let modifiers = KeyModifiers {
+                ctrl: event.ctrl_key(),
+                shift: event.shift_key(),
+                alt: event.alt_key(),
+                meta: event.meta_key(),
+            };
+            if is_browser_key(&event.key(), &event.code(), modifiers) {
+                event.stop_propagation();
+            }
+        });
+        for name in ["keydown", "keyup"] {
+            if window
+                .add_event_listener_with_callback_and_bool(
+                    name,
+                    on_key.as_ref().unchecked_ref(),
+                    true,
+                )
+                .is_err()
+            {
+                log::warn!("cannot listen to `{name}`: the canvas may swallow F12 and F5");
+            }
+        }
+        on_key.forget();
     }
 }
 
@@ -222,4 +318,69 @@ fn show_in_page(message: &str) {
          background:#300;color:#fff;font-family:sans-serif",
     );
     let _ = body.append_child(&paragraph);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NONE: KeyModifiers = KeyModifiers {
+        ctrl: false,
+        shift: false,
+        alt: false,
+        meta: false,
+    };
+    const CTRL: KeyModifiers = KeyModifiers { ctrl: true, ..NONE };
+    const CTRL_SHIFT: KeyModifiers = KeyModifiers {
+        shift: true,
+        ..CTRL
+    };
+    const CMD_OPTION: KeyModifiers = KeyModifiers {
+        meta: true,
+        alt: true,
+        ..NONE
+    };
+
+    #[test]
+    fn the_developer_tools_and_reload_keys_are_the_browsers() {
+        assert!(is_browser_key("F12", "F12", NONE));
+        assert!(is_browser_key("F5", "F5", NONE));
+        assert!(is_browser_key("F5", "F5", CTRL));
+        assert!(is_browser_key("r", "KeyR", CTRL));
+        assert!(is_browser_key("R", "KeyR", CTRL_SHIFT));
+        assert!(is_browser_key(
+            "r",
+            "KeyR",
+            KeyModifiers { meta: true, ..NONE }
+        ));
+        for (key, code) in [("I", "KeyI"), ("J", "KeyJ"), ("C", "KeyC")] {
+            assert!(is_browser_key(key, code, CTRL_SHIFT), "{code}");
+        }
+        // Cmd+Option+I on macOS: Option turns `key` into another character.
+        assert!(is_browser_key("ˆ", "KeyI", CMD_OPTION));
+    }
+
+    #[test]
+    fn a_letter_matches_by_its_character_on_another_layout() {
+        // Dvorak: the key that prints "r" is where QWERTY has "O".
+        assert!(is_browser_key("r", "KeyO", CTRL));
+    }
+
+    #[test]
+    fn the_games_keys_stay_the_games() {
+        assert!(!is_browser_key("r", "KeyR", NONE));
+        assert!(!is_browser_key("i", "KeyI", CTRL));
+        assert!(!is_browser_key("c", "KeyC", CTRL));
+        assert!(!is_browser_key(
+            "I",
+            "KeyI",
+            KeyModifiers {
+                shift: true,
+                ..NONE
+            }
+        ));
+        assert!(!is_browser_key("F11", "F11", NONE));
+        assert!(!is_browser_key("Escape", "Escape", NONE));
+        assert!(!is_browser_key(" ", "Space", CTRL_SHIFT));
+    }
 }
