@@ -17,21 +17,27 @@ compares its chunks with native's.
 
 ## Running the sandbox
 
-The sandbox is the test game: one chunk of test shapes (a checkerboard floor,
-a staircase and a sphere, textured: stone, dirt, brick and grass) with the
-chunk's edges drawn over it, on a background whose hue turns once every 10 seconds.
-The debug panel's `chunk borders` toggle hides the edges, and `textures` off
-shows each block type in a flat color. P pauses and resumes the hue; I turns interpolation
-between ticks off and on. A left click captures the mouse: move it to look,
-W/A/S/D to fly, Space and Left Shift to go up and down, Left Control to fly
-four times faster, Escape to release the mouse.
+The sandbox is the test game. It opens on hills of grass, dirt and stone,
+512×512 m, generated from a seed, on a background whose hue turns once every 10
+seconds. The debug panel has sliders for the terrain's seed, amplitude,
+wavelength, octaves and roughness, which regenerate it in a wave from the
+centre. `--world shapes` opens one chunk of test shapes instead (a checkerboard
+floor, a staircase and a sphere, textured: stone, dirt, brick and grass). The
+debug panel's `chunk borders` toggle shows or hides the chunks' edges, and
+`textures` off shows each block type in a flat color. P pauses and resumes the
+hue; I turns interpolation between ticks off and on. A left click captures the
+mouse: move it to look, W/A/S/D to fly, Space and Left Shift to go up and down,
+Left Control to fly four times faster, Escape to release the mouse.
 
 Desktop:
 
 ```sh
 cargo run -p sandbox
+cargo run -p sandbox -- --world shapes  # the chunk of test shapes
 cargo run -p sandbox -- --tick-rate 2   # 2 ticks/s: the steps show
 ```
+
+The web build always opens the terrain.
 
 Web, in a browser with WebGPU (a current Chrome or Edge; Firefox and Safari
 when WebGPU is on). Install [Trunk](https://trunkrs.dev) once, then serve from

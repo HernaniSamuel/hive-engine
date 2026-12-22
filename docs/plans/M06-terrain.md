@@ -391,7 +391,7 @@ Node, any version since 18, for the gate.
     tests became `pub(super)` so both modules use one.
 
 ## 8. feat(sandbox): open on generated terrain
-- Status: todo
+- Status: done
 - Changes: `terrain.rs`, `main.rs`, `Cargo.toml` (description), README.md,
   CLAUDE.md (the scene `terrain`), ARCHITECTURE.md ("Where to start reading"
   describes the sandbox).
@@ -401,3 +401,29 @@ Node, any version since 18, for the gate.
   with `--tick-rate`, and refuses unknown names; the scene `terrain` shows
   ground and background. The implementer looks at `terrain` and at the four
   older scenes.
+- Decisions:
+  - `terrain.rs` holds the area, the five sliders, the camera's start and the
+    `WorldGenDef` they make (`TerrainWorld`); `main.rs` keeps the blocks, the
+    camera, the hue and the command line, which both worlds share.
+  - `Sandbox::new` takes a `WorldKind` (`Terrain`, the default, or `Shapes`),
+    and a `Scenery` enum holds what only one world has, so the shapes world
+    cannot hold terrain state. `Start` (position, target, speed) is each
+    world's camera; the camera's start is the plan's.
+  - The terrain world declares its five sliders after M5's four, so those keep
+    their ids and order. All four blocks are declared in both worlds.
+  - The game calls `World::generate` on every tick, which the engine ignores
+    for a repeated request, so it tracks no "changed" flag.
+  - `--world` takes exact, lowercase names; `parse_tick_rate` became
+    `parse_window`, which reads both options, the last of a repeated one
+    winning, as `--tick-rate` did. `--screenshot` still takes nothing else:
+    each scene states its world.
+  - The scene `terrain` runs the other scenes' 26 ticks (16 complete the area),
+    so all scenes share the background's orange.
+  - Tests read the terrain through `World::block`, as `hive` shows a game no
+    generator. A slider is checked in the definition and in the heights of the
+    central 4×4 columns of chunks, which the first tick of a request makes;
+    rounding compares the heights of a fraction with those of its two
+    neighbouring integers.
+  - That the shapes world declares M5's parameters only is what the existing
+    `the_game_declares_its_parameters_with_their_ranges_and_defaults` checks,
+    on a shapes runner; no second test.

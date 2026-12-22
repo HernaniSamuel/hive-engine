@@ -63,8 +63,9 @@ uses them does not apply.
   Scenes: `chunk` (the chunk of textured test shapes from the start view,
   borders on, no panel), `panel` (the same with the debug panel and its
   timings), `wireframe` (the same with the edges of every visible triangle drawn
-  over the faces) and `xray` (the naive mesh with the edges of the hidden faces
-  too). Agents use it whenever a step changes what is drawn, and open the image
+  over the faces), `xray` (the naive mesh with the edges of the hidden faces
+  too) and `terrain` (the generated hills from their start view, borders off).
+  Agents use it whenever a step changes what is drawn, and open the image
   to look at it.
   Screenshots go to `target/screenshots/`: never committed.
 - **Shader validation (M2).** `cargo test` parses and validates every WGSL

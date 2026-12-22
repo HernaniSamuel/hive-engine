@@ -506,7 +506,10 @@ run their tests under Miri.
   `tests/determinism.rs` and by the gate `worldgen-wasm`
   (`scripts/wasm-fingerprint.mjs`).
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
-  and the model for the next ones; it declares four blocks and fills one chunk
-  of test shapes (`--screenshot chunk`, `panel`, `wireframe`, `xray`).
+  and the model for the next ones; it declares four blocks and has two worlds.
+  The default, `terrain.rs`, asks the engine to generate 1024 chunks of hills
+  from five sliders (`--screenshot terrain`); `--world shapes` writes one chunk
+  of test shapes itself, `shapes.rs` (`--screenshot chunk`, `panel`,
+  `wireframe`, `xray`).
 
 This section lists more entry points as code appears.
