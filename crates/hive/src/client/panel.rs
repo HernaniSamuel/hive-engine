@@ -3,11 +3,11 @@
 //!
 //! [`show`] takes an `egui::Context` and a [`PanelData`] (the metrics, the
 //! settings, the parameter definitions and their values, the tick rate, the
-//! tick and the shaders that failed to reload) and draws one window in the top-left corner. It owns nothing and
-//! reads no clock, so a test runs it on a fixed `RawInput` and reads back what
-//! it drew, and the window and [`screenshot`](super::screenshot) share it
-//! (ADR 0006). The loop's own metric names are here too, because the panel is
-//! their reader.
+//! tick and the shaders that failed to reload) and draws one window in the
+//! top-left corner. It owns nothing and reads no clock, so a test runs it on a
+//! fixed `RawInput` and reads back what it drew, and the window and
+//! [`screenshot`](super::screenshot) share it (ADR 0006). The loop's own metric
+//! names are here too, because the panel is their reader.
 
 use std::time::Duration;
 

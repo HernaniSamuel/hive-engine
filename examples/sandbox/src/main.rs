@@ -480,12 +480,12 @@ enum Scene {
 }
 
 /// Ticks of the scenes `chunk` and `panel`, at `SCREENSHOT_HZ`; the first one
-/// fills the chunk. The picture is
-/// drawn with `alpha` 0, so it shows the hue of the tick before the last: 25 of
-/// a turn of 300, the middle of the first sector (`sector` = 0.5 in
-/// `hue_color`), whose color is orange, sRGB (0.8, 0.56, 0.32). A hue in the
-/// middle of a sector keeps one ulp of float error from flipping the color into
-/// the next sector. Nothing moves the camera, so it is at the start view.
+/// fills the chunk. The picture is drawn with `alpha` 0, so it shows the hue
+/// of the tick before the last: 25 of a turn of 300, the middle of the first
+/// sector (`sector` = 0.5 in `hue_color`), whose color is orange, sRGB (0.8,
+/// 0.56, 0.32). A hue in the middle of a sector keeps one ulp of float error
+/// from flipping the color into the next sector. Nothing moves the camera, so
+/// it is at the start view.
 const SCENE_TICKS: u32 = 26;
 
 /// Tick rate of the scenes: the default, written out so that a scene does not
@@ -496,9 +496,13 @@ const SCREENSHOT_HZ: u32 = 30;
 /// quickly.
 const SCREENSHOT_SIZE: (u32, u32) = (1280, 720);
 
-/// Where screenshots go, relative to the current directory (agents run from
-/// the repository root). `target/` is not committed.
-const SCREENSHOT_DIR: &str = "target/screenshots";
+/// Where screenshots go, `target/screenshots`, relative to the current
+/// directory (agents run from the repository root). `target/` is not
+/// committed. Built from its components, so that the path printed on Windows
+/// has one kind of separator.
+fn screenshot_dir() -> PathBuf {
+    ["target", "screenshots"].iter().collect()
+}
 
 impl Scene {
     const ALL: [Self; 2] = [Self::Chunk, Self::Panel];
@@ -522,7 +526,9 @@ impl Scene {
 
     fn spec(self) -> Screenshot {
         let (width, height) = SCREENSHOT_SIZE;
-        let tick_rate = TickRate::new(SCREENSHOT_HZ).unwrap_or(TickRate::DEFAULT);
+        // A constant out of range is a bug to see, not to replace quietly with
+        // the default (the scene tests run this).
+        let tick_rate = TickRate::new(SCREENSHOT_HZ).expect("SCREENSHOT_HZ is a valid tick rate");
         Screenshot {
             width,
             height,
@@ -571,13 +577,14 @@ fn parse_command(args: impl IntoIterator<Item = String>) -> Result<Command, Usag
     }
 }
 
-/// Renders `scene` and writes it to `SCREENSHOT_DIR/<scene>.png`, returning
-/// the path.
+/// Renders `scene` and writes it to `<screenshot_dir()>/<scene>.png`,
+/// returning the path.
 fn take_screenshot(scene: Scene) -> Result<PathBuf, Box<dyn Error>> {
     let image = hive::screenshot(Sandbox::new(), &scene.spec())?;
     let png = image.to_png()?;
-    fs::create_dir_all(SCREENSHOT_DIR)?;
-    let path = PathBuf::from(SCREENSHOT_DIR).join(format!("{}.png", scene.name()));
+    let dir = screenshot_dir();
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{}.png", scene.name()));
     fs::write(&path, png)?;
     Ok(path)
 }
@@ -910,9 +917,9 @@ mod tests {
 
     /// The corners of the `chunk` scene are the orange of the middle of the
     /// first hue sector, the background of M1's `clear`: the whole chunk is in
-    /// view. Where the sphere's centre is seen is green, the color of its block,
-    /// and not the background. A GPU test: it renders offscreen, so it needs an
-    /// adapter (ADR 0004: a software adapter will do).
+    /// view. Where the sphere's centre is seen is green, the color of its
+    /// block, and not the background. A GPU test: it renders offscreen, so it
+    /// needs an adapter (ADR 0004: a software adapter will do).
     #[test]
     fn the_chunk_scene_has_a_green_sphere_on_an_orange_background() {
         let image = shoot(Scene::Chunk);

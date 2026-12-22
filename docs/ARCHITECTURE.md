@@ -260,25 +260,24 @@ capture-phase listener on the page's `window` that stops F12, F5, Ctrl/Cmd+R
 and Ctrl+Shift/Cmd+Option with I, J or C before they reach the canvas: the
 browser acts on them, and the game never sees them.
 
-**Screenshots.** `hive::screenshot(game, &Screenshot)` (`client` feature, desktop
-only) runs a game for exactly `ticks` ticks (`Runner::step`, so the count does
-not depend on the tick rate), presents it with `alpha` 0 and no look, renders it into a
-`hive_render::Offscreen` (a device with no window) and returns an `Image`
-(RGBA8, sRGB, rows top to bottom; `to_png()` encodes it). It blocks on the GPU
-through `hive_platform::window::block_on`, which does not run futures on the
-web, where `screenshot` returns `ScreenshotError::Unsupported`. Tests with no
-display, and the sandbox's `--screenshot`, use it. A machine without a GPU
-needs a software adapter (`Offscreen` falls back to one). With
+**Screenshots.** `hive::screenshot(game, &Screenshot)` (`client` feature,
+desktop only) runs a game for exactly `ticks` ticks (`Runner::step`, so the
+count does not depend on the tick rate), presents it with `alpha` 0 and no look,
+renders it into a `hive_render::Offscreen` (a device with no window) and returns
+an `Image` (RGBA8, sRGB, rows top to bottom; `to_png()` encodes it). It blocks
+on the GPU through `hive_platform::window::block_on`, which does not run futures
+on the web, where `screenshot` returns `ScreenshotError::Unsupported`. Tests
+with no display, and the sandbox's `--screenshot`, use it. A machine without a
+GPU needs a software adapter (`Offscreen` falls back to one). With
 `Screenshot::debug_panel` the debug panel (below) is drawn over the picture,
-listing the real timings of the screenshot's own frames: every tick is
-recorded as a frame of the loop, and the picture is rendered three times, the
-last one kept, so that egui has sized the panel and it lists the `ui` and
-`render.*` timings of the earlier renders.
-The world's chunks are drawn too, from the world the game's ticks wrote
-(`client/chunks.rs`, the same cache as the window's, so the two pictures are
-drawn alike), and `Screenshot::chunk_borders` says whether their borders are
-on: the screenshot applies it to its `Offscreen`, so a picture does not depend
-on the build profile.
+listing the real timings of the screenshot's own frames: every tick is recorded
+as a frame of the loop, and the picture is rendered three times, the last one
+kept, so that egui has sized the panel and it lists the `ui` and `render.*`
+timings of the earlier renders. The world's chunks are drawn too, from the world
+the game's ticks wrote (`client/chunks.rs`, the same cache as the window's, so
+the two pictures are drawn alike), and `Screenshot::chunk_borders` says whether
+their borders are on: the screenshot applies it to its `Offscreen`, so a picture
+does not depend on the build profile.
 
 **Debug UI.** The debug panel is egui (ADR 0006). `hive-render` does not run
 egui; it only paints what egui produced: `hive_render::UiFrame` (meshes,

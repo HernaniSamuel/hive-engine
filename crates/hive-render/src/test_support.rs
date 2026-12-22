@@ -160,7 +160,10 @@ fn golden_dir() -> PathBuf {
         .ancestors()
         .nth(2)
         .unwrap_or(manifest)
-        .join("tests/golden")
+        // Two joins, not "tests/golden", so that the path in a failure's
+        // message has one kind of separator on Windows.
+        .join("tests")
+        .join("golden")
 }
 
 /// Checks that `rgba` (`width` x `height`, rows top to bottom, as [`read`]

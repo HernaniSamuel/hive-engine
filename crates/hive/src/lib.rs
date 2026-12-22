@@ -1,20 +1,21 @@
-//! `hive`, the facade of the engine: what a game uses, and the loop that runs it.
+//! `hive`, the facade of the engine: what a game uses, and the loop that runs
+//! it.
 //!
 //! This crate implements contract 6 of `docs/ARCHITECTURE.md` (the Game API)
 //! and the simulation half of "Simulation and presentation" (ADR 0004).
 //!
 //! # What it does
 //!
-//! - The **Game API**: the [`Game`] trait, [`Setup`] (where a game declares its
-//!   actions, parameters and blocks), [`World`] (the blocks, which the engine
-//!   owns and a game reads and writes in [`Game::tick`], ADR 0013), with the
-//!   coordinate and handle types it uses ([`WorldPos`], [`ChunkPos`],
-//!   [`LocalPos`], [`BlockId`], [`CHUNK_SIZE`]), [`TickInput`] (what the simulation receives each
-//!   tick, ADR 0005, 0007; its [`Look`] is the mouse motion, ADR 0009),
-//!   [`PresentInput`] (what [`Game::present`] receives: the interpolation
-//!   factor and the motion still pending), [`Frame`] with its [`Camera`],
-//!   [`Cube`]s and [`Color`] (what a game hands to presentation), and
-//!   [`math`], the glam types the API uses (ADR 0010).
+//! - The **Game API**: the [`Game`] trait, [`Setup`] (where a game declares
+//!   its actions, parameters and blocks), [`World`] (the blocks, which the
+//!   engine owns and a game reads and writes in [`Game::tick`], ADR 0013), with
+//!   the coordinate and handle types it uses ([`WorldPos`], [`ChunkPos`],
+//!   [`LocalPos`], [`BlockId`], [`CHUNK_SIZE`]), [`TickInput`] (what the
+//!   simulation receives each tick, ADR 0005, 0007; its [`Look`] is the mouse
+//!   motion, ADR 0009), [`PresentInput`] (what [`Game::present`] receives: the
+//!   interpolation factor and the motion still pending), [`Frame`] with its
+//!   [`Camera`], [`Cube`]s and [`Color`] (what a game hands to presentation),
+//!   and [`math`], the glam types the API uses (ADR 0010).
 //! - The **fixed-tick simulation**: [`TickRate`], [`FixedClock`] (turns elapsed
 //!   time into a number of ticks, and the interpolation factor between ticks)
 //!   and [`Simulation`] (a game plus its tick counter).
@@ -53,8 +54,9 @@
 //! # Invariants
 //!
 //! - Rules 1 to 4 of ADR 0003 hold for everything a game sees: handles
-//!   ([`ActionId`], [`ParamId`]) instead of references, fixed entry points ([`Game`])
-//!   instead of callbacks, plain data, and one [`TickInput`] per tick.
+//!   ([`ActionId`], [`ParamId`]) instead of references, fixed entry points
+//!   ([`Game`]) instead of callbacks, plain data, and one [`TickInput`] per
+//!   tick.
 //! - [`Game::tick`] is the only place game state changes; [`Game::present`]
 //!   takes `&self`. The world is changed only through the `&mut World` that
 //!   [`Game::tick`] receives, so every change goes through `hive-world` and is

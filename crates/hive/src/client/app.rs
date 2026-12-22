@@ -190,7 +190,7 @@ impl<G: Game> App<G> {
         };
         for index in watch.watcher.poll(Instant::now()) {
             let file = watch.files[index];
-            let source = match read_to_string(Path::new(file.path)) {
+            let source = match read_to_string(file.path) {
                 Ok(source) => source,
                 Err(error) => {
                     let message = format!("cannot read {}: {error}", file.path);
