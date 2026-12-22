@@ -66,8 +66,11 @@ Each is defined (in code, with docs) by the milestone listed.
 
 1. **World access** (`hive-world`, M3). `World` reads and writes blocks by
    `WorldPos` (one at a time or in batches), `Chunk` lets a reader get a block
-   or iterate all of them, and every chunk carries a version from one counter
-   of the world, so a reader that kept the version it saw learns which chunks
+   or iterate all of them; a whole chunk is written at once from a
+   `ChunkBlocks`, the blocks without a version that other crates may fill
+   (`World::replace_chunk`, M6: equal blocks are no change, and all air
+   removes a chunk that has non-air blocks, while one already emptied stays).
+   Every chunk carries a version from one counter of the world, so a reader that kept the version it saw learns which chunks
    changed (ADR 0013; events for single blocks come with the first consumer).
    No system reads chunk storage directly, so the storage format can change
    (flat array → palette → octree) freely.
