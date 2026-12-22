@@ -46,8 +46,13 @@ worldgen_wasm() {
     fi
     cargo build --release --target wasm32-unknown-unknown -p hive-worldgen \
         --example wasm_fingerprint || return $?
+    # Cargo says where it built: the environment and its config files can both
+    # move the target directory, and a guess could check an old module.
+    metadata=$(cargo metadata --format-version 1 --no-deps) || return $?
+    target=$(printf '%s\n' "$metadata" | node -p \
+        'JSON.parse(require("fs").readFileSync(0, "utf8")).target_directory') || return $?
     node scripts/wasm-fingerprint.mjs \
-        "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/examples/wasm_fingerprint.wasm"
+        "$target/wasm32-unknown-unknown/release/examples/wasm_fingerprint.wasm"
 }
 
 gates() {
