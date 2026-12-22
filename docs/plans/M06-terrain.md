@@ -375,9 +375,20 @@ Node, any version since 18, for the gate.
     ARCHITECTURE.md say that the limit applies to screenshots too.
 
 ## 7. refactor(sandbox): move the test shapes to their own module
-- Status: todo
+- Status: done
 - Changes: `shapes.rs`, `main.rs`. No change of behavior.
 - Tests: the existing ones, moved with their code.
+- Decisions:
+  - `shapes.rs` holds only the fill (`shapes` and the sphere's constants) and
+    its two tests. `Blocks`, its declaration with the textures, and the call
+    on the first tick stay in `main.rs`: the game declares the blocks, and
+    terrain uses grass, dirt and stone too.
+  - The camera's start (`START_POSITION`, `START_TARGET`) stays in `main.rs`,
+    with `Sandbox::new`, which reads it; the test of the start view is about
+    the camera and stays beside it.
+  - The test of the first tick moves too, though it goes through `Sandbox`:
+    what it checks is where the shapes are. The helper `runner` of `main.rs`'s
+    tests became `pub(super)` so both modules use one.
 
 ## 8. feat(sandbox): open on generated terrain
 - Status: todo
