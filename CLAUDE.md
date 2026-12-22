@@ -58,7 +58,9 @@ uses them does not apply.
   exits: `cargo run -p sandbox -- --screenshot <scene>` (alone, no window,
   desktop only) writes `target/screenshots/<scene>.png` and prints the path.
   Scenes: `chunk` (the chunk of test shapes from the start view, borders on, no
-  panel), `panel` (the same with the debug panel and its timings). Agents use it
+  panel), `panel` (the same with the debug panel and its timings), `wireframe`
+  (the same with the edges of every visible triangle drawn over the faces) and
+  `xray` (the naive mesh with the edges of the hidden faces too). Agents use it
   whenever a step changes what is drawn, and open the image to look at it.
   Screenshots go to `target/screenshots/`: never committed.
 - **Shader validation (M2).** `cargo test` parses and validates every WGSL

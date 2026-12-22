@@ -431,6 +431,6 @@ run their tests under Miri.
   is `crates/hive-mesh/tests/meshers.rs`.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
   and the model for the next ones; it declares four blocks and fills one chunk
-  of test shapes (`--screenshot chunk`).
+  of test shapes (`--screenshot chunk`, `panel`, `wireframe`, `xray`).
 
 This section lists more entry points as code appears.

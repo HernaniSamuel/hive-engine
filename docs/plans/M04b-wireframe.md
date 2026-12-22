@@ -415,7 +415,7 @@ Dependencies: none.
     `on` and `x-ray` ones differ by the field alone; no separate test was added.
 
 ## 4. feat(sandbox): add wireframe screenshot scenes
-- Status: todo
+- Status: done
 - Changes: sandbox scenes `wireframe` (`CullingMesh`, `Wireframe::On`,
   borders on) and `xray` (`NaiveMesh`, `Wireframe::XRay`, borders on) and
   the module docs; CLAUDE.md's list of screenshot scenes.
@@ -426,3 +426,24 @@ Dependencies: none.
   agents need no picture of each.
 - Tests: the command line accepts both names; their `Screenshot`s carry
   those settings, and the other scenes `Wireframe::Off`.
+- Decisions:
+  - The scenes are two more `Scene` variants, `Wireframe` and `XRay` (names
+    `wireframe` and `xray`), and `Scene::spec` picks `chunk_drawing` and
+    `wireframe` with a `match self` each, so a scene states both and none leans
+    on a default; the borders stay on in all four. `Scene::ALL` has four.
+  - Tests are in the sandbox's `tests`: the command-line test accepts the two
+    names, the unknown-scene message test now checks that every scene name is
+    listed, and `the_scenes_carry_their_drawing_and_wireframe` checks the three
+    fields of the four specs (the plan's "carry those settings"). No GPU test was
+    added: step 3 tests what each setting draws.
+  - CLAUDE.md lists the two scenes; ARCHITECTURE.md's sandbox entry names the
+    four; the `//!` of the sandbox says what each is.
+  - The `xray` scene is too dense to read at the start view (looked at at
+    1280x720): the floor alone is 1024 blocks of 2 px each, and the hidden
+    edges of the floor's underside, the sides and the sphere's inner faces
+    cover the shapes with a grey that hides the colors and the black edges;
+    the sphere and the stairs are a grey mass with a black outline. The
+    culling mesh was not compared in a picture. The owner chose to keep the
+    scene as the plan says (naive mesh, `x-ray`): it shows that the view is on
+    and draws hidden edges; reading it closely is the live panel's manual
+    check, and the naive-against-culling comparison is step 3's test.
