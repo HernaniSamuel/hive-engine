@@ -475,11 +475,30 @@ mod tests {
     }
 
     #[test]
+    fn an_instant_that_goes_back_drops_nothing() {
+        let base = Instant::now();
+        let mut metrics = Metrics::new();
+        frame(&mut metrics, base, ms(1500), ms(1));
+        // Back by a second and a half, more than the window: nothing leaves.
+        frame(&mut metrics, base, ms(0), ms(3));
+        assert_eq!(metrics.frames(), 2);
+        let stats = metrics.timing(A).unwrap();
+        assert_eq!((stats.frames, stats.max), (2, ms(3)));
+        // Time going forward again drops what is a second or more behind.
+        frame(&mut metrics, base, ms(2600), ms(2));
+        assert_eq!(metrics.frames(), 1);
+        assert_eq!(metrics.timing(A).unwrap().max, ms(2));
+    }
+
+    #[test]
     fn a_stopwatch_advances_across_a_sleep() {
         let stopwatch = Stopwatch::start();
         let before = stopwatch.elapsed();
         std::thread::sleep(ms(5));
         let after = stopwatch.elapsed();
-        assert!(after >= before + ms(5), "{before:?} then {after:?}");
+        // `sleep` waits at least 5 ms by the scheduler's clock, which on
+        // Windows ticks apart from the one `Instant` reads; a millisecond of
+        // slack keeps the test about the stopwatch, not about the two clocks.
+        assert!(after >= before + ms(4), "{before:?} then {after:?}");
     }
 }
