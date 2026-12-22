@@ -5,6 +5,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[lib]
+# The library has no libtest benchmarks; without this `cargo bench -p hive-mesh
+# -- --save-baseline x` hands criterion's flags to libtest, which refuses them.
+bench = false
+
 [lints]
 workspace = true
 
@@ -12,3 +17,10 @@ workspace = true
 bytemuck.workspace = true
 hive-diagnostics = { path = "../hive-diagnostics" }
 hive-world = { path = "../hive-world" }
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "meshers"
+harness = false

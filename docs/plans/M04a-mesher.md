@@ -347,7 +347,7 @@ workspace) becomes a dependency of `hive-mesh`.
     needed no change in this step.
 
 ## 4. test(mesh): benchmark the meshers
-- Status: todo
+- Status: done
 - Changes: `criterion` in `[workspace.dependencies]` (reason in the commit
   body: ADR 0015); `crates/hive-mesh/benches/meshers.rs` (`harness =
   false`): each mesher of a list on five chunks built once, outside the
@@ -360,6 +360,33 @@ workspace) becomes a dependency of `hive-mesh`.
   `m4-naive` (`-- --save-baseline m4-naive`), so that step 5, on the same
   machine, can show that adding a mesher did not change the naive one's
   numbers.
+- Decisions:
+  - Each chunk lives in its own `World` at `ChunkPos` (0, 0, 0), built by
+    `world_with`, so no chunk has a neighbour and `solid` is the "full chunk
+    with no neighbours" of "Done when". `empty` is made by writing a block and
+    then air over it, as the shared test suite does, since a world makes a
+    chunk only for a non-air write.
+  - `terrain` is `y < 16 + (x * 3) % 8 - (z * 5) % 8`: columns 9 to 23 high,
+    mean 16 (half of 32), and different from one column to the next so culling
+    finds steps. `noise` keeps a block when the top bit of a xorshift64
+    (13, 7, 17) step is 1; the top bit is the best mixed, and the seed
+    `0x2545_F491_4F6C_DD1D` is arbitrary and fixed.
+  - Measurements are named `mesh/<mesher>/<chunk>` in one group; criterion
+    stores them in `target/criterion/mesh/<mesher>_<chunk>/` (the `/` becomes
+    `_`), where step 5 finds the `m4-naive` baseline.
+  - `crates/hive-mesh/Cargo.toml` has `[lib] bench = false`: without it,
+    `cargo bench -p hive-mesh -- --save-baseline x` (the command ADR 0015 and
+    this plan give) also runs the library's libtest harness, which refuses
+    criterion's flags and fails.
+  - The benchmark file has crate-level `allow(missing_docs)` (the criterion
+    macros generate undocumented public items) and `allow(clippy::unwrap_used)`
+    (clippy exempts `unwrap` only inside `#[test]` functions), as
+    `tests/meshers.rs` does for the second.
+  - The plan says "medians"; criterion's printed `time:` line is the mean's
+    interval. The medians in the commit body are read from the saved baseline's
+    `estimates.json` (`median.point_estimate`); the two differ by under 2%.
+  - `ARCHITECTURE.md` needed no change: it already says every implementation
+    shares one benchmark.
 
 ## 5. feat(mesh): add the face-culling mesher
 - Status: todo
