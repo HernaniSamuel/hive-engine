@@ -1203,6 +1203,33 @@ mod tests {
     }
 
     #[test]
+    fn a_long_turn_wraps_the_yaw_and_keeps_the_view() {
+        // 5000 units at the default sensitivity is 10 radians, more than a
+        // whole turn: the yaw comes back into 0..TAU, and the view is the one
+        // the unwrapped angle gives.
+        let start = 1.0;
+        let delta = 5000.0;
+        let (yaw, pitch) = turned(
+            start,
+            0.0,
+            Look::new(Vec2::new(delta, 0.0)),
+            DEFAULT_SENSITIVITY,
+        );
+        assert!((0.0..TAU).contains(&yaw), "{yaw}");
+        assert_eq!(
+            pitch.to_bits(),
+            0.0_f32.to_bits(),
+            "a sideways turn leaves the pitch"
+        );
+        let unwrapped = start - delta * DEFAULT_SENSITIVITY;
+        assert!(unwrapped < -TAU, "the turn must wrap: {unwrapped}");
+        assert!(same_view(
+            orientation(yaw, 0.0),
+            orientation(unwrapped, 0.0)
+        ));
+    }
+
+    #[test]
     fn the_sensitivity_parameter_scales_the_turn() {
         let mut r = started();
         let sensitivity = params_of(&r).sensitivity;
