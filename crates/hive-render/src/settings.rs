@@ -41,17 +41,22 @@ pub enum Wireframe {
     Off,
     /// The edges of every visible triangle, black, on its face.
     On,
+    /// `On`, and the edges of the faces hidden behind others too, in grey: the
+    /// geometry each chunk drawing makes, hidden faces included (the naive
+    /// mesh's faces between blocks show, the culling mesh's do not).
+    XRay,
 }
 
 impl Wireframe {
     /// The names the panel lists, in the order of [`Wireframe::index`].
-    pub(crate) const NAMES: &'static [&'static str] = &["off", "on"];
+    pub(crate) const NAMES: &'static [&'static str] = &["off", "on", "x-ray"];
 
     /// The position in [`Wireframe::NAMES`].
     pub(crate) const fn index(self) -> usize {
         match self {
             Self::Off => 0,
             Self::On => 1,
+            Self::XRay => 2,
         }
     }
 
@@ -60,6 +65,7 @@ impl Wireframe {
     pub(crate) fn from_index(index: usize) -> Self {
         match index {
             1 => Self::On,
+            2 => Self::XRay,
             _ => Self::Off,
         }
     }
@@ -152,7 +158,10 @@ mod tests {
             fields.toggles,
             [("vsync", true), ("chunk borders", cfg!(debug_assertions))]
         );
-        assert_eq!(fields.choices, [("wireframe", &["off", "on"][..], 0)]);
+        assert_eq!(
+            fields.choices,
+            [("wireframe", &["off", "on", "x-ray"][..], 0)]
+        );
         assert_eq!(fields.others, 0);
     }
 
@@ -177,7 +186,8 @@ mod tests {
             assert_eq!(Wireframe::from_index(index).index(), index, "{name}");
         }
         assert_eq!(Wireframe::from_index(1), Wireframe::On);
-        assert_eq!(Wireframe::from_index(2), Wireframe::Off);
+        assert_eq!(Wireframe::from_index(2), Wireframe::XRay);
+        assert_eq!(Wireframe::from_index(3), Wireframe::Off);
         assert_eq!(Wireframe::from_index(usize::MAX), Wireframe::Off);
 
         // Through the settings.
@@ -190,7 +200,7 @@ mod tests {
     }
 
     #[test]
-    fn a_visitor_choosing_on_turns_the_wireframe_on() {
+    fn a_visitor_choosing_on_or_x_ray_sets_the_wireframe() {
         struct Pick(usize);
         impl SettingsVisitor for Pick {
             fn toggle(&mut self, _: &'static str, _: &mut bool) {}
@@ -203,6 +213,8 @@ mod tests {
         let mut settings = RenderSettings::default();
         settings.visit(&mut Pick(1));
         assert_eq!(settings.wireframe, Wireframe::On);
+        settings.visit(&mut Pick(2));
+        assert_eq!(settings.wireframe, Wireframe::XRay);
     }
 
     #[test]

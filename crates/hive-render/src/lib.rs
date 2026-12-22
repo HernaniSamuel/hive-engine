@@ -4,7 +4,8 @@
 //! This crate implements the "Presentation" layer of `docs/ARCHITECTURE.md`
 //! and, from phase 3, its contract 3 (the render graph). Until the graph
 //! exists its pass list is two passes: the scene (clear the target, then draw
-//! lit cubes and chunk meshes with a depth buffer, then the chunks' borders),
+//! lit cubes and chunk meshes with a depth buffer, then the x-ray edges when
+//! asked, then the chunks' borders),
 //! then the debug UI over it (ADR 0006). It reports its timings as metrics (contract 5) and takes
 //! its quality settings as a struct (contract 4).
 //!
@@ -24,7 +25,10 @@
 //!   build); `wireframe` draws the edges of every visible triangle in black
 //!   over its face (`Wireframe::On`; cubes and meshes alike, computed in the
 //!   fragment shader from the quad coordinate each vertex carries, so a face
-//!   keeps the depth it has with the wireframe off). `RenderSettings` implements
+//!   keeps the depth it has with the wireframe off), and with
+//!   `Wireframe::XRay` also the edges of the faces hidden behind others, in
+//!   grey (a second draw of the same geometry after the fill, which tests
+//!   against the fill's depth for what is farther). `RenderSettings` implements
 //!   [`Settings`](hive_diagnostics::Settings) under the name `render`.
 //!   [`Offscreen::apply_settings`] takes the same struct (`vsync` means
 //!   nothing there).
@@ -84,8 +88,8 @@
 //!   blocks the thread, so it is not meant for the web's page thread.
 //! - It draws no line but the chunk borders, and none wider than 1 px: lines
 //!   drawn by games (block outlines, boxes) come with the milestone that needs
-//!   them. The wireframe's edges are the fill's own shading, about 1 to 2 px
-//!   wide, and rely on every drawn face being a quad (a [`ChunkMesh`](hive_mesh::ChunkMesh)'s
+//!   them. The wireframe's edges are the fill's own shading (and, in x-ray, the
+//!   second pass's), about 1 to 2 px wide, and rely on every drawn face being a quad (a [`ChunkMesh`](hive_mesh::ChunkMesh)'s
 //!   or a cube's): geometry that is not quads, such as block models, needs
 //!   another way to find its edges.
 //! - It draws no shadows, specular light, more than one light, sky, textures

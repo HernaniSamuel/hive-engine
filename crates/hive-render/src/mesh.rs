@@ -21,8 +21,7 @@ use std::collections::BTreeMap;
 
 use hive_mesh::{ChunkMesh, MeshVertex};
 
-use crate::cube::{ChunkPlan, Pipelines, plan_chunks};
-use crate::depth::DEPTH_FORMAT;
+use crate::cube::{ChunkPlan, PipelineKind, Pipelines, plan_chunks};
 use crate::scene::{ChunkGeometry, SceneChunk};
 use crate::settings::Wireframe;
 use crate::shaders::{MESH_SOURCE, create_module};
@@ -262,6 +261,26 @@ impl MeshPainter {
     /// Draws what [`prepare`](Self::prepare) uploaded, into a pass that has
     /// the depth attachment, reading the camera from `camera`.
     pub(crate) fn paint(&self, pass: &mut wgpu::RenderPass<'_>, camera: &wgpu::BindGroup) {
+        self.draw(pass, camera, self.pipelines.fill_for(self.wireframe));
+    }
+
+    /// With the wireframe at `XRay`, draws the same chunks again with the
+    /// pipeline of the grey edges of hidden faces, after [`paint`](Self::paint);
+    /// otherwise nothing. The one `draw` serves both, so they cannot disagree
+    /// on which chunk is which instance of the origins buffer.
+    pub(crate) fn paint_xray(&self, pass: &mut wgpu::RenderPass<'_>, camera: &wgpu::BindGroup) {
+        if self.wireframe == Wireframe::XRay {
+            self.draw(pass, camera, &self.pipelines.xray);
+        }
+    }
+
+    /// One `draw_indexed` a chunk that has something to draw, with `pipeline`.
+    fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        camera: &wgpu::BindGroup,
+        pipeline: &wgpu::RenderPipeline,
+    ) {
         let mut instance = 0_u32;
         for chunk in self.chunks.values() {
             let Some(gpu) = &chunk.gpu else { continue };
@@ -271,7 +290,7 @@ impl MeshPainter {
             // The first chunk drawn sets the pipeline and the buffers every
             // draw shares.
             if instance == 0 {
-                pass.set_pipeline(self.pipelines.fill_for(self.wireframe));
+                pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, camera, &[]);
                 pass.set_vertex_buffer(1, self.origins.buffer.slice(..));
             }
@@ -294,15 +313,19 @@ fn create_pipelines(
     layout: &wgpu::PipelineLayout,
     color_format: wgpu::TextureFormat,
 ) -> Pipelines {
-    let make =
-        |label, fragment| create_pipeline(device, shader, layout, color_format, label, fragment);
+    let make = |label, fragment, kind| {
+        create_pipeline(device, shader, layout, color_format, label, fragment, kind)
+    };
     Pipelines {
-        fill: make("hive mesh", "fs_main"),
-        edged: make("hive mesh edged", "fs_wireframe"),
+        fill: make("hive mesh", "fs_main", PipelineKind::Fill),
+        edged: make("hive mesh edged", "fs_wireframe", PipelineKind::Fill),
+        xray: make("hive mesh x-ray", "fs_xray", PipelineKind::XRay),
     }
 }
 
-/// One mesh pipeline, whose fragment stage is the entry point `fragment`.
+/// One mesh pipeline, whose fragment stage is the entry point `fragment` and
+/// whose state is that of `kind`, the cubes' own (`PipelineKind`), so a mesh
+/// and a cube agree on what is in front.
 fn create_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
@@ -310,6 +333,7 @@ fn create_pipeline(
     color_format: wgpu::TextureFormat,
     label: &str,
     fragment: &str,
+    kind: PipelineKind,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -331,32 +355,14 @@ fn create_pipeline(
                 }),
             ],
         },
-        // As the cubes: counter-clockwise front faces, back faces culled,
-        // reverse-Z with a `Greater` test, so a mesh and a cube agree on what
-        // is in front.
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            front_face: wgpu::FrontFace::Ccw,
-            cull_mode: Some(wgpu::Face::Back),
-            ..wgpu::PrimitiveState::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Greater),
-            stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
-        }),
+        primitive: kind.primitive(),
+        depth_stencil: Some(kind.depth_stencil()),
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some(fragment),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: color_format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: &[Some(kind.color_target(color_format))],
         }),
         multiview_mask: None,
         cache: None,
@@ -373,8 +379,8 @@ mod tests {
     use super::*;
     use crate::test_support::{
         CLEAR_BYTES, assert_all_pixels_near, assert_matches_golden, block_mesh, clear_color, gauge,
-        looking_at, offscreen, origin_camera, pixel_of, read, render_frame, set_wireframe,
-        srgb_to_linear,
+        looking_at, naive_block_mesh, offscreen, origin_camera, pixel_of, read, render_frame,
+        set_wireframe, srgb_to_linear,
     };
     use crate::{CubeInstance, RENDER_CHUNK_UPLOADS, RENDER_TRIANGLES, Scene, Wireframe};
 
@@ -848,6 +854,119 @@ mod tests {
             )
             .expect("render");
         assert_matches_golden("wireframe", GOLDEN_WIDTH, GOLDEN_HEIGHT, &read(&target));
+    }
+
+    /// The reference image of the x-ray view: `tests/golden/wireframe_xray.png`.
+    ///
+    /// A naive mesh of two blocks side by side (12 quads: each block's six
+    /// faces, so the two that face each other between them are in the mesh),
+    /// at 320x180, seen from above, in front and to the right, with the
+    /// wireframe at `x-ray`. The three visible faces of each block show black
+    /// edges; the faces behind them, and the face between the blocks, show
+    /// grey ones through the front. The picture is the x-ray pipeline's depth
+    /// test and bias, the edge function and the light together; changing any
+    /// of them for good means a new reference, which the owner accepts.
+    #[test]
+    fn wireframe_xray() {
+        const GOLDEN_WIDTH: u32 = 320;
+        const GOLDEN_HEIGHT: u32 = 180;
+        let mut target = offscreen(GOLDEN_WIDTH, GOLDEN_HEIGHT);
+        set_wireframe(&mut target, Wireframe::XRay);
+        let mesh = naive_block_mesh(
+            &[[0, 0, 0], [1, 0, 0]],
+            [0.8, 0.45, 0.2].map(srgb_to_linear),
+        );
+        assert_eq!(mesh.quad_count(), 12);
+        let chunks = [with([0, 0, 0], 1, &mesh)];
+        target
+            .render(
+                &Scene {
+                    clear: [0.1, 0.1, 0.12].map(srgb_to_linear),
+                    camera: looking_at(Vec3::new(2.7, 2.0, 3.0), Vec3::new(1.0, 0.5, 0.5)),
+                    cubes: &[],
+                    chunks: &chunks,
+                },
+                None,
+                &mut hive_diagnostics::Metrics::new(),
+            )
+            .expect("render");
+        assert_matches_golden(
+            "wireframe_xray",
+            GOLDEN_WIDTH,
+            GOLDEN_HEIGHT,
+            &read(&target),
+        );
+    }
+
+    #[test]
+    fn x_ray_draws_each_chunk_at_its_own_origin_with_an_empty_one_between() {
+        // As `each_chunk_is_drawn_at_its_own_origin_with_an_empty_one_between`,
+        // for the x-ray pass, which walks the chunks by the same function as
+        // the fill: the picture with the empty chunk is the picture without it.
+        let mesh = naive_block_mesh(&[[0, 0, 0], [1, 0, 0]], grey(0.8));
+        let empty = ChunkMesh::new();
+        let camera = looking_at(Vec3::new(1.0, 2.0, 1.0), Vec3::new(-0.5, -1.0, -8.0));
+        let picture = |chunks: &[SceneChunk<'_>]| {
+            let mut target = offscreen(WIDTH, HEIGHT);
+            set_wireframe(&mut target, Wireframe::XRay);
+            render_frame(&mut target, &scene(camera, &[], chunks)).0
+        };
+        let left = [-3, 0, -8];
+        let right = [2, 0, -8];
+        let without = picture(&[with(left, 1, &mesh), with(right, 1, &mesh)]);
+        let with_empty = picture(&[
+            with(left, 1, &mesh),
+            with([0, 0, -8], 1, &empty),
+            with(right, 1, &mesh),
+        ]);
+        assert_eq!(with_empty, without);
+        // And both chunks are drawn: the picture is not the clear color.
+        let drawn = without
+            .chunks_exact(4)
+            .filter(|p| p[..] != CLEAR_BYTES)
+            .count();
+        assert!(drawn > 100, "{drawn} pixels drawn");
+    }
+
+    #[test]
+    fn the_naive_mesh_shows_its_inner_face_in_x_ray_and_the_culling_mesh_does_not() {
+        // Two touching blocks seen from the front, a little above: the face
+        // between them is hidden by the front faces. In `x-ray` the naive
+        // mesh's two quads there show as grey edges; the culling mesh has no
+        // face there, so its picture has fewer grey pixels.
+        let camera = looking_at(Vec3::new(2.0, 2.4, 2.0), Vec3::new(1.0, 0.5, 0.5));
+        let grey_pixels = |mesh: &ChunkMesh| {
+            let mut target = offscreen(WIDTH, HEIGHT);
+            set_wireframe(&mut target, Wireframe::XRay);
+            let chunks = [with([0, 0, 0], 1, mesh)];
+            let (rgba, _) = render_frame(&mut target, &scene(camera, &[], &chunks));
+            let grey = crate::test_support::linear_to_srgb_byte(0.35);
+            rgba.chunks_exact(4)
+                .filter(|p| p[..3].iter().all(|&c| c.abs_diff(grey) <= 12))
+                .count()
+        };
+        let cells = [[0, 0, 0], [1, 0, 0]];
+        let color = [0.9, 0.1, 0.1];
+        let naive = grey_pixels(&naive_block_mesh(&cells, color));
+        let culled = grey_pixels(&block_mesh(&cells, color));
+        assert!(
+            naive > culled,
+            "{naive} grey pixels naive, {culled} culling"
+        );
+    }
+
+    #[test]
+    fn the_triangle_gauge_does_not_count_the_x_ray_pass() {
+        let mesh = naive_block_mesh(&[[0, 0, 0], [1, 0, 0]], grey(0.8));
+        let chunks = [with(ORIGIN, 1, &mesh)];
+        let mut triangles = Vec::new();
+        for wireframe in [Wireframe::Off, Wireframe::XRay] {
+            let mut target = offscreen(WIDTH, HEIGHT);
+            set_wireframe(&mut target, wireframe);
+            let (_, metrics) = render_frame(&mut target, &scene(origin_camera(), &[], &chunks));
+            triangles.push(gauge(&metrics, RENDER_TRIANGLES));
+        }
+        assert_eq!(triangles, [24, 24]);
     }
 
     #[cfg(debug_assertions)]

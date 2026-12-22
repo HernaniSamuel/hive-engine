@@ -253,8 +253,18 @@ and a draw's base vertex staying a multiple of 4), and the edge test, copied in
 both shaders, measures the distance to the four sides and the diagonal in pixels
 with `fwidthFine`, about 1 px for a silhouette and 2 px for an edge two faces
 share. It adds no draw and no depth change, so faces keep the depth they have
-with the wireframe off. The scene pass ends with the chunks' *borders* when `RenderSettings::chunk_borders` is on (default: in
-a debug build): the twelve edges of each scene chunk's box, empty chunks too,
+with the wireframe off. With `XRay` the edged fill is followed, in the same pass,
+by a third pipeline per shader (`fs_xray`) that draws the same buffers again for the
+edges of the faces behind others, in grey: depth `Less` against the fill's (a
+face is hidden where it is farther; reverse-Z), no depth write, no back-face
+culling (the far side of a shape is geometry the mesher made), alpha blending of
+the edge's coverage, and a small slope-scaled bias towards the camera so that a
+hidden face's edge lying on a visible one loses the test and the black stays
+black. The cube painter and the mesh painter each walk their chunks with one
+function for both draws, and `render.triangles` stays the fill's count. The
+three pipelines of a shader are built together, so a reload of `cube` or `mesh`
+swaps all or none. The scene pass ends with the chunks' *borders* when `RenderSettings::chunk_borders` is on (default: in
+a debug build; after the x-ray edges, so they stay on top): the twelve edges of each scene chunk's box, empty chunks too,
 1 px lines (`LineList`) in one color (`lines.wgsl`), with no depth test so they
 show through the cubes, using the camera uniform and bind group of the cubes.
 The corners are `f32` from `origin` and `size`, uploaded every frame (288 bytes

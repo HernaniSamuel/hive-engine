@@ -40,8 +40,9 @@ pub(crate) struct Painters<'a> {
 
 /// Encodes one frame into `target`: the scene pass (the whole target cleared
 /// to the scene's color, the depth buffer cleared, the cubes, the chunks (cubes,
-/// then meshes) and then the chunks' borders, if they are on, drawn), then `ui`
-/// over it if there is any.
+/// then meshes), then, with the wireframe at `XRay`, the grey edges of hidden
+/// faces (cubes, then meshes) and then the chunks' borders, if they are on,
+/// drawn), then `ui` over it if there is any.
 ///
 /// The one place that knows the pass list; a surface texture and the offscreen
 /// texture are drawn by it alike. Passes that follow the scene go here.
@@ -89,8 +90,9 @@ struct Drawn {
 }
 
 /// The scene pass: clears the color to the scene's color and the depth to
-/// [`DEPTH_CLEAR`], then draws the cubes and the chunks, if any, and over them
-/// the chunks' borders when they are on.
+/// [`DEPTH_CLEAR`], then draws the cubes and the chunks, if any, the x-ray
+/// edges over them when the wireframe asks for them, and over all the chunks'
+/// borders when they are on.
 fn draw_scene(
     encoder: &mut wgpu::CommandEncoder,
     gpu: &Gpu,
@@ -145,6 +147,9 @@ fn draw_scene(
     });
     cubes.paint(&mut pass);
     meshes.paint(&mut pass, cubes.camera_group());
+    // The grey edges of hidden faces, over the fill and under the borders.
+    cubes.paint_xray(&mut pass);
+    meshes.paint_xray(&mut pass, cubes.camera_group());
     lines.paint(&mut pass, cubes.camera_group());
     Drawn {
         uploads: cube_uploads.saturating_add(mesh_uploads),

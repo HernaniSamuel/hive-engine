@@ -46,6 +46,12 @@ const EDGE_OUTER: f32 = 1.5;
 // derivative is 0 (`smoothstep` is undefined when they are equal).
 const MIN_WIDTH: f32 = 1e-6;
 const EDGE_COLOR: vec3<f32> = vec3<f32>(0.0, 0.0, 0.0);
+// The edges of hidden faces in `fs_xray`: mid grey, linear (about sRGB 0.63),
+// so that it reads against the black of the visible edges and against the
+// faces of any color.
+const XRAY_COLOR: vec3<f32> = vec3<f32>(0.35, 0.35, 0.35);
+// Less coverage than one level of an 8-bit channel is not drawn at all.
+const XRAY_MIN_COVERAGE: f32 = 1.0 / 255.0;
 
 // How much of the fragment the edges cover, 0 to 1. The derivatives are taken
 // first, before any branch on the fragment's data: WebGPU computes them only
@@ -133,4 +139,17 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 fn fs_wireframe(in: VertexOutput) -> @location(0) vec4<f32> {
     let coverage = edge_coverage(in.quad);
     return vec4<f32>(mix(shade(in.normal, in.color), EDGE_COLOR, coverage), 1.0);
+}
+
+// The edges of a face that is hidden behind another, in grey, and nothing
+// elsewhere: the pipeline blends the coverage as alpha over what is drawn. The
+// coverage, and with it the derivatives, comes before the `discard`, which
+// makes the control flow after it non-uniform.
+@fragment
+fn fs_xray(in: VertexOutput) -> @location(0) vec4<f32> {
+    let coverage = edge_coverage(in.quad);
+    if coverage < XRAY_MIN_COVERAGE {
+        discard;
+    }
+    return vec4<f32>(XRAY_COLOR, coverage);
 }

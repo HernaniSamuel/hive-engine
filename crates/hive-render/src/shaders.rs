@@ -457,6 +457,70 @@ mod tests {
     }
 
     #[test]
+    fn a_source_missing_fs_xray_is_refused_and_the_three_pipelines_keep_drawing() {
+        let shaders: [(&str, &str, DrawFn); 2] = [
+            ("cube", CUBE_SOURCE, draw_cube),
+            ("mesh", MESH_SOURCE, draw_mesh),
+        ];
+        for (name, source, draw) in shaders {
+            let mut target = offscreen(WIDTH, HEIGHT);
+            let off = draw(&mut target);
+            set_wireframe(&mut target, Wireframe::On);
+            let on = draw(&mut target);
+            set_wireframe(&mut target, Wireframe::XRay);
+            let xray = draw(&mut target);
+            assert_ne!(xray, on, "{name}: x-ray draws grey edges");
+
+            // `fs_main` and `fs_wireframe` are there; the x-ray pipeline is
+            // the one that cannot be made, and with it the whole reload.
+            let broken = edited(source, "fn fs_xray", "fn fragment_xray");
+            let error = block_reload(&mut target, name, &broken).expect_err("no fs_xray");
+            assert!(
+                matches!(error, ShaderError::Invalid(_)),
+                "{name}: {error:?}"
+            );
+
+            assert_eq!(
+                draw(&mut target),
+                xray,
+                "{name}: the x-ray pipeline changed"
+            );
+            set_wireframe(&mut target, Wireframe::On);
+            assert_eq!(draw(&mut target), on, "{name}: the edged pipeline changed");
+            set_wireframe(&mut target, Wireframe::Off);
+            assert_eq!(draw(&mut target), off, "{name}: the fill pipeline changed");
+        }
+    }
+
+    #[test]
+    fn a_valid_source_swaps_the_x_ray_pipeline_too() {
+        let shaders: [(&str, &str, DrawFn); 2] = [
+            ("cube", CUBE_SOURCE, draw_cube),
+            ("mesh", MESH_SOURCE, draw_mesh),
+        ];
+        for (name, source, draw) in shaders {
+            let mut target = offscreen(WIDTH, HEIGHT);
+            set_wireframe(&mut target, Wireframe::XRay);
+            let before = draw(&mut target);
+
+            let changed = edited(
+                source,
+                "const XRAY_COLOR: vec3<f32> = vec3<f32>(0.35, 0.35, 0.35);",
+                "const XRAY_COLOR: vec3<f32> = vec3<f32>(1.0, 1.0, 1.0);",
+            );
+            block_reload(&mut target, name, &changed).expect("valid source");
+            let after = draw(&mut target);
+            assert_ne!(after, before, "{name}: the x-ray edges did not change");
+            // Only the grey edges changed: with the x-ray color white they
+            // are lighter, and nothing else is.
+            assert!(
+                before.iter().zip(&after).all(|(b, a)| a >= b),
+                "{name}: a channel is darker"
+            );
+        }
+    }
+
+    #[test]
     fn a_valid_source_swaps_the_edged_pipeline_too() {
         let shaders: [(&str, &str, DrawFn); 2] = [
             ("cube", CUBE_SOURCE, draw_cube),

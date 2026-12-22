@@ -269,7 +269,7 @@ Dependencies: none.
     the gate fails on that test alone until the owner accepts the image.
 
 ## 2. feat(render): show the edges of hidden faces in an x-ray view
-- Status: todo
+- Status: done
 - Changes: `Wireframe::XRay` and the option `x-ray`; `fs_xray` in both
   shaders; the x-ray pipelines and `paint_xray`; `frame.rs` (the pass after
   the fill); reload of three pipelines per shader; `test_support.rs` (a
@@ -285,6 +285,81 @@ Dependencies: none.
   show grey (Defaults), which the test does not forbid; `render.triangles`
   is the same with `x-ray` as with `off`; a source missing `fs_xray` is
   refused.
+- Decisions:
+  - `Wireframe::XRay` is the third arm of `NAMES`, `index` and `from_index` in
+    `settings.rs`: the option is `x-ray`, index 2, and 3 and up are `Off`.
+  - `Pipelines` gains `xray`; `fill_for` maps `On` and `XRay` to `edged`, and
+    each painter's `paint_xray` draws nothing unless its `wireframe` is `XRay`,
+    so `frame.rs` calls both painters unconditionally after the fill and keeps no
+    copy of the setting. `paint` and `paint_xray` call one private `draw` with
+    the pipeline (the cube painter's loose cubes and chunks; the mesh painter's
+    `first_instance` count), so the passes cannot disagree on a chunk.
+  - `PipelineKind { Fill, XRay }` in `cube.rs` (used by `mesh.rs`) owns the
+    primitive state, the depth test and the color target of each kind, so the
+    two painters cannot differ in state. This moved the fill's state out of
+    both `create_pipeline`s unchanged (cull back, `Greater`, writes, no blend,
+    no bias); `create_pipeline` takes the kind beside the label and the fragment
+    entry point.
+  - The x-ray state: `Less` without writes, no culling, `ALPHA_BLENDING`, and a
+    bias of constant 1 and slope scale 8 (clamp 0). The slope was tuned by the
+    picture and by `a_hidden_edge_on_a_visible_one_leaves_it_black`: on a cube's
+    silhouette (69 pixels from one corner view) 69 pixels stay grey with 0,
+    37 with 1, 8 with 4, 2 with 6, 0 with 8; views that graze a face need more (6
+    of 71 at 8, 0 at 16). 8 was kept because 16 also cuts more of the hidden
+    edges that end at a silhouette. The constant 1 only guards the exact-depth
+    case; it moves nothing measurable alone (1000 changed nothing). The values
+    are `XRAY_BIAS_CONSTANT` and `XRAY_BIAS_SLOPE` in `cube.rs`, with that
+    reasoning.
+  - Hidden edges that end at a silhouette are cut short by the bias, by a few
+    pixels, as the reference image shows; accepted, as the plan accepts the
+    grey crossing over black.
+  - `fs_xray` in both shaders: the grey `XRAY_COLOR` (linear 0.35, a constant so
+    a reload can change it) with the coverage as alpha, `edge_coverage` first
+    and the `discard` below `XRAY_MIN_COVERAGE` (1/255, one level of an 8-bit
+    channel) after it, so the derivatives stay in uniform control flow; naga
+    accepts it. Each shader has its own copy of the two constants, as of the
+    others.
+  - A reload builds all three pipelines in `build_pipelines`' one error scope,
+    as step 1 arranged, so the test only needed the missing `fs_xray` case
+    (cube and mesh) and a valid reload that swaps the x-ray pipeline (white
+    `XRAY_COLOR` lightens the picture and darkens no channel).
+  - `test_support::naive_block_mesh` and a private `mesh_of_blocks(mesher, ..)`
+    that `block_mesh` now calls with `CullingMesher`; the mesher is a
+    `&dyn Mesher`, as `hive` uses it.
+  - Tests, where each lives: the settings ones in `settings.rs`; in `cube.rs`
+    (loose cubes, 64x64): a cube behind another shows grey through the near
+    cube's face beyond what the near cube's own far side shows (the picture
+    with both against the near cube alone, in x-ray; none with `on`) and keeps
+    its unhidden edge black; the silhouette test above (three views, at most
+    1 pixel in 8 grey); the triangle gauge of cubes is 24 with `off`, `on` and
+    `x-ray`; in `mesh.rs`: the reference image, an empty chunk between two in
+    x-ray draws the picture of the scene without it (the instance mapping), the
+    naive mesh of two touching blocks has more grey pixels than the culling
+    one, and the gauge of a mesh is the same with `x-ray`; in `shaders.rs`: the
+    two reload tests.
+  - The test "a hidden edge on a visible one stays black" counts silhouette
+    pixels (black in `on` with a clear-color neighbour) rather than all the
+    black ones: the hidden edges that cross a visible one at another depth
+    legitimately draw grey over it, which the plan accepts, and a cube seen
+    along its diagonal puts the far corner's three edges almost on the near
+    corner's. The first camera I tried was that, and measured 69 of 69 grey
+    even with the bias; the three cameras kept are not.
+  - The grey of the tests is the x-ray grey within 12 levels of the sRGB byte of
+    linear 0.35 (160), in a scene of saturated red cubes (the lit faces are
+    never grey); 12 absorbs an edge's coverage near 1 blended over the dark edge.
+  - The reference image `wireframe_xray`: a naive mesh of two blocks side by
+    side (12 quads) at (0..2, 0..1, 0..1), the camera at (2.7, 2.0, 3.0) looking
+    at (1, 0.5, 0.5), which fills about a third of the picture (a first, farther
+    camera drew it too small to read). It shows the black edges and diagonals
+    of the three visible faces of each block, and grey edges and diagonals of
+    the hidden faces, the one between the blocks included, through the front.
+  - Adapters: the picture was rendered on the default (hardware) adapter and on
+    the fallback (software) one by forcing `force_fallback_adapter` in a
+    temporary edit of `offscreen.rs`, reverted. 53 959 of 57 600 pixels differ
+    in some channel, none by more than 2: 0 pixels beyond the tolerance, against
+    288 allowed. The soft edge was not widened.
+  - The test only writes `tests/golden/wireframe_xray.new.png`; the gate fails
+    on that test alone until the owner accepts the image.
 
 ## 3. feat(hive): let a screenshot draw the wireframe
 - Status: todo

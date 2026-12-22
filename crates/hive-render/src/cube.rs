@@ -5,6 +5,10 @@
 //! One painter per device, built by one constructor for both
 //! [`Renderer`](crate::Renderer) and [`Offscreen`](crate::Offscreen), so they
 //! cannot draw differently. The shader is `cube.wgsl`.
+//!
+//! Each shader has three pipelines ([`Pipelines`], built together): the fill,
+//! the fill with edges, and the x-ray pass's. [`PipelineKind`] holds the state
+//! the cube and mesh painters share for them.
 
 use std::collections::BTreeMap;
 
@@ -86,24 +90,122 @@ pub(crate) fn plan_chunks<T>(
     ChunkPlan { upload, free }
 }
 
-/// The pipelines of one scene shader (cubes or meshes), which differ only in
-/// their fragment entry point: all are made together, from one source, so a
-/// reload swaps them all or none.
+/// The pipelines of one scene shader (cubes or meshes), which differ in their
+/// fragment entry point and, for the x-ray one, in the state of the pass: all
+/// are made together, from one source, so a reload swaps them all or none.
 pub(crate) struct Pipelines {
     /// The lit faces (`fs_main`).
     pub(crate) fill: wgpu::RenderPipeline,
     /// The lit faces with the edges of their triangles in black
     /// (`fs_wireframe`), in the same state as `fill`.
     pub(crate) edged: wgpu::RenderPipeline,
+    /// The edges of the faces behind others, in grey (`fs_xray`), drawn after
+    /// the fill: see [`PipelineKind::XRay`].
+    pub(crate) xray: wgpu::RenderPipeline,
 }
 
 impl Pipelines {
     /// The pipeline that draws the fill for `wireframe`: switching the setting
-    /// builds nothing, it picks.
+    /// builds nothing, it picks. `XRay` draws the edged fill too; its grey
+    /// edges come from [`xray`](Self::xray) in a pass after it.
     pub(crate) fn fill_for(&self, wireframe: Wireframe) -> &wgpu::RenderPipeline {
         match wireframe {
             Wireframe::Off => &self.fill,
-            Wireframe::On => &self.edged,
+            Wireframe::On | Wireframe::XRay => &self.edged,
+        }
+    }
+}
+
+/// The state of a scene pipeline that the cube and mesh pipelines share, so
+/// that a chunk drawn as cubes or as a mesh is tested, culled and blended the
+/// same way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PipelineKind {
+    /// The lit faces: counter-clockwise front faces, back faces culled,
+    /// reverse-Z with a `Greater` test that writes depth, no blending, no
+    /// depth bias (a bias in the fill would move the faces the wireframe off
+    /// draws).
+    Fill,
+    /// The grey edges of hidden faces. A face is hidden where it is farther
+    /// than what the fill drew, so the test is `Less` (reverse-Z: farther is
+    /// smaller) and writes nothing; back faces are drawn too, since the far
+    /// side of a shape is geometry the mesher made; the fragment's coverage
+    /// blends over the color (`ALPHA_BLENDING`) so the edges are soft as the
+    /// fill's are. A small bias towards the camera makes a hidden face's edge
+    /// that lies exactly on a visible one lose the `Less` test, so the black
+    /// edge stays black.
+    XRay,
+}
+
+/// The constant part of the x-ray pass's depth bias, in units of the smallest
+/// step of the depth at the primitive (wgpu's `DepthBiasState`): 1 is enough
+/// for a hidden face's edge that lies exactly on a visible one, whose depths
+/// are the same to rounding. Positive is towards the camera in reverse-Z.
+const XRAY_BIAS_CONSTANT: i32 = 1;
+
+/// The part of the bias that grows with the primitive's depth slope: a hidden
+/// face's fragments within a pixel or two of the edge it shares with a visible
+/// face are behind it by about that many pixels' worth of its own slope, not
+/// by rounding, so a constant is not enough. Chosen with the test
+/// `a_hidden_edge_on_a_visible_one_leaves_it_black`: of the 69 pixels on the
+/// silhouette of a cube seen from a corner, 69 stay grey at 0, 37 at 1, 8 at 4,
+/// 2 at 6 and none at 8; the views that graze a face need more (6 of 71 at 8,
+/// 0 at 16), at the price of cutting more of the hidden edges that end at a
+/// silhouette, so 8 it is.
+const XRAY_BIAS_SLOPE: f32 = 8.0;
+
+impl PipelineKind {
+    /// The primitive state of a pipeline of this kind.
+    pub(crate) fn primitive(self) -> wgpu::PrimitiveState {
+        wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: match self {
+                Self::Fill => Some(wgpu::Face::Back),
+                Self::XRay => None,
+            },
+            ..wgpu::PrimitiveState::default()
+        }
+    }
+
+    /// The depth test of a pipeline of this kind.
+    pub(crate) fn depth_stencil(self) -> wgpu::DepthStencilState {
+        let (write, compare, bias) = match self {
+            // Reverse-Z: nearer is greater.
+            Self::Fill => (
+                true,
+                wgpu::CompareFunction::Greater,
+                wgpu::DepthBiasState::default(),
+            ),
+            Self::XRay => (
+                false,
+                wgpu::CompareFunction::Less,
+                wgpu::DepthBiasState {
+                    constant: XRAY_BIAS_CONSTANT,
+                    slope_scale: XRAY_BIAS_SLOPE,
+                    clamp: 0.0,
+                },
+            ),
+        };
+        wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(write),
+            depth_compare: Some(compare),
+            stencil: wgpu::StencilState::default(),
+            bias,
+        }
+    }
+
+    /// The color target of a pipeline of this kind, for a target viewed as
+    /// `format`.
+    pub(crate) fn color_target(self, format: wgpu::TextureFormat) -> wgpu::ColorTargetState {
+        wgpu::ColorTargetState {
+            format,
+            blend: match self {
+                Self::Fill => None,
+                Self::XRay => Some(wgpu::BlendState::ALPHA_BLENDING),
+            },
+            write_mask: wgpu::ColorWrites::ALL,
         }
     }
 }
@@ -324,10 +426,26 @@ impl CubePainter {
     /// Draws what [`prepare`](Self::prepare) uploaded, into a pass that has
     /// the depth attachment: the loose cubes, then the chunks.
     pub(crate) fn paint(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw(pass, self.pipelines.fill_for(self.wireframe));
+    }
+
+    /// With the wireframe at `XRay`, draws the same cubes again with the
+    /// pipeline of the grey edges of hidden faces, after [`paint`](Self::paint);
+    /// otherwise nothing. The one `draw` serves both, so they cannot disagree
+    /// on what is drawn.
+    pub(crate) fn paint_xray(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.wireframe == Wireframe::XRay {
+            self.draw(pass, &self.pipelines.xray);
+        }
+    }
+
+    /// The draw calls for the loose cubes and every chunk's cubes with
+    /// `pipeline`.
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline) {
         let mut bound = false;
         let mut bind = |pass: &mut wgpu::RenderPass<'_>| {
             if !bound {
-                pass.set_pipeline(self.pipelines.fill_for(self.wireframe));
+                pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &self.camera_group, &[]);
                 bound = true;
             }
@@ -360,15 +478,18 @@ fn create_pipelines(
     layout: &wgpu::PipelineLayout,
     color_format: wgpu::TextureFormat,
 ) -> Pipelines {
-    let make =
-        |label, fragment| create_pipeline(device, shader, layout, color_format, label, fragment);
+    let make = |label, fragment, kind| {
+        create_pipeline(device, shader, layout, color_format, label, fragment, kind)
+    };
     Pipelines {
-        fill: make("hive cube", "fs_main"),
-        edged: make("hive cube edged", "fs_wireframe"),
+        fill: make("hive cube", "fs_main", PipelineKind::Fill),
+        edged: make("hive cube edged", "fs_wireframe", PipelineKind::Fill),
+        xray: make("hive cube x-ray", "fs_xray", PipelineKind::XRay),
     }
 }
 
-/// One cube pipeline, whose fragment stage is the entry point `fragment`.
+/// One cube pipeline, whose fragment stage is the entry point `fragment` and
+/// whose state is that of `kind`.
 fn create_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
@@ -376,6 +497,7 @@ fn create_pipeline(
     color_format: wgpu::TextureFormat,
     label: &str,
     fragment: &str,
+    kind: PipelineKind,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -395,33 +517,16 @@ fn create_pipeline(
                 ],
             })],
         },
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            // Counter-clockwise front faces, back faces culled: half the
-            // fragments of a closed solid, and a camera inside a cube sees
-            // none of it.
-            front_face: wgpu::FrontFace::Ccw,
-            cull_mode: Some(wgpu::Face::Back),
-            ..wgpu::PrimitiveState::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            // Reverse-Z: nearer is greater.
-            depth_compare: Some(wgpu::CompareFunction::Greater),
-            stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
-        }),
+        // The fill's back faces are culled: half the fragments of a closed
+        // solid, and a camera inside a cube sees none of it.
+        primitive: kind.primitive(),
+        depth_stencil: Some(kind.depth_stencil()),
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some(fragment),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: color_format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: &[Some(kind.color_target(color_format))],
         }),
         multiview_mask: None,
         cache: None,
@@ -569,6 +674,144 @@ mod tests {
         );
         assert!(!dark_near(&rgba, diagonal));
         assert_near(pixel_at(&rgba, diagonal), lit, 2);
+    }
+
+    /// The picture of `cubes` seen by `camera` with `wireframe`.
+    fn draw_with(camera: SceneCamera, cubes: &[CubeInstance], wireframe: Wireframe) -> Vec<u8> {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        set_wireframe(&mut target, wireframe);
+        let (rgba, _) = render_frame(
+            &mut target,
+            &Scene {
+                clear: clear_color(),
+                camera,
+                cubes,
+                chunks: &[],
+            },
+        );
+        rgba
+    }
+
+    /// Whether a pixel is the x-ray grey, linear 0.35 (`XRAY_COLOR`), within a
+    /// few levels: an edge's own coverage is nearly 1 at its middle, and the
+    /// tests' cubes are saturated colors, so no lit face is grey.
+    fn is_xray_grey(pixel: &[u8]) -> bool {
+        let grey = linear_to_srgb_byte(0.35);
+        pixel[..3].iter().all(|&c| c.abs_diff(grey) <= 12)
+    }
+
+    /// How many pixels of `rgba` are the x-ray grey, inside the rectangle of
+    /// pixels from `from` to `to`, both included.
+    fn grey_pixels(rgba: &[u8], from: (u32, u32), to: (u32, u32)) -> usize {
+        (from.1..=to.1)
+            .flat_map(|y| (from.0..=to.0).map(move |x| (x, y)))
+            .filter(|&at| is_xray_grey(&pixel_at(rgba, at)))
+            .count()
+    }
+
+    /// A red cube, so that no lit face is grey.
+    const RED: [f32; 3] = [0.9, 0.1, 0.1];
+
+    #[test]
+    fn a_block_behind_another_shows_grey_edges_where_hidden_and_black_ones_where_not() {
+        // The near cube covers the middle of the picture, 18 px wide on its
+        // front face; the far one, 2 wide at z = -5, starts at x = 0.5, so its
+        // left edge is behind the near cube and its right edge, at x = 2.5, is
+        // not.
+        let near = cube([0.0, 0.0, -3.0], 1.0, RED);
+        let far = cube([1.5, 0.0, -6.0], 2.0, RED);
+        let behind = (pixel_of([-0.35, 0.35, -2.5]), pixel_of([0.35, -0.35, -2.5]));
+        let right_edge = pixel_of([2.5, 0.0, -5.0]);
+
+        let on = draw_with(origin_camera(), &[near, far], Wireframe::On);
+        let xray = draw_with(origin_camera(), &[near, far], Wireframe::XRay);
+        let near_alone = draw_with(origin_camera(), &[near], Wireframe::XRay);
+
+        // `on` has no grey anywhere. In `x-ray` the far cube's edges show
+        // through the near cube's face, beyond what the near cube's own
+        // far side shows.
+        assert_eq!(grey_pixels(&on, (0, 0), (WIDTH - 1, HEIGHT - 1)), 0);
+        let through = grey_pixels(&xray, behind.0, behind.1);
+        let own = grey_pixels(&near_alone, behind.0, behind.1);
+        assert!(
+            through >= own + 10,
+            "{through} grey pixels behind the near cube, {own} with the far cube absent"
+        );
+        // The far cube's edge that nothing hides is black, as with `on`.
+        assert!(dark_near(&on, right_edge), "no edge on the right, with on");
+        assert!(dark_near(&xray, right_edge), "no edge on the right, x-ray");
+    }
+
+    #[test]
+    fn a_hidden_edge_on_a_visible_one_leaves_it_black() {
+        // One cube from a corner: the silhouette's six edges are each shared
+        // by a visible face and a hidden one, so the hidden face's edge lies
+        // exactly where the black one is, at the same depth. The depth bias is
+        // what keeps it from drawing grey over the black.
+        let cubes = [cube([0.0; 3], 1.0, RED)];
+        for eye in [[0.9, 1.8, 1.5], [-1.4, 0.8, 1.9], [1.8, -1.2, -1.0]] {
+            let camera = crate::test_support::looking_at(Vec3::from(eye), Vec3::ZERO);
+            let on = draw_with(camera, &cubes, Wireframe::On);
+            let xray = draw_with(camera, &cubes, Wireframe::XRay);
+            // The silhouette's pixels: black ones next to the clear color.
+            let is_clear = |x: u32, y: u32| {
+                let i = ((y * WIDTH + x) * 4) as usize;
+                on[i..i + 4]
+                    .iter()
+                    .zip(CLEAR_BYTES)
+                    .all(|(a, b)| a.abs_diff(b) <= 1)
+            };
+            let silhouette: Vec<usize> = (1..HEIGHT - 1)
+                .flat_map(|y| (1..WIDTH - 1).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let i = ((y * WIDTH + x) * 4) as usize;
+                    on[i..i + 3].iter().all(|&c| c < 20)
+                        && (is_clear(x - 1, y)
+                            || is_clear(x + 1, y)
+                            || is_clear(x, y - 1)
+                            || is_clear(x, y + 1))
+                })
+                .map(|(x, y)| (y * WIDTH + x) as usize)
+                .collect();
+            assert!(
+                silhouette.len() > 30,
+                "{} silhouette pixels",
+                silhouette.len()
+            );
+            let grey = silhouette
+                .iter()
+                .filter(|&&i| xray[i * 4..i * 4 + 3].iter().any(|&c| c > 64))
+                .count();
+            assert!(
+                grey * 8 <= silhouette.len(),
+                "{eye:?}: {grey} of {} silhouette pixels are not black with x-ray",
+                silhouette.len()
+            );
+        }
+    }
+
+    #[test]
+    fn x_ray_and_the_wireframe_off_count_the_same_triangles() {
+        let cubes = [
+            cube([0.0, 0.0, -3.0], 1.0, RED),
+            cube([1.5, 0.0, -6.0], 2.0, RED),
+        ];
+        let mut triangles = Vec::new();
+        for wireframe in [Wireframe::Off, Wireframe::On, Wireframe::XRay] {
+            let mut target = offscreen(WIDTH, HEIGHT);
+            set_wireframe(&mut target, wireframe);
+            let (_, metrics) = render_frame(
+                &mut target,
+                &Scene {
+                    clear: clear_color(),
+                    camera: origin_camera(),
+                    cubes: &cubes,
+                    chunks: &[],
+                },
+            );
+            triangles.push(gauge(&metrics, crate::RENDER_TRIANGLES));
+        }
+        assert_eq!(triangles, [24, 24, 24]);
     }
 
     #[test]
