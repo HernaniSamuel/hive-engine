@@ -21,8 +21,9 @@
 //!   each, in a fixed pattern its docs state); [`ChunkMesh::push_quad`]
 //!   keeps it.
 //! - [`Face`]: the six faces in the order of `cube.wgsl`.
-//! - [`BlockTable`]: whether each block is opaque, and its color, built once
-//!   from the frozen registry so the meshing loop touches no `String`.
+//! - [`BlockTable`]: whether each block is opaque, its color and the texture
+//!   of each face ([`NO_TEXTURE`] for none), built once from the frozen
+//!   registry so the meshing loop touches no `String`.
 //! - [`ChunkView`]: the chunk, its six face neighbours and the table.
 //! - [`MESH`] and [`MESH_CHUNKS`]: the names of the metrics the caller
 //!   records.
@@ -30,11 +31,13 @@
 //! # What it deliberately does not do
 //!
 //! - It draws nothing and knows no GPU: [`MeshVertex`] is plain data.
+//! - It holds no picture and no texture coordinate: a vertex names a layer, and
+//!   the shader takes the coordinates from the position.
 //! - It records no metric: the caller times the call (it owns the frame).
 //! - It does not cache, schedule or version meshes: whoever meshes remeshes a
 //!   chunk when its version, or a neighbour's, changes (ADR 0013). Meshing off
-//!   the main thread is M7's, greedy meshing and a packed vertex are phase 2,
-//!   texture coordinates M5 and ambient occlusion phase 3.
+//!   the main thread is M7's, greedy meshing and a packed vertex are phase 2
+//!   and ambient occlusion phase 3.
 //! - It has no transparent blocks: `opaque: false` only stops a block from
 //!   hiding its neighbours' faces.
 //!
@@ -61,7 +64,7 @@ pub use face::Face;
 pub use mesh::{ChunkMesh, MeshVertex};
 pub use metrics::{MESH, MESH_CHUNKS};
 pub use naive::NaiveMesher;
-pub use table::BlockTable;
+pub use table::{BlockTable, NO_TEXTURE};
 pub use view::ChunkView;
 
 /// Turns one chunk into a mesh (ADR 0014).

@@ -70,9 +70,12 @@ struct Vertex {
     @location(0) position: vec3<f32>,
     // 0 to 5: +X, -X, +Y, -Y, +Z, -Z (`Face::index`), the order of `cube.wgsl`.
     @location(1) face: u32,
-    @location(2) color: vec4<f32>,
+    @location(2) color: vec3<f32>,
+    // The layer of the texture array, or `u32::MAX` for none; not read yet, the
+    // faces show `color`.
+    @location(3) texture: u32,
     // Per instance: the chunk's minimum corner, in world space.
-    @location(3) origin: vec3<f32>,
+    @location(4) origin: vec3<f32>,
 };
 
 struct VertexOutput {
@@ -98,7 +101,7 @@ fn vs_main(vertex: Vertex, @builtin(vertex_index) index: u32) -> VertexOutput {
     var out: VertexOutput;
     out.position = camera.view_projection * vec4<f32>(vertex.origin + vertex.position, 1.0);
     out.normal = normal;
-    out.color = vertex.color.rgb;
+    out.color = vertex.color;
     // The corner of the quad, from the vertex's number. In an indexed draw
     // `vertex_index` is the index read from the buffer plus the draw's base
     // vertex, and `ChunkMesh` makes a quad of 4 consecutive vertices whose

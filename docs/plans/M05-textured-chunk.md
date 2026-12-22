@@ -249,7 +249,7 @@ Dependencies: no new one. `png` 0.18.1 (pure Rust, already built for wasm by
   - Interlaced PNGs have no test: the `png` encoder cannot write them.
 
 ## 3. feat(mesh): carry each face's texture in the vertex
-- Status: todo
+- Status: done
 - Changes: `mesh.rs`, `table.rs`, both meshers, `lib.rs`; `hive-render`'s vertex
   attributes and `mesh.wgsl`'s input, which read the new layout and draw as
   before; the color type in `client/chunks.rs`; ARCHITECTURE.md if it names
@@ -258,6 +258,29 @@ Dependencies: no new one. `png` 0.18.1 (pure Rust, already built for wasm by
   the shared mesher suite, a block with six different textures has each on its
   own face, and an untextured or unknown one has `NO_TEXTURE`; the reference
   images pass.
+- Decisions:
+  - `NO_TEXTURE` is public in `hive-mesh`, defined in `table.rs` beside what
+    hands it out: the tests and callers of `push_quad` name it, not
+    `u32::MAX`.
+  - A `TextureId::index` becomes a `u32` with `try_from`, falling back to
+    `NO_TEXTURE`: the fallback cannot happen (`MAX_TEXTURES` is 256), and this
+    needs neither a cast nor a panic.
+  - `mesh.wgsl` declares `texture` at location 3 and does not read it until
+    step 4; the chunk origin moves to location 4, after the vertex's four.
+  - `CubeInstance::color` stays RGBA until step 4 replaces it, so
+    `client/chunks.rs` adds the alpha of 1 the table no longer holds.
+  - The per-face test places the textured and the untextured block apart, so
+    both meshers give all their faces, and runs a second time with an empty
+    registry's table for the unknown ids.
+  - The benchmark registers its six textures in every chunk's world, one per
+    face, so the lookup returns real layers and not one constant.
+  - ARCHITECTURE.md does not change: it names `MeshVertex` but none of its
+    fields.
+  - `mesh/culling/terrain` went from 248.1 µs at `Base:` to 269.6 µs, 8.7%
+    slower: under 1 ms and inside the 10%, with little to spare. Medians of
+    three runs each, alternating the two binaries on the same Windows machine
+    (base 247.1, 248.1, 249.6 µs; this step 268.9, 269.6, 269.7 µs). The
+    base's block has no textures, as the field did not exist there.
 
 ## 4. feat(render): draw block faces from a texture array
 - Status: todo

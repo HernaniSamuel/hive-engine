@@ -11,8 +11,12 @@
 
 use std::collections::HashSet;
 
-use hive_mesh::{BlockTable, ChunkMesh, ChunkView, CullingMesher, Face, Mesher, NaiveMesher};
-use hive_world::{BlockId, BlockProperties, ChunkPos, RegistryBuilder, World, WorldPos};
+use hive_mesh::{
+    BlockTable, ChunkMesh, ChunkView, CullingMesher, Face, Mesher, NO_TEXTURE, NaiveMesher,
+};
+use hive_world::{
+    BlockId, BlockProperties, BlockTextures, ChunkPos, RegistryBuilder, World, WorldPos,
+};
 
 const STONE_COLOR: [f32; 3] = [0.25, 0.5, 0.75];
 
@@ -148,11 +152,7 @@ fn one_block_gives_six_quads_inside_its_cell() {
             faces.push(face);
             for v in quad {
                 assert_eq!(v.face, face.index(), "{name}");
-                assert_eq!(
-                    v.color,
-                    [STONE_COLOR[0], STONE_COLOR[1], STONE_COLOR[2], 1.0],
-                    "{name}"
-                );
+                assert_eq!(v.color, STONE_COLOR, "{name}");
                 for (axis, base) in [5.0, 6.0, 7.0].into_iter().enumerate() {
                     assert!(
                         (base..=base + 1.0).contains(&v.position[axis]),
@@ -340,7 +340,7 @@ fn a_non_opaque_block_is_still_drawn() {
         f.world.set_block(WorldPos::new(0, 0, 0), f.glass).unwrap();
         let mesh = mesher_mesh(&*mesher, &f);
         assert_eq!(mesh.triangle_count(), 12, "{name}");
-        assert_eq!(mesh.vertices[0].color, [0.1, 0.2, 0.3, 1.0], "{name}");
+        assert_eq!(mesh.vertices[0].color, [0.1, 0.2, 0.3], "{name}");
     }
 }
 
@@ -405,11 +405,11 @@ fn the_block_table_has_each_blocks_opacity_and_color() {
     assert!(!t.is_opaque(BlockId::AIR));
     assert!(t.is_opaque(f.stone));
     assert!(!t.is_opaque(f.glass));
-    assert_eq!(
-        t.color(f.stone),
-        [STONE_COLOR[0], STONE_COLOR[1], STONE_COLOR[2], 1.0]
-    );
-    assert_eq!(t.color(f.glass), [0.1, 0.2, 0.3, 1.0]);
+    assert_eq!(t.color(f.stone), STONE_COLOR);
+    assert_eq!(t.color(f.glass), [0.1, 0.2, 0.3]);
+    for face in Face::ALL {
+        assert_eq!(t.texture(f.stone, face), NO_TEXTURE);
+    }
 }
 
 #[test]
@@ -427,7 +427,10 @@ fn an_id_the_table_lacks_is_not_opaque_and_magenta() {
     let table = BlockTable::new(&small);
     assert_eq!(table.len(), 1);
     assert!(!table.is_opaque(extra));
-    assert_eq!(table.color(extra), [1.0, 0.0, 1.0, 1.0]);
+    assert_eq!(table.color(extra), [1.0, 0.0, 1.0]);
+    for face in Face::ALL {
+        assert_eq!(table.texture(extra, face), NO_TEXTURE);
+    }
 }
 
 /// The chunk at the origin, filled with a 3D checkerboard of stone: no two
@@ -551,8 +554,79 @@ fn an_id_the_table_lacks_does_not_hide_a_face() {
     assert!(
         mesh.vertices
             .iter()
-            .all(|v| v.color == [1.0, 0.0, 1.0, 1.0])
+            .all(|v| v.color == [1.0, 0.0, 1.0] && v.texture == NO_TEXTURE)
     );
+}
+
+#[test]
+fn each_face_carries_its_own_texture_and_an_untextured_block_none() {
+    let mut builder = RegistryBuilder::new();
+    let layers = ["px", "nx", "py", "ny", "pz", "nz"]
+        .map(|face| builder.register_texture(&format!("game:{face}")).unwrap());
+    let [pos_x, neg_x, pos_y, neg_y, pos_z, neg_z] = layers;
+    let textured = builder
+        .register(
+            "game:textured",
+            BlockProperties {
+                color: STONE_COLOR,
+                opaque: true,
+                textures: Some(BlockTextures {
+                    pos_x,
+                    neg_x,
+                    pos_y,
+                    neg_y,
+                    pos_z,
+                    neg_z,
+                }),
+            },
+        )
+        .unwrap();
+    let plain = builder
+        .register(
+            "game:plain",
+            BlockProperties {
+                color: STONE_COLOR,
+                opaque: true,
+                textures: None,
+            },
+        )
+        .unwrap();
+    let mut world = World::new(builder.build());
+    // Apart, so that culling drops none of their faces.
+    world
+        .set_blocks(&[
+            (WorldPos::new(1, 1, 1), textured),
+            (WorldPos::new(5, 1, 1), plain),
+        ])
+        .unwrap();
+    let table = BlockTable::new(world.registry());
+    let view = ChunkView::new(&world, &table, chunk_pos(0, 0, 0)).unwrap();
+    for mesher in meshers() {
+        let mut mesh = ChunkMesh::new();
+        mesher.mesh(&view, &mut mesh);
+        assert_eq!(mesh.quad_count(), 12, "{}", mesher.name());
+        for quad in mesh.vertices.chunks(4) {
+            // The textured block spans x in 1..=2, the plain one 5..=6.
+            let is_textured = quad[0].position[0] < 4.0;
+            for v in quad {
+                let expected = if is_textured {
+                    u32::try_from(layers[v.face as usize].index()).unwrap()
+                } else {
+                    NO_TEXTURE
+                };
+                assert_eq!(v.texture, expected, "{} face {}", mesher.name(), v.face);
+            }
+        }
+    }
+    // A table that does not know the ids gives no texture through a mesher.
+    let empty = BlockTable::new(&RegistryBuilder::new().build());
+    let view = ChunkView::new(&world, &empty, chunk_pos(0, 0, 0)).unwrap();
+    for mesher in meshers() {
+        let mut mesh = ChunkMesh::new();
+        mesher.mesh(&view, &mut mesh);
+        assert!(!mesh.is_empty(), "{}", mesher.name());
+        assert!(mesh.vertices.iter().all(|v| v.texture == NO_TEXTURE));
+    }
 }
 
 /// A quad's identity: its face and its first corner.

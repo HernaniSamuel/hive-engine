@@ -36,13 +36,13 @@ const INITIAL_CHUNKS: u64 = 16;
 const ORIGIN_BYTES: u64 = size_of::<[f32; 3]>() as u64;
 
 /// The attributes of a [`MeshVertex`], in the order of its fields: position,
-/// face, color. Their offsets are those of the struct's fields (a test pins
+/// face, color, texture. Their offsets are those of the struct's fields (a test pins
 /// it), which has no padding.
-const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
-    wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Float32x4];
+const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 4] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Float32x3, 3 => Uint32];
 
-/// The attribute of an origin, after the vertex's three.
-const ORIGIN_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![3 => Float32x3];
+/// The attribute of an origin, after the vertex's four.
+const ORIGIN_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![4 => Float32x3];
 
 /// One chunk's mesh on the GPU.
 struct MeshBuffer {
@@ -374,7 +374,7 @@ mod tests {
     use std::mem::offset_of;
 
     use glam::Vec3;
-    use hive_mesh::Face;
+    use hive_mesh::{Face, NO_TEXTURE};
 
     use super::*;
     use crate::test_support::{
@@ -476,20 +476,24 @@ mod tests {
             VERTEX_ATTRIBUTES[2].offset,
             offset_of!(MeshVertex, color) as u64
         );
-        // Where the three attributes end is where the struct does.
         assert_eq!(
-            VERTEX_ATTRIBUTES[2].offset + wgpu::VertexFormat::Float32x4.size(),
+            VERTEX_ATTRIBUTES[3].offset,
+            offset_of!(MeshVertex, texture) as u64
+        );
+        // Where the four attributes end is where the struct does.
+        assert_eq!(
+            VERTEX_ATTRIBUTES[3].offset + wgpu::VertexFormat::Uint32.size(),
             size_of::<MeshVertex>() as u64
         );
-        assert_eq!(ORIGIN_ATTRIBUTES[0].shader_location, 3);
+        assert_eq!(ORIGIN_ATTRIBUTES[0].shader_location, 4);
     }
 
     #[test]
     fn a_mesh_of_quads_is_well_formed_and_a_broken_one_is_not() {
         let mut mesh = ChunkMesh::new();
         assert!(is_well_formed(&mesh));
-        mesh.push_quad([1, 2, 3], Face::PosX, [1.0; 4]);
-        mesh.push_quad([0, 0, 0], Face::NegZ, [1.0; 4]);
+        mesh.push_quad([1, 2, 3], Face::PosX, [1.0; 3], NO_TEXTURE);
+        mesh.push_quad([0, 0, 0], Face::NegZ, [1.0; 3], NO_TEXTURE);
         assert!(is_well_formed(&mesh));
 
         let mut stray_index = mesh.clone();

@@ -8,7 +8,7 @@ use crate::face::{CORNERS, Face};
 /// buffer `hive-render` uploads: there is no conversion between the two
 /// (ADR 0014). A change here changes `mesh.wgsl` and nothing else.
 ///
-/// The size is the sum of the fields (12 + 4 + 16): there is no padding for
+/// The size is the sum of the fields (12 + 4 + 12 + 4): there is no padding for
 /// `Pod` to refuse, and a test pins it.
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 #[repr(C)]
@@ -21,8 +21,11 @@ pub struct MeshVertex {
     /// The face the vertex belongs to: [`Face::index`], 0 to 5. The shader
     /// takes the normal from it.
     pub face: u32,
-    /// Linear RGBA, the block's debug color.
-    pub color: [f32; 4],
+    /// Linear RGB, the block's debug color.
+    pub color: [f32; 3],
+    /// The layer of the texture array the face shows,
+    /// `hive_world::TextureId::index`, or [`NO_TEXTURE`](crate::NO_TEXTURE).
+    pub texture: u32,
 }
 
 /// The geometry of one chunk: vertices and `u32` triangle indices.
@@ -78,13 +81,14 @@ impl ChunkMesh {
 
     /// Adds the quad of `face` of the block at `cell` (its chunk-local
     /// coordinates, each in `0..32`; a larger one only moves the quad out of
-    /// the chunk, which the caller must not mean), in `color`.
+    /// the chunk, which the caller must not mean), in `color`, showing
+    /// `texture` (a layer number, or [`NO_TEXTURE`](crate::NO_TEXTURE)).
     ///
     /// # Panics
     ///
     /// Panics if the mesh already holds more than `u32::MAX` vertices, which
     /// no chunk can reach: a naive mesh of a full one has 786 432.
-    pub fn push_quad(&mut self, cell: [u8; 3], face: Face, color: [f32; 4]) {
+    pub fn push_quad(&mut self, cell: [u8; 3], face: Face, color: [f32; 3], texture: u32) {
         let first =
             u32::try_from(self.vertices.len()).expect("a chunk mesh has under 2^32 vertices");
         let corners = &CORNERS[face.index() as usize];
@@ -93,6 +97,7 @@ impl ChunkMesh {
                 position: [0, 1, 2].map(|axis| f32::from(cell[axis]) + f32::from(corner[axis])),
                 face: face.index(),
                 color,
+                texture,
             }));
         self.indices
             .extend([0, 1, 2, 0, 2, 3].map(|offset| first + offset));
@@ -102,6 +107,7 @@ impl ChunkMesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::table::NO_TEXTURE;
 
     #[test]
     fn a_vertex_is_32_bytes() {
@@ -113,12 +119,19 @@ mod tests {
     fn push_quad_keeps_the_quad_pattern() {
         let mut mesh = ChunkMesh::new();
         assert!(mesh.is_empty());
-        mesh.push_quad([1, 2, 3], Face::PosX, [0.5; 4]);
-        mesh.push_quad([0, 0, 0], Face::NegZ, [0.25; 4]);
+        mesh.push_quad([1, 2, 3], Face::PosX, [0.5; 3], 7);
+        mesh.push_quad([0, 0, 0], Face::NegZ, [0.25; 3], NO_TEXTURE);
         assert_eq!(mesh.vertices.len(), 8);
         assert_eq!(mesh.quad_count(), 2);
         assert_eq!(mesh.triangle_count(), 4);
         assert_eq!(mesh.indices, [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
+        // Every vertex of a quad carries the quad's color and texture.
+        assert!(mesh.vertices[..4].iter().all(|v| v.texture == 7));
+        assert!(mesh.vertices[4..].iter().all(|v| v.texture == NO_TEXTURE));
+        assert_eq!(
+            mesh.vertices[4].color.map(f32::to_bits),
+            [0.25f32.to_bits(); 3]
+        );
         // +X face of the block at (1, 2, 3): x = 2, y and z span the cell.
         let positions: Vec<_> = mesh.vertices[..4].iter().map(|v| v.position).collect();
         assert_eq!(
@@ -135,7 +148,7 @@ mod tests {
     #[test]
     fn clear_keeps_the_allocations() {
         let mut mesh = ChunkMesh::new();
-        mesh.push_quad([0; 3], Face::PosY, [1.0; 4]);
+        mesh.push_quad([0; 3], Face::PosY, [1.0; 3], NO_TEXTURE);
         let (vertices, indices) = (mesh.vertices.capacity(), mesh.indices.capacity());
         mesh.clear();
         assert!(mesh.is_empty());

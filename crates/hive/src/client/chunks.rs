@@ -51,6 +51,7 @@ impl Geometry {
                 .filter(|&(_, id)| id != BlockId::AIR)
                 .map(|(local, id)| {
                     let block = pos.block(local);
+                    let [r, g, b] = table.color(id);
                     CubeInstance {
                         // The block's middle: a block spans [x, x + 1). Exact as
                         // an `f32` up to 2^24 (see the plan's out-of-scope line
@@ -61,7 +62,7 @@ impl Geometry {
                             block.z as f32 + 0.5,
                         ],
                         size: 1.0,
-                        color: table.color(id),
+                        color: [r, g, b, 1.0],
                     }
                 }),
         );

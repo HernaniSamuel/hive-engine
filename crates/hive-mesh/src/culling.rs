@@ -69,7 +69,7 @@ impl Mesher for CullingMesher {
                         let color = table.color(id);
                         for face in Face::ALL {
                             if !hides(view, &ids, index, cell, face) {
-                                out.push_quad(cell, face, color);
+                                out.push_quad(cell, face, color, table.texture(id, face));
                             }
                         }
                     }
