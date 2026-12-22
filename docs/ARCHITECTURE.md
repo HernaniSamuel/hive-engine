@@ -80,9 +80,11 @@ Each is defined (in code, with docs) by the milestone listed.
    (off/low/medium/high/ultra) and a time budget. One settings struct per crate,
    gathered by `hive`. The pattern lives in `hive-diagnostics`, the one layer
    every crate sees: a struct implements `Settings` and lists its fields (a
-   toggle, a `Quality`, a time budget keyed by the `Metric` it limits) to a
-   `SettingsVisitor`, which the debug panel implements, so no crate knows the
-   UI.
+   toggle, a `Quality`, one of a fixed list of options as an index, a time
+   budget keyed by the `Metric` it limits) to a `SettingsVisitor`, which the
+   debug panel implements, so no crate knows the UI. A struct with such a
+   choice maps an index out of range, which a visitor may write, to its
+   default.
 5. **Metrics** (`hive-diagnostics`, M1). Every system reports its time per frame
    under a stable name (`mesh`, `render.shadows`, ...): a `Metric` constant,
    checked at compile time, recorded into the `Metrics` that the caller passes

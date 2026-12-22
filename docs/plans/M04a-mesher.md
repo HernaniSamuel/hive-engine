@@ -226,7 +226,7 @@ workspace) becomes a dependency of `hive-mesh`.
     tests (air, both values) are in `registry.rs`.
 
 ## 2. feat(diagnostics): add a choice field to the settings pattern
-- Status: todo
+- Status: done
 - Changes: `hive-diagnostics` `settings.rs` (`SettingsVisitor::choice`);
   every visitor in the workspace (the panel's, which draws a combo box, and
   the test visitors of `hive-render` and `hive`); ARCHITECTURE.md contract 4.
@@ -234,6 +234,33 @@ workspace) becomes a dependency of `hive-mesh`.
   index lands in it; handed an index out of range, the panel shows no
   option selected, does not panic and writes nothing back until one is
   picked.
+- Decisions:
+  - The panel's `Budgets` visitor (it only collects budgets) ignores
+    `choice`, as it does `toggle` and `quality`; the two test visitors of
+    `hive-render` count it under `others`/ignore it, like the other kinds
+    they do not care about.
+  - The panel draws a choice with `egui::ComboBox::from_label(label)`, whose
+    selected text is the option at the index, or empty for an index out of
+    range; the options are `selectable_value`s, which write only on a click,
+    so an out-of-range index is never rewritten by the panel.
+  - The plan says egui keys widgets by group and label, but the panel pushed
+    no group id: a combo box is keyed by its label alone, so two groups with
+    a `mode` choice would have shared one popup. The panel now wraps each
+    group's `visit` in `ui.push_id(group.name(), ..)`, which makes the plan's
+    sentence true; the trait docs say labels are unique within a group. A
+    panel test with two groups that share the label `mode` covers it: without
+    the `push_id` egui reports a widget ID clash and the test fails (from
+    review).
+  - The contract's "a struct maps an out-of-range index to its default" is
+    not enforceable in the trait, so it is in `choice`'s docs and in
+    ARCHITECTURE.md; the `hive-diagnostics` test struct shows the mapping
+    (`mode()`), and `ChunkSettings` (step 7) will do the same.
+  - Tests: `hive-diagnostics` extends its existing recorder test struct with
+    a choice (order, index landing) and tests the out-of-range mapping; the
+    panel has four tests (the two-group one above; shows label and selected option; out of range
+    shows no option, survives three frames and keeps the index; a click on
+    the combo box and then on an option writes that index, starting from an
+    out-of-range index, so it also proves the panel can recover from one).
 
 ## 3. feat(mesh): add the mesher trait and the naive mesher
 - Status: todo

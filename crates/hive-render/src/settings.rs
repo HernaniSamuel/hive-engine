@@ -82,6 +82,10 @@ mod tests {
         fn budget(&mut self, _: hive_diagnostics::Metric, _: &mut std::time::Duration) {
             self.others += 1;
         }
+
+        fn choice(&mut self, _: &'static str, _: &'static [&'static str], _: &mut usize) {
+            self.others += 1;
+        }
     }
 
     #[test]
@@ -113,6 +117,7 @@ mod tests {
             }
             fn quality(&mut self, _: &'static str, _: &mut hive_diagnostics::Quality) {}
             fn budget(&mut self, _: hive_diagnostics::Metric, _: &mut std::time::Duration) {}
+            fn choice(&mut self, _: &'static str, _: &'static [&'static str], _: &mut usize) {}
         }
         let mut settings = RenderSettings::default();
         let before = settings;

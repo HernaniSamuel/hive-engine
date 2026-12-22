@@ -137,7 +137,10 @@ pub(super) fn show(ctx: &egui::Context, data: &mut PanelData<'_, '_>) {
                     .show(ui, |ui| {
                         for group in data.settings.iter_mut() {
                             ui.label(RichText::new(group.name()).strong());
-                            group.visit(&mut PanelVisitor { ui });
+                            // Widgets are keyed by label (a combo box by its
+                            // label alone), so the group's name keeps two
+                            // groups' same label apart.
+                            ui.push_id(group.name(), |ui| group.visit(&mut PanelVisitor { ui }));
                         }
                     });
             }
@@ -262,6 +265,8 @@ impl SettingsVisitor for Budgets {
     fn budget(&mut self, metric: Metric, value: &mut Duration) {
         self.0.push((metric, *value));
     }
+
+    fn choice(&mut self, _: &'static str, _: &'static [&'static str], _: &mut usize) {}
 }
 
 /// Draws each settings field as the widget of its kind.
@@ -281,6 +286,24 @@ impl SettingsVisitor for PanelVisitor<'_> {
                 ui.selectable_value(value, level, level.name());
             }
         });
+    }
+
+    fn choice(
+        &mut self,
+        label: &'static str,
+        options: &'static [&'static str],
+        selected: &mut usize,
+    ) {
+        // An index out of range shows no option, and `selectable_value` writes
+        // only when an option is picked: the value is never rewritten here.
+        let current = options.get(*selected).copied().unwrap_or("");
+        egui::ComboBox::from_label(label)
+            .selected_text(current)
+            .show_ui(self.ui, |ui| {
+                for (index, option) in options.iter().enumerate() {
+                    ui.selectable_value(selected, index, *option);
+                }
+            });
     }
 
     fn budget(&mut self, metric: Metric, value: &mut Duration) {
@@ -319,10 +342,13 @@ mod tests {
 
     const SHADOWS: Metric = Metric::new("render.shadows");
 
+    const MODES: &[&str] = &["fast", "fine"];
+
     /// One field of each kind, with the budget on a metric `metrics()` fills.
     struct TestSettings {
         enabled: bool,
         quality: Quality,
+        mode: usize,
         budget: Duration,
     }
 
@@ -334,6 +360,7 @@ mod tests {
         fn visit(&mut self, visitor: &mut dyn SettingsVisitor) {
             visitor.toggle("enabled", &mut self.enabled);
             visitor.quality("detail", &mut self.quality);
+            visitor.choice("mode", MODES, &mut self.mode);
             visitor.budget(SHADOWS, &mut self.budget);
         }
     }
@@ -342,6 +369,7 @@ mod tests {
         TestSettings {
             enabled: true,
             quality: Quality::Medium,
+            mode: 0,
             budget: Duration::from_millis(2),
         }
     }
@@ -564,6 +592,148 @@ mod tests {
             has(&texts, "2.00") && has(&texts, "ms"),
             "the budget's field: {texts:?}"
         );
+    }
+
+    /// Runs the panel for one frame with `settings` as its only group.
+    fn settings_frame(
+        ctx: &egui::Context,
+        events: Vec<Event>,
+        settings: &mut TestSettings,
+    ) -> Vec<(String, Pos2, Color32)> {
+        let metrics = Metrics::new();
+        let output = frame(
+            ctx,
+            events,
+            &mut PanelData {
+                metrics: &metrics,
+                settings: &mut [settings],
+                params: &[],
+                values: &mut [],
+                tick_rate: TickRate::DEFAULT,
+                shader_errors: &[],
+                tick: Tick(0),
+            },
+        );
+        drawn(&output)
+    }
+
+    /// A primary click at `at`, as the events of one frame.
+    fn click_at(at: Pos2) -> Vec<Event> {
+        [true, false]
+            .into_iter()
+            .map(|pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_choice_shows_its_label_and_the_selected_option() {
+        let ctx = egui::Context::default();
+        let mut settings = test_settings();
+        settings.mode = 1;
+        let texts = settings_frame(&ctx, vec![], &mut settings);
+        assert!(has(&texts, "mode") && has(&texts, "fine"), "{texts:?}");
+        assert!(!has(&texts, "fast"), "a closed combo box lists one option");
+    }
+
+    #[test]
+    fn a_choice_out_of_range_shows_no_option_does_not_panic_and_writes_nothing() {
+        let ctx = egui::Context::default();
+        let mut settings = test_settings();
+        settings.mode = 7;
+        for _ in 0..3 {
+            let texts = settings_frame(&ctx, vec![], &mut settings);
+            assert!(has(&texts, "mode"), "{texts:?}");
+            assert!(!has(&texts, "fast") && !has(&texts, "fine"), "{texts:?}");
+        }
+        assert_eq!(settings.mode, 7, "only a pick writes the index");
+    }
+
+    #[test]
+    fn picking_an_option_of_a_choice_writes_its_index() {
+        let ctx = egui::Context::default();
+        let mut settings = test_settings();
+        settings.mode = 7;
+        let texts = settings_frame(&ctx, vec![], &mut settings);
+        let label = texts
+            .iter()
+            .find(|(text, ..)| text == "mode")
+            .expect("the choice's label");
+        // The combo box's button sits left of its label, and so does the text
+        // it would show; a point just left of the label is on the button.
+        let button = label.1 - Vec2::new(12.0, -4.0);
+        settings_frame(&ctx, vec![Event::PointerMoved(button)], &mut settings);
+        settings_frame(&ctx, click_at(button), &mut settings);
+        // The popup opens on the click and is laid out a frame later.
+        settings_frame(&ctx, vec![], &mut settings);
+        let texts = settings_frame(&ctx, vec![], &mut settings);
+        let fine = texts
+            .iter()
+            .find(|(text, ..)| text == "fine")
+            .unwrap_or_else(|| panic!("the opened list is missing: {texts:?}"));
+        let at = fine.1 + Vec2::new(4.0, 4.0);
+        settings_frame(&ctx, vec![Event::PointerMoved(at)], &mut settings);
+        settings_frame(&ctx, click_at(at), &mut settings);
+        assert_eq!(settings.mode, 1);
+    }
+
+    /// A second group with a `mode` choice, like `TestSettings`'.
+    struct OtherSettings {
+        mode: usize,
+    }
+
+    impl Settings for OtherSettings {
+        fn name(&self) -> &'static str {
+            "other"
+        }
+
+        fn visit(&mut self, visitor: &mut dyn SettingsVisitor) {
+            visitor.choice("mode", MODES, &mut self.mode);
+        }
+    }
+
+    #[test]
+    fn two_groups_with_the_same_label_keep_their_combo_boxes_apart() {
+        let metrics = Metrics::new();
+        let ctx = egui::Context::default();
+        let mut first = test_settings();
+        let mut second = OtherSettings { mode: 1 };
+        let run = |events: Vec<Event>, first: &mut TestSettings, second: &mut OtherSettings| {
+            drawn(&frame(
+                &ctx,
+                events,
+                &mut PanelData {
+                    metrics: &metrics,
+                    settings: &mut [first, second],
+                    params: &[],
+                    values: &mut [],
+                    tick_rate: TickRate::DEFAULT,
+                    shader_errors: &[],
+                    tick: Tick(0),
+                },
+            ))
+        };
+        let texts = run(vec![], &mut first, &mut second);
+        // The first `mode` label is the first group's.
+        let label = texts
+            .iter()
+            .find(|(text, ..)| text == "mode")
+            .expect("the first choice's label");
+        let button = label.1 - Vec2::new(12.0, -4.0);
+        run(vec![Event::PointerMoved(button)], &mut first, &mut second);
+        run(click_at(button), &mut first, &mut second);
+        run(vec![], &mut first, &mut second);
+        let texts = run(vec![], &mut first, &mut second);
+        let count = |name: &str| texts.iter().filter(|(text, ..)| text == name).count();
+        // The first group's list is open: its button and its two options, and
+        // the second group's closed button, which shows `fine`. A shared id
+        // would open the second group's list too.
+        assert_eq!(count("fast"), 2, "{texts:?}");
+        assert_eq!(count("fine"), 2, "{texts:?}");
     }
 
     #[test]
