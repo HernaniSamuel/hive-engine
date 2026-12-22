@@ -2,9 +2,13 @@
 //!
 //! One chunk of test shapes, lit by the fixed sun of the renderer's shaders: a
 //! checkerboard floor of stone and dirt, a staircase of brick and a sphere of
-//! grass, each block type in its own color, with the chunk's edges drawn over
-//! them. The game declares the four blocks in `init` and fills the chunk in one
-//! batch on its first tick (ADR 0012, 0013). The engine meshes the chunk and
+//! grass, with the chunk's edges drawn over them. Each block has 16×16
+//! textures, the PNGs in `assets/textures/` (ADR 0016): the same one on every
+//! face, except for grass, with a green top, a grass-over-dirt side and a dirt
+//! bottom. Each block also has a color of its own, shown when the panel's
+//! `textures` toggle is off. The game declares the five textures and the four
+//! blocks in `init` and fills the chunk in one batch on its first tick (ADR
+//! 0012, 0013). The engine meshes the chunk and
 //! draws the mesh of the face-culling mesher (ADR 0014); the `chunks` group of
 //! the debug panel switches live between three ways of drawing it, which look
 //! the same: `cubes` (one instanced cube per block, M3), `naive` (a mesh with
@@ -53,9 +57,9 @@ use std::path::PathBuf;
 
 use hive::math::{Quat, Vec3};
 use hive::{
-    ActionId, BlockDef, BlockId, Button, Camera, ChunkDrawing, Color, Config, Frame, Game, Look,
-    ParamId, PresentInput, Screenshot, Setup, SetupError, TickInput, TickRate, Wireframe, World,
-    WorldPos,
+    ActionId, BlockDef, BlockId, BlockTextures, Button, Camera, ChunkDrawing, Color, Config, Frame,
+    Game, Look, ParamId, PresentInput, Screenshot, Setup, SetupError, TickInput, TickRate,
+    Wireframe, World, WorldPos,
 };
 
 /// Seconds the hue takes to turn once, at any tick rate.
@@ -283,21 +287,51 @@ impl Game for Sandbox {
             speed: setup.param("sandbox:speed", 1.0..=50.0, DEFAULT_SPEED)?,
             sensitivity: setup.param("sandbox:sensitivity", 0.0001..=0.01, DEFAULT_SENSITIVITY)?,
         });
-        // Colors by eye, in sRGB, clearly apart from each other and from the
-        // orange of the first sector of the background.
-        let mut block = |name: &str, (r, g, b): (f32, f32, f32)| {
+        let stone = setup.texture(&hive::texture!(
+            "sandbox:stone",
+            "assets/textures/stone.png"
+        ))?;
+        let dirt = setup.texture(&hive::texture!("sandbox:dirt", "assets/textures/dirt.png"))?;
+        let brick = setup.texture(&hive::texture!(
+            "sandbox:brick",
+            "assets/textures/brick.png"
+        ))?;
+        let grass_top = setup.texture(&hive::texture!(
+            "sandbox:grass_top",
+            "assets/textures/grass_top.png"
+        ))?;
+        let grass_side = setup.texture(&hive::texture!(
+            "sandbox:grass_side",
+            "assets/textures/grass_side.png"
+        ))?;
+        // The colors are what the blocks show with textures off. Chosen by
+        // eye, in sRGB, clearly apart from each other and from the orange of
+        // the first sector of the background.
+        let mut block = |name: &str, (r, g, b): (f32, f32, f32), textures: BlockTextures| {
             setup.block(&BlockDef {
                 name: name.to_owned(),
                 color: Color::from_srgb(r, g, b),
                 opaque: true,
-                textures: None,
+                textures: Some(textures),
             })
         };
         self.blocks = Some(Blocks {
-            stone: block("sandbox:stone", (0.55, 0.55, 0.58))?,
-            dirt: block("sandbox:dirt", (0.40, 0.26, 0.15))?,
-            brick: block("sandbox:brick", (0.70, 0.18, 0.18))?,
-            grass: block("sandbox:grass", (0.25, 0.65, 0.20))?,
+            stone: block(
+                "sandbox:stone",
+                (0.55, 0.55, 0.58),
+                BlockTextures::all(stone),
+            )?,
+            dirt: block("sandbox:dirt", (0.40, 0.26, 0.15), BlockTextures::all(dirt))?,
+            brick: block(
+                "sandbox:brick",
+                (0.70, 0.18, 0.18),
+                BlockTextures::all(brick),
+            )?,
+            grass: block(
+                "sandbox:grass",
+                (0.25, 0.65, 0.20),
+                BlockTextures::column(grass_top, grass_side, dirt),
+            )?,
         });
         Ok(())
     }
@@ -979,9 +1013,10 @@ mod tests {
 
     /// The corners of the `chunk` scene are the orange of the middle of the
     /// first hue sector, the background of M1's `clear`: the whole chunk is in
-    /// view. Where the sphere's centre is seen is green, the color of its
-    /// block, and not the background. A GPU test: it renders offscreen, so it
-    /// needs an adapter (ADR 0004: a software adapter will do).
+    /// view. The sphere's blocks show their textures: green on a top face, and
+    /// on a side face green along the top and dirt below. A GPU test: it
+    /// renders offscreen, so it needs an adapter (ADR 0004: a software adapter
+    /// will do).
     #[test]
     fn the_chunk_scene_has_a_green_sphere_on_an_orange_background() {
         let image = shoot(Scene::Chunk);
@@ -993,13 +1028,22 @@ mod tests {
             }
         }
         let camera = camera_of(&runner(SCREENSHOT_HZ), 0.0, Vec2::ZERO);
-        let (col, row) = pixel_of(&camera, Vec3::new(20.0, 12.0, 20.0), 1280, 720);
-        assert!(col < 1280 && row < 720, "the sphere is out of the picture");
-        let [red, green, blue, _] = image.pixel(col, row);
-        assert!(
-            green > red.saturating_add(40) && green > blue.saturating_add(40),
-            "the sphere's pixel ({col}, {row}) is [{red}, {green}, {blue}], not green"
-        );
+        // Whether the texel seen at `point` is grass rather than dirt.
+        let is_green = |point: Vec3| {
+            let (col, row) = pixel_of(&camera, point, 1280, 720);
+            assert!(col < 1280 && row < 720, "{point} is out of the picture");
+            let [red, green, _, _] = image.pixel(col, row);
+            assert_ne!(red, green, "({col}, {row}) is neither grass nor dirt");
+            green > red
+        };
+        // The top of the sphere's highest block layer (y 19).
+        assert!(is_green(Vec3::new(20.5, 20.0, 20.5)));
+        // The -X face of (12, 14, 20), the top block of the sphere's leftmost
+        // column at z = 20: nothing covers it, so no point of it is near a
+        // neighbour's face. The grass hangs 3 to 6 of the 16 rows from the
+        // top, so 0.85 of the way up is grass and 0.3 is dirt.
+        assert!(is_green(Vec3::new(12.0, 14.85, 20.5)));
+        assert!(!is_green(Vec3::new(12.0, 14.3, 20.5)));
     }
 
     /// The `panel` scene is the `chunk` one with the panel over it: the same
@@ -1024,6 +1068,51 @@ mod tests {
         // The panel is in the top-left corner; the opposite corner is clear.
         assert_ne!(chunk.pixel(20, 20), panel.pixel(20, 20));
         assert_eq!(chunk.pixel(1279, 719), panel.pixel(1279, 719));
+    }
+
+    /// The wireframe scenes render the textured world too, each with its edges
+    /// over it. With `chunk` and `panel` above, every scene has decoded the
+    /// textures and drawn.
+    #[test]
+    fn the_wireframe_scenes_render_with_their_edges() {
+        let chunk = shoot(Scene::Chunk);
+        for scene in [Scene::Wireframe, Scene::XRay] {
+            let image = shoot(scene);
+            assert_eq!((image.width, image.height), (chunk.width, chunk.height));
+            assert_ne!(image.rgba, chunk.rgba, "{}", scene.name());
+        }
+    }
+
+    /// The five textures, in the order of their ids, are 16×16 PNGs, each with
+    /// the path of its file for hot reload.
+    #[test]
+    fn the_game_declares_five_textures() {
+        let r = runner(30);
+        let textures = r.simulation().textures();
+        let names: Vec<&str> = textures.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "sandbox:stone",
+                "sandbox:dirt",
+                "sandbox:brick",
+                "sandbox:grass_top",
+                "sandbox:grass_side",
+            ]
+        );
+        for texture in textures {
+            // A PNG starts with its signature and the `IHDR` chunk, whose
+            // width and height are the big-endian words at bytes 16 and 20.
+            assert_eq!(&texture.png[..8], b"\x89PNG\r\n\x1a\n", "{}", texture.name);
+            assert_eq!(
+                texture.png[16..24],
+                [0, 0, 0, 16, 0, 0, 0, 16],
+                "{}",
+                texture.name
+            );
+            let path = texture.path.as_deref().unwrap();
+            assert!(std::path::Path::new(path).is_file(), "{path}");
+        }
     }
 
     /// The blocks `init` declares have the ids 1 to 4 (0 is `hive:air`), in the

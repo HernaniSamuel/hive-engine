@@ -57,11 +57,12 @@ uses them does not apply.
 - **Screenshots (M1).** The sandbox renders a named scene, saves a PNG and
   exits: `cargo run -p sandbox -- --screenshot <scene>` (alone, no window,
   desktop only) writes `target/screenshots/<scene>.png` and prints the path.
-  Scenes: `chunk` (the chunk of test shapes from the start view, borders on, no
-  panel), `panel` (the same with the debug panel and its timings), `wireframe`
-  (the same with the edges of every visible triangle drawn over the faces) and
-  `xray` (the naive mesh with the edges of the hidden faces too). Agents use it
-  whenever a step changes what is drawn, and open the image to look at it.
+  Scenes: `chunk` (the chunk of textured test shapes from the start view,
+  borders on, no panel), `panel` (the same with the debug panel and its
+  timings), `wireframe` (the same with the edges of every visible triangle drawn
+  over the faces) and `xray` (the naive mesh with the edges of the hidden faces
+  too). Agents use it whenever a step changes what is drawn, and open the image
+  to look at it.
   Screenshots go to `target/screenshots/`: never committed.
 - **Shader validation (M2).** `cargo test` parses and validates every WGSL
   file with naga, so a shader error fails the gate, not the window.
@@ -115,6 +116,7 @@ uses them does not apply.
     build and run side by side. An abandoned one is tagged
     `archive/short-name` before its branch is deleted, and its result, with
     numbers, goes into an ADR's "Alternatives considered".
-- **Binary assets** (textures, sounds; not reference images, ADR 0011) are
-  decided at M5: Git LFS from the first asset, never plain binaries in
-  history.
+- **Binary assets** (textures, sounds, models; not reference images, ADR 0011)
+  of at most 64 KB are plain files; a larger one goes to Git LFS (ADR 0017).
+  They live in the `assets/` directory of the crate that uses them, and
+  `cargo test` fails on an oversized one.

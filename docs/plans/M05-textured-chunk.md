@@ -401,7 +401,7 @@ Dependencies: no new one. `png` 0.18.1 (pure Rust, already built for wasm by
     manual check.
 
 ## 6. feat(sandbox): texture the test blocks
-- Status: todo
+- Status: done
 - Changes: `examples/sandbox/assets/textures/` (`stone`, `dirt`, `brick`,
   `grass_top`, `grass_side`, 16×16), `main.rs`; `crates/hive/tests/assets.rs`
   (the size test of ADR 0017); `.gitattributes` (`*.png binary`); CLAUDE.md
@@ -411,6 +411,38 @@ Dependencies: no new one. `png` 0.18.1 (pure Rust, already built for wasm by
 - Tests: the sandbox's textures decode and its scenes render; the size test
   finds the workspace's `assets/` directories, passes, and names a file over
   64 KB given to its checking function.
+- Decisions:
+  - Textures are named after their blocks (`sandbox:stone`, ...), plus
+    `sandbox:grass_top` and `sandbox:grass_side`: textures and blocks have
+    names of their own. Grass's bottom is the dirt texture. Declared stone,
+    dirt, brick, grass_top, grass_side.
+  - The blocks keep M4's colors, now what `textures` off shows.
+  - The pictures are RGB PNGs (no alpha channel), each under 1 KB, drawn
+    by a seeded script that is not committed: two-or-three-tone noise for
+    dirt and grass; stone is three greys close in brightness in wide connected
+    patches, with two short cracks, since per-pixel noise read as gravel to the
+    owner; four courses of 8-wide bricks, offset by half, with
+    mortar; grass_side is the dirt picture under grass hanging 3 to 6 rows.
+    All repeat without a seam. The mortar is darker than real mortar, since
+    mip levels average it with the brick and the stairs looked pale pink.
+  - `.gitattributes` says `*.png binary` for every PNG, reference images too.
+  - The size test walks the workspace for directories named `assets` at any
+    depth, skipping `target` and hidden directories (`.git`, agents'
+    worktrees), and requires that it found the sandbox's textures, so it
+    cannot pass by finding nothing. Its checking function takes paths and
+    sizes, so the failing case needs no large file.
+  - The sandbox cannot depend on `hive-assets`, so its tests show the textures
+    decode by taking screenshots, which fail otherwise, and check 16x16 from
+    the PNG header.
+  - No test reads which textures each block names: a game's `World` does not
+    give block properties, and adding that is out of this step. The `chunk`
+    scene test checks grass (green top; on a side green above and dirt below);
+    stone, dirt and brick are checked by looking.
+  - The `chunk` scene test no longer expects green where the sphere's centre
+    is seen: that pixel is a grass side, mostly dirt. It looks at a top face
+    and at two heights of an exposed side face.
+  - README's description of the sandbox changes too, though the step does not
+    list it: "each block type in its own color" became false.
 
 ## 7. feat(hive): reload a texture when its file is saved
 - Status: todo
