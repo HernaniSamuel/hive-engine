@@ -264,11 +264,14 @@ impl Renderer {
     }
 
     /// Applies `settings`: reconfigures the surface when the present mode they
-    /// ask for is not the one it has, and turns the chunk borders on or off for
-    /// the frames after this call. Until called, the renderer runs with
+    /// ask for is not the one it has, turns the chunk borders on or off and
+    /// chooses how the faces' edges are drawn ([`RenderSettings::wireframe`])
+    /// for the frames after this call. Until called, the renderer runs with
     /// [`RenderSettings::default`].
     pub fn apply_settings(&mut self, settings: &RenderSettings) {
         self.lines.set_enabled(settings.chunk_borders);
+        self.cubes.set_wireframe(settings.wireframe);
+        self.meshes.set_wireframe(settings.wireframe);
         let mode = present_mode(settings.vsync);
         if mode != self.present_mode {
             self.present_mode = mode;

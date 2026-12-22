@@ -11,14 +11,20 @@
 //! conversion. Their positions are chunk-local, so each chunk is one instance
 //! of an instance buffer of origins that is written every frame, and one
 //! `draw_indexed` call with `first_instance` choosing the instance.
+//!
+//! The wireframe finds a vertex's corner of its quad as `vertex_index % 4`
+//! (`mesh.wgsl`), so a draw's base vertex must stay a multiple of 4: it is 0
+//! here, and a later design that merges meshes into one buffer (multi-draw
+//! indirect, phase 2) has to keep it so.
 
 use std::collections::BTreeMap;
 
 use hive_mesh::{ChunkMesh, MeshVertex};
 
-use crate::cube::{ChunkPlan, plan_chunks};
+use crate::cube::{ChunkPlan, Pipelines, plan_chunks};
 use crate::depth::DEPTH_FORMAT;
 use crate::scene::{ChunkGeometry, SceneChunk};
+use crate::settings::Wireframe;
 use crate::shaders::{MESH_SOURCE, create_module};
 use crate::ui::GrowBuffer;
 
@@ -69,10 +75,11 @@ fn is_well_formed(mesh: &ChunkMesh) -> bool {
             .all(|&index| (index as usize) < mesh.vertices.len())
 }
 
-/// The mesh shader's state on one device: pipeline, the chunks' buffers and
+/// The mesh shader's state on one device: pipelines, the chunks' buffers and
 /// the buffer of the origins of the chunks drawn.
 pub(crate) struct MeshPainter {
-    pipeline: wgpu::RenderPipeline,
+    pipelines: Pipelines,
+    wireframe: Wireframe,
     /// Kept so a reloaded shader gets a pipeline of the same shape.
     layout: wgpu::PipelineLayout,
     color_format: wgpu::TextureFormat,
@@ -99,7 +106,7 @@ impl MeshPainter {
             bind_group_layouts: &[Some(camera_layout)],
             immediate_size: 0,
         });
-        let pipeline = create_pipeline(
+        let pipelines = create_pipelines(
             device,
             &create_module(device, "hive mesh", MESH_SOURCE),
             &layout,
@@ -112,7 +119,8 @@ impl MeshPainter {
             INITIAL_CHUNKS * ORIGIN_BYTES,
         );
         Self {
-            pipeline,
+            pipelines,
+            wireframe: Wireframe::default(),
             layout,
             color_format,
             origins,
@@ -121,24 +129,31 @@ impl MeshPainter {
         }
     }
 
-    /// A module for the mesh shader `source` and a pipeline with it, with the
-    /// layout and target format of the one in use. Errors in `source` go to
-    /// the device's error scope, not to the caller: build it inside one
-    /// (`shaders::checked`).
-    pub(crate) fn build_pipeline(
+    /// A module for the mesh shader `source` and the pipelines with it, with
+    /// the layout and target format of the ones in use. Errors in `source` go
+    /// to the device's error scope, not to the caller: build them inside one
+    /// (`shaders::checked`), which catches a source that lacks any of the
+    /// fragment entry points as well as one that does not compile.
+    pub(crate) fn build_pipelines(
         &self,
         device: &wgpu::Device,
         source: &str,
-    ) -> (wgpu::ShaderModule, wgpu::RenderPipeline) {
+    ) -> (wgpu::ShaderModule, Pipelines) {
         let module = create_module(device, "hive mesh", source);
-        let pipeline = create_pipeline(device, &module, &self.layout, self.color_format);
-        (module, pipeline)
+        let pipelines = create_pipelines(device, &module, &self.layout, self.color_format);
+        (module, pipelines)
     }
 
-    /// Draws with `pipeline` from now on (one made by
-    /// [`build_pipeline`](Self::build_pipeline) that had no error).
-    pub(crate) fn set_pipeline(&mut self, pipeline: wgpu::RenderPipeline) {
-        self.pipeline = pipeline;
+    /// Draws with `pipelines` from now on (ones made by
+    /// [`build_pipelines`](Self::build_pipelines) that had no error).
+    pub(crate) fn set_pipelines(&mut self, pipelines: Pipelines) {
+        self.pipelines = pipelines;
+    }
+
+    /// Draws the faces with the edges of their triangles, or without, for the
+    /// frames after this call.
+    pub(crate) fn set_wireframe(&mut self, wireframe: Wireframe) {
+        self.wireframe = wireframe;
     }
 
     /// Uploads the meshes of the `chunks` whose version changed, frees the
@@ -256,7 +271,7 @@ impl MeshPainter {
             // The first chunk drawn sets the pipeline and the buffers every
             // draw shares.
             if instance == 0 {
-                pass.set_pipeline(&self.pipeline);
+                pass.set_pipeline(self.pipelines.fill_for(self.wireframe));
                 pass.set_bind_group(0, camera, &[]);
                 pass.set_vertex_buffer(1, self.origins.buffer.slice(..));
             }
@@ -264,21 +279,40 @@ impl MeshPainter {
             pass.set_index_buffer(gpu.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
             // `first_instance` picks this chunk's origin: the instance buffer
             // has one a chunk drawn, in this order.
+            // The base vertex is 0, a multiple of 4: `mesh.wgsl` reads the
+            // corner of a quad from `vertex_index % 4`.
             pass.draw_indexed(0..chunk.index_count, 0, instance..instance + 1);
             instance += 1;
         }
     }
 }
 
-/// The mesh pipeline for a target viewed as `color_format`.
+/// The mesh pipelines for a target viewed as `color_format`.
+fn create_pipelines(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    color_format: wgpu::TextureFormat,
+) -> Pipelines {
+    let make =
+        |label, fragment| create_pipeline(device, shader, layout, color_format, label, fragment);
+    Pipelines {
+        fill: make("hive mesh", "fs_main"),
+        edged: make("hive mesh edged", "fs_wireframe"),
+    }
+}
+
+/// One mesh pipeline, whose fragment stage is the entry point `fragment`.
 fn create_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     color_format: wgpu::TextureFormat,
+    label: &str,
+    fragment: &str,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("hive mesh"),
+        label: Some(label),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
@@ -316,7 +350,7 @@ fn create_pipeline(
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(fragment),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format: color_format,
@@ -338,10 +372,11 @@ mod tests {
 
     use super::*;
     use crate::test_support::{
-        CLEAR_BYTES, assert_all_pixels_near, block_mesh, clear_color, gauge, looking_at, offscreen,
-        origin_camera, pixel_of, render_frame, srgb_to_linear,
+        CLEAR_BYTES, assert_all_pixels_near, assert_matches_golden, block_mesh, clear_color, gauge,
+        looking_at, offscreen, origin_camera, pixel_of, read, render_frame, set_wireframe,
+        srgb_to_linear,
     };
-    use crate::{CubeInstance, RENDER_CHUNK_UPLOADS, RENDER_TRIANGLES, Scene};
+    use crate::{CubeInstance, RENDER_CHUNK_UPLOADS, RENDER_TRIANGLES, Scene, Wireframe};
 
     const WIDTH: u32 = 64;
     const HEIGHT: u32 = 64;
@@ -466,11 +501,9 @@ mod tests {
 
     // On the GPU.
 
-    #[test]
-    fn a_meshed_block_draws_the_pixels_of_its_cube() {
-        // From a corner of the block, so that three faces show with their own
-        // shades: the mesh's winding, diagonal, face index and light all have
-        // to agree with `cube.wgsl` for the two pictures to match.
+    /// The pictures of one block seen from a corner, with `wireframe`: drawn
+    /// as a one-block mesh, and as a cube at the same place.
+    fn meshed_and_cube_pictures(wireframe: Wireframe) -> (Vec<u8>, Vec<u8>) {
         let color = grey(0.8);
         let mesh = block_mesh(&[[0, 0, 0]], color);
         assert_eq!(mesh.triangle_count(), 12);
@@ -478,6 +511,7 @@ mod tests {
         let middle = [-3.5, -0.5, -7.5];
         let camera = looking_at(Vec3::new(-0.5, 2.5, -4.5), Vec3::from(middle));
         let mut target = offscreen(WIDTH, HEIGHT);
+        set_wireframe(&mut target, wireframe);
         let chunks = [with(ORIGIN, 1, &mesh)];
         let (meshed, _) = render_frame(&mut target, &scene(camera, &[], &chunks));
         let cube = [CubeInstance {
@@ -486,17 +520,31 @@ mod tests {
             color: [color[0], color[1], color[2], 1.0],
         }];
         let mut target = offscreen(WIDTH, HEIGHT);
+        set_wireframe(&mut target, wireframe);
         let (cubes, _) = render_frame(&mut target, &scene(camera, &cube, &[]));
+        (meshed, cubes)
+    }
+
+    /// The largest difference in a channel between two pictures.
+    fn worst_difference(a: &[u8], b: &[u8]) -> u8 {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn a_meshed_block_draws_the_pixels_of_its_cube() {
+        // From a corner of the block, so that three faces show with their own
+        // shades: the mesh's winding, diagonal, face index and light all have
+        // to agree with `cube.wgsl` for the two pictures to match.
+        let (meshed, cubes) = meshed_and_cube_pictures(Wireframe::Off);
 
         // Each pixel the same: the vertices are the same whole and half
         // numbers, so a driver rasterizes them alike; one level of slack for
         // a driver that does not.
-        let worst = meshed
-            .iter()
-            .zip(&cubes)
-            .map(|(a, b)| a.abs_diff(*b))
-            .max()
-            .unwrap_or(0);
+        let worst = worst_difference(&meshed, &cubes);
         assert!(worst <= 1, "the pictures differ by {worst}");
 
         // And it is a picture of three shades, not of the clear color.
@@ -508,6 +556,32 @@ mod tests {
         shades.sort_unstable();
         shades.dedup();
         assert!(shades.len() >= 3, "{} shades", shades.len());
+    }
+
+    #[test]
+    fn a_meshed_block_draws_the_pixels_of_its_cube_with_the_wireframe_on() {
+        // The edge test is copied in the two shaders: a drift between the
+        // copies, or between the quad coordinate of a cube's vertex and a
+        // mesh's, shows here as a pixel that differs.
+        let (meshed, cubes) = meshed_and_cube_pictures(Wireframe::On);
+        let worst = worst_difference(&meshed, &cubes);
+        assert!(worst <= 1, "the pictures differ by {worst}");
+
+        // The edges are drawn, and only darken: no pixel is lighter than
+        // with the wireframe off, and some are darker by a lot (a black edge
+        // over a lit face).
+        let (plain, _) = meshed_and_cube_pictures(Wireframe::Off);
+        let lighter = meshed
+            .iter()
+            .zip(&plain)
+            .filter(|(on, off)| on > off)
+            .count();
+        assert_eq!(lighter, 0, "channels lighter with the wireframe on");
+        let black = meshed
+            .chunks_exact(4)
+            .filter(|p| p[..3].iter().all(|&c| c <= 2))
+            .count();
+        assert!(black > 20, "{black} black pixels: the edges are missing");
     }
 
     #[test]
@@ -732,6 +806,48 @@ mod tests {
         assert_eq!(frame(&mut target, &loose, &chunks), 12 * 5);
         assert_eq!(frame(&mut target, &[], &chunks[..1]), 24);
         assert_eq!(frame(&mut target, &[], &[]), 0);
+    }
+
+    /// The reference image of the wireframe: `tests/golden/wireframe.png`.
+    ///
+    /// A loose cube and a culled mesh of an L of five blocks (an arm of three
+    /// along X and one of three up, sharing the corner), at 320x180, seen from
+    /// low and to the right so that the arms' top faces are at a grazing
+    /// angle, with the wireframe on. The mesh shows only the faces no block
+    /// hides, so no edge appears between two blocks of the L; the cube shows
+    /// all six of its faces' edges that face the camera. The picture is the
+    /// edge function of the shaders, the light and the view together; changing
+    /// any of them for good means a new reference, which the owner accepts.
+    #[test]
+    fn wireframe() {
+        const GOLDEN_WIDTH: u32 = 320;
+        const GOLDEN_HEIGHT: u32 = 180;
+        let mut target = offscreen(GOLDEN_WIDTH, GOLDEN_HEIGHT);
+        set_wireframe(&mut target, Wireframe::On);
+        let mesh = block_mesh(
+            &[[0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 1, 0], [0, 2, 0]],
+            [0.8, 0.45, 0.2].map(srgb_to_linear),
+        );
+        let [r, g, b] = [0.3, 0.5, 0.85].map(srgb_to_linear);
+        let cube = [CubeInstance {
+            center: [4.5, 0.5, 1.0],
+            size: 1.0,
+            color: [r, g, b, 1.0],
+        }];
+        let chunks = [with([0, 0, 0], 1, &mesh)];
+        target
+            .render(
+                &Scene {
+                    clear: [0.1, 0.1, 0.12].map(srgb_to_linear),
+                    camera: looking_at(Vec3::new(5.5, 1.7, 4.0), Vec3::new(2.3, 1.2, 0.5)),
+                    cubes: &cube,
+                    chunks: &chunks,
+                },
+                None,
+                &mut hive_diagnostics::Metrics::new(),
+            )
+            .expect("render");
+        assert_matches_golden("wireframe", GOLDEN_WIDTH, GOLDEN_HEIGHT, &read(&target));
     }
 
     #[cfg(debug_assertions)]

@@ -132,13 +132,16 @@ impl Offscreen {
 
     /// Applies `settings` to the frames after this call, as
     /// [`Renderer::apply_settings`](crate::Renderer::apply_settings) does for a
-    /// window: here only [`RenderSettings::chunk_borders`] means anything,
-    /// since there is no surface to present (`vsync` is ignored). Until called,
-    /// the target runs with [`RenderSettings::default`], so a picture of a
-    /// scene with chunks depends on the build profile unless the caller
-    /// applies its own settings.
+    /// window: here [`RenderSettings::chunk_borders`] and
+    /// [`RenderSettings::wireframe`] mean something, and there is no surface to
+    /// present (`vsync` is ignored). Until called, the target runs with
+    /// [`RenderSettings::default`], so a picture of a scene with chunks
+    /// depends on the build profile unless the caller applies its own
+    /// settings.
     pub fn apply_settings(&mut self, settings: &RenderSettings) {
         self.lines.set_enabled(settings.chunk_borders);
+        self.cubes.set_wireframe(settings.wireframe);
+        self.meshes.set_wireframe(settings.wireframe);
     }
 
     /// Draws one frame: the scene (the whole texture cleared to its color,

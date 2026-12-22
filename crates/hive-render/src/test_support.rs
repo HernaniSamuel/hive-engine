@@ -10,7 +10,9 @@ use hive_diagnostics::{Instant, Metric, Metrics};
 use hive_mesh::{BlockTable, ChunkMesh, ChunkView, CullingMesher, Mesher};
 use hive_world::{BlockProperties, ChunkPos, RegistryBuilder, World, WorldPos};
 
-use crate::{Offscreen, RenderError, RenderSettings, Scene, SceneCamera, view_projection};
+use crate::{
+    Offscreen, RenderError, RenderSettings, Scene, SceneCamera, Wireframe, view_projection,
+};
 
 /// Held while a test creates its device. Creating many wgpu instances at once
 /// (one per test thread, 16 on a typical desktop) intermittently deadlocks in
@@ -33,6 +35,17 @@ pub(crate) fn try_offscreen(width: u32, height: u32) -> Result<Offscreen, Render
         ..RenderSettings::default()
     });
     Ok(target)
+}
+
+/// Draws `target`'s next frames with `wireframe`, the borders off (as
+/// [`try_offscreen`] leaves them, so that a picture does not depend on the
+/// build profile).
+pub(crate) fn set_wireframe(target: &mut Offscreen, wireframe: Wireframe) {
+    target.apply_settings(&RenderSettings {
+        chunk_borders: false,
+        wireframe,
+        ..RenderSettings::default()
+    });
 }
 
 /// The linear value of an sRGB channel in 0..=1 (IEC 61966-2-1); the same

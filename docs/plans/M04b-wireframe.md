@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: none (builds on 0014)
 Implementer model: sonnet
+Base: e9a43d2
 Goal: the edges of every triangle drawn over the faces, in every chunk
 drawing mode, with an x-ray view that also shows the edges of hidden faces.
 
@@ -170,7 +171,7 @@ indexed draws and depth bias on triangle pipelines are core WebGPU.
 Dependencies: none.
 
 ## 1. feat(render): draw the edges of every visible triangle
-- Status: todo
+- Status: done
 - Changes: `settings.rs` (`Wireframe` with `Off` and `On`, the choice
   `wireframe`), `cube.wgsl` and `mesh.wgsl` (quad coordinate, the edge
   function, `fs_wireframe`), the fill-with-edges pipelines of `cube.rs` and
@@ -195,6 +196,77 @@ Dependencies: none.
   is black and the middle of a triangle is the face's shade; a bad
   `cube.wgsl` or `mesh.wgsl` edit (one missing `fs_wireframe`) is refused
   and both pipelines keep drawing.
+- Decisions:
+  - `Wireframe` lives in `settings.rs` beside `RenderSettings`, with
+    `NAMES`, `index` and `from_index` as `pub(crate)` items, the pattern of
+    `ChunkDrawing` in `hive`; `from_index` maps anything out of range to `Off`
+    (contract 4). Step 2 adds `XRay` as a third arm of each.
+  - The pair of pipelines per painter is one `Pipelines { fill, edged }` struct
+    in `cube.rs`, used by `mesh.rs` too (it already imports `plan_chunks`
+    from there), with `fill_for(wireframe)` choosing: switching the setting
+    builds nothing and step 2 adds `xray` and an arm. `build_pipeline` and
+    `set_pipeline` became `build_pipelines` and `set_pipelines`, so the one
+    error scope of `shaders::checked` covers all of a shader's pipelines and a
+    source missing `fs_wireframe` is refused whole.
+  - Each painter keeps its own `wireframe` field, set by `set_wireframe` from
+    `Renderer::apply_settings` and `Offscreen::apply_settings` (as
+    `lines.set_enabled`), and `paint` picks the pipeline; `frame.rs` is
+    unchanged in this step, since `paint` still draws the fill.
+  - `create_pipeline` takes the label and the fragment entry point, so the fill
+    and the edged pipeline cannot differ in state; `fs_xray` will be a third
+    caller with its own state in step 2.
+  - Quad coordinate as `@location(2) quad: vec2<f32>` of `VertexOutput`, with
+    the default (perspective) interpolation, so it is linear on the face as
+    seen; `normal` and `color` stay flat.
+  - In `mesh.wgsl` `vs_main` takes `@builtin(vertex_index)` as a second
+    parameter beside the `Vertex` struct; the corner is `index % 4u`.
+    `mesh.rs` (module `//!` and a comment at the draw) and `mesh.wgsl` say
+    that the base vertex must stay a multiple of 4.
+  - `shade(normal, color)` and `edge_coverage(quad)` are copied in both
+    shaders with their constants (`EDGE_INNER` 0.5, `EDGE_OUTER` 1.5,
+    `MIN_WIDTH` 1e-6, `EDGE_COLOR` black); the three factors are the plan's
+    Defaults, not tuned: the picture at 320x180 shows edges about 1 to 2 px,
+    unbroken at the grazing top faces, so they stayed. `EDGE_COLOR` is a
+    constant so a reload test can edit it.
+  - `edge_coverage` takes every `fwidthFine` first and has no branch, so the
+    derivatives are in uniform control flow; naga's validation (the gate's
+    shader test) accepts it.
+  - `fs_main` is `vec4(shade(...), 1.0)`; the reload tests that edited its last
+    line follow the new text `return vec4<f32>(shade(in.normal, in.color), 1.0);`.
+    `a_cube_has_the_shade_the_shader_gives` mirrors the constants, not the
+    text, so it needed no change.
+  - `test_support::set_wireframe(target, wireframe)` applies the setting with
+    the borders off, like `try_offscreen`, so a test picture does not depend on
+    the build profile.
+  - Tests, where each lives: settings tests in `settings.rs` (the `Fields`
+    visitor now records choices); the diagonal, side and triangle-middle test
+    in `cube.rs`, on the +Z face of one cube straight ahead (a point must be
+    dark, every channel under 64 where the face is about 160, in the 3x3
+    around its pixel, because whether a pixel is black or nearly depends on how
+    the point falls on the pixel grid; the plan says "black"); the cube against
+    one-block-mesh test and the golden image in `mesh.rs`, which has
+    `block_mesh` and `looking_at`; the two reload tests in `shaders.rs` (a
+    missing `fs_wireframe` is refused and the picture with the wireframe on and
+    off is unchanged, for both shaders; a valid source with a red `EDGE_COLOR`
+    changes the edged pipeline).
+  - The cube-against-mesh test with `on` takes M4a's tolerance of 1 level and
+    also asserts that the wireframe only darkens (no channel lighter than with
+    `off`) and that more than 20 pixels are black, so a picture with no edges
+    cannot pass; the earlier test was refactored into a helper
+    (`meshed_and_cube_pictures`) that both use.
+  - The reference image `wireframe`: a loose blue cube and a culled mesh of an
+    L of five blocks (arm of 3 along X, arm of 3 up, sharing the corner), in
+    the same camera as the picture, low and to the right so the top faces of
+    the arms are seen at a grazing angle (the camera is 0.7 above their top).
+    The picture shows no edge between two blocks of the L. The mesh is drawn
+    through the chunk path (`ChunkGeometry::Mesh`) and the cube loose.
+  - Adapters: the picture was rendered on the default adapter and on the
+    fallback (software) one by forcing `force_fallback_adapter` in a temporary
+    edit of `offscreen.rs`, reverted. 51 684 of 57 600 pixels differ in some
+    channel, none by more than 3: 0 pixels beyond the tolerance, against 288
+    allowed. The soft edge was not widened.
+  - The test only writes `tests/golden/wireframe.new.png`, as the step says;
+    the gate fails on that test alone until the owner accepts the image.
 
 ## 2. feat(render): show the edges of hidden faces in an x-ray view
 - Status: todo

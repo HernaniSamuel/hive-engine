@@ -242,8 +242,18 @@ window and in screenshots alike. The mode and `remesh every frame` are the
 panel's `chunks` settings group (`ChunkSettings`, next to `render`); the group
 is the app's, not the renderer's, since what a mesher does is not the
 renderer's. The camera uniform
-is written for every scene, with cubes or without. The scene pass ends with
-the chunks' *borders* when `RenderSettings::chunk_borders` is on (default: in
+is written for every scene, with cubes or without. With
+`RenderSettings::wireframe` `On` (default `Off`, in every profile) the cubes and
+the meshes are drawn by a second pipeline of the same state whose fragment entry
+point, `fs_wireframe`, mixes black into the lit color where the fragment is near
+an edge of its quad: each vertex carries its corner's coordinate in the quad
+(`cube.wgsl`: from the corner the vertex shader already computes; `mesh.wgsl`:
+`vertex_index % 4`, which relies on `ChunkMesh`'s quads of 4 consecutive vertices
+and a draw's base vertex staying a multiple of 4), and the edge test, copied in
+both shaders, measures the distance to the four sides and the diagonal in pixels
+with `fwidthFine`, about 1 px for a silhouette and 2 px for an edge two faces
+share. It adds no draw and no depth change, so faces keep the depth they have
+with the wireframe off. The scene pass ends with the chunks' *borders* when `RenderSettings::chunk_borders` is on (default: in
 a debug build): the twelve edges of each scene chunk's box, empty chunks too,
 1 px lines (`LineList`) in one color (`lines.wgsl`), with no depth test so they
 show through the cubes, using the camera uniform and bind group of the cubes.
@@ -251,7 +261,8 @@ The corners are `f32` from `origin` and `size`, uploaded every frame (288 bytes
 a chunk). The *ui* pass follows (below). Both `Renderer` and `Offscreen` encode
 them through one function and build the cube, mesh and line pipelines through
 one constructor each, so they cannot draw differently; `Offscreen::apply_settings`
-takes the same `RenderSettings` (only `chunk_borders` means anything there).
+takes the same `RenderSettings` (only `chunk_borders` and `wireframe` mean
+anything there).
 The scene pass's CPU time (uploading the camera, the cubes, the meshes and the
 changed chunks, encoding) is the metric `render.scene`.
 

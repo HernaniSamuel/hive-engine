@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use crate::depth::DEPTH_FORMAT;
 use crate::scene::{ChunkGeometry, CubeInstance, SceneCamera, SceneChunk, view_projection};
+use crate::settings::Wireframe;
 use crate::shaders::{CUBE_SOURCE, create_module};
 use crate::ui::GrowBuffer;
 
@@ -85,10 +86,33 @@ pub(crate) fn plan_chunks<T>(
     ChunkPlan { upload, free }
 }
 
-/// The cube shader's state on one device: pipeline, the camera uniform, the
+/// The pipelines of one scene shader (cubes or meshes), which differ only in
+/// their fragment entry point: all are made together, from one source, so a
+/// reload swaps them all or none.
+pub(crate) struct Pipelines {
+    /// The lit faces (`fs_main`).
+    pub(crate) fill: wgpu::RenderPipeline,
+    /// The lit faces with the edges of their triangles in black
+    /// (`fs_wireframe`), in the same state as `fill`.
+    pub(crate) edged: wgpu::RenderPipeline,
+}
+
+impl Pipelines {
+    /// The pipeline that draws the fill for `wireframe`: switching the setting
+    /// builds nothing, it picks.
+    pub(crate) fn fill_for(&self, wireframe: Wireframe) -> &wgpu::RenderPipeline {
+        match wireframe {
+            Wireframe::Off => &self.fill,
+            Wireframe::On => &self.edged,
+        }
+    }
+}
+
+/// The cube shader's state on one device: pipelines, the camera uniform, the
 /// instance buffer of the scene's loose cubes and one per chunk.
 pub(crate) struct CubePainter {
-    pipeline: wgpu::RenderPipeline,
+    pipelines: Pipelines,
+    wireframe: Wireframe,
     /// Kept so a reloaded shader gets a pipeline of the same shape.
     layout: wgpu::PipelineLayout,
     color_format: wgpu::TextureFormat,
@@ -127,7 +151,7 @@ impl CubePainter {
             bind_group_layouts: &[Some(&camera_layout)],
             immediate_size: 0,
         });
-        let pipeline = create_pipeline(
+        let pipelines = create_pipelines(
             device,
             &create_module(device, "hive cube", CUBE_SOURCE),
             &layout,
@@ -155,7 +179,8 @@ impl CubePainter {
             INITIAL_CUBES * size_of::<CubeInstance>() as u64,
         );
         Self {
-            pipeline,
+            pipelines,
+            wireframe: Wireframe::default(),
             layout,
             color_format,
             camera,
@@ -179,24 +204,31 @@ impl CubePainter {
         &self.camera_group
     }
 
-    /// A module for the cube shader `source` and a pipeline with it, with the
-    /// layout and target format of the one in use. Errors in `source` go to
-    /// the device's error scope, not to the caller: build it inside one
-    /// (`shaders::checked`).
-    pub(crate) fn build_pipeline(
+    /// A module for the cube shader `source` and the pipelines with it, with
+    /// the layout and target format of the ones in use. Errors in `source` go
+    /// to the device's error scope, not to the caller: build them inside one
+    /// (`shaders::checked`), which catches a source that lacks any of the
+    /// fragment entry points as well as one that does not compile.
+    pub(crate) fn build_pipelines(
         &self,
         device: &wgpu::Device,
         source: &str,
-    ) -> (wgpu::ShaderModule, wgpu::RenderPipeline) {
+    ) -> (wgpu::ShaderModule, Pipelines) {
         let module = create_module(device, "hive cube", source);
-        let pipeline = create_pipeline(device, &module, &self.layout, self.color_format);
-        (module, pipeline)
+        let pipelines = create_pipelines(device, &module, &self.layout, self.color_format);
+        (module, pipelines)
     }
 
-    /// Draws with `pipeline` from now on (one made by
-    /// [`build_pipeline`](Self::build_pipeline) that had no error).
-    pub(crate) fn set_pipeline(&mut self, pipeline: wgpu::RenderPipeline) {
-        self.pipeline = pipeline;
+    /// Draws with `pipelines` from now on (ones made by
+    /// [`build_pipelines`](Self::build_pipelines) that had no error).
+    pub(crate) fn set_pipelines(&mut self, pipelines: Pipelines) {
+        self.pipelines = pipelines;
+    }
+
+    /// Draws the faces with the edges of their triangles, or without, for the
+    /// frames after this call.
+    pub(crate) fn set_wireframe(&mut self, wireframe: Wireframe) {
+        self.wireframe = wireframe;
     }
 
     /// Uploads the camera for a target of `size` pixels (for every scene, with
@@ -295,7 +327,7 @@ impl CubePainter {
         let mut bound = false;
         let mut bind = |pass: &mut wgpu::RenderPass<'_>| {
             if !bound {
-                pass.set_pipeline(&self.pipeline);
+                pass.set_pipeline(self.pipelines.fill_for(self.wireframe));
                 pass.set_bind_group(0, &self.camera_group, &[]);
                 bound = true;
             }
@@ -321,15 +353,32 @@ fn instance_count(cubes: &[CubeInstance]) -> u32 {
     u32::try_from(cubes.len()).unwrap_or(u32::MAX)
 }
 
-/// The cube pipeline for a target viewed as `color_format`.
+/// The cube pipelines for a target viewed as `color_format`.
+fn create_pipelines(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    color_format: wgpu::TextureFormat,
+) -> Pipelines {
+    let make =
+        |label, fragment| create_pipeline(device, shader, layout, color_format, label, fragment);
+    Pipelines {
+        fill: make("hive cube", "fs_main"),
+        edged: make("hive cube edged", "fs_wireframe"),
+    }
+}
+
+/// One cube pipeline, whose fragment stage is the entry point `fragment`.
 fn create_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     color_format: wgpu::TextureFormat,
+    label: &str,
+    fragment: &str,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("hive cube"),
+        label: Some(label),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
@@ -366,7 +415,7 @@ fn create_pipeline(
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(fragment),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format: color_format,
@@ -389,7 +438,7 @@ mod tests {
     use crate::Scene;
     use crate::test_support::{
         CLEAR_BYTES, assert_all_pixels_near, clear_color, gauge, linear_to_srgb_byte, offscreen,
-        origin_camera, read, render_frame, srgb_to_linear,
+        origin_camera, read, render_frame, set_wireframe, srgb_to_linear,
     };
 
     const WIDTH: u32 = 64;
@@ -462,6 +511,64 @@ mod tests {
         assert_near(centre(&rgba), shade(color, [0.0, 0.0, 1.0]), 2);
         // And it is a cube, not the clear color: the corner is untouched.
         assert_near([rgba[0], rgba[1], rgba[2], rgba[3]], CLEAR_BYTES, 1);
+    }
+
+    /// Whether a pixel of the 3x3 around `at` is dark: every channel under 64,
+    /// where the face the tests look at is about 160. An edge pixel is black,
+    /// or nearly, depending on how the point falls against the pixel grid.
+    fn dark_near(rgba: &[u8], (x, y): (u32, u32)) -> bool {
+        (y - 1..=y + 1).any(|y| {
+            (x - 1..=x + 1).any(|x| {
+                let i = ((y * WIDTH + x) * 4) as usize;
+                rgba[i..i + 3].iter().all(|&c| c < 64)
+            })
+        })
+    }
+
+    #[test]
+    fn with_the_wireframe_on_a_quads_diagonal_and_sides_are_black_and_its_triangles_are_lit() {
+        let color = grey(0.8);
+        let cubes = [cube([0.0, 0.0, -3.0], 1.0, color)];
+        // The +Z face, at z = -2.5, spans x and y from -0.5 to 0.5: about 18 px
+        // square in the middle of the picture. A point on its diagonal (u = v),
+        // one on a side, one inside each triangle.
+        let diagonal = pixel_of([0.1, 0.1, -2.5]);
+        let side = pixel_of([0.5, 0.2, -2.5]);
+        let lower_right = pixel_of([0.25, -0.25, -2.5]);
+        let upper_left = pixel_of([-0.25, 0.25, -2.5]);
+
+        let mut target = offscreen(WIDTH, HEIGHT);
+        set_wireframe(&mut target, Wireframe::On);
+        let (rgba, _) = render_frame(
+            &mut target,
+            &Scene {
+                clear: clear_color(),
+                camera: origin_camera(),
+                cubes: &cubes,
+                chunks: &[],
+            },
+        );
+        assert!(dark_near(&rgba, diagonal), "no edge on the diagonal");
+        assert!(dark_near(&rgba, side), "no edge on the side");
+        let lit = shade(color, [0.0, 0.0, 1.0]);
+        assert_near(pixel_at(&rgba, lower_right), lit, 2);
+        assert_near(pixel_at(&rgba, upper_left), lit, 2);
+        // And the picture's corner is still the clear color.
+        assert_near([rgba[0], rgba[1], rgba[2], rgba[3]], CLEAR_BYTES, 1);
+
+        // Off again: no edge on the face.
+        set_wireframe(&mut target, Wireframe::Off);
+        let (rgba, _) = render_frame(
+            &mut target,
+            &Scene {
+                clear: clear_color(),
+                camera: origin_camera(),
+                cubes: &cubes,
+                chunks: &[],
+            },
+        );
+        assert!(!dark_near(&rgba, diagonal));
+        assert_near(pixel_at(&rgba, diagonal), lit, 2);
     }
 
     #[test]

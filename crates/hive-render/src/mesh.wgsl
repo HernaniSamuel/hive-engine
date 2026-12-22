@@ -21,6 +21,45 @@ const SUN_DIRECTION: vec3<f32> = normalize(vec3<f32>(0.3, 1.0, 0.5));
 const AMBIENT: f32 = 0.25;
 const DIFFUSE: f32 = 0.75;
 
+// The lit color of a face with `normal` and `color`: the light of `fs_main`
+// and of `fs_wireframe`.
+fn shade(normal: vec3<f32>, color: vec3<f32>) -> vec3<f32> {
+    let light = AMBIENT + DIFFUSE * max(dot(normal, SUN_DIRECTION), 0.0);
+    return color * light;
+}
+
+// The edges of a quad, drawn in the fragment shader by `fs_wireframe`. `quad`
+// is the fragment's coordinate in the face's quad, (0, 0) to (1, 1), with the
+// two triangles sharing the diagonal u = v. For each of the five edges the
+// distance to it is measured in the quantity that is zero on it (u, v or
+// u - v) and compared with how much that quantity changes across one pixel
+// (`fwidthFine`): the edge covers the fragment fully within half a pixel and
+// not at all past one and a half, a smooth border so that an adapter that
+// rounds a derivative differently shades a pixel a little differently instead
+// of flipping it. An edge shared by two faces is then about 2 px wide and a
+// silhouette about 1 px. `mesh.wgsl` copies this function: the two must agree
+// so that cubes and meshes draw the same edges.
+const EDGE_INNER: f32 = 0.5;
+const EDGE_OUTER: f32 = 1.5;
+// Keeps the two limits of `smoothstep` apart on a face seen edge-on, where the
+// derivative is 0 (`smoothstep` is undefined when they are equal).
+const MIN_WIDTH: f32 = 1e-6;
+const EDGE_COLOR: vec3<f32> = vec3<f32>(0.0, 0.0, 0.0);
+
+// How much of the fragment the edges cover, 0 to 1. The derivatives are taken
+// first, before any branch on the fragment's data: WebGPU computes them only
+// in uniform control flow.
+fn edge_coverage(quad: vec2<f32>) -> f32 {
+    let diagonal = quad.x - quad.y;
+    let width_u = max(fwidthFine(quad.x), MIN_WIDTH);
+    let width_v = max(fwidthFine(quad.y), MIN_WIDTH);
+    let width_d = max(fwidthFine(diagonal), MIN_WIDTH);
+    let along_u = 1.0 - smoothstep(EDGE_INNER * width_u, EDGE_OUTER * width_u, min(quad.x, 1.0 - quad.x));
+    let along_v = 1.0 - smoothstep(EDGE_INNER * width_v, EDGE_OUTER * width_v, min(quad.y, 1.0 - quad.y));
+    let across = 1.0 - smoothstep(EDGE_INNER * width_d, EDGE_OUTER * width_d, abs(diagonal));
+    return max(max(along_u, along_v), across);
+}
+
 struct Vertex {
     @location(0) position: vec3<f32>,
     // 0 to 5: +X, -X, +Y, -Y, +Z, -Z (`Face::index`), the order of `cube.wgsl`.
@@ -34,6 +73,9 @@ struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) @interpolate(flat) normal: vec3<f32>,
     @location(1) @interpolate(flat) color: vec3<f32>,
+    // The corner's coordinate in its face's quad, 0 or 1 each, interpolated
+    // across the face; only `fs_wireframe` reads it.
+    @location(2) quad: vec2<f32>,
 };
 
 // The unit vector along axis 0 (x), 1 (y) or 2 (z).
@@ -42,7 +84,7 @@ fn axis(index: u32) -> vec3<f32> {
 }
 
 @vertex
-fn vs_main(vertex: Vertex) -> VertexOutput {
+fn vs_main(vertex: Vertex, @builtin(vertex_index) index: u32) -> VertexOutput {
     // Face 2i is +axis i and 2i + 1 is -axis i.
     let negative = (vertex.face % 2u) == 1u;
     let normal = select(1.0, -1.0, negative) * axis(vertex.face / 2u);
@@ -51,11 +93,26 @@ fn vs_main(vertex: Vertex) -> VertexOutput {
     out.position = camera.view_projection * vec4<f32>(vertex.origin + vertex.position, 1.0);
     out.normal = normal;
     out.color = vertex.color.rgb;
+    // The corner of the quad, from the vertex's number. In an indexed draw
+    // `vertex_index` is the index read from the buffer plus the draw's base
+    // vertex, and `ChunkMesh` makes a quad of 4 consecutive vertices whose
+    // corners are (-,-) (+,-) (+,+) (-,+), with the triangles 0 1 2 and 0 2 3:
+    // the corner is `index % 4`, and the diagonal is u = v, as in `cube.wgsl`.
+    // This holds while the draw's base vertex is a multiple of 4 (`mesh.rs`
+    // draws with 0).
+    let corner = index % 4u;
+    out.quad = vec2<f32>(f32(corner == 1u || corner == 2u), f32(corner == 2u || corner == 3u));
     return out;
 }
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let light = AMBIENT + DIFFUSE * max(dot(in.normal, SUN_DIRECTION), 0.0);
-    return vec4<f32>(in.color * light, 1.0);
+    return vec4<f32>(shade(in.normal, in.color), 1.0);
+}
+
+// The lit color, with the quad's edges in black over it.
+@fragment
+fn fs_wireframe(in: VertexOutput) -> @location(0) vec4<f32> {
+    let coverage = edge_coverage(in.quad);
+    return vec4<f32>(mix(shade(in.normal, in.color), EDGE_COLOR, coverage), 1.0);
 }

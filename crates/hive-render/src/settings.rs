@@ -20,16 +20,61 @@ pub struct RenderSettings {
     /// Applies to a [`Renderer`](crate::Renderer) and to an
     /// [`Offscreen`](crate::Offscreen) alike.
     pub chunk_borders: bool,
+    /// Draw the edges of every visible triangle over its face, in every kind of
+    /// chunk drawing, loose cubes included: a debug aid to see the geometry
+    /// the renderer is given. Off by default in every build profile.
+    pub wireframe: Wireframe,
+}
+
+/// How the edges of the triangles are drawn over the scene's faces
+/// ([`RenderSettings::wireframe`]).
+///
+/// The edges are those of the quads `hive-mesh` makes and of the cubes' faces
+/// (two triangles each, sharing a diagonal), so a square face shows its four
+/// sides and the diagonal. They rely on the quad invariant of
+/// [`ChunkMesh`](hive_mesh::ChunkMesh): a geometry that is not quads needs
+/// another way to find its edges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Wireframe {
+    /// No edges: the faces as they are lit.
+    #[default]
+    Off,
+    /// The edges of every visible triangle, black, on its face.
+    On,
+}
+
+impl Wireframe {
+    /// The names the panel lists, in the order of [`Wireframe::index`].
+    pub(crate) const NAMES: &'static [&'static str] = &["off", "on"];
+
+    /// The position in [`Wireframe::NAMES`].
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::Off => 0,
+            Self::On => 1,
+        }
+    }
+
+    /// The choice at `index` of [`Wireframe::NAMES`], or `Off` for an index out
+    /// of range: a visitor may write any `usize` (contract 4).
+    pub(crate) fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::On,
+            _ => Self::Off,
+        }
+    }
 }
 
 impl Default for RenderSettings {
     /// Vsync on: the one mode every platform has, and no tearing. Chunk
     /// borders on in a debug build, where they help while developing, and off
-    /// in a release build, which a player runs.
+    /// in a release build, which a player runs. The wireframe off: a debug view
+    /// turned on by hand, in every profile.
     fn default() -> Self {
         Self {
             vsync: true,
             chunk_borders: cfg!(debug_assertions),
+            wireframe: Wireframe::Off,
         }
     }
 }
@@ -42,6 +87,9 @@ impl Settings for RenderSettings {
     fn visit(&mut self, visitor: &mut dyn SettingsVisitor) {
         visitor.toggle("vsync", &mut self.vsync);
         visitor.toggle("chunk borders", &mut self.chunk_borders);
+        let mut selected = self.wireframe.index();
+        visitor.choice("wireframe", Wireframe::NAMES, &mut selected);
+        self.wireframe = Wireframe::from_index(selected);
     }
 }
 
@@ -67,6 +115,7 @@ mod tests {
     #[derive(Default)]
     struct Fields {
         toggles: Vec<(&'static str, bool)>,
+        choices: Vec<(&'static str, &'static [&'static str], usize)>,
         others: usize,
     }
 
@@ -83,13 +132,18 @@ mod tests {
             self.others += 1;
         }
 
-        fn choice(&mut self, _: &'static str, _: &'static [&'static str], _: &mut usize) {
-            self.others += 1;
+        fn choice(
+            &mut self,
+            label: &'static str,
+            options: &'static [&'static str],
+            selected: &mut usize,
+        ) {
+            self.choices.push((label, options, *selected));
         }
     }
 
     #[test]
-    fn the_settings_are_named_render_and_list_the_toggles_vsync_and_chunk_borders() {
+    fn the_settings_are_named_render_and_list_vsync_chunk_borders_and_the_wireframe_choice() {
         let mut settings = RenderSettings::default();
         assert_eq!(settings.name(), "render");
         let mut fields = Fields::default();
@@ -98,7 +152,57 @@ mod tests {
             fields.toggles,
             [("vsync", true), ("chunk borders", cfg!(debug_assertions))]
         );
+        assert_eq!(fields.choices, [("wireframe", &["off", "on"][..], 0)]);
         assert_eq!(fields.others, 0);
+    }
+
+    #[test]
+    fn the_wireframe_is_off_by_default_in_every_profile() {
+        assert_eq!(RenderSettings::default().wireframe, Wireframe::Off);
+    }
+
+    #[test]
+    fn a_choice_index_out_of_range_is_off_and_the_names_round_trip() {
+        // A visitor that writes a wild index.
+        struct Wild;
+        impl SettingsVisitor for Wild {
+            fn toggle(&mut self, _: &'static str, _: &mut bool) {}
+            fn quality(&mut self, _: &'static str, _: &mut hive_diagnostics::Quality) {}
+            fn budget(&mut self, _: hive_diagnostics::Metric, _: &mut std::time::Duration) {}
+            fn choice(&mut self, _: &'static str, _: &'static [&'static str], index: &mut usize) {
+                *index = 99;
+            }
+        }
+        for (index, name) in Wireframe::NAMES.iter().enumerate() {
+            assert_eq!(Wireframe::from_index(index).index(), index, "{name}");
+        }
+        assert_eq!(Wireframe::from_index(1), Wireframe::On);
+        assert_eq!(Wireframe::from_index(2), Wireframe::Off);
+        assert_eq!(Wireframe::from_index(usize::MAX), Wireframe::Off);
+
+        // Through the settings.
+        let mut settings = RenderSettings {
+            wireframe: Wireframe::On,
+            ..RenderSettings::default()
+        };
+        settings.visit(&mut Wild);
+        assert_eq!(settings.wireframe, Wireframe::Off);
+    }
+
+    #[test]
+    fn a_visitor_choosing_on_turns_the_wireframe_on() {
+        struct Pick(usize);
+        impl SettingsVisitor for Pick {
+            fn toggle(&mut self, _: &'static str, _: &mut bool) {}
+            fn quality(&mut self, _: &'static str, _: &mut hive_diagnostics::Quality) {}
+            fn budget(&mut self, _: hive_diagnostics::Metric, _: &mut std::time::Duration) {}
+            fn choice(&mut self, _: &'static str, _: &'static [&'static str], index: &mut usize) {
+                *index = self.0;
+            }
+        }
+        let mut settings = RenderSettings::default();
+        settings.visit(&mut Pick(1));
+        assert_eq!(settings.wireframe, Wireframe::On);
     }
 
     #[test]
