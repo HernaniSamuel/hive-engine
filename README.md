@@ -3,8 +3,8 @@
 A Rust voxel engine for native and web games, aiming at shaderpack-level
 graphics as built-in features, with every subsystem optimizable on its own.
 
-Early development: a window that clears to a color. See
-[docs/ROADMAP.md](docs/ROADMAP.md).
+Early development: a sandbox to fly over generated, textured terrain, on
+desktop and in the browser. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Prerequisites
 

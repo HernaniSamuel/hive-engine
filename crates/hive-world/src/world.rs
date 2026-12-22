@@ -44,10 +44,12 @@ impl std::error::Error for WorldError {}
 /// The world has one counter, starting at 0. Each call that changes at least
 /// one block takes the next value and stamps every chunk it changed with it; a
 /// call that changes nothing (air into air, a block into itself) takes no
-/// value and stamps nothing. A call that removes a chunk takes a value too,
-/// though no chunk is left to carry it. A chunk's [`version`](Chunk::version) is therefore
-/// above every earlier change's, and a reader that kept the version it last saw
-/// finds changed chunks by comparing.
+/// value and stamps nothing. A batch counts every write that changed a block: a
+/// chunk is stamped even if a later write of the same call put the old block
+/// back. A call that removes a chunk takes a value too, though no chunk is left
+/// to carry it. A chunk's [`version`](Chunk::version) is therefore above every
+/// earlier change's, and a reader that kept the version it last saw finds
+/// changed chunks by comparing.
 pub struct World {
     registry: BlockRegistry,
     chunks: BTreeMap<ChunkPos, Chunk>,

@@ -35,6 +35,12 @@ machine); `clippy --all-targets` compiles them, so they never rot.
   the tool; nothing of our own to maintain.
 - Compile time of the benchmarks grows by criterion's dependencies, on
   native only: dev-dependencies are not built for `wasm32` by the gate.
+- A crate with benchmarks sets `[lib] bench = false`; without it `cargo bench
+  -p <crate> -- --save-baseline before` hands criterion's flags to libtest,
+  which refuses them.
+- `--baseline` panics (criterion 0.8.2) when a measurement has no saved
+  baseline, as those of a newly added variant; `--baseline-lenient` runs it
+  without a comparison.
 - Benchmarks measure native code; web performance is read from the
   `hive-diagnostics` metrics in a browser.
 - Numbers from different machines are not comparable: a claim names its

@@ -30,8 +30,8 @@ use crate::textures::BlockTextureGroup;
 use crate::ui::GrowBuffer;
 
 /// How many chunk origins the instance buffer holds before it first grows (a
-/// power of two, since it grows to powers of two): a few more than the
-/// sandbox's one chunk.
+/// power of two, since it grows to powers of two). Enough for a small scene; a
+/// terrain of 1024 chunks, as the sandbox's, grows it on its first frames.
 const INITIAL_CHUNKS: u64 = 16;
 
 /// Bytes of one origin in the instance buffer: a world-space `[f32; 3]`.

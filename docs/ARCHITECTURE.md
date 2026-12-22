@@ -492,6 +492,10 @@ run their tests under Miri.
   (`crates/hive-render/src/shaders.rs`), driven by the app
   (`crates/hive/src/client/app.rs`, `reload_shaders`): shader hot reload; the
   textures' is `reload_textures` there.
+- Block textures: `hive_assets::TextureImage::from_png`
+  (`crates/hive-assets/src/image.rs`) decodes one, `TextureArray` (`array.rs`)
+  holds them with their mip levels, and `hive_render::Renderer::set_block_textures`
+  uploads them.
 - `hive_mesh::Mesher` (`crates/hive-mesh/src/lib.rs`): turns a `ChunkView`
   (a chunk, its six neighbours and a `BlockTable`) into a `ChunkMesh`;
   `NaiveMesher` and `CullingMesher` implement it, and the shared test suite
@@ -507,8 +511,8 @@ run their tests under Miri.
   `tests/determinism.rs` and by the gate `worldgen-wasm`
   (`scripts/wasm-fingerprint.mjs`).
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
-  and the model for the next ones; it declares four blocks and has two worlds.
-  The default, `terrain.rs`, asks the engine to generate 1024 chunks of hills
+  and the model for the next ones; it declares four blocks and their five
+  textures (`examples/sandbox/assets/textures/`) and has two worlds. The default, `terrain.rs`, asks the engine to generate 1024 chunks of hills
   from five sliders (`--screenshot terrain`); `--world shapes` writes one chunk
   of test shapes itself, `shapes.rs` (`--screenshot chunk`, `panel`,
   `wireframe`, `xray`).

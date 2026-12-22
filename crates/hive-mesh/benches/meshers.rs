@@ -8,12 +8,13 @@
 //! work and not the first growth of its output. Each chunk lives in a world
 //! of its own, so none has neighbours.
 //!
-//! The chunks, from the best case to the worst for a culling mesher:
+//! The chunks (for a culling mesher `empty` is the best case and `checker` the
+//! worst):
 //!
 //! - `empty`: no block; the cost of scanning 32 768 air cells.
 //! - `solid`: every block stone; culling leaves the six outer faces.
 //! - `checker`: a 3D checkerboard, no block touches another by a face, so
-//!   culling drops nothing: the worst case.
+//!   culling drops nothing.
 //! - `terrain`: a heightmap from a fixed integer formula, about half full;
 //!   the shape real chunks have, and the one the 1 ms target of M4a is for.
 //! - `noise`: half the blocks at random, from a fixed-seed xorshift (no
