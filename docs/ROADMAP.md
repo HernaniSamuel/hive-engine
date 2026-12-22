@@ -10,6 +10,14 @@ Each milestone must pass the quality gate, including the web build. Once the
 repository has a remote, each finished milestone's web build can be published,
 so it can be shown with a link.
 
+**Intention: dimensions and portals.** Games and mods will declare whole
+dimensions of their own (named like blocks, `mod:name`), several loaded at
+once, joined by portals you see through and walk through without a loading
+screen, also within one dimension. Nothing builds this yet; each milestone
+that touches it (worldgen seeds, streaming, raycast, collision, saves, the
+Game API) keeps it possible, and its planner records how. The first to need a
+decision writes the ADR.
+
 ## Phase 0 — Foundation
 
 - [x] **M0 Window.** Workspace with `hive`, `hive-platform`, `hive-render`, `examples/sandbox`; a test that checks the layer rule of ARCHITECTURE.md; the main loop with a fixed simulation tick apart from frames, and input turned into commands (ADR 0004).
@@ -89,4 +97,5 @@ Built on the rules of ADR 0004, followed since M0.
 *You see:* two windows, one on desktop and one in a browser, editing the
 same world, each seeing the other's changes.
 
-Later phases (modding beyond M12, tools) are added when phase 1 is done.
+Later phases (modding beyond M12, portals across dimensions, tools) are added
+when phase 1 is done.
