@@ -81,9 +81,8 @@ use terrain::TerrainWorld;
 const TURN_SECONDS: u32 = 10;
 
 /// What the camera of the shapes world looks at to start with: near the middle
-/// of the chunk,
-/// (16, 16, 16), a little lower so that the floor takes more of the picture
-/// than the empty air above the shapes.
+/// of the chunk, (16, 16, 16), a little lower so that the floor takes more of
+/// the picture than the empty air above the shapes.
 const START_TARGET: Vec3 = Vec3::new(16.0, 10.0, 16.0);
 
 /// Where the camera of the shapes world starts: above, in front of and to the
@@ -590,12 +589,12 @@ enum Scene {
 }
 
 /// Ticks of every scene, at `SCREENSHOT_HZ`; the first one fills the chunk of
-/// the shapes, and the terrain is complete after 16. The picture is drawn with `alpha` 0, so it shows the hue
-/// of the tick before the last: 25 of a turn of 300, the middle of the first
-/// sector (`sector` = 0.5 in `hue_color`), whose color is orange, sRGB (0.8,
-/// 0.56, 0.32). A hue in the middle of a sector keeps one ulp of float error
-/// from flipping the color into the next sector. Nothing moves the camera, so
-/// it is at the start view.
+/// the shapes, and the terrain is complete after 16. The picture is drawn with
+/// `alpha` 0, so it shows the hue of the tick before the last: 25 of a turn of
+/// 300, the middle of the first sector (`sector` = 0.5 in `hue_color`), whose
+/// color is orange, sRGB (0.8, 0.56, 0.32). A hue in the middle of a sector
+/// keeps one ulp of float error from flipping the color into the next sector.
+/// Nothing moves the camera, so it is at the start view.
 const SCENE_TICKS: u32 = 26;
 
 /// Tick rate of the scenes: the default, written out so that a scene does not

@@ -74,17 +74,8 @@ fn shade(normal: vec3<f32>, color: vec3<f32>) -> vec3<f32> {
     return color * light;
 }
 
-// The edges of a quad, drawn in the fragment shader by `fs_wireframe`. `quad`
-// is the fragment's coordinate in the face's quad, (0, 0) to (1, 1), with the
-// two triangles sharing the diagonal u = v. For each of the five edges the
-// distance to it is measured in the quantity that is zero on it (u, v or
-// u - v) and compared with how much that quantity changes across one pixel
-// (`fwidthFine`): the edge covers the fragment fully within half a pixel and
-// not at all past one and a half, a smooth border so that an adapter that
-// rounds a derivative differently shades a pixel a little differently instead
-// of flipping it. An edge shared by two faces is then about 2 px wide and a
-// silhouette about 1 px. `mesh.wgsl` copies this function: the two must agree
-// so that cubes and meshes draw the same edges.
+// The distances from an edge, in pixels, up to which it covers a fragment fully
+// and from which it does not at all (see `edge_coverage`).
 const EDGE_INNER: f32 = 0.5;
 const EDGE_OUTER: f32 = 1.5;
 // Keeps the two limits of `smoothstep` apart on a face seen edge-on, where the
@@ -98,9 +89,20 @@ const XRAY_COLOR: vec3<f32> = vec3<f32>(0.35, 0.35, 0.35);
 // Less coverage than one level of an 8-bit channel is not drawn at all.
 const XRAY_MIN_COVERAGE: f32 = 1.0 / 255.0;
 
-// How much of the fragment the edges cover, 0 to 1. The derivatives are taken
-// first, before any branch on the fragment's data: WebGPU computes them only
-// in uniform control flow.
+// How much of the fragment the edges of its quad cover, 0 to 1. `quad` is the
+// fragment's coordinate in the face's quad, (0, 0) to (1, 1), with the two
+// triangles sharing the diagonal u = v. For each of the five edges the
+// distance to it is measured in the quantity that is zero on it (u, v or
+// u - v) and compared with how much that quantity changes across one pixel
+// (`fwidthFine`): the edge covers the fragment fully within half a pixel and
+// not at all past one and a half, a smooth border so that an adapter that
+// rounds a derivative differently shades a pixel a little differently instead
+// of flipping it. An edge shared by two faces is then about 2 px wide and a
+// silhouette about 1 px. `cube.wgsl` has a copy of this function: the two must
+// agree so that cubes and meshes draw the same edges.
+//
+// The derivatives are taken first, before any branch on the fragment's data:
+// WebGPU computes them only in uniform control flow.
 fn edge_coverage(quad: vec2<f32>) -> f32 {
     let diagonal = quad.x - quad.y;
     let width_u = max(fwidthFine(quad.x), MIN_WIDTH);

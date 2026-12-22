@@ -54,7 +54,8 @@
 //!   can overflow.
 //! - A [`LocalPos`] only holds coordinates in `0..32`.
 //! - Chunk storage is private to [`ChunkBlocks`], which a [`Chunk`] holds:
-//!   nothing outside it depends on the array's layout, so it can become a palette or a tree (contract 1).
+//!   nothing outside it depends on the array's layout, so it can become a
+//!   palette or a tree (contract 1).
 //! - Chunk versions are above 0 and no two changes of one world share one,
 //!   even for the same chunk; reading a missing chunk gives air, and a chunk
 //!   is never made by writing air.

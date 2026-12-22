@@ -141,15 +141,16 @@ pub(crate) async fn checked<T>(
 
 /// Replaces the shader called `name` with `source`, if `source` works.
 ///
-/// For `cube` and `mesh`, builds the module and its pipelines (the fill and the
-/// one with edges) inside one error scope and swaps them together; for `lines`,
-/// the module and the pipeline with it; for
-/// `ui`, the module and the pipeline for `ui_format`, the format its pass draws
-/// in. `ui` is checked for that format only: a source that lacks the entry
-/// point another format would need still passes. That cannot happen while
-/// `ui_format` is fixed for the renderer's life.
-/// Nothing is swapped in unless everything is made without a validation error, so
-/// a bad source leaves the old shader drawing.
+/// For `cube` and `mesh`, builds the module and its three pipelines (the fill,
+/// the one with edges and the x-ray one) inside one error scope and swaps them
+/// together; for `lines`, the module and the pipeline with it; for `ui`, the
+/// module and the pipeline for `ui_format`, the format its pass draws in. `ui`
+/// is checked for that format only: a source that lacks the entry point another
+/// format would need still passes. That cannot happen while `ui_format` is
+/// fixed for the renderer's life.
+///
+/// Nothing is swapped in unless everything is made without a validation error,
+/// so a bad source leaves the old shader drawing.
 pub(crate) async fn reload(
     gpu: &Gpu,
     painters: &mut Painters<'_>,

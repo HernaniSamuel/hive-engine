@@ -4,7 +4,8 @@ A map, not an atlas. This file says *what exists, where it lives, and which rule
 hold between parts*. *How* each part works is in that crate's own `//!` docs;
 *why* a decision was made is in [`adr/`](adr/).
 
-If this file and the code disagree, the code wins and this file gets fixed in the same change.
+If this file and the code disagree, the code wins and this file gets fixed in
+the same change.
 
 ## Goal
 
@@ -68,12 +69,12 @@ Each is defined (in code, with docs) by the milestone listed.
    `WorldPos` (one at a time or in batches), `Chunk` lets a reader get a block
    or iterate all of them; a whole chunk is written at once from a
    `ChunkBlocks`, the blocks without a version that other crates may fill
-   (`World::replace_chunk`, M6: equal blocks are no change, and all air
-   removes a chunk that has non-air blocks, while one already emptied stays).
-   Every chunk carries a version from one counter of the world, so a reader that kept the version it saw learns which chunks
-   changed (ADR 0013; events for single blocks come with the first consumer).
-   No system reads chunk storage directly, so the storage format can change
-   (flat array → palette → octree) freely.
+   (`World::replace_chunk`, M6: equal blocks are no change, and all air removes
+   a chunk that has non-air blocks, while one already emptied stays). Every
+   chunk carries a version from one counter of the world, so a reader that kept
+   the version it saw learns which chunks changed (ADR 0013; events for single
+   blocks come with the first consumer). No system reads chunk storage directly,
+   so the storage format can change (flat array → palette → octree) freely.
 2. **Jobs** (`hive-jobs`, M7). Heavy work (generation, meshing, light
    propagation) is submitted as jobs. Systems never spawn threads, so the same
    code runs on native (thread pool) and web (time-sliced).
@@ -95,12 +96,12 @@ Each is defined (in code, with docs) by the milestone listed.
    (no global recorder, ADR 0008), which keeps the mean and maximum over the
    last second. Optimization claims are backed by these numbers or by
    benchmarks.
-6. **Game API** (`hive::Game`, from M0; `hive-api`, M12). What games may do, shaped
-   so it can cross a WebAssembly boundary (ADR 0003): handles instead of
-   references, fixed entry points instead of callbacks, plain data, batch
-   calls, and game state kept outside the game's code. These rules hold for
-   everything `hive` offers games from M0 on, so that moving games into
-   hot-reloadable modules at M12 changes no engine system.
+6. **Game API** (`hive::Game`, from M0; `hive-api`, M12). What games may do,
+   shaped so it can cross a WebAssembly boundary (ADR 0003): handles instead of
+   references, fixed entry points instead of callbacks, plain data, batch calls,
+   and game state kept outside the game's code. These rules hold for everything
+   `hive` offers games from M0 on, so that moving games into hot-reloadable
+   modules at M12 changes no engine system.
 
 ### Swappable implementations
 
@@ -173,11 +174,11 @@ id per face, `None` by default) says so.
 A game declares **blocks** in `init` with `Setup::block(&BlockDef)` (a name,
 textures or none, a debug color and whether the block is `opaque`, that is,
 hides the faces of its neighbours that touch it, true by default and false for
-`hive:air`; ADR 0012) and gets a `BlockId` for each, from 1: 0 is
-`hive:air`, and the `hive` namespace is the engine's. Blocks and textures each
-have their own names, apart from actions and parameters. After `init` the
-registry is frozen, and `Simulation` builds the world from it (ADR 0013). `hive::World` is the
-Game API's face of `hive-world`: `block`, `set_block` and `set_blocks` (a
+`hive:air`; ADR 0012) and gets a `BlockId` for each, from 1: 0 is `hive:air`,
+and the `hive` namespace is the engine's. Blocks and textures each have their
+own names, apart from actions and parameters. After `init` the registry is
+frozen, and `Simulation` builds the world from it (ADR 0013). `hive::World` is
+the Game API's face of `hive-world`: `block`, `set_block` and `set_blocks` (a
 batch, applied in order, checked whole first), usable only in `tick`; chunks,
 registry and versions stay behind it for engine systems, which `hive` reaches
 through a `pub(crate)` accessor. `Simulation::world()` and `Runner::world()`
@@ -229,15 +230,15 @@ color), reusing one `Vec<CubeInstance>` between frames; the sandbox's
 screenshot does the same.
 
 **The frame's passes** (`hive-render`, a fixed list until the render graph of
-phase 3). The *scene* pass clears the target to the scene's color and the
-depth buffer to 0, then draws the cubes: instanced, 36 vertices each generated
-from `vertex_index` in `cube.wgsl` (no vertex buffer), counter-clockwise front
-faces with back faces culled, lit by one fixed sun with flat per-face normals
-(constants in the shader). Depth is `Depth32Float`, reverse-Z with an
-infinite far plane (ADR 0010): the projection is `view_projection`, the test
-is `Greater`, the near plane is 0.05 m. The depth buffer is the target's size
-and is made again when it changes. After the loose cubes the scene pass draws
-the scene's *chunks* (`SceneChunk`: an origin, a size, a version and a
+phase 3). The *scene* pass clears the target to the scene's color and the depth
+buffer to 0, then draws the cubes: instanced, 36 vertices each generated from
+`vertex_index` in `cube.wgsl` (no vertex buffer), counter-clockwise front faces
+with back faces culled, lit by one fixed sun with flat per-face normals
+(constants in the shader). Depth is `Depth32Float`, reverse-Z with an infinite
+far plane (ADR 0010): the projection is `view_projection`, the test is
+`Greater`, the near plane is 0.05 m. The depth buffer is the target's size and
+is made again when it changes. After the loose cubes the scene pass draws the
+scene's *chunks* (`SceneChunk`: an origin, a size, a version and a
 `ChunkGeometry`, which is either a list of cubes or a `ChunkMesh`). Cubes go
 through the same pipeline: the renderer keeps one instance buffer per origin,
 uploads a chunk's cubes only when its version differs from the stored one, and
@@ -246,67 +247,67 @@ mesh pipeline (`mesh.wgsl`, the same sun and the same winding and culling): the
 renderer keeps a vertex and an index buffer per origin, grown when too small and
 reused for a smaller mesh, with the same upload rule; the vertices are
 `hive_mesh::MeshVertex` as they are (`hive-render` depends on `hive-mesh` for
-it, ADR 0014, and on `hive-assets` for the block textures, below; `hive-world` only as a dev-dependency, to build meshes in tests),
-with chunk-local positions, so each chunk drawn is one instance of a small
-buffer of origins, rewritten every frame, picked by `first_instance`. A debug
-build checks the mesh's invariant (quads of 4 vertices and 6 indices, every
-index below the vertex count) at upload. A chunk that changes kind of geometry
-at one origin is uploaded by one painter and freed by the other. The gauge
-`render.chunk_uploads` is the number of uploads in the frame (of either kind)
-and `render.triangles` the triangles the scene pass's fill draws (12 a cube,
-`indices / 3` a mesh). `hive`'s client
-feeds it from the world: `ChunkCache` (`client/chunks.rs`) keeps each chunk's
-geometry in the mode of `ChunkDrawing` (`client/drawing.rs`): `Cubes` (one
-instance per non-air block, M3), `NaiveMesh` or `CullingMesh` (the mesh of
-`hive-mesh`'s mesher of that name; the default is the culling one). It builds a
-chunk only when it has to: the chunk's version changed (the world's), the mode
-changed, `remesh every frame` is on, or (in the mesh modes, which read the six
-face neighbours) a neighbour's version changed or a neighbour appeared or
-disappeared. In a
-world of more than `MAX_DEBUG_DRAWING_CHUNKS` (8) chunks it builds culling
-meshes whatever the mode says, since `cubes` and `naive` draw every face and a
-large world would not fit in memory; the panel then says so under the group
-`chunks`, and the setting keeps the choice for a smaller world. The
-version it hands the renderer is its own counter's, taken at each build, so an
-origin never gets one twice. It records `mesh.chunks` (the chunks built in the
-frame, every frame) and `mesh` (the time of a frame that built any), in the
+it, ADR 0014, and on `hive-assets` for the block textures, below; `hive-world`
+only as a dev-dependency, to build meshes in tests), with chunk-local positions,
+so each chunk drawn is one instance of a small buffer of origins, rewritten
+every frame, picked by `first_instance`. A debug build checks the mesh's
+invariant (quads of 4 vertices and 6 indices, every index below the vertex
+count) at upload. A chunk that changes kind of geometry at one origin is
+uploaded by one painter and freed by the other. The gauge `render.chunk_uploads`
+is the number of uploads in the frame (of either kind) and `render.triangles`
+the triangles the scene pass's fill draws (12 a cube, `indices / 3` a mesh).
+`hive`'s client feeds it from the world: `ChunkCache` (`client/chunks.rs`) keeps
+each chunk's geometry in the mode of `ChunkDrawing` (`client/drawing.rs`):
+`Cubes` (one instance per non-air block, M3), `NaiveMesh` or `CullingMesh` (the
+mesh of `hive-mesh`'s mesher of that name; the default is the culling one). It
+builds a chunk only when it has to: the chunk's version changed (the world's),
+the mode changed, `remesh every frame` is on, or (in the mesh modes, which read
+the six face neighbours) a neighbour's version changed or a neighbour appeared
+or disappeared. In a world of more than `MAX_DEBUG_DRAWING_CHUNKS` (8) chunks it
+builds culling meshes whatever the mode says, since `cubes` and `naive` draw
+every face and a large world would not fit in memory; the panel then says so
+under the group `chunks`, and the setting keeps the choice for a smaller world.
+The version it hands the renderer is its own counter's, taken at each build, so
+an origin never gets one twice. It records `mesh.chunks` (the chunks built in
+the frame, every frame) and `mesh` (the time of a frame that built any), in the
 window and in screenshots alike. The mode and `remesh every frame` are the
 panel's `chunks` settings group (`ChunkSettings`, next to `render`); the group
 is the app's, not the renderer's, since what a mesher does is not the
-renderer's. The camera uniform
-is written for every scene, with cubes or without. With
-`RenderSettings::wireframe` `On` (default `Off`, in every profile) the cubes and
-the meshes are drawn by a second pipeline of the same state whose fragment entry
-point, `fs_wireframe`, mixes black into the lit color where the fragment is near
-an edge of its quad: each vertex carries its corner's coordinate in the quad
-(`cube.wgsl`: from the corner the vertex shader already computes; `mesh.wgsl`:
-`vertex_index % 4`, which relies on `ChunkMesh`'s quads of 4 consecutive vertices
-and a draw's base vertex staying a multiple of 4), and the edge test, copied in
-both shaders, measures the distance to the four sides and the diagonal in pixels
-with `fwidthFine`, about 1 px for a silhouette and 2 px for an edge two faces
-share. It adds no draw and no depth change, so faces keep the depth they have
-with the wireframe off. With `XRay` the edged fill is followed, in the same pass,
-by a third pipeline per shader (`fs_xray`) that draws the same buffers again for the
-edges of the faces behind others, in grey: depth `Less` against the fill's (a
-face is hidden where it is farther; reverse-Z), no depth write, no back-face
-culling (the far side of a shape is geometry the mesher made), alpha blending of
-the edge's coverage, and a small slope-scaled bias towards the camera so that a
-hidden face's edge lying on a visible one loses the test and the black stays
-black. The cube painter and the mesh painter each walk their chunks with one
-function for both draws, and `render.triangles` stays the fill's count. The
-three pipelines of a shader are built together, so a reload of `cube` or `mesh`
-swaps all or none. The scene pass ends with the chunks' *borders* when `RenderSettings::chunk_borders` is on (default: in
-a debug build; after the x-ray edges, so they stay on top): the twelve edges of each scene chunk's box, empty chunks too,
-1 px lines (`LineList`) in one color (`lines.wgsl`), with no depth test so they
-show through the cubes, using the camera uniform and bind group of the cubes.
-The corners are `f32` from `origin` and `size`, uploaded every frame (288 bytes
-a chunk). The *ui* pass follows (below). Both `Renderer` and `Offscreen` encode
+renderer's. The camera uniform is written for every scene, with cubes or
+without. With `RenderSettings::wireframe` `On` (default `Off`, in every profile)
+the cubes and the meshes are drawn by a second pipeline of the same state whose
+fragment entry point, `fs_wireframe`, mixes black into the lit color where the
+fragment is near an edge of its quad: each vertex carries its corner's
+coordinate in the quad (`cube.wgsl`: from the corner the vertex shader already
+computes; `mesh.wgsl`: `vertex_index % 4`, which relies on `ChunkMesh`'s quads
+of 4 consecutive vertices and a draw's base vertex staying a multiple of 4), and
+the edge test, copied in both shaders, measures the distance to the four sides
+and the diagonal in pixels with `fwidthFine`, about 1 px for a silhouette and 2
+px for an edge two faces share. It adds no draw and no depth change, so faces
+keep the depth they have with the wireframe off. With `XRay` the edged fill is
+followed, in the same pass, by a third pipeline per shader (`fs_xray`) that
+draws the same buffers again for the edges of the faces behind others, in grey:
+depth `Less` against the fill's (a face is hidden where it is farther;
+reverse-Z), no depth write, no back-face culling (the far side of a shape is
+geometry the mesher made), alpha blending of the edge's coverage, and a small
+slope-scaled bias towards the camera so that a hidden face's edge lying on a
+visible one loses the test and the black stays black. The cube painter and the
+mesh painter each walk their chunks with one function for both draws, and
+`render.triangles` stays the fill's count. The three pipelines of a shader are
+built together, so a reload of `cube` or `mesh` swaps all or none. The scene
+pass ends with the chunks' *borders* when `RenderSettings::chunk_borders` is on
+(default: in a debug build; after the x-ray edges, so they stay on top): the
+twelve edges of each scene chunk's box, empty chunks too, 1 px lines
+(`LineList`) in one color (`lines.wgsl`), with no depth test so they show
+through the cubes, using the camera uniform and bind group of the cubes. The
+corners are `f32` from `origin` and `size`, uploaded every frame (288 bytes a
+chunk). The *ui* pass follows (below). Both `Renderer` and `Offscreen` encode
 them through one function and build the cube, mesh and line pipelines through
-one constructor each, so they cannot draw differently; `Offscreen::apply_settings`
-takes the same `RenderSettings` (only `chunk_borders`, `wireframe` and
-`textures` mean anything there).
-The scene pass's CPU time (uploading the camera, the cubes, the meshes and the
-changed chunks, encoding) is the metric `render.scene`.
+one constructor each, so they cannot draw differently;
+`Offscreen::apply_settings` takes the same `RenderSettings` (only
+`chunk_borders`, `wireframe` and `textures` mean anything there). The scene
+pass's CPU time (uploading the camera, the cubes, the meshes and the changed
+chunks, encoding) is the metric `render.scene`.
 
 **Block textures.** `Renderer::set_block_textures` (and the same on `Offscreen`)
 uploads a `hive_assets::TextureArray`, every mip level, as one
@@ -413,29 +414,29 @@ what they show on the panel they declare as plain data (parameters, ADR 0007).
 a function of egui and plain data (the `Metrics` of the last second, the
 settings structs of the crates, the game's parameters and their values), shared
 by the window and by `screenshot`. In the window, every event goes to
-`egui_winit::State` first while the panel is shown; what egui consumes does
-not reach the game, except button releases (the collector ignores those of
-buttons not held) and keys while no text field has the focus. Tab and the
-toggle key (`Backquote`, the key left of `1`) never reach egui, and the toggle
-key never reaches the game. A changed parameter reaches the game through
+`egui_winit::State` first while the panel is shown; what egui consumes does not
+reach the game, except button releases (the collector ignores those of buttons
+not held) and keys while no text field has the focus. Tab and the toggle key
+(`Backquote`, the key left of `1`) never reach egui, and the toggle key never
+reaches the game. A changed parameter reaches the game through
 `Runner::input_param` on the next tick; a changed setting is applied with
 `Renderer::apply_settings`. The loop records its own metrics (`frame`,
-`frame.work`, `sim`, `sim.ticks`, `worldgen.chunks`, `present`, `ui`,
-`render`) with
-`hive_diagnostics::Metrics`, and a screenshot records its ticks the same way.
+`frame.work`, `sim`, `sim.ticks`, `worldgen.chunks`, `present`, `ui`, `render`)
+with `hive_diagnostics::Metrics`, and a screenshot records its ticks the same
+way.
 
-**Hot reload** (desktop, debug builds by default). The engine's shaders
-are embedded in the binary with `include_str!`, so a build needs no file at run
-time and the web has the same sources. `hive_render::SHADER_FILES` also lists
-each shader's name (`cube`, `mesh`, `lines`, `ui`) and its source path at compile time
-(`CARGO_MANIFEST_DIR`). With `hive::Config::hot_reload` (default
+**Hot reload** (desktop, debug builds by default). The engine's shaders are
+embedded in the binary with `include_str!`, so a build needs no file at run time
+and the web has the same sources. `hive_render::SHADER_FILES` also lists each
+shader's name (`cube`, `mesh`, `lines`, `ui`) and its source path at compile
+time (`CARGO_MANIFEST_DIR`). With `hive::Config::hot_reload` (default
 `cfg!(debug_assertions)`; never on the web) the app watches those files with
 `hive_platform::watch::FileWatcher`, which polls `std::fs::metadata` at most
 every 250 ms and reports a file once, after its modification time and size
-stayed the same for one check (so an editor that deletes and recreates the
-file, or one that is still writing, does not trigger a half-written read). A
-path that does not exist (a binary run away from the source tree) is logged once
-and not watched. On a change the app reads the file and calls
+stayed the same for one check (so an editor that deletes and recreates the file,
+or one that is still writing, does not trigger a half-written read). A path that
+does not exist (a binary run away from the source tree) is logged once and not
+watched. On a change the app reads the file and calls
 `Renderer::reload_shader(name, source)` through
 `hive_platform::window::block_on` (wgpu's error scopes belong to one thread, so
 the push and the pop stay on the loop's). `reload_shader` builds the new module
@@ -461,11 +462,11 @@ under "Textures" until that texture loads again. Hot reload of game code is
 M12.
 
 Simulation code is deterministic where clients must agree: world generation
-gives the same result for the same seed on native and web, so it avoids
-float math whose result differs between platforms and iteration over
-randomly ordered collections. Content is named (`sandbox:stone`, declared by
-the game, ADR 0012), with numeric ids assigned at run time. Data written to disk or network is encoded
-explicitly, little-endian and versioned, never as raw memory.
+gives the same result for the same seed on native and web, so it avoids float
+math whose result differs between platforms and iteration over randomly ordered
+collections. Content is named (`sandbox:stone`, declared by the game, ADR 0012),
+with numeric ids assigned at run time. Data written to disk or network is
+encoded explicitly, little-endian and versioned, never as raw memory.
 
 ### `unsafe`
 
@@ -492,6 +493,10 @@ run their tests under Miri.
   (`crates/hive-render/src/shaders.rs`), driven by the app
   (`crates/hive/src/client/app.rs`, `reload_shaders`): shader hot reload; the
   textures' is `reload_textures` there.
+- Block textures: `hive_assets::TextureImage::from_png`
+  (`crates/hive-assets/src/image.rs`) decodes one, `TextureArray` (`array.rs`)
+  holds them with their mip levels, and `hive_render::Renderer::set_block_textures`
+  uploads them.
 - `hive_mesh::Mesher` (`crates/hive-mesh/src/lib.rs`): turns a `ChunkView`
   (a chunk, its six neighbours and a `BlockTable`) into a `ChunkMesh`;
   `NaiveMesher` and `CullingMesher` implement it, and the shared test suite
@@ -507,8 +512,8 @@ run their tests under Miri.
   `tests/determinism.rs` and by the gate `worldgen-wasm`
   (`scripts/wasm-fingerprint.mjs`).
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
-  and the model for the next ones; it declares four blocks and has two worlds.
-  The default, `terrain.rs`, asks the engine to generate 1024 chunks of hills
+  and the model for the next ones; it declares four blocks and their five
+  textures (`examples/sandbox/assets/textures/`) and has two worlds. The default, `terrain.rs`, asks the engine to generate 1024 chunks of hills
   from five sliders (`--screenshot terrain`); `--world shapes` writes one chunk
   of test shapes itself, `shapes.rs` (`--screenshot chunk`, `panel`,
   `wireframe`, `xray`).

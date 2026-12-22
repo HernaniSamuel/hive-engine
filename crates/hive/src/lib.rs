@@ -6,10 +6,10 @@
 //!
 //! # What it does
 //!
-//! - The **Game API**: the [`Game`] trait, [`Setup`] (where a game declares
-//!   its actions, parameters, textures and blocks), [`World`] (the blocks, which the
-//!   engine owns and a game reads and writes in [`Game::tick`], ADR 0013), with
-//!   the coordinate and handle types it uses ([`WorldPos`], [`ChunkPos`],
+//! - The **Game API**: the [`Game`] trait, [`Setup`] (where a game declares its
+//!   actions, parameters, textures and blocks), [`World`] (the blocks, which
+//!   the engine owns and a game reads and writes in [`Game::tick`], ADR 0013),
+//!   with the coordinate and handle types it uses ([`WorldPos`], [`ChunkPos`],
 //!   [`LocalPos`], [`BlockId`], [`CHUNK_SIZE`]), [`TickInput`] (what the
 //!   simulation receives each tick, ADR 0005, 0007; its [`Look`] is the mouse
 //!   motion, ADR 0009), [`PresentInput`] (what [`Game::present`] receives: the

@@ -54,9 +54,9 @@ impl Geometry {
                     let block = pos.block(local);
                     let [r, g, b] = table.color(id);
                     CubeInstance {
-                        // The block's middle: a block spans [x, x + 1). Exact as
-                        // an `f32` up to 2^24 (see the plan's out-of-scope line
-                        // on rendering far from the origin; ADR 0010).
+                        // The block's middle: a block spans [x, x + 1). An
+                        // `f32` is exact only up to 2^24; rendering far from
+                        // the origin waits for the ADR that ADR 0010 names.
                         center: [
                             block.x as f32 + 0.5,
                             block.y as f32 + 0.5,

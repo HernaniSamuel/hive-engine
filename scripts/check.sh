@@ -25,8 +25,9 @@ headless() {
         return 1
     fi
     # Besides glam (ADR 0010), the headless build may use hive-world (ADR 0013)
-    # and hive-worldgen (ADR 0018), and nothing else. `--depth 1 --prefix none` lists the direct normal
-    # dependencies, one name per line after the first, which is `hive` itself.
+    # and hive-worldgen (ADR 0018), and nothing else. `--depth 1 --prefix none`
+    # lists the direct normal dependencies, one name per line after the first,
+    # which is `hive` itself.
     direct=$(cargo tree -p hive --no-default-features -e normal --depth 1 --prefix none) || return $?
     extra=$(printf '%s\n' "$direct" | awk 'NR > 1 { print $1 }' | grep -v -x -e glam -e hive-world -e hive-worldgen)
     if [ -n "$extra" ]; then
@@ -46,8 +47,13 @@ worldgen_wasm() {
     fi
     cargo build --release --target wasm32-unknown-unknown -p hive-worldgen \
         --example wasm_fingerprint || return $?
+    # Cargo says where it built: the environment and its config files can both
+    # move the target directory, and a guess could check an old module.
+    metadata=$(cargo metadata --format-version 1 --no-deps) || return $?
+    target=$(printf '%s\n' "$metadata" | node -p \
+        'JSON.parse(require("fs").readFileSync(0, "utf8")).target_directory') || return $?
     node scripts/wasm-fingerprint.mjs \
-        "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/examples/wasm_fingerprint.wasm"
+        "$target/wasm32-unknown-unknown/release/examples/wasm_fingerprint.wasm"
 }
 
 gates() {

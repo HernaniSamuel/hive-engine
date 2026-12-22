@@ -43,6 +43,9 @@ impl BlockTable {
         for id in registry.ids() {
             // `ids` only gives ids the registry holds.
             if let Some(properties) = registry.properties(id) {
+                // The entries are found by `BlockId::index`: a skipped id would
+                // shift every later one.
+                debug_assert_eq!(id.index(), opaque.len(), "an id was skipped");
                 opaque.push(properties.opaque);
                 colors.push(properties.color);
                 textures.push(properties.textures.map_or([NO_TEXTURE; 6], |block| {

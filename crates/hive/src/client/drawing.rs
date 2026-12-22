@@ -80,6 +80,10 @@ pub(super) struct ChunkSettings {
 }
 
 impl ChunkSettings {
+    /// The group's name, by which the panel finds where to say that the
+    /// drawing is [`only_culling`].
+    pub(super) const NAME: &'static str = "chunks";
+
     /// The settings that draw chunks as `drawing` and rebuild only what changed.
     pub(super) fn drawing(drawing: ChunkDrawing) -> Self {
         Self {
@@ -87,12 +91,6 @@ impl ChunkSettings {
             remesh_every_frame: false,
         }
     }
-}
-
-impl ChunkSettings {
-    /// The group's name, by which the panel finds where to say that the
-    /// drawing is [`only_culling`].
-    pub(super) const NAME: &'static str = "chunks";
 }
 
 impl Settings for ChunkSettings {

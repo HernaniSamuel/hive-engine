@@ -495,9 +495,9 @@ mod tests {
     /// or column, but the near vertical edge stays in one column for about 50
     /// px and two shallow top edges in one row for about 15, so two adapters
     /// may differ by a pixel along them: at most a few dozen pixels, far under
-    /// the 288 the tolerance allows. The picture is the borders' color, the cubes' light, and the view, together;
-    /// changing any of them for good means a new reference, which the owner
-    /// accepts.
+    /// the 288 the tolerance allows. The picture is the borders' color, the
+    /// cubes' light, and the view, together; changing any of them for good
+    /// means a new reference, which the owner accepts.
     #[test]
     fn chunk_borders() {
         let mut target = with_borders(GOLDEN_WIDTH, GOLDEN_HEIGHT);

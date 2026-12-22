@@ -9,6 +9,7 @@ use hive_diagnostics::Metric;
 /// compare.
 pub const MESH: Metric = Metric::new("mesh");
 
-/// A gauge: how many chunks were built in the frame. 1 in the frame after the
-/// first tick and after each change of drawing mode, 0 when nothing changed.
+/// A gauge: how many chunks were built in the frame, 0 when nothing changed.
+/// What makes a chunk due is the caller's rule (in `hive`, a new version of the
+/// chunk or of a neighbour, or another drawing mode).
 pub const MESH_CHUNKS: Metric = Metric::new("mesh.chunks");

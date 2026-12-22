@@ -192,11 +192,11 @@ impl From<RenderError> for ScreenshotError {
 /// than a tick below 4 Hz). The game is presented with `alpha` 0 and no pending
 /// look (nothing collects mouse motion here), and its clear color, camera,
 /// cubes and the world's chunks (drawn as `spec.chunk_drawing`, their blocks
-/// with the textures the game declared) are what the
-/// picture shows, drawn by the same code as the window's frame. With `spec.debug_panel` the debug panel is drawn
-/// over it, listing the timings of the ticks and of the first two of its three
-/// renders (the last render's own are not yet recorded when the panel is
-/// built), and the game's parameters at their defaults.
+/// with the textures the game declared) are what the picture shows, drawn by
+/// the same code as the window's frame. With `spec.debug_panel` the debug panel
+/// is drawn over it, listing the timings of the ticks and of the first two of
+/// its three renders (the last render's own are not yet recorded when the panel
+/// is built), and the game's parameters at their defaults.
 ///
 /// Native only: it blocks until the GPU is done.
 ///

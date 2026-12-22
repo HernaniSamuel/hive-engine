@@ -161,9 +161,9 @@ enum UserEvent {
 /// [`RunError::Setup`] if the game's `init` fails, [`RunError::Texture`] if a
 /// texture it declared cannot be used (before any window opens),
 /// [`RunError::Window`] if the event loop or the window cannot be made,
-/// [`RunError::Render`] if the GPU cannot be set up or is lost (native only: on the web the failure is
-/// reported in the page, after this has returned). The error is also shown with
-/// `hive_platform::window::show_fatal_error`.
+/// [`RunError::Render`] if the GPU cannot be set up or is lost (native only: on
+/// the web the failure is reported in the page, after this has returned). The
+/// error is also shown with `hive_platform::window::show_fatal_error`.
 pub fn run<G: Game>(game: G, config: Config) -> Result<(), RunError> {
     hive_platform::init_logging();
 

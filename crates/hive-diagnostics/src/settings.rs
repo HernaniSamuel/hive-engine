@@ -81,8 +81,8 @@ pub trait SettingsVisitor {
     /// write any `usize`, so the struct must map an index out of range to its
     /// default instead of indexing with it. A panel never writes one, but it
     /// may be handed one (a value set in code), and then shows no option as
-    /// selected. Labels are unique within a group: a panel keys its widgets
-    /// by group and label.
+    /// selected. The labels of a group's choices are unique: a panel keys the
+    /// list's widget by group and label.
     fn choice(
         &mut self,
         label: &'static str,
