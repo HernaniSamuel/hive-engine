@@ -928,6 +928,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hive-mesh"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "hive-diagnostics",
+ "hive-world",
+]
+
+[[package]]
 name = "hive-platform"
 version = "0.1.0"
 dependencies = [

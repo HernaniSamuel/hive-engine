@@ -25,7 +25,7 @@ A crate is created by the milestone that first needs it, not before.
 | 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | skeleton |
 | 1 Data | `hive-assets` | textures, block models, shader sources, hot reload | planned (M5) |
 | 2 Systems | `hive-worldgen` | terrain, biomes, structures | planned (M6) |
-| 2 Systems | `hive-mesh` | chunk → GPU-ready geometry | planned (M4) |
+| 2 Systems | `hive-mesh` | chunk → GPU-ready geometry | skeleton |
 | 2 Systems | `hive-lighting` | CPU light propagation (block light, skylight) | planned (phase 3) |
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | planned (M8) |
 | 2 Systems | `hive-audio` | sound playback, 3D positioning, voxel occlusion | planned (M10) |
@@ -104,11 +104,16 @@ Inside a crate, algorithms that will be optimized sit behind a trait, with
 tests and a benchmark that every implementation shares:
 
 ```rust
-pub trait Mesher {
-    fn mesh(&self, chunk: &ChunkView) -> ChunkMesh;
+pub trait Mesher: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn mesh(&self, view: &ChunkView<'_>, out: &mut ChunkMesh); // clears `out` first
 }
 // NaiveMesher → CullingMesher → BinaryGreedyMesher: same tests, same benchmark.
 ```
+
+A `ChunkView` is a chunk, its six face neighbours and a `BlockTable`;
+`ChunkMesh` and `MeshVertex` are defined by `hive-mesh` and uploaded by
+`hive-render` as they are (ADR 0014).
 
 The old implementation stays as long as it is useful as a reference in tests.
 
@@ -367,6 +372,10 @@ run their tests under Miri.
 - `hive_render::Renderer::reload_shader` and `SHADER_FILES`
   (`crates/hive-render/src/shaders.rs`), driven by the app
   (`crates/hive/src/client/app.rs`, `reload_shaders`): shader hot reload.
+- `hive_mesh::Mesher` (`crates/hive-mesh/src/lib.rs`): turns a `ChunkView`
+  (a chunk, its six neighbours and a `BlockTable`) into a `ChunkMesh`;
+  `NaiveMesher` is the first implementation, and the shared test suite is
+  `crates/hive-mesh/tests/meshers.rs`.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
   and the model for the next ones; it declares four blocks and fills one chunk
   of test shapes (`--screenshot chunk`).

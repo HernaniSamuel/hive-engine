@@ -205,6 +205,14 @@ impl BlockRegistry {
         self.by_name.get(name).copied()
     }
 
+    /// Every id the registry gave, in order: `hive:air` first, then the
+    /// blocks in declaration order. For a system that keeps a table per block
+    /// (`BlockId::index`) and must fill it for all of them.
+    pub fn ids(&self) -> impl Iterator<Item = BlockId> + '_ {
+        // `register` refuses a 65 537th block, so every index fits a `u16`.
+        (0..self.blocks.len()).map(|i| BlockId(i as u16))
+    }
+
     /// How many blocks the registry holds, `hive:air` included: at least 1.
     // A registry is never empty, so there is no `is_empty`.
     #[allow(clippy::len_without_is_empty)]
@@ -274,6 +282,22 @@ mod tests {
         let dirt = builder.register("game:dirt", GREEN).unwrap();
         assert_eq!((stone.index(), dirt.index()), (1, 2));
         assert_eq!(builder.build().len(), 3);
+    }
+
+    #[test]
+    fn ids_lists_every_block_in_order() {
+        let mut builder = RegistryBuilder::new();
+        let stone = builder.register("game:stone", RED).unwrap();
+        let dirt = builder.register("game:dirt", GREEN).unwrap();
+        let registry = builder.build();
+        assert_eq!(
+            registry.ids().collect::<Vec<_>>(),
+            [BlockId::AIR, stone, dirt]
+        );
+        assert_eq!(
+            RegistryBuilder::new().build().ids().collect::<Vec<_>>(),
+            [BlockId::AIR]
+        );
     }
 
     #[test]
@@ -378,6 +402,9 @@ mod tests {
         assert_eq!(registry.len(), 65_536);
         assert_eq!(registry.name(BlockId(65_535)), Some("game:b65535"));
         assert_eq!(registry.id("game:b65535"), Some(BlockId(65_535)));
+        // `ids` reaches the last one without wrapping.
+        assert_eq!(registry.ids().count(), 65_536);
+        assert_eq!(registry.ids().last(), Some(BlockId(65_535)));
     }
 
     #[test]

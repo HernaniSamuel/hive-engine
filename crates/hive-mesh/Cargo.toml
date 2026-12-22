@@ -1,0 +1,14 @@
+[package]
+name = "hive-mesh"
+description = "HIVE systems layer: turns a chunk into GPU-ready geometry, behind a Mesher trait"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+hive-diagnostics = { path = "../hive-diagnostics" }
+hive-world = { path = "../hive-world" }

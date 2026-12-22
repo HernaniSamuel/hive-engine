@@ -263,7 +263,7 @@ workspace) becomes a dependency of `hive-mesh`.
     out-of-range index, so it also proves the panel can recover from one).
 
 ## 3. feat(mesh): add the mesher trait and the naive mesher
-- Status: todo
+- Status: done
 - Changes: new crate `crates/hive-mesh` (`lib.rs` with the full `//!` docs,
   `face.rs`, `mesh.rs`, `table.rs`, `view.rs`, `naive.rs`, `metrics.rs`);
   ARCHITECTURE.md (crate map: `hive-mesh` from "planned (M4)" to
@@ -281,6 +281,70 @@ workspace) becomes a dependency of `hive-mesh`.
   triangles; it ignores neighbours. `ChunkView::new` gives `None` for a
   missing chunk and the neighbours in `Face` order. `BlockTable` gives
   each declared block's `opaque` and color, and air as not opaque.
+- Decisions:
+  - `hive-world` gains `BlockRegistry::ids()` (an iterator over every id, air
+    first), which the plan does not list: `BlockTable::new` must fill a
+    table for every id, and a `BlockId` can only be made by a registry (its
+    field is private, and there is no way to enumerate the registry's blocks
+    by name). It is additive and keeps "only a registry makes a `BlockId`";
+    it is tested in `registry.rs` (order, and the last id of a full registry
+    without wrapping). Flagged for the owner: it is the one change to layer 1
+    this step made.
+  - `ChunkMesh::push_quad(cell: [u8; 3], face, color)` is public: it is the
+    one place the quad pattern (corner order, `0 1 2 0 2 3`) is written, the
+    naive and the culling mesher call it, and the renderer's tests build
+    meshes through it or through a mesher. The corner offsets per face are a
+    `const` table in `face.rs` (`CORNERS`) built by a `const` loop from
+    `cube.wgsl`'s rule (positive face of axis `i`: `across = i + 1`, `up =
+    i + 2` mod 3; the negative face swaps them), so the loop does no index
+    math per quad. The integration test derives the corners again from the
+    rule, apart from the table, so the two cannot drift together.
+  - `Face` is `#[derive(Copy, Eq, Hash)]` with `index()` returning `u32`
+    (what `MeshVertex::face` holds) and `normal()` as `[i32; 3]` as the plan
+    says; `axis()` and `is_positive()` are `pub(crate)`.
+  - `BlockTable` keeps `opaque: Vec<bool>` and `colors: Vec<[f32; 4]>` apart,
+    so the culling loop (step 5) reads a 1-byte-per-block slice for its
+    neighbours; the color gets alpha 1. Besides `new`, it has `len`,
+    `is_empty`, `is_opaque(id)` and `color(id)`; an id it lacks is not opaque
+    and magenta (`[1, 0, 1, 1]`, the same value as `hive`'s `chunks.rs`, which
+    step 7 replaces with the table). No slice accessor yet: step 5 adds it if
+    its loop needs one.
+  - `ChunkView::new` finds a neighbour with `checked_add` and
+    `ChunkPos::new`, so a chunk at the edge of the world has `None` there
+    instead of wrapping or panicking; a test covers `ChunkPos::MAX`/`MIN`.
+    `ChunkView` is `Copy` (a chunk reference, six `Option` references and a
+    table reference), and has no `pos()`: no step reads it.
+  - `NaiveMesher` reads `Chunk::blocks()` directly and does not copy the
+    chunk into a scratch array: the copy is for culling's index offsets, which
+    the naive mesher does not use. Its quads come in block order (x, then z,
+    then y) and, per block, in `Face::ALL` order; the shared suite does not
+    depend on that order.
+  - `MESH` and `MESH_CHUNKS` are `pub const`s in `hive-mesh` (`metrics.rs`),
+    re-exported at the crate root as `hive-render` does with its metrics;
+    nothing in `hive-mesh` records them.
+  - The shared suite is `tests/meshers.rs` with a `meshers()` list, so step 5
+    adds one line. A test uses the public API only, so it checks what the
+    renderer will see. "An empty chunk" is a chunk made by writing a block and
+    then air over it, because a world makes a chunk only for a non-air write.
+    The triangle-winding check goes through the indices (each triangle of the
+    mesh), the corner-order check through the vertices, and the pattern check
+    through `indices`, so a mesher that gets one right and another wrong
+    fails. Tests of the `BlockTable` for an id it lacks use the id of a
+    larger registry in a table of a smaller one.
+  - The invariant "positions are in `0.0..=32.0`" is pinned by one shared
+    test: a block in the last cell (`[31, 31, 31]`, whose far faces lie at 32,
+    asserted to be the highest position) and a full chunk with every corner
+    checked, because the other single-block tests use small cells (from
+    review).
+  - `tests/meshers.rs` has file-level `allow(clippy::float_cmp)` and
+    `allow(clippy::unwrap_used)`: the compared floats are exact by
+    construction (whole-number corners, colors copied unchanged), and clippy's
+    `allow-unwrap-in-tests` covers only `#[test]` functions, not the helpers
+    that build the world.
+  - ARCHITECTURE.md: the crate map says `skeleton` for `hive-mesh` (the
+    layers test checks layers only, not status), the trait sketch is the real
+    one, and "where to start reading" lists `Mesher`. The "block paragraph"
+    needed no change in this step.
 
 ## 4. test(mesh): benchmark the meshers
 - Status: todo
