@@ -25,7 +25,7 @@ so it can be shown with a link.
   *You see:* a chunk of test shapes (sphere, stairs, checkerboard), colored by block type, with chunk borders on.
 - [x] **M4a Mesher.** `hive-mesh`: `Mesher` trait, a naive and a face-culling mesher, benchmark.
   *You see:* the same chunk meshed; switch between instancing and the meshers live, with triangle count and meshing time on the panel.
-- [ ] **M4b Wireframe.** The edges of every triangle drawn over the faces, in every chunk drawing mode.
+- [x] **M4b Wireframe.** The edges of every triangle drawn over the faces, in every chunk drawing mode.
   *You see:* the meshers' geometry in wireframe, switching between them live.
 - [ ] **M5 Textured chunk.** `hive-assets`, texture array; Git LFS decided for assets (reference images stay plain PNGs, ADR 0011).
   *You see:* blocks with textures.
