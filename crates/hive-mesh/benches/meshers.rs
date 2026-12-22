@@ -28,14 +28,14 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use hive_mesh::{BlockTable, ChunkMesh, ChunkView, Mesher, NaiveMesher};
+use hive_mesh::{BlockTable, ChunkMesh, ChunkView, CullingMesher, Mesher, NaiveMesher};
 use hive_world::{
     BlockId, BlockProperties, CHUNK_SIZE, ChunkPos, RegistryBuilder, World, WorldPos,
 };
 
 /// Every mesher measured.
 fn meshers() -> Vec<Box<dyn Mesher>> {
-    vec![Box::new(NaiveMesher)]
+    vec![Box::new(NaiveMesher), Box::new(CullingMesher)]
 }
 
 /// The side of a chunk, an `i32` as a [`WorldPos`] coordinate is.

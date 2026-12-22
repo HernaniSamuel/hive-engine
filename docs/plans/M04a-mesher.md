@@ -389,7 +389,7 @@ workspace) becomes a dependency of `hive-mesh`.
     shares one benchmark.
 
 ## 5. feat(mesh): add the face-culling mesher
-- Status: todo
+- Status: done
 - Changes: `hive-mesh` `culling.rs`; added to the test list and the
   benchmark's list.
 - Tests: the shared suite; a full chunk gives 12 288 triangles, 10 240 with
@@ -404,6 +404,52 @@ workspace) becomes a dependency of `hive-mesh`.
   `target/criterion`; if it is gone (a clean build, another worktree), the
   step quotes step 4's medians from its commit body and says the baseline
   was lost, rather than claiming an unchanged naive mesher.
+- Decisions:
+  - `CullingMesher` (`culling.rs`) copies the chunk once into a `Vec<BlockId>`
+    of 32 768 ids (`Vec::with_capacity`, filled from `Chunk::blocks()`, so it
+    reads no storage and relies only on the documented order) and loops `y`,
+    `z`, `x` with a running index, the order of `blocks()`, so its quads come
+    in the naive mesher's order minus the culled ones. The plan's design is
+    followed; no faster read was needed.
+  - The neighbour of a block inside the chunk is `index +/- STRIDE[axis]`
+    (`[1, 1024, 32]` for x, y, z: the order `Chunk::blocks` documents). A
+    block on a border takes `neighbour_hides`, which reads the neighbour
+    chunk's block on the opposite border with `LocalPos::new` and `Chunk::get`;
+    a missing chunk is air. Coordinates are `u8` in the loop (`SIDE_U8`), as
+    `push_quad` and `LocalPos` take them, so there are no fallible conversions
+    in the hot loop; `SIDE_U8` is `CHUNK_SIZE as u8` (32), a `const`.
+  - `BlockTable::is_opaque` is used as it is (a bounds-checked `get`); the
+    slice accessor step 3 left open was not needed, since the target is met
+    by a wide margin (below).
+  - Tests: the shared suite got `CullingMesher` in `meshers()` and a
+    checkerboard test run for both meshers (196 608). The rules that only
+    culling has are separate tests: the full chunk (12 288), a full `+X`
+    neighbour (10 240; all six neighbours: 0), a glass `+X` neighbour (12 288),
+    a block hidden only by the neighbour block right across from it, two touching
+    blocks (10 faces), glass beside stone (stone keeps six, glass five), and an
+    id the table lacks (a table of an empty registry: every face drawn, magenta).
+    The noise test (fixed xorshift, air, stone and glass in the chunk and two
+    neighbours, so border faces are checked too) checks both ways: every culled
+    face is one of the naive mesher's and has an opaque block across it, and
+    every kept face has none. It identifies a quad by its face and first corner,
+    and reads the block across from the world, apart from the mesher's code.
+  - Benchmark: `CullingMesher` is one more line in `meshers()`. `--baseline
+    m4-naive` for the whole benchmark panics in criterion 0.8.2 once it reaches
+    `culling` (the baseline must exist for every measurement), so the numbers
+    come from `-- --save-baseline m4-step5` (a new name; `m4-naive` untouched),
+    and the naive comparison from a second run, `-- --baseline m4-naive naive`
+    (the filter keeps only the naive measurements).
+  - Numbers, medians in us from `estimates.json` (`median.point_estimate`), one
+    run, AMD Ryzen 7 5700; naive / culling: empty 14.3 / 12.9, solid 2585.1 /
+    355.1, checker 709.6 / 841.0, terrain 698.7 / 244.7, noise 771.3 / 918.2.
+    Naive against `m4-naive` (14.3, 2598.2, 719.8, 701.5, 728.7): within 2% on
+    four chunks and +5.8% on `noise` (766.5 in the second run, +5.2%), with the
+    naive code unchanged since step 4; not claimed unchanged on `noise`. The
+    culling `terrain` median is 244.7 us, under the 1 ms target by 4x. On
+    `checker` and `noise` culling is slower than naive (it copies the chunk and
+    drops almost nothing), as the benchmark's docs expect for the worst case.
+  - ARCHITECTURE.md: "Where to start reading" names `CullingMesher` next to
+    the naive mesher; the crate map and the trait sketch already named it.
 
 ## 6. feat(render): draw chunk meshes
 - Status: todo

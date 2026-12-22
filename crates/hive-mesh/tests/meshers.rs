@@ -9,14 +9,16 @@
 // that build a world for them.
 #![allow(clippy::unwrap_used)]
 
-use hive_mesh::{BlockTable, ChunkMesh, ChunkView, Face, Mesher, NaiveMesher};
+use std::collections::HashSet;
+
+use hive_mesh::{BlockTable, ChunkMesh, ChunkView, CullingMesher, Face, Mesher, NaiveMesher};
 use hive_world::{BlockId, BlockProperties, ChunkPos, RegistryBuilder, World, WorldPos};
 
 const STONE_COLOR: [f32; 3] = [0.25, 0.5, 0.75];
 
 /// Every mesher under test.
 fn meshers() -> Vec<Box<dyn Mesher>> {
-    vec![Box::new(NaiveMesher)]
+    vec![Box::new(NaiveMesher), Box::new(CullingMesher)]
 }
 
 /// A world of two blocks: opaque stone and non-opaque glass.
@@ -423,4 +425,215 @@ fn an_id_the_table_lacks_is_not_opaque_and_magenta() {
     assert_eq!(table.len(), 1);
     assert!(!table.is_opaque(extra));
     assert_eq!(table.color(extra), [1.0, 0.0, 1.0, 1.0]);
+}
+
+/// The chunk at the origin, filled with a 3D checkerboard of stone: no two
+/// blocks share a face.
+fn checkerboard(f: &mut Fixture) {
+    let mut edits = Vec::new();
+    for y in 0..32 {
+        for z in 0..32 {
+            for x in 0..32 {
+                if (x + y + z) % 2 == 0 {
+                    edits.push((WorldPos::new(x, y, z), f.stone));
+                }
+            }
+        }
+    }
+    f.world.set_blocks(&edits).unwrap();
+}
+
+#[test]
+fn a_checkerboard_has_nothing_to_cull_so_both_meshers_give_196_608_triangles() {
+    for mesher in meshers() {
+        let mut f = fixture();
+        checkerboard(&mut f);
+        let mesh = mesher_mesh(&*mesher, &f);
+        assert_eq!(mesh.triangle_count(), 196_608, "{}", mesher.name());
+    }
+}
+
+#[test]
+fn a_full_chunk_with_no_neighbours_keeps_its_six_borders() {
+    let mut f = fixture();
+    fill(&mut f.world, chunk_pos(0, 0, 0), f.stone);
+    let mesh = mesher_mesh(&CullingMesher, &f);
+    // 6 borders of 32 x 32 faces, 2 triangles each.
+    assert_eq!(mesh.triangle_count(), 12_288);
+    assert_eq!(mesh.quad_count(), 6 * 32 * 32);
+}
+
+#[test]
+fn an_opaque_neighbour_hides_the_border_faces_it_touches() {
+    let mut f = fixture();
+    fill(&mut f.world, chunk_pos(0, 0, 0), f.stone);
+    fill(&mut f.world, chunk_pos(1, 0, 0), f.stone);
+    // The +X border (1024 quads) is hidden; the other five stay.
+    assert_eq!(mesher_mesh(&CullingMesher, &f).triangle_count(), 10_240);
+    // Each of the six neighbours hides its own border.
+    for face in Face::ALL {
+        let [dx, dy, dz] = face.normal();
+        fill(&mut f.world, chunk_pos(dx, dy, dz), f.stone);
+    }
+    assert_eq!(mesher_mesh(&CullingMesher, &f).triangle_count(), 0);
+}
+
+#[test]
+fn a_non_opaque_neighbour_hides_nothing() {
+    let mut f = fixture();
+    fill(&mut f.world, chunk_pos(0, 0, 0), f.stone);
+    fill(&mut f.world, chunk_pos(1, 0, 0), f.glass);
+    assert_eq!(mesher_mesh(&CullingMesher, &f).triangle_count(), 12_288);
+}
+
+#[test]
+fn only_the_blocks_that_touch_a_neighbour_are_hidden_by_it() {
+    // Two blocks at the +X border. The +X neighbour has a stone block right
+    // across from the first (y = 4) and one at y = 5, which is across from
+    // nothing; so the first loses its +X face and the second (y = 6) keeps it.
+    let mut f = fixture();
+    one_block(&mut f, chunk_pos(0, 0, 0), [31, 4, 4]);
+    one_block(&mut f, chunk_pos(0, 0, 0), [31, 6, 4]);
+    one_block(&mut f, chunk_pos(1, 0, 0), [0, 4, 4]);
+    one_block(&mut f, chunk_pos(1, 0, 0), [0, 5, 4]);
+    let mesh = mesher_mesh(&CullingMesher, &f);
+    assert_eq!(mesh.quad_count(), 5 + 6);
+    let mut plus_x: Vec<_> = mesh
+        .vertices
+        .chunks(4)
+        .filter(|quad| quad[0].face == Face::PosX.index())
+        .map(|quad| quad[0].position[1])
+        .collect();
+    plus_x.sort_by(f32::total_cmp);
+    assert_eq!(plus_x, [6.0]);
+}
+
+#[test]
+fn two_touching_blocks_give_ten_faces() {
+    let mut f = fixture();
+    one_block(&mut f, chunk_pos(0, 0, 0), [3, 3, 3]);
+    one_block(&mut f, chunk_pos(0, 0, 0), [4, 3, 3]);
+    let mesh = mesher_mesh(&CullingMesher, &f);
+    assert_eq!(mesh.quad_count(), 10);
+    assert_eq!(mesh.triangle_count(), 20);
+    assert_eq!(mesher_mesh(&NaiveMesher, &f).quad_count(), 12);
+}
+
+#[test]
+fn a_non_opaque_block_does_not_hide_the_face_of_its_neighbour() {
+    let mut f = fixture();
+    one_block(&mut f, chunk_pos(0, 0, 0), [3, 3, 3]);
+    f.world.set_block(WorldPos::new(4, 3, 3), f.glass).unwrap();
+    // The stone keeps all six faces, since glass hides nothing; the glass
+    // loses its -X face, since the stone across it is opaque.
+    let mesh = mesher_mesh(&CullingMesher, &f);
+    assert_eq!(mesh.quad_count(), 6 + 5);
+}
+
+#[test]
+fn an_id_the_table_lacks_does_not_hide_a_face() {
+    let mut f = fixture();
+    one_block(&mut f, chunk_pos(0, 0, 0), [3, 3, 3]);
+    one_block(&mut f, chunk_pos(0, 0, 0), [4, 3, 3]);
+    one_block(&mut f, chunk_pos(1, 0, 0), [0, 3, 3]);
+    one_block(&mut f, chunk_pos(0, 0, 0), [31, 3, 3]);
+    // A table of an empty registry knows no id, so none is opaque: not the
+    // blocks of this chunk and not the one across its +X border.
+    let empty = BlockTable::new(&RegistryBuilder::new().build());
+    let view = ChunkView::new(&f.world, &empty, chunk_pos(0, 0, 0)).unwrap();
+    let mut mesh = ChunkMesh::new();
+    CullingMesher.mesh(&view, &mut mesh);
+    assert_eq!(mesh.quad_count(), 3 * 6);
+    // And it is magenta, like the table says.
+    assert!(
+        mesh.vertices
+            .iter()
+            .all(|v| v.color == [1.0, 0.0, 1.0, 1.0])
+    );
+}
+
+/// A quad's identity: its face and its first corner.
+fn quad_keys(mesh: &ChunkMesh) -> Vec<(u32, [u32; 3])> {
+    mesh.vertices
+        .chunks(4)
+        .map(|quad| (quad[0].face, quad[0].position.map(f32::to_bits)))
+        .collect()
+}
+
+#[test]
+fn culling_drops_exactly_the_faces_an_opaque_block_hides_on_noise() {
+    let mut f = fixture();
+    // Three states from a fixed xorshift: air, stone, glass; in the chunk and
+    // in the two neighbours the border faces read.
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state >> 33
+    };
+    let mut edits = Vec::new();
+    for pos in [chunk_pos(0, 0, 0), chunk_pos(1, 0, 0), chunk_pos(0, -1, 0)] {
+        let o = pos.origin();
+        for y in 0..32 {
+            for z in 0..32 {
+                for x in 0..32 {
+                    let id = match next() % 4 {
+                        0 | 1 => f.stone,
+                        2 => f.glass,
+                        _ => BlockId::AIR,
+                    };
+                    edits.push((WorldPos::new(o.x + x, o.y + y, o.z + z), id));
+                }
+            }
+        }
+    }
+    f.world.set_blocks(&edits).unwrap();
+
+    let naive = mesher_mesh(&NaiveMesher, &f);
+    let culled = mesher_mesh(&CullingMesher, &f);
+    let naive_keys = quad_keys(&naive);
+    let kept: HashSet<_> = quad_keys(&culled).into_iter().collect();
+    assert_eq!(kept.len(), culled.quad_count(), "no quad twice");
+    assert!(culled.quad_count() < naive.quad_count());
+    let all: HashSet<_> = naive_keys.iter().copied().collect();
+    assert!(kept.is_subset(&all), "culling invented a face");
+
+    let mut dropped = 0;
+    for (face, corner) in naive_keys.iter().filter(|k| !kept.contains(k)) {
+        let face = Face::ALL[*face as usize];
+        let normal = face.normal();
+        // The cell is the first corner, less the step the positive faces add.
+        let cell: Vec<i32> = (0..3)
+            .map(|a| f32::from_bits(corner[a]) as i32 - normal[a].max(0))
+            .collect();
+        let across = WorldPos::new(
+            cell[0] + normal[0],
+            cell[1] + normal[1],
+            cell[2] + normal[2],
+        );
+        assert!(
+            f.table.is_opaque(f.world.block(across)),
+            "{face:?} of {cell:?} was dropped with no opaque block across it"
+        );
+        dropped += 1;
+    }
+    assert!(dropped > 0);
+    // And the other way round: every kept face has no opaque block across it.
+    for (face, corner) in &kept {
+        let face = Face::ALL[*face as usize];
+        let normal = face.normal();
+        let cell: Vec<i32> = (0..3)
+            .map(|a| f32::from_bits(corner[a]) as i32 - normal[a].max(0))
+            .collect();
+        let across = WorldPos::new(
+            cell[0] + normal[0],
+            cell[1] + normal[1],
+            cell[2] + normal[2],
+        );
+        assert!(
+            !f.table.is_opaque(f.world.block(across)),
+            "{face:?} of {cell:?} is drawn although an opaque block hides it"
+        );
+    }
 }

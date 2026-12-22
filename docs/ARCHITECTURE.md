@@ -374,8 +374,8 @@ run their tests under Miri.
   (`crates/hive/src/client/app.rs`, `reload_shaders`): shader hot reload.
 - `hive_mesh::Mesher` (`crates/hive-mesh/src/lib.rs`): turns a `ChunkView`
   (a chunk, its six neighbours and a `BlockTable`) into a `ChunkMesh`;
-  `NaiveMesher` is the first implementation, and the shared test suite is
-  `crates/hive-mesh/tests/meshers.rs`.
+  `NaiveMesher` and `CullingMesher` implement it, and the shared test suite
+  is `crates/hive-mesh/tests/meshers.rs`.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
   and the model for the next ones; it declares four blocks and fills one chunk
   of test shapes (`--screenshot chunk`).

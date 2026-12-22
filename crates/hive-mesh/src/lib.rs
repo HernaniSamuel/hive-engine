@@ -14,6 +14,8 @@
 //!   `Send + Sync`, for the day meshing leaves the main thread (M7).
 //! - [`NaiveMesher`]: six faces for every block that is not air, as the
 //!   instanced cubes of M3 are drawn.
+//! - [`CullingMesher`]: the same, minus the faces an opaque block across them
+//!   hides, neighbour chunks included.
 //! - [`ChunkMesh`] and [`MeshVertex`]: the output, which `hive-render` uploads
 //!   as it is. A [`ChunkMesh`] is quads (4 vertices and 6 `u32` indices
 //!   each, in a fixed pattern its docs state); [`ChunkMesh::push_quad`]
@@ -46,6 +48,7 @@
 //! - A missing neighbour chunk, or an id the [`BlockTable`] lacks, reads like
 //!   air.
 
+mod culling;
 mod face;
 mod mesh;
 mod metrics;
@@ -53,6 +56,7 @@ mod naive;
 mod table;
 mod view;
 
+pub use culling::CullingMesher;
 pub use face::Face;
 pub use mesh::{ChunkMesh, MeshVertex};
 pub use metrics::{MESH, MESH_CHUNKS};
