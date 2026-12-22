@@ -1,5 +1,5 @@
-//! What the renderer is asked to draw: a camera, some cubes, chunks of cubes
-//! kept on the GPU, a clear color.
+//! What the renderer is asked to draw: a camera, some cubes, chunks kept on the
+//! GPU (as cubes or as meshes), a clear color.
 //!
 //! Plain data in world space (ADR 0010: right-handed, +Y up, a camera with the
 //! identity rotation looks along −Z), and the one function that turns the
@@ -8,6 +8,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::camera::rh::proj::directx as proj;
 use glam::{Mat4, Quat, Vec3};
+use hive_mesh::ChunkMesh;
 
 /// The distance of the near plane, in metres. Everything closer to the camera
 /// is clipped. Small enough that a cube one block away from the face shows
@@ -65,34 +66,50 @@ pub struct Scene<'a> {
     /// The cubes, drawn with a depth test, in any order. Uploaded every frame:
     /// for cubes that change all the time.
     pub cubes: &'a [CubeInstance],
-    /// The chunks, drawn after `cubes` with the same pipeline. Their cubes stay
-    /// on the GPU between frames (see [`SceneChunk`]). Origins must be
-    /// distinct: a repeated one shares one buffer, drawn once, and uploads on
-    /// every frame its versions differ. Chunks the scene lacks are freed
-    /// whatever else it holds.
+    /// The chunks, drawn after `cubes`: cubes with the cube pipeline, meshes
+    /// with the mesh one. Their geometry stays on the GPU between frames (see
+    /// [`SceneChunk`]). Origins must be distinct: a repeated one shares one
+    /// buffer, drawn once, and uploads on every frame its versions differ.
+    /// Chunks the scene lacks are freed whatever else it holds.
     pub chunks: &'a [SceneChunk<'a>],
 }
 
-/// A chunk of cubes the renderer keeps on the GPU between frames.
+/// What a [`SceneChunk`] is drawn from.
+#[derive(Clone, Copy, Debug)]
+pub enum ChunkGeometry<'a> {
+    /// Instanced cubes in world space, like [`Scene::cubes`]: one instance a
+    /// block (M3's way of drawing a chunk).
+    Cubes(&'a [CubeInstance]),
+    /// A mesh from `hive-mesh`, in chunk-local positions: the renderer adds
+    /// the chunk's [`origin`](SceneChunk::origin). Uploaded as it is, so it
+    /// must keep the invariant of [`ChunkMesh`] (quads of 4 vertices and 6
+    /// indices, every index below the vertex count); a debug build checks it
+    /// at upload and a release build trusts it.
+    Mesh(&'a ChunkMesh),
+}
+
+/// A chunk the renderer keeps on the GPU between frames.
 ///
-/// The renderer holds one instance buffer per `origin`, and uploads `cubes`
+/// The renderer holds one set of buffers per `origin`, and uploads `geometry`
 /// only in a frame where `version` differs from the one it stored; a frame
-/// whose scene lacks an `origin` frees that buffer. So the caller promises that
-/// one `origin` and `version` always mean the same `cubes` (a version never
-/// reused for other cubes), and the cost of a chunk that does not change is a
-/// draw call, not an upload.
+/// whose scene lacks an `origin` frees its buffers, and so does one that
+/// carries the other kind of geometry for it. So the caller promises that one
+/// `origin` and `version` always mean the same `geometry` (a version never
+/// reused for other geometry), and the cost of a chunk that does not change is
+/// a draw call, not an upload. A caller that changes a chunk's geometry in
+/// place (`remesh every frame`) gives it a new version each time.
 #[derive(Clone, Copy, Debug)]
 pub struct SceneChunk<'a> {
-    /// The chunk's minimum corner, in blocks: the key its buffer is kept under.
+    /// The chunk's minimum corner, in blocks: the key its buffers are kept under.
     pub origin: [i32; 3],
-    /// The length of the chunk's edge, in blocks. The cubes do not depend on
-    /// it.
+    /// The length of the chunk's edge, in blocks. The geometry does not depend
+    /// on it; the chunk borders use it.
     pub size: u32,
-    /// What the caller says `cubes` are a version of; compared for equality
+    /// What the caller says `geometry` is a version of; compared for equality
     /// only (it need not grow).
     pub version: u64,
-    /// The chunk's cubes, in world space like [`Scene::cubes`].
-    pub cubes: &'a [CubeInstance],
+    /// The chunk's cubes or mesh.
+    pub geometry: ChunkGeometry<'a>,
 }
 
 /// The matrix that takes a world-space point to clip space for `camera` and a

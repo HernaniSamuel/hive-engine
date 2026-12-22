@@ -210,11 +210,24 @@ faces with back faces culled, lit by one fixed sun with flat per-face normals
 infinite far plane (ADR 0010): the projection is `view_projection`, the test
 is `Greater`, the near plane is 0.05 m. The depth buffer is the target's size
 and is made again when it changes. After the loose cubes the scene pass draws
-the scene's *chunks* (`SceneChunk`: an origin, a version, a list of cubes) with
-the same pipeline: the renderer keeps one instance buffer per origin, uploads
-a chunk's cubes only when its version differs from the stored one, and frees
-the buffer of an origin the scene no longer has; the gauge
-`render.chunk_uploads` is the number of uploads in the frame. `hive`'s client
+the scene's *chunks* (`SceneChunk`: an origin, a size, a version and a
+`ChunkGeometry`, which is either a list of cubes or a `ChunkMesh`). Cubes go
+through the same pipeline: the renderer keeps one instance buffer per origin,
+uploads a chunk's cubes only when its version differs from the stored one, and
+frees the buffer of an origin the scene no longer has. A mesh goes through the
+mesh pipeline (`mesh.wgsl`, the same sun and the same winding and culling): the
+renderer keeps a vertex and an index buffer per origin, grown when too small and
+reused for a smaller mesh, with the same upload rule; the vertices are
+`hive_mesh::MeshVertex` as they are (`hive-render` depends on `hive-mesh` for
+it, ADR 0014; `hive-world` only as a dev-dependency, to build meshes in tests),
+with chunk-local positions, so each chunk drawn is one instance of a small
+buffer of origins, rewritten every frame, picked by `first_instance`. A debug
+build checks the mesh's invariant (quads of 4 vertices and 6 indices, every
+index below the vertex count) at upload. A chunk that changes kind of geometry
+at one origin is uploaded by one painter and freed by the other. The gauge
+`render.chunk_uploads` is the number of uploads in the frame (of either kind)
+and `render.triangles` the triangles the scene pass's fill draws (12 a cube,
+`indices / 3` a mesh). `hive`'s client
 feeds it from the world: `ChunkCubes` (`client/chunks.rs`) keeps each chunk's
 instances (one per non-air block) and rebuilds them only when the chunk's
 version changes, in the window and in screenshots alike. The camera uniform
@@ -225,11 +238,11 @@ a debug build): the twelve edges of each scene chunk's box, empty chunks too,
 show through the cubes, using the camera uniform and bind group of the cubes.
 The corners are `f32` from `origin` and `size`, uploaded every frame (288 bytes
 a chunk). The *ui* pass follows (below). Both `Renderer` and `Offscreen` encode
-them through one function and build the cube and line pipelines through one
-constructor each, so they cannot draw differently; `Offscreen::apply_settings`
+them through one function and build the cube, mesh and line pipelines through
+one constructor each, so they cannot draw differently; `Offscreen::apply_settings`
 takes the same `RenderSettings` (only `chunk_borders` means anything there).
-The scene pass's CPU time (uploading the camera, the cubes and the changed
-chunks, encoding) is the metric `render.scene`.
+The scene pass's CPU time (uploading the camera, the cubes, the meshes and the
+changed chunks, encoding) is the metric `render.scene`.
 
 **Look conventions** (ADR 0009). Mouse motion is summed between ticks:
 `TickInput::look` is the sum since the previous tick's input was taken (`x` to
@@ -317,7 +330,7 @@ key never reaches the game. A changed parameter reaches the game through
 **Shader hot reload** (desktop, debug builds by default). The engine's shaders
 are embedded in the binary with `include_str!`, so a build needs no file at run
 time and the web has the same sources. `hive_render::SHADER_FILES` also lists
-each shader's name (`cube`, `lines`, `ui`) and its source path at compile time
+each shader's name (`cube`, `mesh`, `lines`, `ui`) and its source path at compile time
 (`CARGO_MANIFEST_DIR`). With `hive::Config::shader_reload` (default
 `cfg!(debug_assertions)`; never on the web) the app watches those files with
 `hive_platform::watch::FileWatcher`, which polls `std::fs::metadata` at most

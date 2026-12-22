@@ -1067,6 +1067,8 @@ dependencies = [
  "egui",
  "glam",
  "hive-diagnostics",
+ "hive-mesh",
+ "hive-world",
  "log",
  "naga",
  "png",

@@ -452,7 +452,7 @@ workspace) becomes a dependency of `hive-mesh`.
     the naive mesher; the crate map and the trait sketch already named it.
 
 ## 6. feat(render): draw chunk meshes
-- Status: todo
+- Status: done
 - Changes: `hive-render` depends on `hive-mesh` (and `hive-world` for
   tests); `scene.rs` (`ChunkGeometry`), `mesh.rs` and `mesh.wgsl` (pipeline,
   per-origin vertex, index and origin buffers), `shaders.rs` (`mesh` in
@@ -466,6 +466,88 @@ workspace) becomes a dependency of `hive-mesh`.
   a smaller mesh at a known origin reuses its buffers; an empty mesh draws
   nothing; `render.triangles` counts cubes and meshes; a bad `mesh.wgsl`
   keeps the old shader drawing.
+- Decisions:
+  - The mesh painter is `hive-render`'s `mesh.rs` (`MeshPainter`), apart from
+    `CubePainter`: one painter per pipeline, as the line painter is, built by
+    one constructor that `Renderer` and `Offscreen` share. It reads the camera
+    through the cube painter's bind group layout and group, as `lines` does,
+    and is painted after the cubes and before the borders.
+  - Which painter takes a chunk is `plan_chunks` with a fourth argument, a
+    predicate on the `ChunkGeometry`, made `pub(crate)` and left in `cube.rs`
+    with its tests (moving it would only move the diff). Each painter plans
+    over the chunks of its own kind: a chunk that changes kind at one origin
+    is uploaded by one painter and freed by the other in the same frame, with
+    no rule of its own. A test pins it (`a_chunk_that_carries_a_mesh_is_not_the_cube_painters`).
+  - The origin of each mesh chunk reaches the shader as an instance buffer
+    (`[f32; 3]`, step mode `Instance`, location 3) written every frame with the
+    origins of the chunks `paint` draws, in the map's origin order, and the
+    draw is `draw_indexed(0..index_count, 0, i..i + 1)`: `first_instance` as
+    the plan says, which a direct draw needs no feature for. A chunk whose
+    mesh is empty is skipped by both `prepare` and `paint`, so instance `i`
+    is always the i-th drawn; a test puts an empty chunk between two (and
+    fails, checked by mutation, if `first_instance` is left at 0). The origin
+    buffer starts at 16 origins (`INITIAL_CHUNKS`, a power of two, like the
+    line painter's `INITIAL_BOXES`), and a test goes past it.
+  - A mesh's vertex and index buffers are two `GrowBuffer`s per origin, made
+    at the first non-empty mesh with exactly its size and grown to a power of
+    two when a later one does not fit, as the cube chunks do; a smaller mesh
+    reuses them (a test compares the wgpu `Buffer`s, which compare by
+    identity). An empty mesh keeps whatever buffers the origin had and only
+    sets its index count to 0.
+  - The vertex layout is `MeshVertex`'s three fields as `vertex_attr_array!`
+    (locations 0 to 2) and the stride is `size_of::<MeshVertex>()`; a unit test
+    compares each attribute offset with `offset_of!`, so a change of
+    `MeshVertex` that the layout misses fails without a GPU.
+  - The debug check at upload is `is_well_formed`: indices a multiple of 6,
+    vertices = 4 x quads, every index below the vertex count, in a
+    `debug_assert!`. It walks every index, which a debug build with `remesh
+    every frame` pays on each upload (a naive full chunk has 2.4 million);
+    accepted, since the check is what the plan asks and it is absent in
+    release. A `#[should_panic]` test (debug only) and a unit test of the
+    function cover it.
+  - `mesh.wgsl` takes the normal from the vertex's `face` (`face / 2` is the
+    axis, `face % 2` the sign) rather than from a per-vertex normal, so the
+    vertex stays 32 bytes. Its light constants are copied from `cube.wgsl`
+    with a comment in both; the drift test compares the picture of one meshed
+    block seen from a corner (three faces, three shades) with the picture of
+    its cube instance, per channel within 1 (the vertices are the same whole and half
+    numbers, so equal is expected; the slack is for a driver that rasterizes
+    the two draws differently).
+  - `render.triangles` (`RENDER_TRIANGLES`, a gauge) is read from the painters
+    after `prepare`: 12 x (loose cubes + cubes of chunks with a buffer) plus
+    the mesh painter's indices / 3 over its chunks. Not what was uploaded but
+    what `paint` will draw; the borders' lines are not counted. It is set
+    every frame, 0 for an empty scene. `render.chunk_uploads` now counts
+    uploads of either kind (its docs say so). `frame.rs` returns both from
+    `draw_scene` in a small private `Drawn` struct.
+  - To stay under clippy's argument limit, `draw_scene` and `shaders::reload`
+    take the `Painters` struct that `encode_frame` already had, instead of one
+    argument per painter; `Renderer::reload_shader` and
+    `Offscreen::reload_shader` build one for the call.
+  - `ChunkGeometry` is a public enum in `scene.rs` (`Cubes(&[CubeInstance])`,
+    `Mesh(&ChunkMesh)`), `Copy` like `SceneChunk`, and the field `cubes` of
+    `SceneChunk` is gone: its three users (`lines.rs` tests, `hive`'s
+    `client/chunks.rs`, `cube.rs` tests) changed. `hive`'s cache hands
+    `ChunkGeometry::Cubes` and its tests read the cubes through a helper; that
+    cache is replaced in step 7.
+  - Shared test helpers went into `test_support.rs`: `render_frame` (one frame
+    to pixels and a closed `Metrics`), `gauge` and `block_mesh` (the culling
+    mesher's mesh of one stone block per cell, through a real `World`, which is
+    what the `hive-world` dev-dependency is for). The cube tests' `draw_on` now
+    calls the first two. The tests that need to look into a painter use
+    `CubePainter::chunk_count` (`#[cfg(test)]`) and the `pub(crate)` field
+    `Offscreen::meshes`, as they did for `cubes`.
+  - The plan's test "a version change from cubes to a mesh at one origin frees
+    the cube buffer" is tested both ways (mesh back to cubes frees the mesh).
+    Added beyond the list: a mesh missing from the scene is freed; a mesh that
+    grows past its buffers draws all its blocks; more chunks than the origin
+    buffer's first size; an empty chunk between two; the gauge across scenes
+    (cubes + mesh, nothing); `mesh.wgsl` reloads (valid red source changes the
+    picture, the shipped source changes nothing, a type error and a missing
+    `vs_main` are refused with the old shader drawing).
+  - The sandbox and the window still hand cubes: the screenshot `chunk` was
+    taken after this step and looks as before (the step draws no mesh in the
+    app yet; step 7 does).
 
 ## 7. feat(hive): mesh the world's chunks and switch how they are drawn
 - Status: todo

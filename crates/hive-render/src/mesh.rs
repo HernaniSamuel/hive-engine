@@ -1,0 +1,746 @@
+//! The mesh pipeline: lit, depth-tested chunk meshes, and the chunks' vertex
+//! and index buffers that stay on the GPU between frames (ADR 0014).
+//!
+//! One painter per device, built by one constructor for both
+//! [`Renderer`](crate::Renderer) and [`Offscreen`](crate::Offscreen), like the
+//! [cube painter](crate::cube::CubePainter) whose camera uniform it reads and
+//! whose upload rule it follows: per origin, a new version uploads whatever
+//! the chunk carries. The shader is `mesh.wgsl`.
+//!
+//! The vertices are [`MeshVertex`]es as `hive-mesh` made them, uploaded with no
+//! conversion. Their positions are chunk-local, so each chunk is one instance
+//! of an instance buffer of origins that is written every frame, and one
+//! `draw_indexed` call with `first_instance` choosing the instance.
+
+use std::collections::BTreeMap;
+
+use hive_mesh::{ChunkMesh, MeshVertex};
+
+use crate::cube::{ChunkPlan, plan_chunks};
+use crate::depth::DEPTH_FORMAT;
+use crate::scene::{ChunkGeometry, SceneChunk};
+use crate::shaders::{MESH_SOURCE, create_module};
+use crate::ui::GrowBuffer;
+
+/// How many chunk origins the instance buffer holds before it first grows (a
+/// power of two, since it grows to powers of two): a few more than the
+/// sandbox's one chunk.
+const INITIAL_CHUNKS: u64 = 16;
+
+/// Bytes of one origin in the instance buffer: a world-space `[f32; 3]`.
+const ORIGIN_BYTES: u64 = size_of::<[f32; 3]>() as u64;
+
+/// The attributes of a [`MeshVertex`], in the order of its fields: position,
+/// face, color. Their offsets are those of the struct's fields (a test pins
+/// it), which has no padding.
+const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Float32x4];
+
+/// The attribute of an origin, after the vertex's three.
+const ORIGIN_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![3 => Float32x3];
+
+/// One chunk's mesh on the GPU.
+struct MeshBuffer {
+    /// The `SceneChunk::version` this mesh was uploaded for.
+    version: u64,
+    /// `None` until the chunk has a mesh to draw: an empty mesh has no buffer.
+    /// Kept once made, so a chunk that is remeshed reuses its buffers.
+    gpu: Option<MeshGpu>,
+    /// Indices to draw; may be less than the index buffer holds, and is 0 for
+    /// a chunk whose mesh is empty.
+    index_count: u32,
+}
+
+/// The two buffers of a chunk's mesh.
+struct MeshGpu {
+    vertices: GrowBuffer,
+    indices: GrowBuffer,
+}
+
+/// Whether `mesh` obeys the invariant of [`ChunkMesh`]: 4 vertices and 6
+/// indices a quad, and every index below the vertex count. What the upload
+/// trusts in a release build and checks in a debug one.
+fn is_well_formed(mesh: &ChunkMesh) -> bool {
+    mesh.indices.len().is_multiple_of(6)
+        && mesh.vertices.len() == 4 * mesh.quad_count()
+        && mesh
+            .indices
+            .iter()
+            .all(|&index| (index as usize) < mesh.vertices.len())
+}
+
+/// The mesh shader's state on one device: pipeline, the chunks' buffers and
+/// the buffer of the origins of the chunks drawn.
+pub(crate) struct MeshPainter {
+    pipeline: wgpu::RenderPipeline,
+    /// Kept so a reloaded shader gets a pipeline of the same shape.
+    layout: wgpu::PipelineLayout,
+    color_format: wgpu::TextureFormat,
+    /// One origin a chunk drawn, in draw order; written every frame.
+    origins: GrowBuffer,
+    /// The origins of the scene being prepared, kept between frames so a frame
+    /// allocates only when the scene has more chunks than ever before.
+    scratch: Vec<[f32; 3]>,
+    /// The chunks' buffers by origin: the scene's last, in origin order (a
+    /// fixed draw order, ADR 0004).
+    chunks: BTreeMap<[i32; 3], MeshBuffer>,
+}
+
+impl MeshPainter {
+    /// Builds the pipeline for a target viewed as `color_format`, reading the
+    /// camera through `camera_layout` (the cube painter's).
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        color_format: wgpu::TextureFormat,
+        camera_layout: &wgpu::BindGroupLayout,
+    ) -> Self {
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("hive mesh"),
+            bind_group_layouts: &[Some(camera_layout)],
+            immediate_size: 0,
+        });
+        let pipeline = create_pipeline(
+            device,
+            &create_module(device, "hive mesh", MESH_SOURCE),
+            &layout,
+            color_format,
+        );
+        let origins = GrowBuffer::new(
+            device,
+            "hive mesh origins",
+            wgpu::BufferUsages::VERTEX,
+            INITIAL_CHUNKS * ORIGIN_BYTES,
+        );
+        Self {
+            pipeline,
+            layout,
+            color_format,
+            origins,
+            scratch: Vec::new(),
+            chunks: BTreeMap::new(),
+        }
+    }
+
+    /// A module for the mesh shader `source` and a pipeline with it, with the
+    /// layout and target format of the one in use. Errors in `source` go to
+    /// the device's error scope, not to the caller: build it inside one
+    /// (`shaders::checked`).
+    pub(crate) fn build_pipeline(
+        &self,
+        device: &wgpu::Device,
+        source: &str,
+    ) -> (wgpu::ShaderModule, wgpu::RenderPipeline) {
+        let module = create_module(device, "hive mesh", source);
+        let pipeline = create_pipeline(device, &module, &self.layout, self.color_format);
+        (module, pipeline)
+    }
+
+    /// Draws with `pipeline` from now on (one made by
+    /// [`build_pipeline`](Self::build_pipeline) that had no error).
+    pub(crate) fn set_pipeline(&mut self, pipeline: wgpu::RenderPipeline) {
+        self.pipeline = pipeline;
+    }
+
+    /// Uploads the meshes of the `chunks` whose version changed, frees the
+    /// buffers of chunks that no longer carry a mesh, and writes the origins
+    /// of the chunks to draw. What [`paint`](Self::paint) then draws. Returns
+    /// how many chunks were uploaded.
+    ///
+    /// # Panics
+    ///
+    /// In a debug build, if an uploaded mesh breaks the invariant of
+    /// [`ChunkMesh`] (see [`SceneChunk`]).
+    pub(crate) fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        chunks: &[SceneChunk<'_>],
+    ) -> u32 {
+        let ChunkPlan { upload, free } = plan_chunks(
+            chunks,
+            &self.chunks,
+            |chunk| chunk.version,
+            |geometry| matches!(geometry, ChunkGeometry::Mesh(_)),
+        );
+        for origin in &free {
+            self.chunks.remove(origin);
+        }
+        for &index in &upload {
+            self.upload_chunk(device, queue, &chunks[index]);
+        }
+
+        // The draw order is the map's, and `paint` skips the chunks with
+        // nothing to draw, so the origins are those of the chunks it draws.
+        self.scratch.clear();
+        self.scratch.extend(
+            self.chunks
+                .iter()
+                .filter(|(_, chunk)| chunk.index_count > 0)
+                .map(|(origin, _)| origin.map(|c| c as f32)),
+        );
+        if !self.scratch.is_empty() {
+            let bytes: &[u8] = bytemuck::cast_slice(&self.scratch);
+            self.origins.reserve(device, bytes.len() as u64);
+            queue.write_buffer(&self.origins.buffer, 0, bytes);
+        }
+        // A mesh is written once per upload, so the plan's length is the
+        // frame's count, however many chunks were drawn.
+        u32::try_from(upload.len()).unwrap_or(u32::MAX)
+    }
+
+    /// Writes `chunk`'s mesh into its buffers, making them for a new origin.
+    /// A chunk that carries no mesh is left alone (the plan never asks for
+    /// one).
+    fn upload_chunk(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, chunk: &SceneChunk<'_>) {
+        let ChunkGeometry::Mesh(mesh) = chunk.geometry else {
+            return;
+        };
+        debug_assert!(
+            is_well_formed(mesh),
+            "a chunk mesh must be quads of 4 vertices and 6 indices, every index below the \
+             vertex count: {} vertices, {} indices",
+            mesh.vertices.len(),
+            mesh.indices.len(),
+        );
+        let stored = self.chunks.entry(chunk.origin).or_insert(MeshBuffer {
+            version: chunk.version,
+            gpu: None,
+            index_count: 0,
+        });
+        stored.version = chunk.version;
+        stored.index_count = u32::try_from(mesh.indices.len()).unwrap_or(u32::MAX);
+        if mesh.is_empty() {
+            return;
+        }
+        let vertex_bytes: &[u8] = bytemuck::cast_slice(&mesh.vertices);
+        let index_bytes: &[u8] = bytemuck::cast_slice(&mesh.indices);
+        let gpu = stored.gpu.get_or_insert_with(|| MeshGpu {
+            vertices: GrowBuffer::new(
+                device,
+                "hive chunk vertices",
+                wgpu::BufferUsages::VERTEX,
+                vertex_bytes.len() as u64,
+            ),
+            indices: GrowBuffer::new(
+                device,
+                "hive chunk indices",
+                wgpu::BufferUsages::INDEX,
+                index_bytes.len() as u64,
+            ),
+        });
+        gpu.vertices.reserve(device, vertex_bytes.len() as u64);
+        gpu.indices.reserve(device, index_bytes.len() as u64);
+        queue.write_buffer(&gpu.vertices.buffer, 0, vertex_bytes);
+        queue.write_buffer(&gpu.indices.buffer, 0, index_bytes);
+    }
+
+    /// Triangles [`paint`](Self::paint) draws: a third of the indices of the
+    /// meshes it has.
+    pub(crate) fn triangles(&self) -> u64 {
+        self.chunks
+            .values()
+            .filter(|chunk| chunk.gpu.is_some())
+            .map(|chunk| u64::from(chunk.index_count) / 3)
+            .sum()
+    }
+
+    /// Draws what [`prepare`](Self::prepare) uploaded, into a pass that has
+    /// the depth attachment, reading the camera from `camera`.
+    pub(crate) fn paint(&self, pass: &mut wgpu::RenderPass<'_>, camera: &wgpu::BindGroup) {
+        let mut instance = 0_u32;
+        for chunk in self.chunks.values() {
+            let Some(gpu) = &chunk.gpu else { continue };
+            if chunk.index_count == 0 {
+                continue;
+            }
+            // The first chunk drawn sets the pipeline and the buffers every
+            // draw shares.
+            if instance == 0 {
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, camera, &[]);
+                pass.set_vertex_buffer(1, self.origins.buffer.slice(..));
+            }
+            pass.set_vertex_buffer(0, gpu.vertices.buffer.slice(..));
+            pass.set_index_buffer(gpu.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
+            // `first_instance` picks this chunk's origin: the instance buffer
+            // has one a chunk drawn, in this order.
+            pass.draw_indexed(0..chunk.index_count, 0, instance..instance + 1);
+            instance += 1;
+        }
+    }
+}
+
+/// The mesh pipeline for a target viewed as `color_format`.
+fn create_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    color_format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("hive mesh"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<MeshVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &VERTEX_ATTRIBUTES,
+                }),
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: ORIGIN_BYTES,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &ORIGIN_ATTRIBUTES,
+                }),
+            ],
+        },
+        // As the cubes: counter-clockwise front faces, back faces culled,
+        // reverse-Z with a `Greater` test, so a mesh and a cube agree on what
+        // is in front.
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: Some(wgpu::Face::Back),
+            ..wgpu::PrimitiveState::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::mem::offset_of;
+
+    use glam::Vec3;
+    use hive_mesh::Face;
+
+    use super::*;
+    use crate::test_support::{
+        CLEAR_BYTES, assert_all_pixels_near, block_mesh, clear_color, gauge, looking_at, offscreen,
+        origin_camera, pixel_of, render_frame, srgb_to_linear,
+    };
+    use crate::{CubeInstance, RENDER_CHUNK_UPLOADS, RENDER_TRIANGLES, Scene};
+
+    const WIDTH: u32 = 64;
+    const HEIGHT: u32 = 64;
+
+    /// The origin the chunk tests put their one chunk at, so that the blocks
+    /// of cells `[0, 0, 0]` to `[6, 0, 0]` (two apart) are all in view of the
+    /// origin camera: their `+Z` faces lie at z = -7, where the view is 9.8
+    /// blocks wide.
+    const ORIGIN: [i32; 3] = [-4, -1, -8];
+
+    fn grey(srgb: f32) -> [f32; 3] {
+        [srgb_to_linear(srgb); 3]
+    }
+
+    /// A chunk carrying `mesh` at `origin`, as `version` says.
+    fn with(origin: [i32; 3], version: u64, mesh: &ChunkMesh) -> SceneChunk<'_> {
+        SceneChunk {
+            origin,
+            size: 32,
+            version,
+            geometry: ChunkGeometry::Mesh(mesh),
+        }
+    }
+
+    /// A scene of `cubes` and `chunks` seen by `camera` over the test clear
+    /// color.
+    fn scene<'a>(
+        camera: crate::SceneCamera,
+        cubes: &'a [CubeInstance],
+        chunks: &'a [SceneChunk<'a>],
+    ) -> Scene<'a> {
+        Scene {
+            clear: clear_color(),
+            camera,
+            cubes,
+            chunks,
+        }
+    }
+
+    /// Renders `chunks` seen by the origin camera and returns the pixels and
+    /// the frame's `render.chunk_uploads`.
+    fn draw_on(target: &mut crate::Offscreen, chunks: &[SceneChunk<'_>]) -> (Vec<u8>, u64) {
+        let (rgba, metrics) = render_frame(
+            target,
+            &Scene {
+                clear: clear_color(),
+                camera: origin_camera(),
+                cubes: &[],
+                chunks,
+            },
+        );
+        (rgba, gauge(&metrics, RENDER_CHUNK_UPLOADS))
+    }
+
+    fn pixel_at(rgba: &[u8], (x, y): (u32, u32)) -> [u8; 4] {
+        let i = ((y * WIDTH + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+    }
+
+    /// Whether the pixel where the origin camera sees the middle of the `+Z`
+    /// face of the block at `cell` of a chunk at `origin` is not the clear
+    /// color.
+    fn block_is_drawn(rgba: &[u8], origin: [i32; 3], cell: [i32; 3]) -> bool {
+        let middle = [0, 1, 2].map(|a| (origin[a] + cell[a]) as f32 + 0.5);
+        let at = pixel_of(
+            &origin_camera(),
+            (WIDTH, HEIGHT),
+            [middle[0], middle[1], middle[2] + 0.5],
+        );
+        let pixel = pixel_at(rgba, at);
+        pixel
+            .iter()
+            .zip(CLEAR_BYTES)
+            .any(|(got, clear)| got.abs_diff(clear) > 8)
+    }
+
+    // The pure part.
+
+    #[test]
+    fn the_vertex_attributes_are_the_fields_of_a_mesh_vertex() {
+        assert_eq!(VERTEX_ATTRIBUTES[0].offset, 0);
+        assert_eq!(
+            VERTEX_ATTRIBUTES[0].offset,
+            offset_of!(MeshVertex, position) as u64
+        );
+        assert_eq!(
+            VERTEX_ATTRIBUTES[1].offset,
+            offset_of!(MeshVertex, face) as u64
+        );
+        assert_eq!(
+            VERTEX_ATTRIBUTES[2].offset,
+            offset_of!(MeshVertex, color) as u64
+        );
+        // Where the three attributes end is where the struct does.
+        assert_eq!(
+            VERTEX_ATTRIBUTES[2].offset + wgpu::VertexFormat::Float32x4.size(),
+            size_of::<MeshVertex>() as u64
+        );
+        assert_eq!(ORIGIN_ATTRIBUTES[0].shader_location, 3);
+    }
+
+    #[test]
+    fn a_mesh_of_quads_is_well_formed_and_a_broken_one_is_not() {
+        let mut mesh = ChunkMesh::new();
+        assert!(is_well_formed(&mesh));
+        mesh.push_quad([1, 2, 3], Face::PosX, [1.0; 4]);
+        mesh.push_quad([0, 0, 0], Face::NegZ, [1.0; 4]);
+        assert!(is_well_formed(&mesh));
+
+        let mut stray_index = mesh.clone();
+        stray_index.indices[5] = 8;
+        assert!(!is_well_formed(&stray_index));
+
+        let mut short = mesh.clone();
+        short.vertices.pop();
+        assert!(!is_well_formed(&short));
+
+        let mut cut = mesh;
+        cut.indices.pop();
+        assert!(!is_well_formed(&cut));
+    }
+
+    // On the GPU.
+
+    #[test]
+    fn a_meshed_block_draws_the_pixels_of_its_cube() {
+        // From a corner of the block, so that three faces show with their own
+        // shades: the mesh's winding, diagonal, face index and light all have
+        // to agree with `cube.wgsl` for the two pictures to match.
+        let color = grey(0.8);
+        let mesh = block_mesh(&[[0, 0, 0]], color);
+        assert_eq!(mesh.triangle_count(), 12);
+        // The block's middle, and a camera up, right and in front of it.
+        let middle = [-3.5, -0.5, -7.5];
+        let camera = looking_at(Vec3::new(-0.5, 2.5, -4.5), Vec3::from(middle));
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let chunks = [with(ORIGIN, 1, &mesh)];
+        let (meshed, _) = render_frame(&mut target, &scene(camera, &[], &chunks));
+        let cube = [CubeInstance {
+            center: middle,
+            size: 1.0,
+            color: [color[0], color[1], color[2], 1.0],
+        }];
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let (cubes, _) = render_frame(&mut target, &scene(camera, &cube, &[]));
+
+        // Each pixel the same: the vertices are the same whole and half
+        // numbers, so a driver rasterizes them alike; one level of slack for
+        // a driver that does not.
+        let worst = meshed
+            .iter()
+            .zip(&cubes)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(worst <= 1, "the pictures differ by {worst}");
+
+        // And it is a picture of three shades, not of the clear color.
+        let mut shades: Vec<[u8; 4]> = meshed
+            .chunks_exact(4)
+            .map(|p| [p[0], p[1], p[2], p[3]])
+            .filter(|p| *p != CLEAR_BYTES)
+            .collect();
+        shades.sort_unstable();
+        shades.dedup();
+        assert!(shades.len() >= 3, "{} shades", shades.len());
+    }
+
+    #[test]
+    fn a_mesh_is_uploaded_again_only_when_its_version_changes() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let one = block_mesh(&[[0, 0, 0]], grey(0.8));
+        let other = block_mesh(&[[2, 0, 0]], grey(0.8));
+
+        let (rgba, uploads) = draw_on(&mut target, &[with(ORIGIN, 1, &one)]);
+        assert!(block_is_drawn(&rgba, ORIGIN, [0, 0, 0]));
+        assert_eq!(uploads, 1);
+
+        // Same version, another mesh: the renderer trusts the version, so the
+        // GPU still holds the first and nothing is uploaded.
+        let (rgba, uploads) = draw_on(&mut target, &[with(ORIGIN, 1, &other)]);
+        assert!(block_is_drawn(&rgba, ORIGIN, [0, 0, 0]));
+        assert!(!block_is_drawn(&rgba, ORIGIN, [2, 0, 0]));
+        assert_eq!(uploads, 0);
+
+        let (rgba, uploads) = draw_on(&mut target, &[with(ORIGIN, 2, &other)]);
+        assert!(!block_is_drawn(&rgba, ORIGIN, [0, 0, 0]));
+        assert!(block_is_drawn(&rgba, ORIGIN, [2, 0, 0]));
+        assert_eq!(uploads, 1);
+
+        let (_, uploads) = draw_on(&mut target, &[with(ORIGIN, 2, &other)]);
+        assert_eq!(uploads, 0);
+    }
+
+    #[test]
+    fn a_chunk_that_changes_from_cubes_to_a_mesh_frees_the_cube_buffer() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let cubes = [CubeInstance {
+            center: [-3.5, -0.5, -7.5],
+            size: 1.0,
+            color: [0.5, 0.5, 0.5, 1.0],
+        }];
+        let as_cubes = SceneChunk {
+            origin: ORIGIN,
+            size: 32,
+            version: 1,
+            geometry: ChunkGeometry::Cubes(&cubes),
+        };
+        let mesh = block_mesh(&[[0, 0, 0]], grey(0.8));
+
+        let (rgba, uploads) = draw_on(&mut target, &[as_cubes]);
+        assert!(block_is_drawn(&rgba, ORIGIN, [0, 0, 0]));
+        assert_eq!(uploads, 1);
+        assert_eq!(target.cubes.chunk_count(), 1);
+        assert!(target.meshes.chunks.is_empty());
+
+        // The mesh at a new version: uploaded, and the cubes are gone.
+        let (rgba, uploads) = draw_on(&mut target, &[with(ORIGIN, 2, &mesh)]);
+        assert!(block_is_drawn(&rgba, ORIGIN, [0, 0, 0]));
+        assert_eq!(uploads, 1);
+        assert!(target.cubes.chunk_count() == 0);
+        assert_eq!(target.meshes.chunks.len(), 1);
+
+        // And back.
+        let (rgba, uploads) = draw_on(
+            &mut target,
+            &[SceneChunk {
+                version: 3,
+                ..as_cubes
+            }],
+        );
+        assert!(block_is_drawn(&rgba, ORIGIN, [0, 0, 0]));
+        assert_eq!(uploads, 1);
+        assert_eq!(target.cubes.chunk_count(), 1);
+        assert!(target.meshes.chunks.is_empty());
+    }
+
+    #[test]
+    fn a_mesh_missing_from_the_scene_is_freed_and_not_drawn() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let mesh = block_mesh(&[[0, 0, 0]], grey(0.8));
+        draw_on(&mut target, &[with(ORIGIN, 1, &mesh)]);
+        assert_eq!(target.meshes.chunks.len(), 1);
+
+        let (rgba, uploads) = draw_on(&mut target, &[]);
+        assert!(target.meshes.chunks.is_empty());
+        assert_all_pixels_near(&rgba, CLEAR_BYTES, 1);
+        assert_eq!(uploads, 0);
+    }
+
+    #[test]
+    fn a_smaller_mesh_at_a_known_origin_reuses_its_buffers() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let big = block_mesh(&[[0, 0, 0], [2, 0, 0], [4, 0, 0]], grey(0.8));
+        let small = block_mesh(&[[2, 0, 0]], grey(0.8));
+
+        draw_on(&mut target, &[with(ORIGIN, 1, &big)]);
+        let buffers = |target: &crate::Offscreen| {
+            let gpu = target.meshes.chunks[&ORIGIN].gpu.as_ref().expect("a mesh");
+            (gpu.vertices.buffer.clone(), gpu.indices.buffer.clone())
+        };
+        let before = buffers(&target);
+
+        let (rgba, uploads) = draw_on(&mut target, &[with(ORIGIN, 2, &small)]);
+        assert_eq!(uploads, 1);
+        // The same two buffers (`Buffer` compares by identity), and the stale
+        // end of the old mesh is not drawn.
+        assert!(buffers(&target) == before, "the buffers were made again");
+        assert!(!block_is_drawn(&rgba, ORIGIN, [0, 0, 0]));
+        assert!(block_is_drawn(&rgba, ORIGIN, [2, 0, 0]));
+        assert!(!block_is_drawn(&rgba, ORIGIN, [4, 0, 0]));
+    }
+
+    #[test]
+    fn a_mesh_that_grows_past_its_buffers_draws_all_its_blocks() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let small = block_mesh(&[[0, 0, 0]], grey(0.8));
+        let cells: Vec<[i32; 3]> = (0..4).map(|i| [i * 2, 0, 0]).collect();
+        let big = block_mesh(&cells, grey(0.8));
+
+        draw_on(&mut target, &[with(ORIGIN, 1, &small)]);
+        let (rgba, uploads) = draw_on(&mut target, &[with(ORIGIN, 2, &big)]);
+        assert_eq!(uploads, 1);
+        for cell in cells {
+            assert!(block_is_drawn(&rgba, ORIGIN, cell), "{cell:?}");
+        }
+    }
+
+    #[test]
+    fn an_empty_mesh_draws_nothing_and_counts_as_an_upload() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let empty = ChunkMesh::new();
+        let scene = [with(ORIGIN, 1, &empty)];
+        let (rgba, uploads) = draw_on(&mut target, &scene);
+        assert_all_pixels_near(&rgba, CLEAR_BYTES, 1);
+        assert_eq!(uploads, 1);
+        let (_, uploads) = draw_on(&mut target, &scene);
+        assert_eq!(uploads, 0);
+
+        // A mesh that becomes empty is not drawn from its old buffers.
+        let mesh = block_mesh(&[[0, 0, 0]], grey(0.8));
+        let (rgba, _) = draw_on(&mut target, &[with(ORIGIN, 2, &mesh)]);
+        assert!(block_is_drawn(&rgba, ORIGIN, [0, 0, 0]));
+        let (rgba, uploads) = draw_on(&mut target, &[with(ORIGIN, 3, &empty)]);
+        assert_all_pixels_near(&rgba, CLEAR_BYTES, 1);
+        assert_eq!(uploads, 1);
+    }
+
+    #[test]
+    fn each_chunk_is_drawn_at_its_own_origin_with_an_empty_one_between() {
+        // Three chunks in origin order; the middle one has nothing to draw, so
+        // the third must take the second instance of the origin buffer, not
+        // the third.
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let mesh = block_mesh(&[[0, 0, 0]], grey(0.8));
+        let empty = ChunkMesh::new();
+        let left = [-3, 0, -6];
+        let middle = [0, 0, -6];
+        let right = [2, 0, -6];
+        let scene = [
+            with(left, 1, &mesh),
+            with(middle, 1, &empty),
+            with(right, 1, &mesh),
+        ];
+        let (rgba, uploads) = draw_on(&mut target, &scene);
+        assert_eq!(uploads, 3);
+        assert!(block_is_drawn(&rgba, left, [0, 0, 0]));
+        assert!(!block_is_drawn(&rgba, middle, [0, 0, 0]));
+        assert!(block_is_drawn(&rgba, right, [0, 0, 0]));
+    }
+
+    #[test]
+    fn more_chunks_than_the_first_origin_buffer_holds_are_all_drawn() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let mesh = block_mesh(&[[0, 0, 0]], grey(0.8));
+        // A grid of 11 by 3 blocks in view at z = -11, where the view is 15
+        // blocks wide.
+        let count = INITIAL_CHUNKS as i32 * 2 + 1;
+        let origins: Vec<[i32; 3]> = (0..count).map(|i| [i % 11 - 5, i / 11 - 1, -12]).collect();
+        let scene: Vec<SceneChunk<'_>> = origins.iter().map(|&o| with(o, 1, &mesh)).collect();
+        let (rgba, _) = draw_on(&mut target, &scene);
+        // The ends and the middle: with one origin wrong, one of them is
+        // not where it should be.
+        for i in [0, count as usize / 2, count as usize - 1] {
+            assert!(block_is_drawn(&rgba, origins[i], [0, 0, 0]), "chunk {i}");
+        }
+    }
+
+    #[test]
+    fn the_triangle_gauge_counts_cubes_and_meshes() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let loose = [CubeInstance {
+            center: [0.0, 0.0, -9.0],
+            size: 1.0,
+            color: [0.5, 0.5, 0.5, 1.0],
+        }];
+        let chunk_cubes = [CubeInstance {
+            center: [0.0, 0.0, -9.0],
+            size: 1.0,
+            color: [0.5, 0.5, 0.5, 1.0],
+        }; 2];
+        let two = block_mesh(&[[0, 0, 0], [2, 0, 0]], grey(0.8));
+        let chunks = [
+            with(ORIGIN, 1, &two),
+            SceneChunk {
+                origin: [32, 0, 0],
+                size: 32,
+                version: 1,
+                geometry: ChunkGeometry::Cubes(&chunk_cubes),
+            },
+        ];
+        let frame =
+            |target: &mut crate::Offscreen, cubes: &[CubeInstance], chunks: &[SceneChunk<'_>]| {
+                let (_, metrics) = render_frame(
+                    target,
+                    &Scene {
+                        clear: clear_color(),
+                        camera: origin_camera(),
+                        cubes,
+                        chunks,
+                    },
+                );
+                gauge(&metrics, RENDER_TRIANGLES)
+            };
+        // 1 loose cube, 2 cubes of a chunk and a mesh of 2 blocks: 12 each.
+        assert_eq!(frame(&mut target, &loose, &chunks), 12 * (1 + 2 + 2));
+        // The same scene again: nothing was uploaded, and it still draws.
+        assert_eq!(frame(&mut target, &loose, &chunks), 12 * 5);
+        assert_eq!(frame(&mut target, &[], &chunks[..1]), 24);
+        assert_eq!(frame(&mut target, &[], &[]), 0);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "a chunk mesh must be quads")]
+    fn a_chunk_mesh_that_breaks_its_invariant_is_refused_in_a_debug_build() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let mut mesh = block_mesh(&[[0, 0, 0]], grey(0.8));
+        mesh.indices[0] = 99;
+        draw_on(&mut target, &[with(ORIGIN, 1, &mesh)]);
+    }
+}

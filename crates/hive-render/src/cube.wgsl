@@ -17,7 +17,8 @@ struct Camera {
 const SUN_DIRECTION: vec3<f32> = normalize(vec3<f32>(0.3, 1.0, 0.5));
 // Light that reaches every face, and the part that depends on the angle to the
 // sun. Linear, so the colors below multiply in linear space and the sRGB view
-// of the target does the encoding.
+// of the target does the encoding. `mesh.wgsl` copies all three constants: they
+// must agree, so that a chunk looks the same drawn as cubes or as a mesh.
 const AMBIENT: f32 = 0.25;
 const DIFFUSE: f32 = 0.75;
 

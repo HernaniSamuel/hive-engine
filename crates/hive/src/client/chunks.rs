@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use hive_render::{CubeInstance, SceneChunk};
+use hive_render::{ChunkGeometry, CubeInstance, SceneChunk};
 use hive_world::{BlockId, Chunk, ChunkPos, World};
 
 use crate::CHUNK_SIZE;
@@ -89,7 +89,7 @@ impl ChunkCubes {
                     origin: [origin.x, origin.y, origin.z],
                     size: CHUNK_SIZE.unsigned_abs(),
                     version: entry.version,
-                    cubes: &entry.cubes,
+                    geometry: ChunkGeometry::Cubes(&entry.cubes),
                 }
             })
             .collect()
@@ -160,6 +160,14 @@ mod tests {
         WorldPos::new(x, y, z)
     }
 
+    /// The cubes of a chunk the cache handed out.
+    fn cubes<'a>(chunk: &SceneChunk<'a>) -> &'a [CubeInstance] {
+        match chunk.geometry {
+            ChunkGeometry::Cubes(cubes) => cubes,
+            ChunkGeometry::Mesh(_) => panic!("this cache makes cubes"),
+        }
+    }
+
     #[test]
     fn a_chunk_becomes_one_instance_per_non_air_block_centred_in_its_block() {
         let (mut world, red, blue) = world();
@@ -185,7 +193,7 @@ mod tests {
         );
         // Storage order: x fastest, then z, then y.
         assert_eq!(
-            chunks[0].cubes,
+            cubes(&chunks[0]),
             [
                 CubeInstance {
                     center: [0.5, 0.5, 0.5],
@@ -215,9 +223,9 @@ mod tests {
         cache.update(&world);
         let chunks = cache.scene_chunks();
         assert_eq!(chunks[0].origin, [-32, 0, 32]);
-        assert_eq!(chunks[0].cubes.len(), 1);
+        assert_eq!(cubes(&chunks[0]).len(), 1);
         assert_eq!(
-            chunks[0].cubes[0].center.map(f32::to_bits),
+            cubes(&chunks[0])[0].center.map(f32::to_bits),
             [-0.5, 0.5, 32.5].map(f32::to_bits)
         );
     }
@@ -228,13 +236,13 @@ mod tests {
         world.set_block(at(1, 2, 3), red).unwrap();
         let mut cache = ChunkCubes::new();
         assert_eq!(cache.update(&world), 1);
-        let before = cache.scene_chunks()[0].cubes.as_ptr();
+        let before = cubes(&cache.scene_chunks()[0]).as_ptr();
         assert_eq!(cache.update(&world), 0);
         assert_eq!(cache.update(&world), 0);
         let chunks = cache.scene_chunks();
         // The same cubes, in the same place.
-        assert_eq!(chunks[0].cubes.as_ptr(), before);
-        assert_eq!(chunks[0].cubes.len(), 1);
+        assert_eq!(cubes(&chunks[0]).as_ptr(), before);
+        assert_eq!(cubes(&chunks[0]).len(), 1);
     }
 
     #[test]
@@ -250,8 +258,8 @@ mod tests {
         world.set_block(at(1, 2, 4), blue).unwrap();
         assert_eq!(cache.update(&world), 1);
         let chunks = cache.scene_chunks();
-        assert_eq!(chunks[0].cubes.len(), 2);
-        assert_eq!(chunks[1].cubes.len(), 1);
+        assert_eq!(cubes(&chunks[0]).len(), 2);
+        assert_eq!(cubes(&chunks[1]).len(), 1);
         assert_eq!(chunks[1].version, version_of_far);
         assert_eq!(
             chunks[0].version,
@@ -264,7 +272,7 @@ mod tests {
         // A block turned to air leaves no instance.
         world.set_block(at(1, 2, 3), BlockId::AIR).unwrap();
         assert_eq!(cache.update(&world), 1);
-        assert_eq!(cache.scene_chunks()[0].cubes.len(), 1);
+        assert_eq!(cubes(&cache.scene_chunks()[0]).len(), 1);
     }
 
     #[test]
