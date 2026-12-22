@@ -37,6 +37,7 @@ fn fixture() -> Fixture {
             BlockProperties {
                 color: STONE_COLOR,
                 opaque: true,
+                textures: None,
             },
         )
         .unwrap();
@@ -46,6 +47,7 @@ fn fixture() -> Fixture {
             BlockProperties {
                 color: [0.1, 0.2, 0.3],
                 opaque: false,
+                textures: None,
             },
         )
         .unwrap();
@@ -417,6 +419,7 @@ fn an_id_the_table_lacks_is_not_opaque_and_magenta() {
     let props = BlockProperties {
         color: [0.0; 3],
         opaque: true,
+        textures: None,
     };
     big.register("game:a", props).unwrap();
     let extra = big.register("game:b", props).unwrap();

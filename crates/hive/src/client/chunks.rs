@@ -259,6 +259,7 @@ mod tests {
                 BlockProperties {
                     color: [1.0, 0.25, 0.5],
                     opaque: true,
+                    textures: None,
                 },
             )
             .unwrap();
@@ -268,6 +269,7 @@ mod tests {
                 BlockProperties {
                     color: [0.0, 0.5, 1.0],
                     opaque: true,
+                    textures: None,
                 },
             )
             .unwrap();

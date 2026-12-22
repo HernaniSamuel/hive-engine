@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0016, 0017 (builds on 0012, 0014)
 Implementer model: sonnet
+Base: 51293780570effee46ffa274168b150b91817cf9
 Goal: blocks drawn with textures the game declares, one per face, from one
 texture array.
 
@@ -174,7 +175,7 @@ Dependencies: no new one. `png` 0.18.1 (pure Rust, already built for wasm by
 `hive`) is now also used by `hive-assets`.
 
 ## 1. feat(world): let a block name a texture for each face
-- Status: todo
+- Status: done
 - Changes: `registry.rs`, `lib.rs`; `textures: None` wherever
   `BlockProperties` is built (`hive`, tests, benchmark); `hive`'s `setup.rs`,
   whose match on `RegistryError` is exhaustive: the two new `SetupError`
@@ -183,6 +184,28 @@ Dependencies: no new one. `png` 0.18.1 (pure Rust, already built for wasm by
   name and a 257th texture are refused, leaving the builder unchanged; a block
   may share a texture's name; a block naming an id of a larger builder is
   refused; `by_face` order.
+- Decisions:
+  - `MAX_TEXTURES` is public in `hive-world`: `SetupError`'s message and the
+    tests read the one number.
+  - One `RegistryError` for both declarations, with `UnknownTexture`,
+    `DuplicateTexture` and `TooManyTextures` after `TooManyBlocks`: each
+    method still checks in the order of the variants. `register` checks the
+    texture ids last, so the four earlier errors are unchanged.
+  - The name and namespace checks moved to a private `check_name`, so blocks
+    and textures cannot drift apart.
+  - An id is unknown when its index is not below the builder's texture count.
+    One of a builder with no more textures passes, as with `BlockId`: an id is
+    only a number, and tagging ids with their builder is not worth it.
+  - Texture names are a `Vec<String>` searched in order, with no map: at most
+    256, searched only by declarations, and nothing looks a texture up by name.
+  - `TextureId` and `BlockTextures` derive the traits of `BlockId`;
+    `all`, `column` and `by_face` are `const fn`.
+  - The messages of `SetupError::UnknownTexture`, `TooManyTextures` and the
+    reworded `DuplicateName` are not tested: no game can raise them for a
+    texture before step 5, which tests them.
+  - ARCHITECTURE.md does not change: its `hive-world` row already says block
+    registry, and no contract it describes changes. The table of orientation
+    and the Game API come with the steps that use them.
 
 ## 2. feat(assets): decode PNG textures and make their mip levels
 - Status: todo

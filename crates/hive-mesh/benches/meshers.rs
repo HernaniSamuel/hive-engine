@@ -56,6 +56,7 @@ fn world_with(mut solid: impl FnMut(i32, i32, i32) -> bool) -> (World, BlockTabl
             BlockProperties {
                 color: [0.5, 0.5, 0.5],
                 opaque: true,
+                textures: None,
             },
         )
         .unwrap();

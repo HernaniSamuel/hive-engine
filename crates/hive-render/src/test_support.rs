@@ -185,6 +185,7 @@ fn mesh_of_blocks(mesher: &dyn Mesher, cells: &[[i32; 3]], color: [f32; 3]) -> C
             BlockProperties {
                 color,
                 opaque: true,
+                textures: None,
             },
         )
         .expect("a fresh registry takes a valid name");

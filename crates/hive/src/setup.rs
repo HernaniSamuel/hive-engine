@@ -5,7 +5,8 @@ use std::fmt;
 use std::ops::RangeInclusive;
 
 use hive_world::{
-    BlockId, BlockProperties, BlockRegistry, RegistryBuilder, RegistryError, is_valid_name,
+    BlockId, BlockProperties, BlockRegistry, MAX_TEXTURES, RegistryBuilder, RegistryError,
+    is_valid_name,
 };
 
 use crate::input::{ActionId, Button, MAX_ACTIONS};
@@ -61,7 +62,8 @@ pub enum SetupError {
     /// `[a-z0-9_]`.
     InvalidName(String),
     /// A declaration of this kind has the name already: actions and parameters
-    /// share one namespace, and blocks have their own (ADR 0012).
+    /// share one namespace; blocks and textures each have their own (ADR
+    /// 0012).
     DuplicateName(String),
     /// The block's name is in the `hive` namespace, which is the engine's.
     ReservedNamespace(String),
@@ -76,6 +78,11 @@ pub enum SetupError {
     TooManyParams,
     /// More than 65 535 blocks besides `hive:air`.
     TooManyBlocks,
+    /// More than 256 textures.
+    TooManyTextures,
+    /// The block with this name has a face with a texture that was not
+    /// declared.
+    UnknownTexture(String),
 }
 
 impl fmt::Display for SetupError {
@@ -90,7 +97,7 @@ impl fmt::Display for SetupError {
                 write!(
                     f,
                     "{name:?} is declared twice (actions and parameters share names, \
-                     blocks have their own)"
+                     blocks and textures each have their own)"
                 )
             }
             Self::ReservedNamespace(name) => {
@@ -115,6 +122,12 @@ impl fmt::Display for SetupError {
             }
             Self::TooManyBlocks => {
                 write!(f, "more than 65535 blocks declared besides hive:air")
+            }
+            Self::TooManyTextures => {
+                write!(f, "more than {MAX_TEXTURES} textures declared")
+            }
+            Self::UnknownTexture(name) => {
+                write!(f, "block {name:?} names a texture that was not declared")
             }
         }
     }
@@ -242,14 +255,20 @@ impl Setup {
         let properties = BlockProperties {
             color: [def.color.r, def.color.g, def.color.b],
             opaque: def.opaque,
+            textures: None,
         };
         self.blocks
             .register(&def.name, properties)
             .map_err(|error| match error {
                 RegistryError::InvalidName(name) => SetupError::InvalidName(name),
                 RegistryError::ReservedNamespace(name) => SetupError::ReservedNamespace(name),
-                RegistryError::DuplicateName(name) => SetupError::DuplicateName(name),
+                // A repeated name of any kind is one error to a game.
+                RegistryError::DuplicateName(name) | RegistryError::DuplicateTexture(name) => {
+                    SetupError::DuplicateName(name)
+                }
                 RegistryError::TooManyBlocks => SetupError::TooManyBlocks,
+                RegistryError::UnknownTexture(name) => SetupError::UnknownTexture(name),
+                RegistryError::TooManyTextures => SetupError::TooManyTextures,
             })
     }
 

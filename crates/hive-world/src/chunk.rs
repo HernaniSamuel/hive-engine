@@ -101,6 +101,7 @@ mod tests {
                     crate::BlockProperties {
                         color: [1.0; 3],
                         opaque: true,
+                        textures: None,
                     },
                 )
                 .unwrap();
