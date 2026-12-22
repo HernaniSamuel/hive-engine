@@ -25,7 +25,7 @@ use crate::CHUNK_SIZE;
 /// The versions a chunk was built from: its own and its six neighbours', in the
 /// order of [`Face::ALL`]. A missing neighbour is 0, which no chunk has: the
 /// world stamps a chunk the first time it changes, from 1 (`hive-world`'s
-/// `World` docs), so a neighbour appearing is a difference.
+/// `World` docs), so a neighbour appearing or disappearing is a difference.
 type SeenVersions = [u64; 7];
 
 /// What a chunk was built into: cubes or a mesh. Holding one at a time frees
@@ -136,7 +136,8 @@ impl ChunkCache {
     /// A chunk is built when it is new to the cache, when its version differs
     /// from the one last built from, when the mode differs, when (in the mesh
     /// modes) the version of one of its six face neighbours differs or a
-    /// neighbour appeared (a mesh reads them; `cubes` does not), and in every
+    /// neighbour appeared or disappeared (a mesh reads them; `cubes` does not),
+    /// and in every
     /// frame with `settings.remesh_every_frame`. Chunks the world no longer has
     /// are dropped.
     ///
@@ -168,9 +169,11 @@ impl ChunkCache {
         };
         let mut rebuilt = 0;
         for (pos, chunk) in world.chunks() {
-            // The view's six lookups are what tell the neighbours' versions, so
-            // it is made for every chunk every frame in the mesh modes: one
-            // chunk now, and M7 measures it when there are many.
+            // The view's six neighbour lookups are what tell their versions,
+            // so it is made for every chunk every frame in the mesh modes. The
+            // sandbox's terrain holds up to 1024 chunks (16 x 4 x 16; all-air
+            // ones are not held), so that is about 6,000 lookups a frame even
+            // when nothing changed. Not optimized here: M7 owns that.
             let view = mesher.and_then(|_| ChunkView::new(world, &self.table, pos));
             let seen = seen_versions(chunk, view.as_ref());
             let current = self
@@ -200,8 +203,9 @@ impl ChunkCache {
             rebuilt += 1;
         }
         // Every chunk of the world is cached now: what else is kept is gone
-        // from the world. One lookup per entry, a frame; M7 (unloading) may
-        // want a cheaper way once there are many chunks.
+        // from the world. This is one more lookup per entry every frame, up to
+        // 1024 on the sandbox's terrain; M7 (which adds unloading) owns making
+        // it cheaper.
         self.entries.retain(|pos, _| world.chunk(*pos).is_some());
 
         metrics.gauge(MESH_CHUNKS, rebuilt as u64);
@@ -578,6 +582,27 @@ mod tests {
             };
             assert_eq!(mesh(&chunks[0]).quad_count(), expected, "{drawing:?}");
             assert_eq!(mesh(&chunks[1]).quad_count(), expected, "{drawing:?}");
+        }
+    }
+
+    #[test]
+    fn a_neighbour_that_disappears_rebuilds_the_chunk_and_shows_its_face() {
+        for drawing in MESH_MODES {
+            let (mut world, red, _) = world();
+            // Chunks (0, 0, 0) and (1, 0, 0), their blocks touching.
+            world
+                .set_blocks(&[(at(31, 5, 5), red), (at(32, 5, 5), red)])
+                .unwrap();
+            let mut cache = new_cache(&world);
+            update(&mut cache, &world, drawing);
+
+            // All air removes the chunk: its seen version goes back to 0.
+            let next = ChunkPos::new(1, 0, 0).unwrap();
+            assert!(world.replace_chunk(next, &ChunkBlocks::new()).unwrap());
+            assert_eq!(update(&mut cache, &world, drawing), 1, "{drawing:?}");
+            let chunks = cache.scene_chunks();
+            assert_eq!(chunks.len(), 1);
+            assert_eq!(mesh(&chunks[0]).quad_count(), 6, "{drawing:?}");
         }
     }
 

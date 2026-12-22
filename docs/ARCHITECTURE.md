@@ -261,7 +261,8 @@ instance per non-air block, M3), `NaiveMesh` or `CullingMesh` (the mesh of
 `hive-mesh`'s mesher of that name; the default is the culling one). It builds a
 chunk only when it has to: the chunk's version changed (the world's), the mode
 changed, `remesh every frame` is on, or (in the mesh modes, which read the six
-face neighbours) a neighbour's version changed or a neighbour appeared. In a
+face neighbours) a neighbour's version changed or a neighbour appeared or
+disappeared. In a
 world of more than `MAX_DEBUG_DRAWING_CHUNKS` (8) chunks it builds culling
 meshes whatever the mode says, since `cubes` and `naive` draw every face and a
 large world would not fit in memory; the panel then says so under the group
