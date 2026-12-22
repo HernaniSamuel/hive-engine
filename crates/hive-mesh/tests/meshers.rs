@@ -641,7 +641,7 @@ fn quad_keys(mesh: &ChunkMesh) -> Vec<(u32, [u32; 3])> {
 fn culling_drops_exactly_the_faces_an_opaque_block_hides_on_noise() {
     let mut f = fixture();
     // Three states from a fixed xorshift: air, stone, glass; in the chunk and
-    // in the two neighbours the border faces read.
+    // in the six neighbours the border faces read.
     let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut next = move || {
         state ^= state << 13;
@@ -650,7 +650,11 @@ fn culling_drops_exactly_the_faces_an_opaque_block_hides_on_noise() {
         state >> 33
     };
     let mut edits = Vec::new();
-    for pos in [chunk_pos(0, 0, 0), chunk_pos(1, 0, 0), chunk_pos(0, -1, 0)] {
+    let neighbours = Face::ALL.map(|face| {
+        let [x, y, z] = face.normal();
+        chunk_pos(x, y, z)
+    });
+    for pos in [chunk_pos(0, 0, 0)].into_iter().chain(neighbours) {
         let o = pos.origin();
         for y in 0..32 {
             for z in 0..32 {
@@ -676,7 +680,8 @@ fn culling_drops_exactly_the_faces_an_opaque_block_hides_on_noise() {
     let all: HashSet<_> = naive_keys.iter().copied().collect();
     assert!(kept.is_subset(&all), "culling invented a face");
 
-    let mut dropped = 0;
+    // How many faces each neighbour's blocks hid, in `Face::ALL` order.
+    let mut dropped_at_border = [0; 6];
     for (face, corner) in naive_keys.iter().filter(|k| !kept.contains(k)) {
         let face = Face::ALL[*face as usize];
         let normal = face.normal();
@@ -693,9 +698,14 @@ fn culling_drops_exactly_the_faces_an_opaque_block_hides_on_noise() {
             f.table.is_opaque(f.world.block(across)),
             "{face:?} of {cell:?} was dropped with no opaque block across it"
         );
-        dropped += 1;
+        if across.chunk() != chunk_pos(0, 0, 0) {
+            dropped_at_border[face.index() as usize] += 1;
+        }
     }
-    assert!(dropped > 0);
+    assert!(
+        dropped_at_border.iter().all(|&count| count > 0),
+        "a neighbour hid nothing: {dropped_at_border:?}"
+    );
     // And the other way round: every kept face has no opaque block across it.
     for (face, corner) in &kept {
         let face = Face::ALL[*face as usize];
