@@ -1,6 +1,8 @@
-//! A chunk: [`CHUNK_SIZE`]³ blocks and the version of its last change.
+//! A chunk's [`CHUNK_SIZE`]³ blocks: [`ChunkBlocks`], which anyone may write,
+//! and [`Chunk`], the blocks a world holds with the version of their last
+//! change.
 //!
-//! Outside this crate a chunk is read-only; only [`World`](crate::World)
+//! Outside this crate a [`Chunk`] is read-only; only [`World`](crate::World)
 //! writes it, so it can stamp the version (ADR 0013).
 
 use std::fmt;
@@ -11,20 +13,106 @@ use crate::registry::BlockId;
 /// Blocks in a chunk.
 const VOLUME: usize = (CHUNK_SIZE as usize).pow(3);
 
-/// A cube of [`CHUNK_SIZE`]³ blocks.
+/// The blocks of one chunk, a cube of [`CHUNK_SIZE`]³, on their own: no
+/// position and no version.
+///
+/// For code that makes a whole chunk and hands it to a world with
+/// [`World::replace_chunk`](crate::World::replace_chunk), such as a generator.
+/// It can be written over and reused, which keeps its allocation.
+///
+/// Any [`BlockId`] can be written here: a world checks the ids against its
+/// registry when the blocks are handed to it.
 ///
 /// Storage is a flat array indexed `x + 32·z + 1024·y` (64 KiB), private so
-/// that it can change to a palette or a tree without touching its readers
-/// (contract 1). A chunk is only read outside the crate: [`get`], [`blocks`]
-/// and [`version`].
+/// that it can change to a palette or a tree without touching its users
+/// (contract 1).
+#[derive(PartialEq, Eq)]
+pub struct ChunkBlocks {
+    /// Exactly [`VOLUME`] ids, a slice rather than an array so that making one
+    /// never puts 64 KiB on the stack (small on the web).
+    ids: Box<[BlockId]>,
+}
+
+impl ChunkBlocks {
+    /// A chunk of air.
+    pub fn new() -> Self {
+        Self {
+            ids: vec![BlockId::AIR; VOLUME].into_boxed_slice(),
+        }
+    }
+
+    /// The block at `local`.
+    pub fn get(&self, local: LocalPos) -> BlockId {
+        self.ids[local.index()]
+    }
+
+    /// Writes `id` at `local`.
+    pub fn set(&mut self, local: LocalPos, id: BlockId) {
+        self.ids[local.index()] = id;
+    }
+
+    /// Writes `id` at every position.
+    pub fn fill(&mut self, id: BlockId) {
+        self.ids.fill(id);
+    }
+
+    /// Every block, air included: all 32 768 positions in storage order (`x`
+    /// fastest, then `z`, then `y`).
+    pub fn blocks(&self) -> impl Iterator<Item = (LocalPos, BlockId)> + '_ {
+        self.ids
+            .iter()
+            .enumerate()
+            .map(|(i, &id)| (LocalPos::from_index(i), id))
+    }
+
+    /// Whether every block is air.
+    pub(crate) fn is_air(&self) -> bool {
+        self.ids.iter().all(|&id| id == BlockId::AIR)
+    }
+
+    /// The first id, in storage order, whose index is not below `len`: one
+    /// that a registry of `len` blocks did not give.
+    pub(crate) fn first_id_from(&self, len: usize) -> Option<BlockId> {
+        self.ids.iter().copied().find(|id| id.index() >= len)
+    }
+
+    /// Makes these blocks equal to `other`'s, in the same allocation.
+    pub(crate) fn copy_from(&mut self, other: &Self) {
+        self.ids.copy_from_slice(&other.ids);
+    }
+
+    fn non_air(&self) -> usize {
+        self.ids.iter().filter(|&&id| id != BlockId::AIR).count()
+    }
+}
+
+impl Default for ChunkBlocks {
+    /// A chunk of air, as [`ChunkBlocks::new`].
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for ChunkBlocks {
+    // Not the blocks: there are 32 768.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChunkBlocks")
+            .field("non_air_blocks", &self.non_air())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A chunk of a world: [`CHUNK_SIZE`]³ blocks and the version of their last
+/// change.
+///
+/// It is only read outside the crate: [`get`], [`blocks`] and [`version`]. The
+/// storage is private (contract 1), as [`ChunkBlocks`]'s is.
 ///
 /// [`get`]: Chunk::get
 /// [`blocks`]: Chunk::blocks
 /// [`version`]: Chunk::version
 pub struct Chunk {
-    /// Exactly [`VOLUME`] ids, a slice rather than an array so that making one
-    /// never puts 64 KiB on the stack (small on the web).
-    blocks: Box<[BlockId]>,
+    blocks: ChunkBlocks,
     version: u64,
 }
 
@@ -33,23 +121,20 @@ impl Chunk {
     /// a block.
     pub(crate) fn new() -> Self {
         Self {
-            blocks: vec![BlockId::AIR; VOLUME].into_boxed_slice(),
+            blocks: ChunkBlocks::new(),
             version: 0,
         }
     }
 
     /// The block at `local`.
     pub fn get(&self, local: LocalPos) -> BlockId {
-        self.blocks[local.index()]
+        self.blocks.get(local)
     }
 
     /// Every block of the chunk, air included: all 32 768 positions in storage
     /// order (`x` fastest, then `z`, then `y`).
     pub fn blocks(&self) -> impl Iterator<Item = (LocalPos, BlockId)> + '_ {
-        self.blocks
-            .iter()
-            .enumerate()
-            .map(|(i, &id)| (LocalPos::from_index(i), id))
+        self.blocks.blocks()
     }
 
     /// The version of the last change to this chunk, taken from the world's
@@ -63,10 +148,19 @@ impl Chunk {
     /// Writes `id` at `local` and says whether the block changed. The version
     /// is the caller's to stamp.
     pub(crate) fn set(&mut self, local: LocalPos, id: BlockId) -> bool {
-        let slot = &mut self.blocks[local.index()];
-        let changed = *slot != id;
-        *slot = id;
+        let changed = self.blocks.get(local) != id;
+        self.blocks.set(local, id);
         changed
+    }
+
+    /// All the blocks, to compare with others.
+    pub(crate) fn content(&self) -> &ChunkBlocks {
+        &self.blocks
+    }
+
+    /// Copies `blocks` over the chunk's. The version is the caller's to stamp.
+    pub(crate) fn replace(&mut self, blocks: &ChunkBlocks) {
+        self.blocks.copy_from(blocks);
     }
 
     pub(crate) fn set_version(&mut self, version: u64) {
@@ -77,10 +171,9 @@ impl Chunk {
 impl fmt::Debug for Chunk {
     // Not the blocks: there are 32 768.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let solid = self.blocks.iter().filter(|&&id| id != BlockId::AIR).count();
         f.debug_struct("Chunk")
             .field("version", &self.version)
-            .field("non_air_blocks", &solid)
+            .field("non_air_blocks", &self.blocks.non_air())
             .finish_non_exhaustive()
     }
 }
@@ -145,6 +238,31 @@ mod tests {
         assert!(chunk.set(at, stone));
         assert!(!chunk.set(at, stone));
         assert_eq!(chunk.get(at), stone);
+    }
+
+    #[test]
+    fn chunk_blocks_are_air_until_written_and_read_back() {
+        let mut blocks = ChunkBlocks::default();
+        assert!(blocks == ChunkBlocks::new());
+        assert!(blocks.is_air());
+        assert_eq!(blocks.blocks().count(), 32_768);
+
+        let stone = id(1);
+        let at = LocalPos::new(3, 2, 1).unwrap();
+        blocks.set(at, stone);
+        assert_eq!(blocks.get(at), stone);
+        assert!(!blocks.is_air());
+        let solid: Vec<_> = blocks
+            .blocks()
+            .filter(|&(_, b)| b != BlockId::AIR)
+            .collect();
+        assert_eq!(solid, [(at, stone)]);
+
+        blocks.fill(stone);
+        assert!(blocks.blocks().all(|(_, b)| b == stone));
+        assert!(format!("{blocks:?}").contains("non_air_blocks: 32768"));
+        blocks.fill(BlockId::AIR);
+        assert!(blocks.is_air());
     }
 
     #[test]

@@ -1,0 +1,231 @@
+//! The ordered stages that make a chunk (ADR 0019), and the definition a game
+//! gives to get the engine's own (ADR 0018).
+
+use hive_world::{BlockId, ChunkBlocks, ChunkPos, is_valid_name};
+
+use crate::seed;
+use crate::stage::{Stage, StageContext};
+use crate::terrain::{Terrain, TerrainDef};
+
+/// What a game says about the world to generate: the seed and each engine
+/// stage's settings, as plain data (ADR 0018).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorldGenDef {
+    /// The world's seed: every stage's seeds come from it.
+    pub seed: u64,
+    /// The settings of the stage `hive:terrain`.
+    pub terrain: TerrainDef,
+}
+
+impl WorldGenDef {
+    /// This definition with every setting brought into its range, a NaN
+    /// becoming the minimum. Two definitions that clamp to the same one
+    /// generate the same world.
+    #[must_use]
+    pub fn clamped(self) -> Self {
+        Self {
+            terrain: self.terrain.clamped(),
+            ..self
+        }
+    }
+}
+
+/// Generates chunks by running an ordered list of [`Stage`]s over each one.
+pub struct Generator {
+    /// Each stage with its seed, in running order.
+    stages: Vec<(u64, Box<dyn Stage>)>,
+}
+
+impl Generator {
+    /// A generator that runs the engine's stages with the settings of `def`,
+    /// clamped to their ranges ([`WorldGenDef::clamped`]).
+    pub fn new(def: &WorldGenDef) -> Self {
+        Self::with_stages(def.seed, vec![Box::new(Terrain::new(def.terrain))])
+    }
+
+    /// A generator that runs `stages` in the order given, in the world of seed
+    /// `seed`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a stage's name is not `namespace:name`
+    /// ([`is_valid_name`]) or if two stages have the same name: both are
+    /// mistakes in the code that lists them, not input.
+    pub fn with_stages(seed: u64, stages: Vec<Box<dyn Stage>>) -> Self {
+        // Read once, so the name checked is the name the seed comes from.
+        let names: Vec<String> = stages.iter().map(|s| s.name().to_owned()).collect();
+        for (i, name) in names.iter().enumerate() {
+            assert!(
+                is_valid_name(name),
+                "stage name {name:?} is not `namespace:name`"
+            );
+            assert!(
+                !names[..i].contains(name),
+                "stage name {name:?} is used twice"
+            );
+        }
+        let stages = stages
+            .into_iter()
+            .zip(&names)
+            .map(|(stage, name)| (seed::stage_seed(seed, name), stage))
+            .collect();
+        Self { stages }
+    }
+
+    /// Generates the chunk at `pos` into `out`: clears it to air, then runs the
+    /// stages in order. What `out` held before does not matter, so one can be
+    /// reused from chunk to chunk.
+    pub fn generate(&self, pos: ChunkPos, out: &mut ChunkBlocks) {
+        out.fill(BlockId::AIR);
+        for (stage_seed, stage) in &self.stages {
+            stage.run(&StageContext::new(pos, *stage_seed), out);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use hive_world::{BlockProperties, LocalPos, RegistryBuilder};
+
+    use super::*;
+
+    /// What a stage saw: its name, position, two seeds and the block it found
+    /// at the probed position.
+    #[derive(Debug, Clone, PartialEq)]
+    struct Seen {
+        name: &'static str,
+        position: ChunkPos,
+        stage_seed: u64,
+        chunk_seed: u64,
+        found: BlockId,
+    }
+
+    type Log = Arc<Mutex<Vec<Seen>>>;
+
+    /// Logs what it sees and writes `writes` at the probed position.
+    struct Probe {
+        name: &'static str,
+        writes: BlockId,
+        log: Log,
+    }
+
+    impl Stage for Probe {
+        fn name(&self) -> &str {
+            self.name
+        }
+
+        fn run(&self, context: &StageContext, blocks: &mut ChunkBlocks) {
+            self.log.lock().unwrap().push(Seen {
+                name: self.name,
+                position: context.position(),
+                stage_seed: context.stage_seed(),
+                chunk_seed: context.chunk_seed(),
+                found: blocks.get(probed()),
+            });
+            blocks.set(probed(), self.writes);
+        }
+    }
+
+    fn probed() -> LocalPos {
+        LocalPos::new(1, 2, 3).expect("in range")
+    }
+
+    fn pos(x: i32, y: i32, z: i32) -> ChunkPos {
+        ChunkPos::new(x, y, z).expect("in range")
+    }
+
+    fn two_blocks() -> [BlockId; 2] {
+        let mut registry = RegistryBuilder::new();
+        ["test:stone", "test:dirt"].map(|name| {
+            let properties = BlockProperties {
+                color: [0.5; 3],
+                opaque: true,
+                textures: None,
+            };
+            registry.register(name, properties).expect("a new name")
+        })
+    }
+
+    fn probe(name: &'static str, writes: BlockId, log: &Log) -> Box<dyn Stage> {
+        Box::new(Probe {
+            name,
+            writes,
+            log: Arc::clone(log),
+        })
+    }
+
+    #[test]
+    fn stages_run_in_order_on_a_cleared_chunk() {
+        let [stone, dirt] = two_blocks();
+        let log = Log::default();
+        let generator = Generator::with_stages(
+            1,
+            vec![probe("test:a", stone, &log), probe("test:b", dirt, &log)],
+        );
+        let mut out = ChunkBlocks::new();
+        out.fill(dirt);
+
+        generator.generate(pos(4, -5, 6), &mut out);
+
+        let seen = log.lock().unwrap();
+        let order: Vec<_> = seen.iter().map(|s| (s.name, s.found)).collect();
+        assert_eq!(order, [("test:a", BlockId::AIR), ("test:b", stone)]);
+        assert!(seen.iter().all(|s| s.position == pos(4, -5, 6)));
+        let written: Vec<_> = out.blocks().filter(|&(_, id)| id != BlockId::AIR).collect();
+        assert_eq!(written, [(probed(), dirt)]);
+    }
+
+    #[test]
+    fn a_stage_s_seeds_do_not_depend_on_the_other_stages() {
+        let [stone, _] = two_blocks();
+        let seeds_of_b = |names: &[&'static str]| {
+            let log = Log::default();
+            let stages = names.iter().map(|n| probe(n, stone, &log)).collect();
+            Generator::with_stages(9, stages).generate(pos(1, 2, 3), &mut ChunkBlocks::new());
+            let seen = log.lock().unwrap();
+            let b = seen.iter().find(|s| s.name == "test:b").expect("b ran");
+            (b.stage_seed, b.chunk_seed)
+        };
+        let alone = seeds_of_b(&["test:b"]);
+        assert_eq!(alone, seeds_of_b(&["test:a", "test:b"]));
+        assert_eq!(alone, seeds_of_b(&["test:b", "test:c"]));
+        assert_eq!(alone, seeds_of_b(&["test:c", "test:b", "test:a"]));
+    }
+
+    #[test]
+    fn a_context_s_seeds_come_from_the_world_the_name_and_the_position() {
+        let [stone, _] = two_blocks();
+        let log = Log::default();
+        for (world, chunk) in [(1, pos(0, 0, 0)), (1, pos(1, 0, 0)), (2, pos(0, 0, 0))] {
+            Generator::with_stages(world, vec![probe("test:a", stone, &log)])
+                .generate(chunk, &mut ChunkBlocks::new());
+        }
+        let seen = log.lock().unwrap();
+        let [first, moved, other_world] = &seen[..] else {
+            panic!("three runs: {seen:?}");
+        };
+        assert_eq!(first.stage_seed, seed::stage_seed(1, "test:a"));
+        assert_eq!(first.stage_seed, moved.stage_seed);
+        assert_ne!(first.chunk_seed, moved.chunk_seed);
+        assert_ne!(first.stage_seed, other_world.stage_seed);
+        assert_ne!(first.chunk_seed, other_world.chunk_seed);
+    }
+
+    #[test]
+    #[should_panic(expected = "is not `namespace:name`")]
+    fn a_malformed_name_panics() {
+        Generator::with_stages(1, vec![probe("terrain", BlockId::AIR, &Log::default())]);
+    }
+
+    #[test]
+    #[should_panic(expected = "is used twice")]
+    fn a_repeated_name_panics() {
+        let log = Log::default();
+        let stages = ["test:a", "test:b", "test:a"]
+            .map(|name| probe(name, BlockId::AIR, &log))
+            .into();
+        Generator::with_stages(1, stages);
+    }
+}

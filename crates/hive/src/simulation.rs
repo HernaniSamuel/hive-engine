@@ -42,7 +42,9 @@ impl<G: Game> Simulation<G> {
         })
     }
 
-    /// Runs one tick with `input` and the world, then advances [`tick`](Self::tick).
+    /// Runs one tick with `input` and the world, generates the next chunks of
+    /// the terrain the game asked for ([`World::generate`]), then advances
+    /// [`tick`](Self::tick).
     ///
     /// `input` is handed to the game as it is: unlike
     /// [`Runner::step`](crate::Runner::step), which takes it from its
@@ -50,6 +52,7 @@ impl<G: Game> Simulation<G> {
     /// checked: the caller numbers its inputs with [`tick`](Self::tick).
     pub fn step(&mut self, input: &TickInput) {
         self.game.tick(input, &mut self.world);
+        self.world.generate_step();
         self.tick = Tick(self.tick.0 + 1);
     }
 

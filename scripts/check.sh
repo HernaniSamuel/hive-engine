@@ -16,7 +16,7 @@ dir=target/check
 # ADR 0004, item 9: the simulation builds without a window or a GPU. The
 # headless build of `hive` must compile cleanly and pull in neither winit nor
 # wgpu (the pattern also catches `wgpu-core` and the like), and its direct
-# dependencies are glam and `hive-world` only.
+# dependencies are glam, `hive-world` and `hive-worldgen` only.
 headless() {
     cargo clippy -p hive --no-default-features --all-targets -- -D warnings || return $?
     tree=$(cargo tree -p hive --no-default-features -e normal) || return $?
@@ -24,16 +24,30 @@ headless() {
         echo "error: the headless build of hive depends on winit or wgpu"
         return 1
     fi
-    # ADR 0013: besides glam (ADR 0010), the headless build may use hive-world
-    # and nothing else. `--depth 1 --prefix none` lists the direct normal
+    # Besides glam (ADR 0010), the headless build may use hive-world (ADR 0013)
+    # and hive-worldgen (ADR 0018), and nothing else. `--depth 1 --prefix none` lists the direct normal
     # dependencies, one name per line after the first, which is `hive` itself.
     direct=$(cargo tree -p hive --no-default-features -e normal --depth 1 --prefix none) || return $?
-    extra=$(printf '%s\n' "$direct" | awk 'NR > 1 { print $1 }' | grep -v -x -e glam -e hive-world)
+    extra=$(printf '%s\n' "$direct" | awk 'NR > 1 { print $1 }' | grep -v -x -e glam -e hive-world -e hive-worldgen)
     if [ -n "$extra" ]; then
         printf '%s\n' "$extra"
-        echo "error: the headless build of hive has normal dependencies besides glam and hive-world"
+        echo "error: the headless build of hive has normal dependencies besides glam, hive-world and hive-worldgen"
         return 1
     fi
+}
+
+# ADR 0019: the same seed gives the same chunks in WebAssembly as on native.
+# The cases of `hive-worldgen`'s determinism test, built in release as the web
+# build is, run in Node, whose engine (V8) is Chrome's.
+worldgen_wasm() {
+    if ! command -v node >/dev/null 2>&1; then
+        echo "error: the worldgen-wasm gate needs Node 18 or later on PATH"
+        return 1
+    fi
+    cargo build --release --target wasm32-unknown-unknown -p hive-worldgen \
+        --example wasm_fingerprint || return $?
+    node scripts/wasm-fingerprint.mjs \
+        "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/examples/wasm_fingerprint.wasm"
 }
 
 gates() {
@@ -42,6 +56,7 @@ gates() {
     $1 clippy-wasm cargo clippy --workspace --target wasm32-unknown-unknown -- -D warnings
     $1 headless headless
     $1 test cargo test --workspace
+    $1 worldgen-wasm worldgen_wasm
     $1 doc env "RUSTDOCFLAGS=-D warnings" cargo doc --workspace --no-deps
 }
 

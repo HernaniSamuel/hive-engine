@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::chunk::Chunk;
+use crate::chunk::{Chunk, ChunkBlocks};
 use crate::coords::{ChunkPos, WorldPos};
 use crate::registry::{BlockId, BlockRegistry};
 
@@ -34,7 +34,9 @@ impl std::error::Error for WorldError {}
 /// block coordinates.
 ///
 /// A chunk exists once a non-air block was written into it; reading anywhere
-/// else gives air. Chunks live in a `BTreeMap`, so [`World::chunks`] has the
+/// else gives air. Writing air block by block leaves an emptied chunk in place.
+/// [`World::replace_chunk`] with all air removes a chunk that has non-air
+/// blocks, but an already emptied one stays. Chunks live in a `BTreeMap`, so [`World::chunks`] has the
 /// same order on every platform (ADR 0004).
 ///
 /// # Versions
@@ -42,7 +44,8 @@ impl std::error::Error for WorldError {}
 /// The world has one counter, starting at 0. Each call that changes at least
 /// one block takes the next value and stamps every chunk it changed with it; a
 /// call that changes nothing (air into air, a block into itself) takes no
-/// value and stamps nothing. A chunk's [`version`](Chunk::version) is therefore
+/// value and stamps nothing. A call that removes a chunk takes a value too,
+/// though no chunk is left to carry it. A chunk's [`version`](Chunk::version) is therefore
 /// above every earlier change's, and a reader that kept the version it last saw
 /// finds changed chunks by comparing.
 pub struct World {
@@ -138,8 +141,49 @@ impl World {
         Ok(())
     }
 
-    /// The chunk at `pos`, or `None` if no non-air block was ever written
-    /// there.
+    /// Makes the whole chunk at `pos` hold a copy of `blocks`, and says
+    /// whether anything changed.
+    ///
+    /// Blocks equal to the ones there change nothing: no version is taken. That
+    /// includes all air where there is no chunk, and all air over a chunk
+    /// already emptied block by block, which therefore stays. Otherwise the
+    /// chunk is stamped with a new version, or, if `blocks` is all air, removed.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownBlock`] for the first id (in storage order) not in
+    /// this world's registry; `blocks` is checked whole before anything is
+    /// written, so on error the world is unchanged.
+    pub fn replace_chunk(
+        &mut self,
+        pos: ChunkPos,
+        blocks: &ChunkBlocks,
+    ) -> Result<bool, WorldError> {
+        if let Some(id) = blocks.first_id_from(self.registry.len()) {
+            return Err(WorldError::UnknownBlock(id));
+        }
+
+        let air = blocks.is_air();
+        let changed = match self.chunks.get(&pos) {
+            Some(chunk) => chunk.content() != blocks,
+            None => !air,
+        };
+        if !changed {
+            return Ok(false);
+        }
+
+        self.version += 1;
+        if air {
+            self.chunks.remove(&pos);
+        } else {
+            let chunk = self.chunks.entry(pos).or_insert_with(Chunk::new);
+            chunk.replace(blocks);
+            chunk.set_version(self.version);
+        }
+        Ok(true)
+    }
+
+    /// The chunk at `pos`, or `None` if the world holds none there.
     pub fn chunk(&self, pos: ChunkPos) -> Option<&Chunk> {
         self.chunks.get(&pos)
     }
@@ -363,6 +407,133 @@ mod tests {
             world.chunk(chunk_at(0, 0, 0)).unwrap().version(),
             before + 1
         );
+    }
+
+    /// Blocks with `id` at the two opposite corners, air elsewhere.
+    fn corners(id: BlockId) -> ChunkBlocks {
+        let mut blocks = ChunkBlocks::new();
+        blocks.set(LocalPos::new(0, 0, 0).unwrap(), id);
+        blocks.set(LocalPos::new(31, 31, 31).unwrap(), id);
+        blocks
+    }
+
+    #[test]
+    fn a_replaced_chunk_reads_back_every_block() {
+        let (mut world, stone, dirt) = world();
+        let pos = chunk_at(-1, 2, 3);
+        // Something there before, which the replacement must not keep.
+        world
+            .set_block(pos.block(LocalPos::new(5, 5, 5).unwrap()), dirt)
+            .unwrap();
+        let mut blocks = corners(stone);
+        blocks.set(LocalPos::new(1, 2, 3).unwrap(), dirt);
+
+        assert_eq!(world.replace_chunk(pos, &blocks), Ok(true));
+        let chunk = world.chunk(pos).unwrap();
+        assert!(chunk.blocks().eq(blocks.blocks()));
+        assert_eq!(world.chunks().count(), 1);
+
+        // The world took a copy: writing the source does not reach it.
+        blocks.fill(dirt);
+        assert_eq!(
+            world.block(pos.block(LocalPos::new(0, 0, 0).unwrap())),
+            stone
+        );
+    }
+
+    #[test]
+    fn replacing_with_equal_blocks_keeps_the_version_and_the_counter() {
+        let (mut world, stone, _) = world();
+        let pos = chunk_at(0, 0, 0);
+        assert_eq!(world.replace_chunk(pos, &corners(stone)), Ok(true));
+        let before = world.chunk(pos).unwrap().version();
+
+        assert_eq!(world.replace_chunk(pos, &corners(stone)), Ok(false));
+        assert_eq!(world.chunk(pos).unwrap().version(), before);
+        // No value was taken: the next change is the very next version.
+        world.set_block(at(1, 0, 0), stone).unwrap();
+        assert_eq!(world.chunk(pos).unwrap().version(), before + 1);
+    }
+
+    #[test]
+    fn a_replacement_that_changes_a_chunk_versions_it_above_all_earlier() {
+        let (mut world, stone, dirt) = world();
+        let (a, b) = (chunk_at(0, 0, 0), chunk_at(1, 0, 0));
+        world.replace_chunk(a, &corners(stone)).unwrap();
+        world.set_block(at(32, 0, 0), stone).unwrap();
+        let v_b = world.chunk(b).unwrap().version();
+
+        assert_eq!(world.replace_chunk(a, &corners(dirt)), Ok(true));
+        assert!(world.chunk(a).unwrap().version() > v_b);
+        assert_eq!(world.chunk(b).unwrap().version(), v_b);
+    }
+
+    #[test]
+    fn replacing_with_air_removes_a_chunk_and_makes_none() {
+        let (mut world, stone, _) = world();
+        let pos = chunk_at(0, 0, 0);
+        let air = ChunkBlocks::new();
+        assert_eq!(world.replace_chunk(pos, &air), Ok(false));
+        assert_eq!(world.chunks().count(), 0);
+
+        world.replace_chunk(pos, &corners(stone)).unwrap();
+        let before = world.chunk(pos).unwrap().version();
+        assert_eq!(world.replace_chunk(pos, &air), Ok(true));
+        assert!(world.chunk(pos).is_none());
+        assert_eq!(world.chunks().count(), 0);
+
+        // The chunk made again is above the one removed, and above the
+        // removal, which took a value.
+        world.replace_chunk(pos, &corners(stone)).unwrap();
+        assert_eq!(world.chunk(pos).unwrap().version(), before + 2);
+    }
+
+    #[test]
+    fn a_chunk_emptied_block_by_block_stays_when_replaced_with_air() {
+        let (mut world, stone, _) = world();
+        let pos = chunk_at(0, 0, 0);
+        world.set_block(at(0, 0, 0), stone).unwrap();
+        world.set_block(at(0, 0, 0), BlockId::AIR).unwrap();
+        let before = world.chunk(pos).unwrap().version();
+
+        assert_eq!(world.replace_chunk(pos, &ChunkBlocks::new()), Ok(false));
+        assert_eq!(world.chunk(pos).unwrap().version(), before);
+    }
+
+    #[test]
+    fn replacing_with_an_unknown_id_writes_nothing() {
+        let (mut world, stone, _) = world();
+        let mut bigger = RegistryBuilder::new();
+        for name in ["game:a", "game:b"] {
+            bigger.register(name, GREY).unwrap();
+        }
+        let foreign = bigger.register("game:c", GREY).unwrap();
+        let (held, empty) = (chunk_at(0, 0, 0), chunk_at(1, 0, 0));
+        world.replace_chunk(held, &corners(stone)).unwrap();
+        let before = world.chunk(held).unwrap().version();
+
+        // The foreign id last in storage order, after many valid changes.
+        let mut blocks = ChunkBlocks::new();
+        blocks.fill(stone);
+        blocks.set(LocalPos::new(31, 31, 31).unwrap(), foreign);
+        for pos in [held, empty] {
+            assert_eq!(
+                world.replace_chunk(pos, &blocks),
+                Err(WorldError::UnknownBlock(foreign))
+            );
+        }
+        assert!(
+            world
+                .chunk(held)
+                .unwrap()
+                .blocks()
+                .eq(corners(stone).blocks())
+        );
+        assert_eq!(world.chunk(held).unwrap().version(), before);
+        assert!(world.chunk(empty).is_none());
+        // The counter did not move either.
+        world.set_block(at(1, 0, 0), stone).unwrap();
+        assert_eq!(world.chunk(held).unwrap().version(), before + 1);
     }
 
     #[test]

@@ -41,6 +41,7 @@ use super::capture::{CursorCapture, Grab, hidden_from_egui};
 use super::chunks::ChunkCache;
 use super::debug::{
     DebugPanel, FrameTimer, PanelFrame, is_toggle_key, key_to_egui, key_to_game, mouse_to_game,
+    record_chunks_generated,
 };
 use super::drawing::ChunkSettings;
 use super::panel::{PRESENT, RENDER, ReloadFailures, SIM};
@@ -403,12 +404,15 @@ impl<G: Game> App<G> {
         self.reload_textures();
 
         let stopwatch = Stopwatch::start();
+        let generated = self.runner.world().chunks_generated();
         let ticks = self.runner.frame(elapsed);
         // At high frame rates most frames run no tick, and a zero for each
         // would drag the mean of `sim` down to nothing.
         if ticks > 0 {
             self.metrics.record(SIM, stopwatch.elapsed());
         }
+        let total = self.runner.world().chunks_generated();
+        record_chunks_generated(&mut self.metrics, generated, total);
         let stopwatch = Stopwatch::start();
         self.runner.present(&mut self.frame);
         self.metrics.record(PRESENT, stopwatch.elapsed());

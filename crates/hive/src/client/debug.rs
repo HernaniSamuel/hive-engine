@@ -11,7 +11,10 @@ use hive_platform::window::winit::keyboard::KeyCode;
 use hive_render::UiFrame;
 use hive_render::egui::{self, ClippedPrimitive, TexturesDelta};
 
-use super::panel::{self, FRAME, FRAME_WORK, PanelData, ReloadFailure, SIM_TICKS, UI};
+use super::drawing::only_culling;
+use super::panel::{
+    self, FRAME, FRAME_WORK, PanelData, ReloadFailure, SIM_TICKS, UI, WORLDGEN_CHUNKS,
+};
 use crate::{Game, ParamId, Runner, TickRate};
 
 /// The key that shows and hides the panel: the one left of `1`, by physical
@@ -46,6 +49,16 @@ pub(super) fn key_to_game(code: KeyCode, down: bool, text_field_focused: bool) -
 /// unless egui took it (the pointer is over the panel).
 pub(super) fn mouse_to_game(down: bool, consumed_by_egui: bool) -> bool {
     !down || !consumed_by_egui
+}
+
+/// Sets the gauge `worldgen.chunks` for the open frame: the chunks generated
+/// in it, from the world's running total before its ticks (`before`) and after
+/// them (`total`). A world that never generated anything has no gauge, so the
+/// panel of a game without terrain does not list it.
+pub(super) fn record_chunks_generated(metrics: &mut Metrics, before: u64, total: u64) {
+    if total > 0 {
+        metrics.gauge(WORLDGEN_CHUNKS, total - before);
+    }
 }
 
 /// The loop's own metrics for one frame: `frame` (the gap between two
@@ -203,28 +216,14 @@ impl DebugPanel {
         texture_errors: &[ReloadFailure],
     ) -> PanelFrame {
         let stopwatch = Stopwatch::start();
-        let count = runner.simulation().params().len();
-        self.before.clear();
-        self.before
-            .extend((0..count).map(|index| runner.param_value(param_id(index))));
-        self.after.clone_from(&self.before);
-
-        let mut data = PanelData {
+        let mut output = self.show(
+            input,
+            runner,
             metrics,
             settings,
-            params: runner.simulation().params(),
-            values: &mut self.after,
-            tick_rate: self.tick_rate,
-            tick: runner.tick(),
             shader_errors,
             texture_errors,
-        };
-        let mut output = self
-            .ctx
-            .run_ui(input, |ui| panel::show(ui.ctx(), &mut data));
-        for (index, value) in changed(&self.before, &self.after) {
-            runner.input_param(param_id(index), value);
-        }
+        );
 
         let primitives = self
             .ctx
@@ -237,6 +236,43 @@ impl DebugPanel {
         };
         metrics.record(UI, stopwatch.elapsed());
         frame
+    }
+
+    /// [`run`](Self::run) up to egui's output, whose shapes still hold the
+    /// text drawn, so that a test can read what the panel said.
+    fn show<G: Game>(
+        &mut self,
+        input: egui::RawInput,
+        runner: &mut Runner<G>,
+        metrics: &Metrics,
+        settings: &mut [&mut dyn Settings],
+        shader_errors: &[ReloadFailure],
+        texture_errors: &[ReloadFailure],
+    ) -> egui::FullOutput {
+        let count = runner.simulation().params().len();
+        self.before.clear();
+        self.before
+            .extend((0..count).map(|index| runner.param_value(param_id(index))));
+        self.after.clone_from(&self.before);
+
+        let mut data = PanelData {
+            metrics,
+            settings,
+            only_culling: only_culling(runner.world().inner()),
+            params: runner.simulation().params(),
+            values: &mut self.after,
+            tick_rate: self.tick_rate,
+            tick: runner.tick(),
+            shader_errors,
+            texture_errors,
+        };
+        let output = self
+            .ctx
+            .run_ui(input, |ui| panel::show(ui.ctx(), &mut data));
+        for (index, value) in changed(&self.before, &self.after) {
+            runner.input_param(param_id(index), value);
+        }
+        output
     }
 }
 
@@ -262,7 +298,12 @@ fn changed<'a>(before: &'a [f32], after: &'a [f32]) -> impl Iterator<Item = (usi
 mod tests {
     use std::time::Duration;
 
+    use super::super::drawing::ChunkSettings;
     use super::*;
+    use crate::{
+        BlockDef, ChunkArea, ChunkPos, Frame, PresentInput, Setup, SetupError, TerrainDef,
+        TickInput, World, WorldGenDef,
+    };
 
     #[test]
     fn the_toggle_key_reaches_neither_egui_nor_the_game() {
@@ -339,6 +380,112 @@ mod tests {
         let ticks = metrics.gauges().find(|&(metric, _)| metric == SIM_TICKS);
         let ticks = ticks.expect("sim.ticks").1;
         assert_eq!((ticks.last, ticks.max), (0, 2));
+    }
+
+    /// Asks for one area of terrain in every tick.
+    struct Terrain;
+
+    impl Game for Terrain {
+        fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
+            setup.block(&BlockDef::new("test:stone"))?;
+            Ok(())
+        }
+
+        fn tick(&mut self, _: &TickInput, world: &mut World) {
+            // The one block declared has the id after air's.
+            let stone = world.inner().registry().id("test:stone").expect("declared");
+            let def = WorldGenDef {
+                seed: 1,
+                terrain: TerrainDef {
+                    base_height: 0.0,
+                    amplitude: 8.0,
+                    wavelength: 64.0,
+                    octaves: 1,
+                    roughness: 0.5,
+                    soil_depth: 1,
+                    surface: stone,
+                    soil: stone,
+                    rock: stone,
+                },
+            };
+            let area = ChunkArea::new(
+                ChunkPos::new(0, 0, 0).expect("in range"),
+                ChunkPos::new(15, 0, 15).expect("in range"),
+            );
+            world.generate(&def, area).expect("valid");
+        }
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+    }
+
+    #[test]
+    fn the_chunks_gauge_counts_every_tick_of_the_frame() {
+        let mut runner = Runner::new(Terrain, TickRate::DEFAULT).unwrap();
+        let mut metrics = Metrics::new();
+        let gauge = |metrics: &Metrics| {
+            metrics
+                .gauges()
+                .find(|&(metric, _)| metric == WORLDGEN_CHUNKS)
+                .map(|(_, stats)| (stats.last, stats.max))
+        };
+        let mut frame = |metrics: &mut Metrics, millis| {
+            let before = runner.world().chunks_generated();
+            let ticks = runner.frame(Duration::from_millis(millis));
+            record_chunks_generated(metrics, before, runner.world().chunks_generated());
+            metrics.end_frame(Instant::now());
+            ticks
+        };
+
+        // No tick yet, so nothing was ever generated: no gauge.
+        assert_eq!(frame(&mut metrics, 0), 0);
+        assert_eq!(gauge(&metrics), None);
+        // Three ticks of 33 ms in one frame.
+        assert_eq!(frame(&mut metrics, 101), 3);
+        assert_eq!(gauge(&metrics), Some((192, 192)));
+        // The last of the 256 chunks, and then none.
+        assert_eq!(frame(&mut metrics, 101), 3);
+        assert_eq!(gauge(&metrics), Some((64, 192)));
+        assert_eq!(frame(&mut metrics, 101), 3);
+        assert_eq!(gauge(&metrics), Some((0, 192)));
+    }
+
+    /// Whether some text of `shape` contains `wanted`.
+    fn says(shape: &egui::Shape, wanted: &str) -> bool {
+        match shape {
+            egui::Shape::Text(text) => text.galley.text().contains(wanted),
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| says(shape, wanted)),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn the_panel_is_told_from_the_world_that_it_draws_culling_only() {
+        let mut runner = Runner::new(Terrain, TickRate::DEFAULT).unwrap();
+        let mut panel = DebugPanel::new(TickRate::DEFAULT);
+        let mut chunks = ChunkSettings::default();
+        let mut line_shown = |runner: &mut Runner<Terrain>| {
+            // egui only lays a new window out in its first frame.
+            let [_, mut output] = [(); 2].map(|()| {
+                let mut output = panel.show(
+                    egui::RawInput::default(),
+                    runner,
+                    &Metrics::new(),
+                    &mut [&mut chunks],
+                    &[],
+                    &[],
+                );
+                // Nothing paints it; clearing is what egui's debug check asks.
+                output.textures_delta.clear();
+                output
+            });
+            std::mem::take(&mut output.shapes)
+                .iter()
+                .any(|clipped| says(&clipped.shape, "drawn as culling"))
+        };
+
+        assert!(!line_shown(&mut runner), "no chunks yet");
+        runner.step();
+        assert!(line_shown(&mut runner), "one tick generates 64 chunks");
     }
 
     #[test]

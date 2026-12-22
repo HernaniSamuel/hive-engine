@@ -14,6 +14,7 @@ use std::time::Duration;
 use hive_diagnostics::{Metric, Metrics, Quality, Settings, SettingsVisitor};
 use hive_render::egui::{self, Align2, Color32, RichText};
 
+use super::drawing::{ChunkSettings, MAX_DEBUG_DRAWING_CHUNKS};
 use crate::{ParamDef, Tick, TickRate};
 
 /// The time from the previous redraw's start to this one's: the frame rate is
@@ -25,6 +26,9 @@ pub(super) const FRAME_WORK: Metric = Metric::new("frame.work");
 /// The time in `Runner::frame` (or `Runner::step`), in the frames that ran a
 /// tick.
 pub(super) const SIM: Metric = Metric::new("sim");
+/// A gauge: the chunks of terrain generated in the frame. Set only once the
+/// game has had some generated. Their time is part of `sim`.
+pub(super) const WORLDGEN_CHUNKS: Metric = Metric::new("worldgen.chunks");
 /// A gauge: the ticks run in the frame.
 pub(super) const SIM_TICKS: Metric = Metric::new("sim.ticks");
 /// `Game::present`.
@@ -52,6 +56,11 @@ pub(super) struct PanelData<'a, 's> {
     /// The settings structs of every crate that has one, in display order.
     /// The panel changes them in place.
     pub(super) settings: &'a mut [&'s mut dyn Settings],
+    /// The world is too large for any drawing but the culling mesh
+    /// ([`only_culling`](super::drawing::only_culling)): a line under the group
+    /// `chunks` says so, since the choice shown there is then not what is
+    /// drawn.
+    pub(super) only_culling: bool,
     /// The game's parameters as declared.
     pub(super) params: &'a [ParamDef],
     /// The current value of each parameter, in the order of `params`. The
@@ -150,6 +159,11 @@ pub(super) fn show(ctx: &egui::Context, data: &mut PanelData<'_, '_>) {
                             // label alone), so the group's name keeps two
                             // groups' same label apart.
                             ui.push_id(group.name(), |ui| group.visit(&mut PanelVisitor { ui }));
+                            if data.only_culling && group.name() == ChunkSettings::NAME {
+                                ui.label(format!(
+                                    "over {MAX_DEBUG_DRAWING_CHUNKS} chunks: drawn as culling"
+                                ));
+                            }
                         }
                     });
             }
@@ -484,6 +498,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
+                only_culling: false,
                 shader_errors: &[],
                 texture_errors: &[],
                 tick: Tick(7),
@@ -516,6 +531,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
+                only_culling: false,
                 shader_errors: &[],
                 texture_errors: &[],
                 tick: Tick(0),
@@ -543,6 +559,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
+                only_culling: false,
                 shader_errors: &[],
                 texture_errors: &[],
                 tick: Tick(0),
@@ -568,6 +585,7 @@ mod tests {
                 params: &params,
                 values: &mut values,
                 tick_rate: TickRate::DEFAULT,
+                only_culling: false,
                 shader_errors: &[],
                 texture_errors: &[],
                 tick: Tick(0),
@@ -594,6 +612,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
+                only_culling: false,
                 shader_errors: &[],
                 texture_errors: &[],
                 tick: Tick(0),
@@ -632,6 +651,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
+                only_culling: false,
                 shader_errors: &[],
                 texture_errors: &[],
                 tick: Tick(0),
@@ -735,6 +755,7 @@ mod tests {
                     params: &[],
                     values: &mut [],
                     tick_rate: TickRate::DEFAULT,
+                    only_culling: false,
                     shader_errors: &[],
                     texture_errors: &[],
                     tick: Tick(0),
@@ -761,6 +782,56 @@ mod tests {
     }
 
     #[test]
+    fn the_culling_line_is_under_the_chunks_group_only_while_the_world_is_too_large() {
+        const LINE: &str = "over 8 chunks: drawn as culling";
+        let metrics = Metrics::new();
+        for only_culling in [false, true] {
+            let mut chunks = ChunkSettings::default();
+            let mut after = test_settings();
+            let ctx = egui::Context::default();
+            let output = frame(
+                &ctx,
+                vec![],
+                &mut PanelData {
+                    metrics: &metrics,
+                    settings: &mut [&mut chunks, &mut after],
+                    only_culling,
+                    params: &[],
+                    values: &mut [],
+                    tick_rate: TickRate::DEFAULT,
+                    shader_errors: &[],
+                    texture_errors: &[],
+                    tick: Tick(0),
+                },
+            );
+            let texts = drawn(&output);
+            let lines: Vec<f32> = texts
+                .iter()
+                .filter(|(text, ..)| text == LINE)
+                .map(|(_, pos, _)| pos.y)
+                .collect();
+            if !only_culling {
+                assert!(lines.is_empty(), "{texts:?}");
+                continue;
+            }
+            let y = |wanted: &str| {
+                texts
+                    .iter()
+                    .find(|(text, ..)| text == wanted)
+                    .unwrap_or_else(|| panic!("{wanted} is missing from {texts:?}"))
+                    .1
+                    .y
+            };
+            // Once, after the group's last field and before the next group.
+            assert_eq!(lines.len(), 1, "{texts:?}");
+            assert!(
+                y("remesh every frame") < lines[0] && lines[0] < y("shadows"),
+                "{texts:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_metric_over_its_budget_is_red_and_one_within_is_not() {
         let metrics = metrics();
         let color_of = |texts: &[(String, Pos2, Color32)], name: &str| {
@@ -782,6 +853,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
+                only_culling: false,
                 shader_errors: &[],
                 texture_errors: &[],
                 tick: Tick(0),
@@ -805,6 +877,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
+                only_culling: false,
                 shader_errors: &[],
                 texture_errors: &[],
                 tick: Tick(0),
@@ -829,6 +902,7 @@ mod tests {
                     params: &[],
                     values: &mut [],
                     tick_rate: TickRate::DEFAULT,
+                    only_culling: false,
                     shader_errors: &[],
                     texture_errors: &[],
                     tick: Tick(0),
@@ -883,6 +957,7 @@ mod tests {
                         params: &[],
                         values: &mut [],
                         tick_rate: TickRate::DEFAULT,
+                        only_culling: false,
                         shader_errors: &[],
                         texture_errors: &[],
                         tick: Tick(0),
@@ -910,6 +985,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
+                only_culling: false,
                 shader_errors: shaders.as_slice(),
                 texture_errors: textures.as_slice(),
                 tick: Tick(0),

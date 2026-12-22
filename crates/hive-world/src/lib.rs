@@ -6,7 +6,8 @@
 //! HIVE crate. Entry points: build a [`BlockRegistry`] with a
 //! [`RegistryBuilder`], make a [`World`] from it, and write and read blocks by
 //! [`WorldPos`]; readers that work per chunk use [`World::chunks`] and
-//! [`Chunk::version`].
+//! [`Chunk::version`], and code that makes whole chunks fills a [`ChunkBlocks`]
+//! for [`World::replace_chunk`].
 //!
 //! # What it does
 //!
@@ -26,8 +27,11 @@
 //!   face in a block's properties. Textures have their own names.
 //! - [`Chunk`]: [`CHUNK_SIZE`]³ blocks, read-only outside the crate, with the
 //!   version of its last change.
+//! - [`ChunkBlocks`]: the blocks of a chunk without a version, which other
+//!   crates may write and reuse.
 //! - [`World`]: the chunks of a game, made by the first non-air write into
-//!   them, read and written by position (one block or a batch). One counter
+//!   them, read and written by position (one block or a batch), or replaced a
+//!   whole chunk at a time. One counter
 //!   versions the changes: each call that changes a block stamps the chunks it
 //!   changed, so a reader finds what changed since it last looked by comparing
 //!   versions (ADR 0013). Single-block change events are not here yet.
@@ -49,13 +53,13 @@
 //!   the chunks that contain an `i32` block, so no conversion between spaces
 //!   can overflow.
 //! - A [`LocalPos`] only holds coordinates in `0..32`.
-//! - Chunk storage is private to [`Chunk`]: nothing outside it depends on the
-//!   array's layout, so it can become a palette or a tree (contract 1).
+//! - Chunk storage is private to [`ChunkBlocks`], which a [`Chunk`] holds:
+//!   nothing outside it depends on the array's layout, so it can become a palette or a tree (contract 1).
 //! - Chunk versions are above 0 and no two changes of one world share one,
 //!   even for the same chunk; reading a missing chunk gives air, and a chunk
 //!   is never made by writing air.
 //! - A write with an id the world's registry did not give is refused, and a
-//!   batch containing one writes nothing.
+//!   batch or a whole chunk containing one writes nothing.
 //! - Only a registry makes a [`BlockId`] or a [`TextureId`]; ids follow
 //!   declaration order, and a [`BlockRegistry`] never changes.
 
@@ -65,7 +69,7 @@ mod name;
 mod registry;
 mod world;
 
-pub use chunk::Chunk;
+pub use chunk::{Chunk, ChunkBlocks};
 pub use coords::{CHUNK_SIZE, ChunkPos, LocalPos, WorldPos};
 pub use name::is_valid_name;
 pub use registry::{

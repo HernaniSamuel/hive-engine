@@ -41,10 +41,13 @@ sh scripts/check.sh --quiet   # for agents: one line per gate, failures only
 
 It runs `cargo fmt --check`, clippy for native and for `wasm32-unknown-unknown`
 with `-D warnings`, the `headless` gate (`hive` without its `client` feature
-builds and pulls in neither winit nor wgpu: ADR 0004), the tests, and rustdoc
-with `-D warnings`. From M1 on the tests need a GPU or a software adapter
-(WARP on Windows, lavapipe on Linux); on a machine with neither, `cargo test`
-fails by design. Run commands in
+builds and pulls in neither winit nor wgpu: ADR 0004), the tests, the
+`worldgen-wasm` gate (`hive-worldgen`'s determinism cases, built for
+`wasm32-unknown-unknown` in release, give the same chunk hashes as on native:
+ADR 0019), and rustdoc with `-D warnings`. From M1 on the tests need a GPU or a
+software adapter (WARP on Windows, lavapipe on Linux); on a machine with
+neither, `cargo test` fails by design. `worldgen-wasm` needs Node, 18 or later,
+on `PATH`. Run commands in
 the foreground: a hook refuses background commands and `Monitor`, and another
 holds the implementer until the gate passes (`.claude/settings.json`).
 
@@ -60,8 +63,9 @@ uses them does not apply.
   Scenes: `chunk` (the chunk of textured test shapes from the start view,
   borders on, no panel), `panel` (the same with the debug panel and its
   timings), `wireframe` (the same with the edges of every visible triangle drawn
-  over the faces) and `xray` (the naive mesh with the edges of the hidden faces
-  too). Agents use it whenever a step changes what is drawn, and open the image
+  over the faces), `xray` (the naive mesh with the edges of the hidden faces
+  too) and `terrain` (the generated hills from their start view, borders off).
+  Agents use it whenever a step changes what is drawn, and open the image
   to look at it.
   Screenshots go to `target/screenshots/`: never committed.
 - **Shader validation (M2).** `cargo test` parses and validates every WGSL

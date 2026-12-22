@@ -24,7 +24,7 @@ A crate is created by the milestone that first needs it, not before.
 | 0 Foundation | `hive-jobs` | background work on threads (native) or time-sliced (web) | planned (M7) |
 | 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | skeleton |
 | 1 Data | `hive-assets` | decoding textures, their mip levels and texture arrays; block models later | skeleton |
-| 2 Systems | `hive-worldgen` | terrain, biomes, structures | planned (M6) |
+| 2 Systems | `hive-worldgen` | terrain, biomes, structures | skeleton |
 | 2 Systems | `hive-mesh` | chunk → GPU-ready geometry | skeleton |
 | 2 Systems | `hive-lighting` | CPU light propagation (block light, skylight) | planned (phase 3) |
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | planned (M8) |
@@ -66,8 +66,11 @@ Each is defined (in code, with docs) by the milestone listed.
 
 1. **World access** (`hive-world`, M3). `World` reads and writes blocks by
    `WorldPos` (one at a time or in batches), `Chunk` lets a reader get a block
-   or iterate all of them, and every chunk carries a version from one counter
-   of the world, so a reader that kept the version it saw learns which chunks
+   or iterate all of them; a whole chunk is written at once from a
+   `ChunkBlocks`, the blocks without a version that other crates may fill
+   (`World::replace_chunk`, M6: equal blocks are no change, and all air
+   removes a chunk that has non-air blocks, while one already emptied stays).
+   Every chunk carries a version from one counter of the world, so a reader that kept the version it saw learns which chunks
    changed (ADR 0013; events for single blocks come with the first consumer).
    No system reads chunk storage directly, so the storage format can change
    (flat array → palette → octree) freely.
@@ -180,6 +183,18 @@ registry and versions stay behind it for engine systems, which `hive` reaches
 through a `pub(crate)` accessor. `Simulation::world()` and `Runner::world()`
 read it from outside.
 
+A game gets **terrain** by asking for it in `tick` (ADR 0018):
+`World::generate(&WorldGenDef, ChunkArea)`, where the definition is the seed and
+the terrain's settings, blocks included, and the area a box of chunks. The call
+only records the request (`generation.rs`); after each `Game::tick`,
+`Simulation` generates its next 64 chunks with `hive-worldgen` and writes each
+with `World::replace_chunk`, whole columns from the area's centre outwards.
+Repeating the request does nothing and a different one starts again. It is
+refused, leaving the previous one, when it names an unknown block or the area
+has more than 16 384 chunks (`GenerateError`). The client shows the gauge
+`worldgen.chunks`, the chunks generated in the frame, once there are any; their
+time is part of `sim`.
+
 A game also declares **parameters** in `init` (`Setup::param(name, min..=max,
 default)`, ADR 0007): `f32` values that tools, such as the debug panel, change
 while it runs. A change is clamped to the range and reaches the game as
@@ -191,11 +206,11 @@ for callers that need a tick count regardless of the tick rate (screenshots).
 `hive` has a Cargo feature `client`, on by default: it adds `hive::run`, which
 opens the window (`hive-platform`), starts the renderer (`hive-render`) and
 runs a `Runner` frame by frame, for desktop and web alike. Without it `hive`
-depends on glam (ADR 0010) and `hive-world` (ADR 0013) and no other crate, so
-a dedicated server can use the simulation and `Runner`. The gate `headless` in
-`scripts/check.sh` builds `hive` that way and fails if winit or wgpu show up in
-its dependency tree, or if its direct normal dependencies are anything but
-those two.
+depends on glam (ADR 0010), `hive-world` (ADR 0013) and `hive-worldgen` (ADR
+0018) and no other crate, so a dedicated server can use the simulation and
+`Runner`. The gate `headless` in `scripts/check.sh` builds `hive` that way and
+fails if winit or wgpu show up in its dependency tree, or if its direct normal
+dependencies are anything but those three.
 
 **Space conventions** (ADR 0010). World space is right-handed with +Y up; one
 unit is one block, one metre; angles are radians. A camera with the identity
@@ -246,7 +261,12 @@ instance per non-air block, M3), `NaiveMesh` or `CullingMesh` (the mesh of
 `hive-mesh`'s mesher of that name; the default is the culling one). It builds a
 chunk only when it has to: the chunk's version changed (the world's), the mode
 changed, `remesh every frame` is on, or (in the mesh modes, which read the six
-face neighbours) a neighbour's version changed or a neighbour appeared. The
+face neighbours) a neighbour's version changed or a neighbour appeared or
+disappeared. In a
+world of more than `MAX_DEBUG_DRAWING_CHUNKS` (8) chunks it builds culling
+meshes whatever the mode says, since `cubes` and `naive` draw every face and a
+large world would not fit in memory; the panel then says so under the group
+`chunks`, and the setting keeps the choice for a smaller world. The
 version it hands the renderer is its own counter's, taken at each build, so an
 origin never gets one twice. It records `mesh.chunks` (the chunks built in the
 frame, every frame) and `mesh` (the time of a frame that built any), in the
@@ -367,7 +387,8 @@ the game's ticks wrote (`client/chunks.rs`, the same cache as the window's, so
 the two pictures are drawn alike), `Screenshot::chunk_borders` says whether
 their borders are on: the screenshot applies it to its `Offscreen`, so a picture
 does not depend on the build profile, and `Screenshot::chunk_drawing` is the
-`ChunkDrawing` the chunks are built in. `Screenshot::wireframe` (`Wireframe`,
+`ChunkDrawing` the chunks are built in (culling meshes, whatever it says, in a
+world of more than 8 chunks, as in the window). `Screenshot::wireframe` (`Wireframe`,
 re-exported by `hive`) is applied the same way, so the edges of the triangles
 (`on`) and the hidden ones (`x-ray`) are in a picture only when the spec says.
 A test renders one world in the three modes and finds the pictures equal within
@@ -399,7 +420,8 @@ toggle key (`Backquote`, the key left of `1`) never reach egui, and the toggle
 key never reaches the game. A changed parameter reaches the game through
 `Runner::input_param` on the next tick; a changed setting is applied with
 `Renderer::apply_settings`. The loop records its own metrics (`frame`,
-`frame.work`, `sim`, `sim.ticks`, `present`, `ui`, `render`) with
+`frame.work`, `sim`, `sim.ticks`, `worldgen.chunks`, `present`, `ui`,
+`render`) with
 `hive_diagnostics::Metrics`, and a screenshot records its ticks the same way.
 
 **Hot reload** (desktop, debug builds by default). The engine's shaders
@@ -474,8 +496,21 @@ run their tests under Miri.
   (a chunk, its six neighbours and a `BlockTable`) into a `ChunkMesh`;
   `NaiveMesher` and `CullingMesher` implement it, and the shared test suite
   is `crates/hive-mesh/tests/meshers.rs`.
+- `hive_worldgen::Generator` (`crates/hive-worldgen/src/generator.rs`): runs
+  named `Stage`s over one chunk, each with seeds of its own (ADR 0019).
+  `Generator::new` takes a `WorldGenDef` (ADR 0018) and runs the terrain stage
+  (`src/terrain.rs`, noise in `src/noise.rs`); `cargo bench -p hive-worldgen`
+  times it. `hive` drives it from `crates/hive/src/generation.rs`
+  (`World::generate`). That native and web generate the same
+  chunks is checked against hashes of fixed cases
+  (`crates/hive-worldgen/tests/fingerprint/mod.rs`), by
+  `tests/determinism.rs` and by the gate `worldgen-wasm`
+  (`scripts/wasm-fingerprint.mjs`).
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
-  and the model for the next ones; it declares four blocks and fills one chunk
-  of test shapes (`--screenshot chunk`, `panel`, `wireframe`, `xray`).
+  and the model for the next ones; it declares four blocks and has two worlds.
+  The default, `terrain.rs`, asks the engine to generate 1024 chunks of hills
+  from five sliders (`--screenshot terrain`); `--world shapes` writes one chunk
+  of test shapes itself, `shapes.rs` (`--screenshot chunk`, `panel`,
+  `wireframe`, `xray`).
 
 This section lists more entry points as code appears.

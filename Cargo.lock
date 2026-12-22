@@ -1024,6 +1024,7 @@ dependencies = [
  "hive-platform",
  "hive-render",
  "hive-world",
+ "hive-worldgen",
  "log",
  "png",
 ]
@@ -1091,6 +1092,14 @@ name = "hive-world"
 version = "0.1.0"
 dependencies = [
  "glam",
+]
+
+[[package]]
+name = "hive-worldgen"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "hive-world",
 ]
 
 [[package]]

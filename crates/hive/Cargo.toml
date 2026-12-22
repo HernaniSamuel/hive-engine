@@ -33,6 +33,7 @@ hive-mesh = { path = "../hive-mesh", optional = true }
 hive-platform = { path = "../hive-platform", features = ["window"], optional = true }
 hive-render = { path = "../hive-render", optional = true }
 hive-world = { path = "../hive-world" }
+hive-worldgen = { path = "../hive-worldgen" }
 log = { workspace = true, optional = true }
 png = { workspace = true, optional = true }
 

@@ -6,7 +6,8 @@
 //! version, not once per frame, and hands the renderer the same geometry under
 //! the same version until the world changes the chunk (ADR 0013). One cache
 //! serves the three [`ChunkDrawing`]s, so that the mode can change while the
-//! program runs.
+//! program runs; in a world too large for the other two
+//! ([`only_culling`]) it builds culling meshes whatever the settings ask.
 
 use std::collections::BTreeMap;
 use std::mem;
@@ -18,13 +19,13 @@ use hive_mesh::{
 use hive_render::{ChunkGeometry, CubeInstance, SceneChunk};
 use hive_world::{BlockId, BlockRegistry, Chunk, ChunkPos, World};
 
-use super::drawing::{ChunkDrawing, ChunkSettings};
+use super::drawing::{ChunkDrawing, ChunkSettings, only_culling};
 use crate::CHUNK_SIZE;
 
 /// The versions a chunk was built from: its own and its six neighbours', in the
 /// order of [`Face::ALL`]. A missing neighbour is 0, which no chunk has: the
 /// world stamps a chunk the first time it changes, from 1 (`hive-world`'s
-/// `World` docs), so a neighbour appearing is a difference.
+/// `World` docs), so a neighbour appearing or disappearing is a difference.
 type SeenVersions = [u64; 7];
 
 /// What a chunk was built into: cubes or a mesh. Holding one at a time frees
@@ -96,7 +97,8 @@ struct Entry {
 }
 
 /// A cache of the geometry of every chunk of a [`World`], in the mode the
-/// settings ask for, each chunk rebuilt only when it has to be.
+/// settings ask for (the culling mesh in a world of [`only_culling`]), each
+/// chunk rebuilt only when it has to be.
 ///
 /// Each frame the app calls [`update`](Self::update) with the world and the
 /// settings, and then [`scene_chunks`](Self::scene_chunks) for the renderer.
@@ -127,12 +129,15 @@ impl ChunkCache {
     }
 
     /// Brings the cache up to `world` in the mode of `settings`, and says how
-    /// many chunks it built.
+    /// many chunks it built. In a world of [`only_culling`] the mode is
+    /// [`ChunkDrawing::CullingMesh`]; `settings` is not changed, so the mode
+    /// asked for returns with a smaller world.
     ///
     /// A chunk is built when it is new to the cache, when its version differs
     /// from the one last built from, when the mode differs, when (in the mesh
     /// modes) the version of one of its six face neighbours differs or a
-    /// neighbour appeared (a mesh reads them; `cubes` does not), and in every
+    /// neighbour appeared or disappeared (a mesh reads them; `cubes` does not),
+    /// and in every
     /// frame with `settings.remesh_every_frame`. Chunks the world no longer has
     /// are dropped.
     ///
@@ -152,7 +157,11 @@ impl ChunkCache {
         metrics: &mut Metrics,
     ) -> usize {
         let stopwatch = Stopwatch::start();
-        let drawing = settings.drawing;
+        let drawing = if only_culling(world) {
+            ChunkDrawing::CullingMesh
+        } else {
+            settings.drawing
+        };
         let mesher: Option<&dyn Mesher> = match drawing {
             ChunkDrawing::Cubes => None,
             ChunkDrawing::NaiveMesh => Some(&NaiveMesher),
@@ -160,9 +169,11 @@ impl ChunkCache {
         };
         let mut rebuilt = 0;
         for (pos, chunk) in world.chunks() {
-            // The view's six lookups are what tell the neighbours' versions, so
-            // it is made for every chunk every frame in the mesh modes: one
-            // chunk now, and M7 measures it when there are many.
+            // The view's six neighbour lookups are what tell their versions,
+            // so it is made for every chunk every frame in the mesh modes. The
+            // sandbox's terrain holds up to 1024 chunks (16 x 4 x 16; all-air
+            // ones are not held), so that is about 6,000 lookups a frame even
+            // when nothing changed. Not optimized here: M7 owns that.
             let view = mesher.and_then(|_| ChunkView::new(world, &self.table, pos));
             let seen = seen_versions(chunk, view.as_ref());
             let current = self
@@ -192,8 +203,9 @@ impl ChunkCache {
             rebuilt += 1;
         }
         // Every chunk of the world is cached now: what else is kept is gone
-        // from the world. One lookup per entry, a frame; M7 (unloading) may
-        // want a cheaper way once there are many chunks.
+        // from the world. This is one more lookup per entry every frame, up to
+        // 1024 on the sandbox's terrain; M7 (which adds unloading) owns making
+        // it cheaper.
         self.entries.retain(|pos, _| world.chunk(*pos).is_some());
 
         metrics.gauge(MESH_CHUNKS, rebuilt as u64);
@@ -245,7 +257,7 @@ mod tests {
     use super::*;
     use hive_diagnostics::Instant;
     use hive_mesh::NO_TEXTURE;
-    use hive_world::{BlockProperties, BlockTextures, RegistryBuilder, WorldPos};
+    use hive_world::{BlockProperties, BlockTextures, ChunkBlocks, RegistryBuilder, WorldPos};
 
     const MODES: [ChunkDrawing; 3] = [
         ChunkDrawing::Cubes,
@@ -574,6 +586,27 @@ mod tests {
     }
 
     #[test]
+    fn a_neighbour_that_disappears_rebuilds_the_chunk_and_shows_its_face() {
+        for drawing in MESH_MODES {
+            let (mut world, red, _) = world();
+            // Chunks (0, 0, 0) and (1, 0, 0), their blocks touching.
+            world
+                .set_blocks(&[(at(31, 5, 5), red), (at(32, 5, 5), red)])
+                .unwrap();
+            let mut cache = new_cache(&world);
+            update(&mut cache, &world, drawing);
+
+            // All air removes the chunk: its seen version goes back to 0.
+            let next = ChunkPos::new(1, 0, 0).unwrap();
+            assert!(world.replace_chunk(next, &ChunkBlocks::new()).unwrap());
+            assert_eq!(update(&mut cache, &world, drawing), 1, "{drawing:?}");
+            let chunks = cache.scene_chunks();
+            assert_eq!(chunks.len(), 1);
+            assert_eq!(mesh(&chunks[0]).quad_count(), 6, "{drawing:?}");
+        }
+    }
+
+    #[test]
     fn a_neighbour_that_appears_changes_nothing_in_cubes() {
         let (mut world, red, _) = world();
         world.set_block(at(31, 5, 5), red).unwrap();
@@ -621,6 +654,53 @@ mod tests {
             assert_ne!(Some(&now), previous.as_ref(), "{drawing:?}");
             previous = Some(now);
         }
+    }
+
+    #[test]
+    fn a_world_of_more_than_eight_chunks_is_drawn_as_culling_until_it_shrinks() {
+        let (mut world, red, _) = world();
+        // Two touching blocks in each chunk, none of the chunks neighbours: 12
+        // quads in `naive`, 10 in `culling`.
+        let pair = |i: i32| [(at(i * 64, 0, 0), red), (at(i * 64 + 1, 0, 0), red)];
+        for i in 0..8 {
+            world.set_blocks(&pair(i)).unwrap();
+        }
+        let mut cache = new_cache(&world);
+        let drawn = |cache: &ChunkCache| -> Vec<Option<usize>> {
+            cache
+                .scene_chunks()
+                .iter()
+                .map(|chunk| match chunk.geometry {
+                    ChunkGeometry::Cubes(_) => None,
+                    ChunkGeometry::Mesh(mesh) => Some(mesh.quad_count()),
+                })
+                .collect()
+        };
+        let asked = [
+            (ChunkDrawing::Cubes, None),
+            (ChunkDrawing::NaiveMesh, Some(12)),
+            (ChunkDrawing::CullingMesh, Some(10)),
+        ];
+        // Eight chunks: each mode is as asked.
+        for (drawing, quads) in asked {
+            update(&mut cache, &world, drawing);
+            assert_eq!(drawn(&cache), [quads; 8], "{drawing:?}");
+        }
+
+        // A ninth: culling meshes, whatever is asked.
+        world.set_blocks(&pair(8)).unwrap();
+        for (drawing, _) in asked {
+            update(&mut cache, &world, drawing);
+            assert_eq!(drawn(&cache), [Some(10); 9], "{drawing:?}");
+            // The mode asked for is not the mode built: nothing is stale.
+            assert_eq!(update(&mut cache, &world, drawing), 0, "{drawing:?}");
+        }
+
+        // Eight again (all air removes a chunk): the choice returns.
+        let ninth = ChunkPos::new(16, 0, 0).unwrap();
+        assert!(world.replace_chunk(ninth, &ChunkBlocks::new()).unwrap());
+        assert_eq!(update(&mut cache, &world, ChunkDrawing::NaiveMesh), 8);
+        assert_eq!(drawn(&cache), [Some(12); 8]);
     }
 
     #[test]

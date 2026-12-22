@@ -1,0 +1,30 @@
+[package]
+name = "hive-worldgen"
+description = "HIVE systems layer: deterministic world generation in named stages"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+# No libtest benchmarks here, so that `cargo bench` hands criterion's flags to
+# criterion alone (as in `hive-mesh`).
+bench = false
+
+[lints]
+workspace = true
+
+[dependencies]
+hive-world = { path = "../hive-world" }
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "generate"
+harness = false
+
+# The cases of `tests/determinism.rs` for WebAssembly: the gate
+# `worldgen-wasm` builds it and runs it in Node (ADR 0019).
+[[example]]
+name = "wasm_fingerprint"
+crate-type = ["cdylib"]
