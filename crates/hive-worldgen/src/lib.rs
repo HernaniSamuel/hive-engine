@@ -37,7 +37,9 @@
 //!   `max`, `clamp` and conversions), and no container is randomly ordered.
 //!   The crate's `clippy.toml` refuses the platform-dependent float functions
 //!   (trigonometry, exponentials, logarithms, powers, `cbrt`, `hypot`),
-//!   `mul_add`, `HashMap` and `HashSet`.
+//!   `mul_add`, `HashMap` and `HashSet`. Hashes of fixed chunks, committed in
+//!   `tests/fingerprint/mod.rs`, are checked on native by
+//!   `tests/determinism.rs` and in WebAssembly by the gate `worldgen-wasm`.
 //! - A stage's seeds depend on the world's seed, the stage's name and, for
 //!   [`StageContext::chunk_seed`], the position: adding, removing or
 //!   reordering stages never changes another stage's seeds.

@@ -36,12 +36,27 @@ headless() {
     fi
 }
 
+# ADR 0019: the same seed gives the same chunks in WebAssembly as on native.
+# The cases of `hive-worldgen`'s determinism test, built in release as the web
+# build is, run in Node, whose engine (V8) is Chrome's.
+worldgen_wasm() {
+    if ! command -v node >/dev/null 2>&1; then
+        echo "error: the worldgen-wasm gate needs Node 18 or later on PATH"
+        return 1
+    fi
+    cargo build --release --target wasm32-unknown-unknown -p hive-worldgen \
+        --example wasm_fingerprint || return $?
+    node scripts/wasm-fingerprint.mjs \
+        "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/examples/wasm_fingerprint.wasm"
+}
+
 gates() {
     $1 fmt cargo fmt --all --check
     $1 clippy cargo clippy --workspace --all-targets -- -D warnings
     $1 clippy-wasm cargo clippy --workspace --target wasm32-unknown-unknown -- -D warnings
     $1 headless headless
     $1 test cargo test --workspace
+    $1 worldgen-wasm worldgen_wasm
     $1 doc env "RUSTDOCFLAGS=-D warnings" cargo doc --workspace --no-deps
 }
 

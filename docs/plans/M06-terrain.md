@@ -263,7 +263,7 @@ Node, any version since 18, for the gate.
     does.
 
 ## 4. test(worldgen): check that native and web generate the same chunks
-- Status: todo
+- Status: done
 - Changes: `tests/fingerprint/mod.rs` (cases and expected hashes),
   `tests/determinism.rs`, `examples/wasm_fingerprint.rs` (a `cdylib` exporting
   each case's hash and expected value), `scripts/wasm-fingerprint.mjs`,
@@ -273,6 +273,33 @@ Node, any version since 18, for the gate.
 - Tests: at least 8 cases over several seeds and settings, negative and
   extreme positions, surface, sky and deep chunks. A hash changed by hand must
   fail both gates (checked once, not committed).
+- Decisions:
+  - Twelve cases: eight that the surface crosses (the sandbox's defaults at the
+    centre, at a negative position, with another seed and at the highest and
+    lowest x and z; a base and wavelength that are not integers with the
+    highest seed; the largest amplitude and soil; wavelength 1 far out, where
+    the noise's cells reach 2^38), two sky and two deep, up to `ChunkPos::MIN`
+    and `MAX`. Most are surface ones, since sky and deep compute no noise. Each
+    chunk's height was found by generating the column.
+  - The hash is FNV-1a over every block id as two little-endian bytes in
+    storage order, written in `tests/fingerprint/mod.rs`, not taken from the
+    crate's `seed.rs`: it is private there and must not change with the code it
+    checks. The ids are 1, 2 and 3 (surface, soil, rock).
+  - The native test also checks that each case is the kind of chunk it says (as
+    the benchmark does), that there are at least 8 and that no two surface
+    hashes are equal. A failure lists every mismatch with the new value.
+  - The example exports `case_count`, `case_hash(i)` and `case_expected(i)` as
+    plain `extern "C"` functions, so it needs no `wasm-bindgen` and has no
+    imports. It includes the test's module by `#[path]`. A mismatch names the
+    case by its index in `CASES`: a name would need strings passed through
+    linear memory.
+  - The script also fails on a module with no cases, which would pass and prove
+    nothing. It does not check Node's version: an old one fails on its own.
+  - The gate runs after `test`, so a changed output is reported first by the
+    test, which names the case.
+  - Checked by hand: one hash changed fails the native test and the
+    `worldgen-wasm` commands; the gate passes with `CARGO_TARGET_DIR` set and
+    stops with its message without Node.
 
 ## 5. feat(hive): let a game generate its world
 - Status: todo

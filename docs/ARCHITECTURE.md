@@ -481,7 +481,11 @@ run their tests under Miri.
   named `Stage`s over one chunk, each with seeds of its own (ADR 0019).
   `Generator::new` takes a `WorldGenDef` (ADR 0018) and runs the terrain stage
   (`src/terrain.rs`, noise in `src/noise.rs`); `cargo bench -p hive-worldgen`
-  times it. `hive` does not use it yet.
+  times it. `hive` does not use it yet. That native and web generate the same
+  chunks is checked against hashes of fixed cases
+  (`crates/hive-worldgen/tests/fingerprint/mod.rs`), by
+  `tests/determinism.rs` and by the gate `worldgen-wasm`
+  (`scripts/wasm-fingerprint.mjs`).
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
   and the model for the next ones; it declares four blocks and fills one chunk
   of test shapes (`--screenshot chunk`, `panel`, `wireframe`, `xray`).

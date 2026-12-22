@@ -11,6 +11,10 @@ Early development: a window that clears to a color. See
 `cargo test` and the quality gate need a GPU or a software adapter (WARP on
 Windows, lavapipe on Linux); without one the tests fail by design.
 
+The quality gate also needs [Node](https://nodejs.org) 18 or later on `PATH`:
+its `worldgen-wasm` gate runs the world generator compiled to WebAssembly and
+compares its chunks with native's.
+
 ## Running the sandbox
 
 The sandbox is the test game: one chunk of test shapes (a checkerboard floor,

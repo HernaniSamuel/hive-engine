@@ -22,3 +22,9 @@ criterion.workspace = true
 [[bench]]
 name = "generate"
 harness = false
+
+# The cases of `tests/determinism.rs` for WebAssembly: the gate
+# `worldgen-wasm` builds it and runs it in Node (ADR 0019).
+[[example]]
+name = "wasm_fingerprint"
+crate-type = ["cdylib"]
