@@ -21,7 +21,7 @@ so it can be shown with a link.
 
 ## Phase 1 — Skeleton (every module works, basic version)
 
-- [ ] **M3 Chunk.** `hive-world`: coordinate newtypes, block registry with named blocks (`sandbox:stone`, declared by the game) and run-time ids, 32³ chunk, unit tests; the chunk drawn as one instanced cube per block, which needs no mesher.
+- [x] **M3 Chunk.** `hive-world`: coordinate newtypes, block registry with named blocks (`sandbox:stone`, declared by the game) and run-time ids, 32³ chunk, unit tests; the chunk drawn as one instanced cube per block, which needs no mesher.
   *You see:* a chunk of test shapes (sphere, stairs, checkerboard), colored by block type, with chunk borders on.
 - [ ] **M4 Mesher.** `hive-mesh`: `Mesher` trait, a naive and a face-culling mesher, benchmark.
   *You see:* the same chunk meshed; switch between instancing and the meshers live, in wireframe, with triangle count and meshing time on the panel.
