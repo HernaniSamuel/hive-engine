@@ -119,9 +119,14 @@ impl Frame {
     /// `cubes` so a game that pushes about the same number of cubes each
     /// frame allocates once.
     pub fn reset(&mut self) {
-        self.clear_color = Color::default();
-        self.camera = Camera::default();
-        self.cubes.clear();
+        // Built from `Frame::default()` rather than field by field, so a field
+        // added later is reset without anyone remembering to add it here.
+        let mut cubes = std::mem::take(&mut self.cubes);
+        cubes.clear();
+        *self = Self {
+            cubes,
+            ..Self::default()
+        };
     }
 }
 
