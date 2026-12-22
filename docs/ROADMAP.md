@@ -23,8 +23,10 @@ so it can be shown with a link.
 
 - [x] **M3 Chunk.** `hive-world`: coordinate newtypes, block registry with named blocks (`sandbox:stone`, declared by the game) and run-time ids, 32³ chunk, unit tests; the chunk drawn as one instanced cube per block, which needs no mesher.
   *You see:* a chunk of test shapes (sphere, stairs, checkerboard), colored by block type, with chunk borders on.
-- [ ] **M4 Mesher.** `hive-mesh`: `Mesher` trait, a naive and a face-culling mesher, benchmark.
-  *You see:* the same chunk meshed; switch between instancing and the meshers live, in wireframe, with triangle count and meshing time on the panel.
+- [ ] **M4a Mesher.** `hive-mesh`: `Mesher` trait, a naive and a face-culling mesher, benchmark.
+  *You see:* the same chunk meshed; switch between instancing and the meshers live, with triangle count and meshing time on the panel.
+- [ ] **M4b Wireframe.** The edges of every triangle drawn over the faces, in every chunk drawing mode.
+  *You see:* the meshers' geometry in wireframe, switching between them live.
 - [ ] **M5 Textured chunk.** `hive-assets`, texture array; Git LFS decided for assets (reference images stay plain PNGs, ADR 0011).
   *You see:* blocks with textures.
 - [ ] **M6 Terrain.** `hive-worldgen`: noise terrain, many chunks; deterministic, with a test that the same seed gives the same chunks on native and web (ADR 0004). Generation runs as ordered stages per chunk (terrain first; later caves, ores, structures), each with its own seed derived from the world's seed, the stage's name and the chunk's position, so that stages declared by games and mods (after M12) fit in without shifting the others.

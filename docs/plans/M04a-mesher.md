@@ -1,0 +1,303 @@
+# Plan: M4a Mesher
+
+Status: Approved
+ADRs: 0014, 0015
+Implementer model: sonnet
+Goal: `hive-mesh` with a `Mesher` trait, a naive and a face-culling mesher,
+and a benchmark; the chunk drawn from its mesh, switchable live with M3's
+instancing.
+
+You see:
+The sandbox opens on the same chunk of test shapes, now drawn from the
+face-culling mesher's mesh, looking as it did with instanced cubes. The
+panel's `chunks` group switches live between `cubes` (M3's instancing),
+`naive` and `culling`, and has a `remesh every frame` toggle. The panel
+shows `render.triangles` (what the scene pass draws), the `mesh` time and
+`mesh.chunks`. Agents check it with `--screenshot chunk` (culling mesh,
+borders on) and `--screenshot panel`. The wireframe is M4b.
+
+Done when:
+- `hive-mesh` exists at layer 2, with `NaiveMesher` and `CullingMesher`
+  passing one shared test suite, and exact counts: one block gives 12
+  triangles with both; a full chunk with no neighbours gives 393 216
+  triangles naive and 12 288 culled, 10 240 culled with a full `+X`
+  neighbour, and 196 608 with both for a 3D checkerboard.
+- `cargo bench -p hive-mesh` reports both meshers on the five benchmark
+  chunks (ADR 0015); the culling mesher's median on `terrain` is under 1 ms
+  on the owner's desktop. The numbers of both meshers are in step 5's commit
+  body.
+- A `hive` test renders one world in the three drawing modes and finds the
+  three pictures equal within the tolerance step 7 states.
+- `scripts/check.sh` passes, including the wasm build and the `headless`
+  gate (which `hive-mesh` does not enter: it is a `client` dependency).
+- `--screenshot chunk` and `panel` show what "You see" says.
+- In the sandbox, `mesh.chunks` is 1 in the frame after the first tick and
+  after each switch of mode, 0 otherwise; `render.scene` stays under 1 ms
+  on the owner's desktop in `culling` mode.
+- Manual: the owner switches modes on desktop and in a browser, sees
+  `render.triangles` drop from `naive` to `culling`, and sees a steady
+  `mesh` time with `remesh every frame` on.
+
+Out of scope:
+- The wireframe (edges drawn over the faces in every mode, its depth bias,
+  its reference image and screenshot scene): M4b.
+- Greedy and binary greedy meshing, the packed vertex format, `u16`
+  indices: phase 2.
+- Meshing off the main thread: M7 (`hive-jobs`); M4a meshes synchronously
+  before rendering.
+- Texture coordinates: M5. Per-vertex ambient occlusion and the diagonal
+  neighbours it needs: phase 3 (ADR 0014).
+- Transparent blocks (blending, sorting, hiding the faces between two
+  blocks of the same transparent kind): with the first transparent block
+  (water, phase 3). `opaque: false` only stops a block from hiding its
+  neighbours' faces.
+- Frustum culling, multi-draw indirect: phase 2.
+- A cheaper neighbour check for many chunks, and freeing meshes of unloaded
+  chunks: M7.
+
+Defaults taken without asking:
+- `MeshVertex` is 32 bytes: chunk-local `position: [f32; 3]` (0 to 32),
+  `face: u32` (0 to 5: +X, −X, +Y, −Y, +Z, −Z, the order of `cube.wgsl`),
+  linear `color: [f32; 4]` from the block's debug color. A face is a quad:
+  4 vertices and 6 `u32` indices, counter-clockwise seen from outside, in
+  `cube.wgsl`'s frame: for the face's `across` and `up` axes, vertices
+  0 to 3 are the corners (−,−), (+,−), (+,+), (−,+) and the indices
+  `0 1 2  0 2 3`, so the diagonal runs (−,−) to (+,+) as on the instanced
+  cubes, and M4b's wireframe shows the same lines in every mode.
+- Positions are chunk-local; the chunk's origin reaches the shader as a
+  per-instance attribute, one instance per chunk drawn with
+  `first_instance`, which WebGPU's `drawIndexed` supports.
+- Culling rule: a face is emitted unless the block across it is `opaque`.
+  Air is not opaque, and neither is an id the registry lacks (it reads like
+  air, as a missing chunk does). A missing neighbour chunk, or one outside
+  `ChunkPos::MIN..=MAX`, reads as air.
+- `BlockDef::opaque` defaults to `true`; every sandbox block is opaque.
+- Default drawing mode `culling`; `remesh every frame` off.
+- Neighbour versions are watched in both mesh modes and not in `cubes`:
+  the cache does not know which mesher reads neighbours, and an extra
+  rebuild counted in `mesh.chunks` is cheaper than a stale mesh.
+- Benchmark numbers come from the machine the build runs on, the owner's
+  desktop, where the agents run.
+- `mesh` times whatever turns chunks into the renderer's geometry in the
+  frame, cube instances included, so the three modes compare.
+- `SettingsVisitor::choice` is a required method (no default), so no
+  visitor ignores a new kind of field by accident.
+
+## Design
+
+**`hive-world`** (layer 1). `BlockProperties` gains `opaque: bool` ("hides
+the faces of its neighbours that touch it"; ADR 0012 names this property
+for M4). `hive:air` is not opaque.
+
+**`hive-diagnostics`** (layer 0). Contract 4 gains a field kind:
+`SettingsVisitor::choice(&mut self, label: &'static str, options: &'static
+[&'static str], selected: &mut usize)`, one of a fixed list. A settings
+struct maps its enum to the index, and maps an index out of range back to
+its default, since a visitor may write any `usize`; the panel also never
+writes one. Labels are unique within a group (egui keys its widgets by
+group and label). The panel draws it as a combo box. No ADR: contract 4
+already says that a new kind of field is a new visitor method, and
+ARCHITECTURE.md records it.
+
+**`hive-mesh`** (new, layer 2; depends on `hive-world`, `hive-diagnostics`,
+`bytemuck`). ADR 0014.
+
+- `Face` (`PosX, NegX, PosY, NegY, PosZ, NegZ`, `Face::ALL`, `normal()`
+  as `[i32; 3]`, `index()` as in `MeshVertex::face`).
+- `MeshVertex` (`Pod`, layout above) and `ChunkMesh { vertices:
+  Vec<MeshVertex>, indices: Vec<u32> }` with `clear()`, `is_empty()`,
+  `triangle_count()` (indices / 3), `quad_count()` (indices / 6).
+  Invariant, in its docs: a `ChunkMesh` is quads, 4 vertices each, with
+  indices in the fixed pattern above, so `vertices.len() == 4 *
+  quad_count()`. The fields are public, so the renderer checks this with a
+  `debug_assert!` at upload (and that every index is below the vertex
+  count); a release build trusts it. The fill draws `indices`; M4b's
+  wireframe relies on the pattern. A later mesher that emits other shapes
+  (block models) changes this invariant and the wireframe with it.
+- `BlockTable::new(&BlockRegistry)`: `opaque` and color per id, indexed by
+  `BlockId::index`, so that no `String` is touched in the loop. The
+  registry is frozen after `init`, so the caller builds it once (the cache
+  of `hive`, the benchmark outside its timing).
+- `ChunkView<'a>`: `ChunkView::new(world: &'a World, table: &'a
+  BlockTable, pos: ChunkPos) -> Option<Self>` (`None` if the world has no
+  such chunk); `chunk()`, `neighbour(Face) -> Option<&Chunk>`, `table()`.
+- `Mesher: Send + Sync` with `name()` and `mesh(&self, &ChunkView, &mut
+  ChunkMesh)`, which clears `out` first (ADR 0014). The ARCHITECTURE.md
+  sketch of the trait becomes this one.
+- `NaiveMesher` (`"naive"`): six faces for every non-air block, neighbours
+  ignored: the geometry of the instanced cubes. `CullingMesher`
+  (`"culling"`): the culling rule above, neighbours included.
+- The scan, for the 1 ms target: the table above; the chunk copied once
+  through `Chunk::blocks()` into a scratch array of 32³ ids (heap, not the
+  stack, which is small on the web; one 64 KiB allocation per call,
+  accepted: `&self` and `Send + Sync` leave no place to keep it, it is
+  small beside the 1 ms target, and the benchmark includes it) in its
+  documented order, so that inner neighbours are index offsets; only
+  blocks on the chunk's six faces read a neighbour, through
+  `ChunkView::neighbour` and `Chunk::get`. This reads no storage directly
+  (contract 1). If the target is still missed, the step measures where the
+  time goes and brings it to the owner before adding a faster read to
+  `hive-world`.
+- Colors: from the `BlockTable`; an id the registry lacks is magenta, as
+  in `hive`'s `chunks.rs`.
+- Metrics: `MESH` (`mesh`, timing) and `MESH_CHUNKS` (`mesh.chunks`,
+  gauge), recorded by the caller.
+
+**`hive-render`** (layer 3) now depends on `hive-mesh` (ADR 0014;
+`hive-world` as a dev-dependency, to build meshes in tests).
+
+- `SceneChunk { origin, size, version, geometry: ChunkGeometry<'a> }`,
+  `ChunkGeometry::{Cubes(&[CubeInstance]), Mesh(&ChunkMesh)}`. The upload
+  rule is M3's: per origin, a new version uploads whatever geometry it
+  carries; buffers are kept per origin and reused through the existing
+  `GrowBuffer` and `queue.write_buffer` (grown when too small, never made
+  again for a smaller mesh), and a change of kind at one origin frees the
+  other kind's buffers. `remesh every frame` re-uploads every frame through
+  them, which is what M8's editing does to one chunk.
+- `mesh.wgsl`: vertex buffer `MeshVertex`, instance buffer of chunk origins
+  (`[f32; 3]` per mesh chunk, written each frame), the same sun as
+  `cube.wgsl` (its constants copied, with a comment in both that they must
+  agree; step 6's test of a meshed block against its cube instance, and
+  step 7's three-mode screenshot test, catch a drift). In `SHADER_FILES`
+  as `mesh`: validated by naga and hot-reloaded like the others. The mesh
+  pipeline is built by one constructor that `Renderer` and `Offscreen`
+  share, as M3's cube and line pipelines.
+- Gauge `render.triangles`: triangles of the scene pass's fill (12 per
+  cube, loose or in a chunk, plus each mesh's `triangle_count`), recorded by
+  `Renderer` and `Offscreen` alike.
+
+**`hive`** (layer 4). `hive-mesh` is an optional dependency under `client`.
+
+- `ChunkDrawing { Cubes, NaiveMesh, CullingMesh }` (public, default
+  `CullingMesh`), and `ChunkSettings` (`chunks`: `drawing` as a choice
+  `cubes` / `naive` / `culling`, `remesh every frame` toggle), gathered with
+  `render`.
+- `client/chunks.rs` becomes one cache for every mode: per `ChunkPos`, the
+  geometry (cubes or a `ChunkMesh`, allocations kept), the versions it was
+  built from (the chunk's and its six neighbours', 0 for a missing one) and
+  the version handed to the renderer, taken from a counter of the cache so
+  that an origin never gets one version twice. It rebuilds a chunk when one
+  of those versions differs, when the mode changed, or every frame with
+  `remesh every frame`, records `mesh` and `mesh.chunks`, and drops chunks
+  the world no longer has. Neighbours are watched in the mesh modes only
+  (Defaults). It holds the `BlockTable`, built from the world's registry.
+- `Screenshot` gains `chunk_drawing: ChunkDrawing`. The cache is updated
+  before each render, in the window and in `screenshot` alike;
+  `screenshot`'s three renders of a panel scene mesh in the first and not
+  after, so `--screenshot panel` shows `mesh.chunks` with a maximum of 1.
+
+**`examples/sandbox`** (layer 5): its scenes state `CullingMesh`; its docs
+say the chunk is meshed and name the three modes.
+
+Dependencies: `criterion` 0.8.2, `default-features = false, features =
+["cargo_bench_support"]`, dev-dependency of `hive-mesh` only (ADR 0015).
+Native only in practice: the gate builds no dev-dependency for `wasm32`.
+Benchmarks use `std::hint::black_box`: `criterion::black_box` is
+deprecated in 0.8 and the gate denies warnings. `bytemuck` (already in the
+workspace) becomes a dependency of `hive-mesh`.
+
+## 1. feat(world): let a block say whether it hides its neighbours' faces
+- Status: todo
+- Changes: `hive-world` `registry.rs` (`BlockProperties::opaque`, air not
+  opaque); `hive` `setup.rs` (`BlockDef::opaque`, default `true`, passed by
+  `Setup::block`); struct literals in tests; `BlockProperties`' doc
+  comment (it says "M4 adds whether the block hides its neighbours'
+  faces": now it does); ARCHITECTURE.md's block paragraph.
+- Tests: air is not opaque; a declared block keeps the `opaque` it was
+  given, both values; `BlockDef::new` is opaque.
+
+## 2. feat(diagnostics): add a choice field to the settings pattern
+- Status: todo
+- Changes: `hive-diagnostics` `settings.rs` (`SettingsVisitor::choice`);
+  every visitor in the workspace (the panel's, which draws a combo box, and
+  the test visitors of `hive-render` and `hive`); ARCHITECTURE.md contract 4.
+- Tests: a settings struct with a choice is visited in order and a changed
+  index lands in it; handed an index out of range, the panel shows no
+  option selected, does not panic and writes nothing back until one is
+  picked.
+
+## 3. feat(mesh): add the mesher trait and the naive mesher
+- Status: todo
+- Changes: new crate `crates/hive-mesh` (`lib.rs` with the full `//!` docs,
+  `face.rs`, `mesh.rs`, `table.rs`, `view.rs`, `naive.rs`, `metrics.rs`);
+  ARCHITECTURE.md (crate map: `hive-mesh` from "planned (M4)" to
+  skeleton; "Swappable
+  implementations"; where to start reading).
+- Tests: in `tests/meshers.rs`, one suite run for every mesher of a list:
+  an empty chunk gives an empty mesh; one block gives 6 quads (24 vertices,
+  36 indices, 12 triangles) inside its cell, each triangle wound
+  counter-clockwise seen along its face's normal, with the face index and
+  the block's color; every quad has its corners in the fixed order and the
+  indices `0 1 2 0 2 3` (offset by `4q`), so its diagonal is the one
+  `cube.wgsl` draws; every index is below the vertex count; a reused
+  `ChunkMesh` is cleared; positions are chunk-local whatever the chunk's
+  position (also a negative one). Naive only: a full chunk gives 393 216
+  triangles; it ignores neighbours. `ChunkView::new` gives `None` for a
+  missing chunk and the neighbours in `Face` order. `BlockTable` gives
+  each declared block's `opaque` and color, and air as not opaque.
+
+## 4. test(mesh): benchmark the meshers
+- Status: todo
+- Changes: `criterion` in `[workspace.dependencies]` (reason in the commit
+  body: ADR 0015); `crates/hive-mesh/benches/meshers.rs` (`harness =
+  false`): each mesher of a list on five chunks built once, outside the
+  timing: `empty`, `solid` (full, no neighbours), `checker` (3D
+  checkerboard, the worst case for culling), `terrain` (a heightmap from a
+  fixed integer formula, about half full) and `noise` (half the blocks, from
+  a fixed-seed xorshift, no `rand`); one `ChunkMesh` reused per mesher.
+- Tests: `cargo bench -p hive-mesh` runs; its medians for the naive mesher
+  go in the commit body, with the machine. It also saves the baseline
+  `m4-naive` (`-- --save-baseline m4-naive`), so that step 5, on the same
+  machine, can show that adding a mesher did not change the naive one's
+  numbers.
+
+## 5. feat(mesh): add the face-culling mesher
+- Status: todo
+- Changes: `hive-mesh` `culling.rs`; added to the test list and the
+  benchmark's list.
+- Tests: the shared suite; a full chunk gives 12 288 triangles, 10 240 with
+  a full `+X` neighbour, 12 288 with a non-opaque one; two touching blocks
+  give 10 faces; a 3D checkerboard gives 196 608, as naive; on a noise chunk
+  (fixed seed), every culled face is one of the naive mesher's faces, and
+  each naive face it drops has an opaque block across it; an unknown id
+  across a face does not hide it. Commit body: both meshers' medians on the
+  five chunks from one run on the machine of step 4 (`-- --baseline
+  m4-naive`, which also shows the naive numbers unchanged), and the
+  `terrain` median against the 1 ms target. The baseline lives in
+  `target/criterion`; if it is gone (a clean build, another worktree), the
+  step quotes step 4's medians from its commit body and says the baseline
+  was lost, rather than claiming an unchanged naive mesher.
+
+## 6. feat(render): draw chunk meshes
+- Status: todo
+- Changes: `hive-render` depends on `hive-mesh` (and `hive-world` for
+  tests); `scene.rs` (`ChunkGeometry`), `mesh.rs` and `mesh.wgsl` (pipeline,
+  per-origin vertex, index and origin buffers), `shaders.rs` (`mesh` in
+  `SHADER_FILES` and `reload_shader`), `render.triangles`; `hive`'s
+  `client/chunks.rs` hands its cubes as `ChunkGeometry::Cubes`;
+  ARCHITECTURE.md (the frame's passes, the shader list, `hive-render`'s
+  dependencies) and `hive-render`'s `//!` invariants.
+- Tests (GPU): a meshed block draws the same pixels as the cube instance of
+  that block; a mesh is uploaded again only when its version changes, and a
+  version change from cubes to a mesh at one origin frees the cube buffer;
+  a smaller mesh at a known origin reuses its buffers; an empty mesh draws
+  nothing; `render.triangles` counts cubes and meshes; a bad `mesh.wgsl`
+  keeps the old shader drawing.
+
+## 7. feat(hive): mesh the world's chunks and switch how they are drawn
+- Status: todo
+- Changes: `hive` `Cargo.toml` (`hive-mesh` under `client`),
+  `client/chunks.rs` (the cache above), `ChunkDrawing`, `ChunkSettings` on
+  the panel, `app.rs` and `screenshot.rs` (`chunk_drawing`); every
+  `Screenshot` struct literal, which has no `Default`: the tests of
+  `client/screenshot.rs` and the sandbox's `Scene::spec`, which states
+  `CullingMesh`; the sandbox's module docs; ARCHITECTURE.md (the client's
+  chunks, screenshots) and `hive`'s `//!` docs.
+- Tests: the cache rebuilds a chunk when its version changes, when a
+  neighbour's changes or a neighbour appears (in the mesh modes; not in
+  `cubes`), when the mode changes, and every frame with `remesh every
+  frame`, and not otherwise; the version it hands the renderer for an
+  origin never repeats; `mesh.chunks` counts the rebuilds. A screenshot of
+  a small world in `Cubes`, `NaiveMesh` and `CullingMesh` gives the same
+  picture, within a per-channel tolerance and a share of differing pixels
+  the step measures and states in a comment.
