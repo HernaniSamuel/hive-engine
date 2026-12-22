@@ -52,7 +52,8 @@ use std::path::PathBuf;
 use hive::math::{Quat, Vec3};
 use hive::{
     ActionId, BlockDef, BlockId, Button, Camera, ChunkDrawing, Color, Config, Frame, Game, Look,
-    ParamId, PresentInput, Screenshot, Setup, SetupError, TickInput, TickRate, World, WorldPos,
+    ParamId, PresentInput, Screenshot, Setup, SetupError, TickInput, TickRate, Wireframe, World,
+    WorldPos,
 };
 
 /// Seconds the hue takes to turn once, at any tick rate.
@@ -549,6 +550,9 @@ impl Scene {
             // What the window starts with, stated so that a change of the
             // default does not change the scenes.
             chunk_drawing: ChunkDrawing::CullingMesh,
+            // Off, stated like the two above; the scenes that show the edges
+            // come with their own step.
+            wireframe: Wireframe::Off,
         }
     }
 }

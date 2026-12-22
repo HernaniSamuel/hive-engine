@@ -362,7 +362,7 @@ Dependencies: none.
     on that test alone until the owner accepts the image.
 
 ## 3. feat(hive): let a screenshot draw the wireframe
-- Status: todo
+- Status: done
 - Changes: `client/screenshot.rs` (`Screenshot::wireframe`, applied to the
   `Offscreen`), the re-export of `Wireframe`; every `Screenshot` struct
   literal, which has no `Default`: the tests of `client/screenshot.rs` and
@@ -377,6 +377,42 @@ Dependencies: none.
   with `on`
   the picture differs from `off` only where it is darker; the field, not
   the build profile or `RenderSettings::default`, decides.
+- Decisions:
+  - `Wireframe` is re-exported by `client.rs` (`pub use hive_render::Wireframe`,
+    beside `ChunkDrawing`) and by `lib.rs` under the `client` feature, so a game
+    names it as `hive::Wireframe` and `hive-render` stays out of its imports.
+  - `Screenshot::wireframe` is applied in the one `RenderSettings` literal of
+    `screenshot()` (beside `chunk_borders`, rest default), before the first
+    `apply_settings`, so every render of a panel scene has it. That literal is
+    also what the panel's `render` group edits, so the panel of a screenshot
+    lists the `wireframe` choice at the spec's value.
+  - The sandbox's `Scene::spec` states `Wireframe::Off` for its two scenes, as it
+    states the borders and the drawing, so a change of the default does not
+    change them; step 4 adds the scenes that turn it on. Only the import and the
+    one field changed there.
+  - Tests are in `client/screenshot.rs` and use `Shapes`, M4a's world, at
+    320x180; the old three-mode test was split into helpers
+    (`shoot_shapes`, `shapes_in_the_three_modes`, `assert_same_picture`, with M4a's
+    tolerance of 2 levels and 288 pixels, its comment moved with it), so the
+    `on` and `x-ray` tests compare with the same rule.
+  - `on`: cubes, naive and culling give the same picture (0 pixels beyond the
+    tolerance, and none differing at all on the default adapter), and it is not
+    the `off` picture, so equal pictures are not equal for having no edges. A
+    second test compares `on` with `off` for cubes and the culling mesh: no
+    channel of any pixel is lighter (strict, no slack: the same vertices, the same
+    fragment shade, the edge only mixes black in), and more than 500 pixels are
+    darker (6 603 measured, both modes).
+  - `x-ray`: cubes and the naive mesh give the same picture (0 pixels differ);
+    the culling mesh has fewer grey pixels (4 799 against 6 356 for the naive
+    mesh and the cubes). Bounds: the naive mesh above 200 grey pixels (so the
+    comparison means something), the culling one under 90% of the naive one, the
+    cubes within 5% of the naive one. The grey is sRGB 160 (linear 0.35 is
+    0.6263 in sRGB), each channel within 3 levels as the step says; the test
+    that no lit face is that grey checks the three modes with `off`, and the
+    `on` picture too (visible edges are black), all 0.
+  - "The field decides, not the build profile or `RenderSettings::default`":
+    the default is `Off` in every profile, so the `off` pictures above and the
+    `on` and `x-ray` ones differ by the field alone; no separate test was added.
 
 ## 4. feat(sandbox): add wireframe screenshot scenes
 - Status: todo

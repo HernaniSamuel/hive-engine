@@ -332,8 +332,12 @@ the game's ticks wrote (`client/chunks.rs`, the same cache as the window's, so
 the two pictures are drawn alike), `Screenshot::chunk_borders` says whether
 their borders are on: the screenshot applies it to its `Offscreen`, so a picture
 does not depend on the build profile, and `Screenshot::chunk_drawing` is the
-`ChunkDrawing` the chunks are built in. A test renders one world in the three
-modes and finds the pictures equal within a stated tolerance. The cache meshes
+`ChunkDrawing` the chunks are built in. `Screenshot::wireframe` (`Wireframe`,
+re-exported by `hive`) is applied the same way, so the edges of the triangles
+(`on`) and the hidden ones (`x-ray`) are in a picture only when the spec says.
+A test renders one world in the three modes and finds the pictures equal within
+a stated tolerance, with the wireframe off and on, and with `x-ray` for the cubes
+and the naive mesh. The cache meshes
 in the first of a panel scene's three renders and not in the later two, so the
 panel lists `mesh.chunks` with a maximum of 1.
 
