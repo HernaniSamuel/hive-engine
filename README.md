@@ -14,9 +14,10 @@ Windows, lavapipe on Linux); without one the tests fail by design.
 ## Running the sandbox
 
 The sandbox is the test game: one chunk of test shapes (a checkerboard floor,
-a staircase and a sphere, each block type in its own color) with the chunk's
-edges drawn over it, on a background whose hue turns once every 10 seconds.
-The debug panel's `chunk borders` toggle hides the edges. P pauses and resumes the hue; I turns interpolation
+a staircase and a sphere, textured: stone, dirt, brick and grass) with the
+chunk's edges drawn over it, on a background whose hue turns once every 10 seconds.
+The debug panel's `chunk borders` toggle hides the edges, and `textures` off
+shows each block type in a flat color. P pauses and resumes the hue; I turns interpolation
 between ticks off and on. A left click captures the mouse: move it to look,
 W/A/S/D to fly, Space and Left Shift to go up and down, Left Control to fly
 four times faster, Escape to release the mouse.

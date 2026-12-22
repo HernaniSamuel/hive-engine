@@ -168,6 +168,7 @@ mod tests {
     const GREY: BlockProperties = BlockProperties {
         color: [0.5; 3],
         opaque: true,
+        textures: None,
     };
 
     /// A world with `game:stone` and `game:dirt`.

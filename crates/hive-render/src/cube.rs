@@ -4,7 +4,9 @@
 //!
 //! One painter per device, built by one constructor for both
 //! [`Renderer`](crate::Renderer) and [`Offscreen`](crate::Offscreen), so they
-//! cannot draw differently. The shader is `cube.wgsl`.
+//! cannot draw differently. The shader is `cube.wgsl`; group 0 is the camera
+//! and group 1 the block textures ([`BlockTextureGroup`]), which the mesh
+//! pipeline binds too.
 //!
 //! Each shader has three pipelines ([`Pipelines`], built together): the fill,
 //! the fill with edges, and the x-ray pass's. [`PipelineKind`] holds the state
@@ -16,6 +18,7 @@ use crate::depth::DEPTH_FORMAT;
 use crate::scene::{ChunkGeometry, CubeInstance, SceneCamera, SceneChunk, view_projection};
 use crate::settings::Wireframe;
 use crate::shaders::{CUBE_SOURCE, create_module};
+use crate::textures::BlockTextureGroup;
 use crate::ui::GrowBuffer;
 
 /// Vertices of a cube: six faces of two triangles, generated in the shader
@@ -233,8 +236,13 @@ pub(crate) struct CubePainter {
 
 impl CubePainter {
     /// Builds the pipeline for a target viewed as `color_format` (the sRGB
-    /// form the 3D passes draw through).
-    pub(crate) fn new(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> Self {
+    /// form the 3D passes draw through), reading the block textures through
+    /// the layout of `textures`.
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        color_format: wgpu::TextureFormat,
+        textures: &BlockTextureGroup,
+    ) -> Self {
         let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("hive cube camera"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -250,7 +258,7 @@ impl CubePainter {
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("hive cube"),
-            bind_group_layouts: &[Some(&camera_layout)],
+            bind_group_layouts: &[Some(&camera_layout), Some(textures.layout())],
             immediate_size: 0,
         });
         let pipelines = create_pipelines(
@@ -424,29 +432,36 @@ impl CubePainter {
     }
 
     /// Draws what [`prepare`](Self::prepare) uploaded, into a pass that has
-    /// the depth attachment: the loose cubes, then the chunks.
-    pub(crate) fn paint(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw(pass, self.pipelines.fill_for(self.wireframe));
+    /// the depth attachment: the loose cubes, then the chunks, with the block
+    /// textures bound from `textures`.
+    pub(crate) fn paint(&self, pass: &mut wgpu::RenderPass<'_>, textures: &wgpu::BindGroup) {
+        self.draw(pass, textures, self.pipelines.fill_for(self.wireframe));
     }
 
     /// With the wireframe at `XRay`, draws the same cubes again with the
     /// pipeline of the grey edges of hidden faces, after [`paint`](Self::paint);
     /// otherwise nothing. The one `draw` serves both, so they cannot disagree
     /// on what is drawn.
-    pub(crate) fn paint_xray(&self, pass: &mut wgpu::RenderPass<'_>) {
+    pub(crate) fn paint_xray(&self, pass: &mut wgpu::RenderPass<'_>, textures: &wgpu::BindGroup) {
         if self.wireframe == Wireframe::XRay {
-            self.draw(pass, &self.pipelines.xray);
+            self.draw(pass, textures, &self.pipelines.xray);
         }
     }
 
     /// The draw calls for the loose cubes and every chunk's cubes with
     /// `pipeline`.
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline) {
+    fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        textures: &wgpu::BindGroup,
+        pipeline: &wgpu::RenderPipeline,
+    ) {
         let mut bound = false;
         let mut bind = |pass: &mut wgpu::RenderPass<'_>| {
             if !bound {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &self.camera_group, &[]);
+                pass.set_bind_group(1, textures, &[]);
                 bound = true;
             }
         };
@@ -509,11 +524,14 @@ fn create_pipeline(
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: size_of::<CubeInstance>() as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
-                // `CubeInstance`: center, size, color.
+                // `CubeInstance`: center, size, color, and the six layers as
+                // two vectors of three.
                 attributes: &wgpu::vertex_attr_array![
                     0 => Float32x3,
                     1 => Float32,
-                    2 => Float32x4,
+                    2 => Float32x3,
+                    3 => Uint32x3,
+                    4 => Uint32x3,
                 ],
             })],
         },
@@ -560,7 +578,8 @@ mod tests {
         CubeInstance {
             center,
             size,
-            color: [color[0], color[1], color[2], 1.0],
+            color,
+            textures: [hive_mesh::NO_TEXTURE; 6],
         }
     }
 

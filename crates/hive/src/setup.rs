@@ -1,11 +1,12 @@
-//! What a game declares before its first tick: its actions, parameters and
-//! blocks.
+//! What a game declares before its first tick: its actions, parameters,
+//! textures and blocks.
 
 use std::fmt;
 use std::ops::RangeInclusive;
 
 use hive_world::{
-    BlockId, BlockProperties, BlockRegistry, RegistryBuilder, RegistryError, is_valid_name,
+    BlockId, BlockProperties, BlockRegistry, BlockTextures, MAX_TEXTURES, RegistryBuilder,
+    RegistryError, TextureId, is_valid_name,
 };
 
 use crate::input::{ActionId, Button, MAX_ACTIONS};
@@ -21,26 +22,51 @@ pub struct ActionDef {
     pub default: Button,
 }
 
+/// A texture as declared: its name and the bytes of its picture (ADR 0016).
+///
+/// [`texture!`](crate::texture) builds one from a file of the game's crate.
+///
+/// [`Setup::texture`] checks the name and the number of textures, not the
+/// picture: the client decodes it when it starts, and a headless build never
+/// looks at it. A texture that can be drawn is a PNG that is square, opaque,
+/// of a power-of-two side up to 256, the same side for all of a game's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextureDef {
+    /// The name, `namespace:name`; the `hive` namespace is the engine's.
+    pub name: String,
+    /// The bytes of a PNG file.
+    pub png: Vec<u8>,
+    /// The file the bytes came from, if the game wants it known: what hot
+    /// reload watches on desktop (`Config::hot_reload`). A file that does not
+    /// exist is not an error: it is logged and not watched.
+    pub path: Option<String>,
+}
+
 /// A block as declared: its name and what the engine draws it with.
 ///
 /// It holds only engine properties (ADR 0012); the game keeps its own rules
 /// for a block (hardness, drops) indexed by the [`BlockId`] that
-/// [`Setup::block`] returns. M3 draws every block as a cube of its debug
-/// color; later milestones add textures and the like here.
+/// [`Setup::block`] returns.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlockDef {
     /// The name, `namespace:name`; the `hive` namespace is the engine's.
     pub name: String,
-    /// The block's debug color, linear RGB.
+    /// The block's debug color, linear RGB: what a block without textures is
+    /// drawn with, and every block while textures are off.
     pub color: Color,
     /// Whether the block hides the faces of its neighbours that touch it. Set
     /// it to `false` for a block you can see through; the block's own faces
     /// are drawn either way.
     pub opaque: bool,
+    /// The textures of the block's faces, from [`Setup::texture`], or `None`
+    /// for a block drawn with its [`color`](Self::color). A textured block is
+    /// shown as its pictures are: the color does not tint them.
+    pub textures: Option<BlockTextures>,
 }
 
 impl BlockDef {
-    /// An opaque block named `name`, white until its fields are set.
+    /// An opaque block named `name`, white and without textures until its
+    /// fields are set.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -50,6 +76,7 @@ impl BlockDef {
                 b: 1.0,
             },
             opaque: true,
+            textures: None,
         }
     }
 }
@@ -61,7 +88,8 @@ pub enum SetupError {
     /// `[a-z0-9_]`.
     InvalidName(String),
     /// A declaration of this kind has the name already: actions and parameters
-    /// share one namespace, and blocks have their own (ADR 0012).
+    /// share one namespace; blocks and textures each have their own (ADR
+    /// 0012).
     DuplicateName(String),
     /// The block's name is in the `hive` namespace, which is the engine's.
     ReservedNamespace(String),
@@ -76,6 +104,11 @@ pub enum SetupError {
     TooManyParams,
     /// More than 65 535 blocks besides `hive:air`.
     TooManyBlocks,
+    /// More than 256 textures.
+    TooManyTextures,
+    /// The block with this name has a face with a texture that was not
+    /// declared.
+    UnknownTexture(String),
 }
 
 impl fmt::Display for SetupError {
@@ -90,7 +123,7 @@ impl fmt::Display for SetupError {
                 write!(
                     f,
                     "{name:?} is declared twice (actions and parameters share names, \
-                     blocks have their own)"
+                     blocks and textures each have their own)"
                 )
             }
             Self::ReservedNamespace(name) => {
@@ -116,6 +149,12 @@ impl fmt::Display for SetupError {
             Self::TooManyBlocks => {
                 write!(f, "more than 65535 blocks declared besides hive:air")
             }
+            Self::TooManyTextures => {
+                write!(f, "more than {MAX_TEXTURES} textures declared")
+            }
+            Self::UnknownTexture(name) => {
+                write!(f, "block {name:?} names a texture that was not declared")
+            }
         }
     }
 }
@@ -129,6 +168,9 @@ pub struct Setup {
     tick_rate: TickRate,
     actions: Vec<ActionDef>,
     params: Vec<ParamDef>,
+    /// The texture definitions by [`TextureId`]: the registry in `blocks`
+    /// holds their names, and this their pictures, which it does not know of.
+    textures: Vec<TextureDef>,
     blocks: RegistryBuilder,
 }
 
@@ -138,6 +180,7 @@ impl Setup {
             tick_rate,
             actions: Vec::new(),
             params: Vec::new(),
+            textures: Vec::new(),
             blocks: RegistryBuilder::new(),
         }
     }
@@ -224,6 +267,29 @@ impl Setup {
         Ok(ParamId::new(index))
     }
 
+    /// Declares a texture (ADR 0016) and returns its handle, for the
+    /// [`textures`](BlockDef::textures) of a block.
+    ///
+    /// Handles come in declaration order, from 0. Textures have their own
+    /// names: one may share its name with a block, an action or a parameter.
+    /// The picture is not decoded here (see [`TextureDef`]).
+    ///
+    /// # Errors
+    ///
+    /// [`SetupError::InvalidName`] if the name is malformed,
+    /// [`SetupError::ReservedNamespace`] if it is in the `hive` namespace,
+    /// [`SetupError::DuplicateName`] if a texture has it already,
+    /// [`SetupError::TooManyTextures`] past 256 textures. They are checked in
+    /// that order.
+    pub fn texture(&mut self, def: &TextureDef) -> Result<TextureId, SetupError> {
+        let id = self
+            .blocks
+            .register_texture(&def.name)
+            .map_err(setup_error)?;
+        self.textures.push(def.clone());
+        Ok(id)
+    }
+
     /// Declares a block (ADR 0012) and returns its handle.
     ///
     /// Ids come in declaration order, from 1: 0 is `hive:air`, which every
@@ -236,21 +302,19 @@ impl Setup {
     /// [`SetupError::InvalidName`] if the name is malformed,
     /// [`SetupError::ReservedNamespace`] if it is in the `hive` namespace,
     /// [`SetupError::DuplicateName`] if a block has it already,
-    /// [`SetupError::TooManyBlocks`] past 65 535 blocks. They are checked in
-    /// that order.
+    /// [`SetupError::TooManyBlocks`] past 65 535 blocks,
+    /// [`SetupError::UnknownTexture`] if a face has an id past the textures
+    /// declared here (an id of another `Setup` below that count passes: it is
+    /// only a number). They are checked in that order.
     pub fn block(&mut self, def: &BlockDef) -> Result<BlockId, SetupError> {
         let properties = BlockProperties {
             color: [def.color.r, def.color.g, def.color.b],
             opaque: def.opaque,
+            textures: def.textures,
         };
         self.blocks
             .register(&def.name, properties)
-            .map_err(|error| match error {
-                RegistryError::InvalidName(name) => SetupError::InvalidName(name),
-                RegistryError::ReservedNamespace(name) => SetupError::ReservedNamespace(name),
-                RegistryError::DuplicateName(name) => SetupError::DuplicateName(name),
-                RegistryError::TooManyBlocks => SetupError::TooManyBlocks,
-            })
+            .map_err(setup_error)
     }
 
     /// Whether an action or a parameter already has `name`.
@@ -259,8 +323,36 @@ impl Setup {
     }
 
     /// What `init` declared, with the blocks frozen into a registry.
-    pub(crate) fn into_parts(self) -> (Vec<ActionDef>, Vec<ParamDef>, BlockRegistry) {
-        (self.actions, self.params, self.blocks.build())
+    pub(crate) fn into_parts(self) -> Declared {
+        Declared {
+            actions: self.actions,
+            params: self.params,
+            textures: self.textures,
+            blocks: self.blocks.build(),
+        }
+    }
+}
+
+/// What a game declared, as [`Setup::into_parts`] hands it to the simulation.
+pub(crate) struct Declared {
+    pub(crate) actions: Vec<ActionDef>,
+    pub(crate) params: Vec<ParamDef>,
+    pub(crate) textures: Vec<TextureDef>,
+    pub(crate) blocks: BlockRegistry,
+}
+
+/// The registry's refusal of a block or a texture, as a game sees it.
+fn setup_error(error: RegistryError) -> SetupError {
+    match error {
+        RegistryError::InvalidName(name) => SetupError::InvalidName(name),
+        RegistryError::ReservedNamespace(name) => SetupError::ReservedNamespace(name),
+        // A repeated name of any kind is one error to a game.
+        RegistryError::DuplicateName(name) | RegistryError::DuplicateTexture(name) => {
+            SetupError::DuplicateName(name)
+        }
+        RegistryError::TooManyBlocks => SetupError::TooManyBlocks,
+        RegistryError::UnknownTexture(name) => SetupError::UnknownTexture(name),
+        RegistryError::TooManyTextures => SetupError::TooManyTextures,
     }
 }
 
@@ -278,7 +370,7 @@ mod tests {
         let a = s.action("game:jump", Button::Space).unwrap();
         let b = s.action("game:fire", Button::MouseLeft).unwrap();
         assert_eq!((a.index(), b.index()), (0, 1));
-        let (defs, _, _) = s.into_parts();
+        let defs = s.into_parts().actions;
         assert_eq!(defs[0].name, "game:jump");
         assert_eq!(defs[1].default, Button::MouseLeft);
     }
@@ -351,7 +443,7 @@ mod tests {
         let a = s.param("game:speed", 0.0..=10.0, 5.0).unwrap();
         let b = s.param("game:gravity", -2.0..=2.0, -1.0).unwrap();
         assert_eq!((a.index(), b.index()), (0, 1));
-        let (_, params, _) = s.into_parts();
+        let params = s.into_parts().params;
         assert_eq!(
             params[1],
             ParamDef {
@@ -477,7 +569,7 @@ mod tests {
         let a = s.block(&red).unwrap();
         let b = s.block(&BlockDef::new("game:white")).unwrap();
         assert_eq!((a.index(), b.index()), (1, 2));
-        let (_, _, registry) = s.into_parts();
+        let registry = s.into_parts().blocks;
         assert_eq!(registry.len(), 3);
         assert_eq!(registry.id("game:white"), Some(b));
         let bits = |id| registry.properties(id).unwrap().color.map(f32::to_bits);
@@ -493,7 +585,7 @@ mod tests {
         let mut glass = BlockDef::new("game:glass");
         glass.opaque = false;
         let glass = s.block(&glass).unwrap();
-        let (_, _, registry) = s.into_parts();
+        let registry = s.into_parts().blocks;
         assert!(registry.properties(solid).unwrap().opaque);
         assert!(!registry.properties(glass).unwrap().opaque);
     }
@@ -542,5 +634,121 @@ mod tests {
             s.block(&BlockDef::new("t:extra")),
             Err(SetupError::TooManyBlocks)
         );
+    }
+
+    fn texture(name: &str) -> TextureDef {
+        TextureDef {
+            name: name.to_owned(),
+            // `Setup` never looks at the picture.
+            png: name.as_bytes().to_vec(),
+            path: None,
+        }
+    }
+
+    #[test]
+    fn texture_ids_come_in_declaration_order_and_the_definitions_are_kept() {
+        let mut s = setup();
+        let mut defs = [texture("game:stone"), texture("game:dirt")];
+        defs[1].path = Some("no/such/file.png".to_owned());
+        let a = s.texture(&defs[0]).unwrap();
+        let b = s.texture(&defs[1]).unwrap();
+        assert_eq!((a.index(), b.index()), (0, 1));
+        assert_eq!(s.into_parts().textures, defs);
+    }
+
+    #[test]
+    fn a_refused_texture_is_not_declared() {
+        let mut s = setup();
+        s.texture(&texture("game:stone")).unwrap();
+        for (name, error) in [
+            ("stone", SetupError::InvalidName("stone".to_owned())),
+            (
+                "hive:stone",
+                SetupError::ReservedNamespace("hive:stone".to_owned()),
+            ),
+            (
+                "game:stone",
+                SetupError::DuplicateName("game:stone".to_owned()),
+            ),
+        ] {
+            assert_eq!(s.texture(&texture(name)), Err(error), "{name:?}");
+        }
+        assert_eq!(s.texture(&texture("game:dirt")).unwrap().index(), 1);
+        assert_eq!(s.into_parts().textures.len(), 2);
+    }
+
+    #[test]
+    fn a_texture_may_share_its_name_with_any_other_kind() {
+        let mut s = setup();
+        s.action("game:a", Button::Space).unwrap();
+        s.param("game:p", 0.0..=1.0, 0.5).unwrap();
+        s.block(&BlockDef::new("game:b")).unwrap();
+        for name in ["game:a", "game:p", "game:b"] {
+            assert!(s.texture(&texture(name)).is_ok(), "{name:?}");
+        }
+        assert!(s.block(&BlockDef::new("game:a")).is_ok());
+    }
+
+    #[test]
+    fn the_257th_texture_is_refused() {
+        let mut s = setup();
+        for i in 0..MAX_TEXTURES {
+            s.texture(&texture(&format!("t:t{i}"))).unwrap();
+        }
+        assert_eq!(
+            s.texture(&texture("t:extra")),
+            Err(SetupError::TooManyTextures)
+        );
+        assert_eq!(s.into_parts().textures.len(), MAX_TEXTURES);
+    }
+
+    #[test]
+    fn a_block_keeps_its_textures_and_is_refused_one_of_another_setup() {
+        let mut other = setup();
+        other.texture(&texture("game:a")).unwrap();
+        let foreign = other.texture(&texture("game:b")).unwrap();
+
+        let mut s = setup();
+        let own = s.texture(&texture("game:stone")).unwrap();
+        let mut block = BlockDef::new("game:stone");
+        assert_eq!(block.textures, None);
+        let mut faces = BlockTextures::all(own);
+        faces.neg_z = foreign;
+        block.textures = Some(faces);
+        assert_eq!(
+            s.block(&block),
+            Err(SetupError::UnknownTexture("game:stone".to_owned()))
+        );
+        block.textures = Some(BlockTextures::all(own));
+        let id = s.block(&block).unwrap();
+        // The refused declaration took no id.
+        assert_eq!(id.index(), 1);
+        let registry = s.into_parts().blocks;
+        assert_eq!(registry.properties(id).unwrap().textures, block.textures);
+    }
+
+    #[test]
+    fn the_texture_errors_say_what_is_wrong() {
+        let message = |error: SetupError| error.to_string();
+        assert_eq!(
+            message(SetupError::UnknownTexture("game:stone".to_owned())),
+            "block \"game:stone\" names a texture that was not declared"
+        );
+        assert_eq!(
+            message(SetupError::TooManyTextures),
+            "more than 256 textures declared"
+        );
+        let duplicate = message(SetupError::DuplicateName("game:stone".to_owned()));
+        assert!(duplicate.contains("textures"), "{duplicate}");
+    }
+
+    #[test]
+    fn the_texture_macro_embeds_the_file_and_names_its_path() {
+        // Any file of this crate will do: the macro does not read it as a PNG.
+        let def = crate::texture!("game:manifest", "Cargo.toml");
+        assert_eq!(def.name, "game:manifest");
+        assert_eq!(def.png, include_bytes!("../Cargo.toml"));
+        let path = def.path.expect("the macro names the file");
+        assert_eq!(std::fs::read(path).unwrap(), def.png);
     }
 }

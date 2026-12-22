@@ -3,6 +3,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use hive_assets::TextureArray;
 use hive_diagnostics::{Metrics, Stopwatch};
 use wgpu::rwh::HasDisplayHandle;
 
@@ -19,6 +20,7 @@ use crate::shaders::{ShaderError, reload};
 use crate::surface::{
     SurfaceAction, SurfaceStatus, clamp_size, surface_action, surface_formats, surface_view_formats,
 };
+use crate::textures::BlockTextureGroup;
 use crate::ui::{UiFrame, UiPainter};
 
 /// Creates a surface from the instance; kept to create it again when lost.
@@ -114,6 +116,7 @@ pub struct Renderer {
     cubes: CubePainter,
     meshes: MeshPainter,
     lines: LinePainter,
+    textures: BlockTextureGroup,
     /// The scene pass's depth buffer, the size of the surface texture drawn
     /// last; made again when that changes.
     depth: Option<DepthBuffer>,
@@ -183,8 +186,9 @@ impl Renderer {
         log::info!("surface format {format:?}, drawn as {view_format:?}");
 
         let painter = UiPainter::new(&gpu.device);
-        let cubes = CubePainter::new(&gpu.device, view_format);
-        let meshes = MeshPainter::new(&gpu.device, view_format, cubes.camera_layout());
+        let textures = BlockTextureGroup::new(&gpu.device, RenderSettings::default().textures);
+        let cubes = CubePainter::new(&gpu.device, view_format, &textures);
+        let meshes = MeshPainter::new(&gpu.device, view_format, cubes.camera_layout(), &textures);
         let lines = LinePainter::new(
             &gpu.device,
             view_format,
@@ -198,6 +202,7 @@ impl Renderer {
             cubes,
             meshes,
             lines,
+            textures,
             depth: None,
             gpu,
             format,
@@ -264,19 +269,31 @@ impl Renderer {
     }
 
     /// Applies `settings`: reconfigures the surface when the present mode they
-    /// ask for is not the one it has, turns the chunk borders on or off and
-    /// chooses how the faces' edges are drawn ([`RenderSettings::wireframe`])
-    /// for the frames after this call. Until called, the renderer runs with
-    /// [`RenderSettings::default`].
+    /// ask for is not the one it has, turns the chunk borders and the block
+    /// textures on or off and chooses how the faces' edges are drawn
+    /// ([`RenderSettings::wireframe`]) for the frames after this call. Until
+    /// called, the renderer runs with [`RenderSettings::default`].
     pub fn apply_settings(&mut self, settings: &RenderSettings) {
         self.lines.set_enabled(settings.chunk_borders);
         self.cubes.set_wireframe(settings.wireframe);
         self.meshes.set_wireframe(settings.wireframe);
+        self.textures
+            .set_enabled(&self.gpu.queue, settings.textures);
         let mode = present_mode(settings.vsync);
         if mode != self.present_mode {
             self.present_mode = mode;
             self.configure();
         }
+    }
+
+    /// Uploads `array` as the block textures of the frames after this call:
+    /// the layer a mesh vertex or a cube face names is the array's. Until
+    /// called, and with an empty array, every face shows its color. It makes
+    /// the GPU texture anew, so it is for the start and for a reload, not for
+    /// every frame.
+    pub fn set_block_textures(&mut self, array: &TextureArray) {
+        self.textures
+            .set_array(&self.gpu.device, &self.gpu.queue, array);
     }
 
     /// Replaces the shader called `name` (`cube`, `mesh`, `lines` or `ui`, see
@@ -300,6 +317,7 @@ impl Renderer {
                 cubes: &mut self.cubes,
                 meshes: &mut self.meshes,
                 lines: &mut self.lines,
+                textures: &self.textures,
                 ui: &mut self.painter,
             },
             self.ui_format,
@@ -471,6 +489,7 @@ impl Renderer {
                 cubes: &mut self.cubes,
                 meshes: &mut self.meshes,
                 lines: &mut self.lines,
+                textures: &self.textures,
                 ui: &mut self.painter,
             },
             &target,

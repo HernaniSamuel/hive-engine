@@ -30,7 +30,7 @@ use std::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
 use hive_mesh::{BlockTable, ChunkMesh, ChunkView, CullingMesher, Mesher, NaiveMesher};
 use hive_world::{
-    BlockId, BlockProperties, CHUNK_SIZE, ChunkPos, RegistryBuilder, World, WorldPos,
+    BlockId, BlockProperties, BlockTextures, CHUNK_SIZE, ChunkPos, RegistryBuilder, World, WorldPos,
 };
 
 /// Every mesher measured.
@@ -50,12 +50,23 @@ const NOISE_SEED: u64 = 0x2545_F491_4F6C_DD1D;
 /// coordinates), and the table of its registry.
 fn world_with(mut solid: impl FnMut(i32, i32, i32) -> bool) -> (World, BlockTable) {
     let mut builder = RegistryBuilder::new();
+    // Six different textures, so the table lookup per face reads real layers.
+    let [pos_x, neg_x, pos_y, neg_y, pos_z, neg_z] = ["px", "nx", "py", "ny", "pz", "nz"]
+        .map(|face| builder.register_texture(&format!("bench:{face}")).unwrap());
     let stone: BlockId = builder
         .register(
             "bench:stone",
             BlockProperties {
                 color: [0.5, 0.5, 0.5],
                 opaque: true,
+                textures: Some(BlockTextures {
+                    pos_x,
+                    neg_x,
+                    pos_y,
+                    neg_y,
+                    pos_z,
+                    neg_z,
+                }),
             },
         )
         .unwrap();

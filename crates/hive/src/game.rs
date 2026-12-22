@@ -10,9 +10,10 @@ use crate::{Frame, PresentInput, Setup, SetupError, TickInput, World};
 /// `self`, including the values of the previous tick it needs to interpolate.
 pub trait Game: 'static {
     /// Called once, before the first tick: declares the game's actions
-    /// ([`Setup::action`]), parameters ([`Setup::param`]) and blocks
-    /// ([`Setup::block`]) and keeps the [`ActionId`](crate::ActionId)s,
-    /// [`ParamId`](crate::ParamId)s and [`BlockId`](crate::BlockId)s.
+    /// ([`Setup::action`]), parameters ([`Setup::param`]), textures
+    /// ([`Setup::texture`]) and blocks ([`Setup::block`]) and keeps the
+    /// [`ActionId`](crate::ActionId)s, [`ParamId`](crate::ParamId)s,
+    /// [`TextureId`](crate::TextureId)s and [`BlockId`](crate::BlockId)s.
     ///
     /// # Errors
     ///

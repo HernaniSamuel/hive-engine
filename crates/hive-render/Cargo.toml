@@ -12,6 +12,7 @@ workspace = true
 bytemuck.workspace = true
 egui.workspace = true
 glam.workspace = true
+hive-assets = { path = "../hive-assets" }
 hive-diagnostics = { path = "../hive-diagnostics" }
 hive-mesh = { path = "../hive-mesh" }
 log.workspace = true

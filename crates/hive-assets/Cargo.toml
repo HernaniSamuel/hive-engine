@@ -1,0 +1,12 @@
+[package]
+name = "hive-assets"
+description = "HIVE data layer: decodes a game's textures and makes their mip levels"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+png.workspace = true

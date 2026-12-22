@@ -51,6 +51,7 @@ impl Geometry {
                 .filter(|&(_, id)| id != BlockId::AIR)
                 .map(|(local, id)| {
                     let block = pos.block(local);
+                    let [r, g, b] = table.color(id);
                     CubeInstance {
                         // The block's middle: a block spans [x, x + 1). Exact as
                         // an `f32` up to 2^24 (see the plan's out-of-scope line
@@ -61,7 +62,8 @@ impl Geometry {
                             block.z as f32 + 0.5,
                         ],
                         size: 1.0,
-                        color: table.color(id),
+                        color: [r, g, b],
+                        textures: Face::ALL.map(|face| table.texture(id, face)),
                     }
                 }),
         );
@@ -242,7 +244,8 @@ fn seen_versions(chunk: &Chunk, view: Option<&ChunkView<'_>>) -> SeenVersions {
 mod tests {
     use super::*;
     use hive_diagnostics::Instant;
-    use hive_world::{BlockProperties, RegistryBuilder, WorldPos};
+    use hive_mesh::NO_TEXTURE;
+    use hive_world::{BlockProperties, BlockTextures, RegistryBuilder, WorldPos};
 
     const MODES: [ChunkDrawing; 3] = [
         ChunkDrawing::Cubes,
@@ -259,6 +262,7 @@ mod tests {
                 BlockProperties {
                     color: [1.0, 0.25, 0.5],
                     opaque: true,
+                    textures: None,
                 },
             )
             .unwrap();
@@ -268,6 +272,7 @@ mod tests {
                 BlockProperties {
                     color: [0.0, 0.5, 1.0],
                     opaque: true,
+                    textures: None,
                 },
             )
             .unwrap();
@@ -356,19 +361,56 @@ mod tests {
                 CubeInstance {
                     center: [0.5, 0.5, 0.5],
                     size: 1.0,
-                    color: [1.0, 0.25, 0.5, 1.0],
+                    color: [1.0, 0.25, 0.5],
+                    textures: [NO_TEXTURE; 6],
                 },
                 CubeInstance {
                     center: [3.5, 4.5, 5.5],
                     size: 1.0,
-                    color: [0.0, 0.5, 1.0, 1.0],
+                    color: [0.0, 0.5, 1.0],
+                    textures: [NO_TEXTURE; 6],
                 },
                 CubeInstance {
                     center: [31.5, 31.5, 31.5],
                     size: 1.0,
-                    color: [1.0, 0.25, 0.5, 1.0],
+                    color: [1.0, 0.25, 0.5],
+                    textures: [NO_TEXTURE; 6],
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn a_cube_carries_the_texture_layer_of_each_face() {
+        let mut builder = RegistryBuilder::new();
+        let ids = ["a", "b", "c", "d", "e", "f"]
+            .map(|name| builder.register_texture(&format!("test:{name}")).unwrap());
+        let [neg_z, pos_z, neg_y, pos_y, neg_x, pos_x] = ids;
+        let block = builder
+            .register(
+                "test:textured",
+                BlockProperties {
+                    color: [0.5; 3],
+                    opaque: true,
+                    textures: Some(BlockTextures {
+                        pos_x,
+                        neg_x,
+                        pos_y,
+                        neg_y,
+                        pos_z,
+                        neg_z,
+                    }),
+                },
+            )
+            .unwrap();
+        let mut world = World::new(builder.build());
+        world.set_block(at(0, 0, 0), block).unwrap();
+        let mut cache = new_cache(&world);
+        update(&mut cache, &world, ChunkDrawing::Cubes);
+        // The layers are the declaration order, the faces in `Face::ALL`'s.
+        assert_eq!(
+            cubes(&cache.scene_chunks()[0])[0].textures,
+            [5, 4, 3, 2, 1, 0]
         );
     }
 

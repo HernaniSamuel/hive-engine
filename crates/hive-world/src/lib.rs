@@ -20,7 +20,10 @@
 //!   name, in order; [`RegistryBuilder::build`] freezes them (ADR 0012). Each
 //!   block gets a [`BlockId`] assigned at run time, with its
 //!   [`BlockProperties`]. `hive:air` is always [`BlockId::AIR`], and the `hive`
-//!   namespace is reserved for it.
+//!   namespace is reserved for the engine.
+//! - Textures by name (ADR 0016): [`RegistryBuilder::register_texture`] gives a
+//!   [`TextureId`], at most [`MAX_TEXTURES`], which [`BlockTextures`] names per
+//!   face in a block's properties. Textures have their own names.
 //! - [`Chunk`]: [`CHUNK_SIZE`]³ blocks, read-only outside the crate, with the
 //!   version of its last change.
 //! - [`World`]: the chunks of a game, made by the first non-air write into
@@ -33,6 +36,8 @@
 //!
 //! - It knows nothing of meshes, the GPU, files or threads: it is data, and
 //!   builds for the web like everything else.
+//! - It never holds a picture: a texture is a name here, and `hive-assets`
+//!   reads the images.
 //! - It uses no `HashMap` or other randomly ordered container where order can
 //!   be seen: the same writes give the same world on every platform (ADR 0004).
 //!
@@ -51,8 +56,8 @@
 //!   is never made by writing air.
 //! - A write with an id the world's registry did not give is refused, and a
 //!   batch containing one writes nothing.
-//! - Only a registry makes a [`BlockId`]; ids follow declaration order, and a
-//!   [`BlockRegistry`] never changes.
+//! - Only a registry makes a [`BlockId`] or a [`TextureId`]; ids follow
+//!   declaration order, and a [`BlockRegistry`] never changes.
 
 mod chunk;
 mod coords;
@@ -63,5 +68,8 @@ mod world;
 pub use chunk::Chunk;
 pub use coords::{CHUNK_SIZE, ChunkPos, LocalPos, WorldPos};
 pub use name::is_valid_name;
-pub use registry::{BlockId, BlockProperties, BlockRegistry, RegistryBuilder, RegistryError};
+pub use registry::{
+    BlockId, BlockProperties, BlockRegistry, BlockTextures, MAX_TEXTURES, RegistryBuilder,
+    RegistryError, TextureId,
+};
 pub use world::{World, WorldError};

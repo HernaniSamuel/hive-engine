@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError};
 use glam::{Quat, Vec3};
 use hive_diagnostics::{Instant, Metric, Metrics};
 use hive_mesh::{BlockTable, ChunkMesh, ChunkView, CullingMesher, Mesher, NaiveMesher};
-use hive_world::{BlockProperties, ChunkPos, RegistryBuilder, World, WorldPos};
+use hive_world::{BlockProperties, BlockTextures, ChunkPos, RegistryBuilder, World, WorldPos};
 
 use crate::{
     Offscreen, RenderError, RenderSettings, Scene, SceneCamera, Wireframe, view_projection,
@@ -167,24 +167,62 @@ pub(crate) fn gauge(metrics: &Metrics, metric: Metric) -> u64 {
 /// made by the face-culling mesher: six quads for a block that touches no
 /// other, so the cells are meant to be apart.
 pub(crate) fn block_mesh(cells: &[[i32; 3]], color: [f32; 3]) -> ChunkMesh {
-    mesh_of_blocks(&CullingMesher, cells, color)
+    mesh_of_blocks(&CullingMesher, cells, color, None)
 }
 
 /// [`block_mesh`] made by the naive mesher: six quads for every block, the
 /// faces between touching blocks included.
 pub(crate) fn naive_block_mesh(cells: &[[i32; 3]], color: [f32; 3]) -> ChunkMesh {
-    mesh_of_blocks(&NaiveMesher, cells, color)
+    mesh_of_blocks(&NaiveMesher, cells, color, None)
 }
 
-/// The mesh `mesher` makes of the blocks of [`block_mesh`].
-fn mesh_of_blocks(mesher: &dyn Mesher, cells: &[[i32; 3]], color: [f32; 3]) -> ChunkMesh {
+/// The mesh of [`block_mesh`] with textured blocks: face `i` (in the order
+/// +X, −X, +Y, −Y, +Z, −Z) shows layer `layers[i]`, and `color` where the
+/// renderer has no such layer.
+pub(crate) fn textured_block_mesh(
+    cells: &[[i32; 3]],
+    color: [f32; 3],
+    layers: [usize; 6],
+) -> ChunkMesh {
+    mesh_of_blocks(&CullingMesher, cells, color, Some(layers))
+}
+
+/// The mesh `mesher` makes of the blocks of [`block_mesh`], textured as
+/// [`textured_block_mesh`] says when `layers` is given.
+fn mesh_of_blocks(
+    mesher: &dyn Mesher,
+    cells: &[[i32; 3]],
+    color: [f32; 3],
+    layers: Option<[usize; 6]>,
+) -> ChunkMesh {
     let mut builder = RegistryBuilder::new();
+    // A texture's layer is its place in the order of declaration, so declaring
+    // up to the highest one asked for gives every layer its id.
+    let textures = layers.map(|layers| {
+        let ids: Vec<_> = (0..=layers.into_iter().max().unwrap_or(0))
+            .map(|i| {
+                builder
+                    .register_texture(&format!("test:t{i}"))
+                    .expect("a fresh registry takes a valid name")
+            })
+            .collect();
+        let [pos_x, neg_x, pos_y, neg_y, pos_z, neg_z] = layers.map(|layer| ids[layer]);
+        BlockTextures {
+            pos_x,
+            neg_x,
+            pos_y,
+            neg_y,
+            pos_z,
+            neg_z,
+        }
+    });
     let stone = builder
         .register(
             "test:stone",
             BlockProperties {
                 color,
                 opaque: true,
+                textures,
             },
         )
         .expect("a fresh registry takes a valid name");
@@ -519,7 +557,8 @@ mod tests {
                     cubes: &[CubeInstance {
                         center: [0.0; 3],
                         size: 1.0,
-                        color: [grey, grey, grey, 1.0],
+                        color: [grey; 3],
+                        textures: [hive_mesh::NO_TEXTURE; 6],
                     }],
                     chunks: &[],
                 },

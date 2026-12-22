@@ -120,6 +120,12 @@ impl<G: Game> Runner<G> {
         self.simulation.present(&input, frame);
     }
 
+    /// The textures the game declared, for the client to decode.
+    #[cfg(feature = "client")]
+    pub(crate) fn textures(&self) -> &[crate::TextureDef] {
+        self.simulation.textures()
+    }
+
     /// The number of ticks run so far.
     pub fn tick(&self) -> Tick {
         self.simulation.tick()

@@ -5,6 +5,9 @@
 //! [`super::debug`] for the rules), and the mouse capture: it applies what
 //! [`CursorCapture`] decides to the window and sends mouse motion to the game
 //! only while the cursor is captured.
+//!
+//! With hot reload on it watches the files of the shaders and of the game's
+//! textures, and hands a saved one to the renderer before the next frame.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -12,10 +15,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use hive_assets::TextureArray;
 use hive_diagnostics::{Metrics, Settings, Stopwatch};
 use hive_platform::IS_WEB;
 use hive_platform::time::Instant;
-use hive_platform::watch::{FileWatcher, read_to_string};
+use hive_platform::watch::{FileWatcher, read_bytes, read_to_string};
 use hive_platform::window::winit::application::ApplicationHandler;
 use hive_platform::window::winit::dpi::PhysicalSize;
 use hive_platform::window::winit::event::{
@@ -39,12 +43,13 @@ use super::debug::{
     DebugPanel, FrameTimer, PanelFrame, is_toggle_key, key_to_egui, key_to_game, mouse_to_game,
 };
 use super::drawing::ChunkSettings;
-use super::panel::{PRESENT, RENDER, SIM, ShaderFailures};
+use super::panel::{PRESENT, RENDER, ReloadFailures, SIM};
 use super::scene::scene_of;
 use super::stats::FrameStats;
+use super::textures;
 use super::{RunError, UserEvent};
 use crate::math::Vec2;
-use crate::{Frame, Game, Runner, TickRate};
+use crate::{Frame, Game, Runner, TextureDef, TickRate};
 
 /// How long a window that reports itself as hidden waits between frames, when
 /// the platform sends no `Occluded` event (Windows, Wayland) and only the
@@ -56,6 +61,23 @@ const HIDDEN_FRAME_INTERVAL: Duration = Duration::from_millis(100);
 const NO_WEBGPU: &str = "WebGPU is not available in this browser. HIVE needs a browser with \
                          WebGPU turned on, such as a current Chrome, Edge, Firefox or Safari.";
 
+/// Whether files are watched for hot reload: when asked for, except on the web,
+/// which has none (and would get a warning per file).
+fn watches_files(hot_reload: bool, web: bool) -> bool {
+    hot_reload && !web
+}
+
+/// Whether the file at `path` can be watched. One that does not exist (the
+/// program runs on a machine without the source tree) is logged, naming the
+/// `kind` and `name` of what it is the source of.
+fn watchable(kind: &str, name: &str, path: &str) -> bool {
+    let exists = Path::new(path).is_file();
+    if !exists {
+        log::warn!("{kind} {name}: {path} does not exist, so it is not reloaded when saved");
+    }
+    exists
+}
+
 /// The shader files being watched for hot reload.
 struct ShaderWatch {
     watcher: FileWatcher,
@@ -65,22 +87,14 @@ struct ShaderWatch {
 }
 
 impl ShaderWatch {
-    /// Watches the shader files that exist. A path that does not exist (the
-    /// program runs on a machine without the source tree) is logged once and
-    /// left out; with no file left there is nothing to watch.
+    /// Watches the shader files that exist ([`watchable`]); with no file left
+    /// there is nothing to watch.
     fn new() -> Option<Self> {
-        let mut files = Vec::new();
-        for file in SHADER_FILES {
-            if Path::new(file.path).is_file() {
-                files.push(*file);
-            } else {
-                log::warn!(
-                    "shader {}: {} does not exist, so it is not reloaded when saved",
-                    file.name,
-                    file.path
-                );
-            }
-        }
+        let files: Vec<ShaderFile> = SHADER_FILES
+            .iter()
+            .filter(|file| watchable("shader", file.name, file.path))
+            .copied()
+            .collect();
         if files.is_empty() {
             return None;
         }
@@ -88,6 +102,81 @@ impl ShaderWatch {
             watcher: FileWatcher::new(files.iter().map(|file| file.path)),
             files,
         })
+    }
+}
+
+/// A texture whose file is watched.
+struct TextureFile {
+    /// Its layer in the array, which is its `TextureId`'s index.
+    layer: usize,
+    name: String,
+    path: String,
+}
+
+/// The texture files being watched for hot reload.
+struct TextureWatch {
+    watcher: FileWatcher,
+    /// The texture behind each index of `watcher`.
+    files: Vec<TextureFile>,
+}
+
+impl TextureWatch {
+    /// Watches the files of the textures in `defs` that have a path to a file
+    /// that exists ([`watchable`]); with none there is nothing to watch.
+    fn new(defs: &[TextureDef]) -> Option<Self> {
+        let files: Vec<TextureFile> = defs
+            .iter()
+            .enumerate()
+            .filter_map(|(layer, def)| {
+                let path = def.path.as_ref()?;
+                watchable("texture", &def.name, path).then(|| TextureFile {
+                    layer,
+                    name: def.name.clone(),
+                    path: path.clone(),
+                })
+            })
+            .collect();
+        if files.is_empty() {
+            return None;
+        }
+        Some(Self {
+            watcher: FileWatcher::new(files.iter().map(|file| &file.path)),
+            files,
+        })
+    }
+
+    /// Puts in `array` the pictures of the files saved since the last call, and
+    /// says whether it changed. `now` is as for [`FileWatcher::poll`].
+    ///
+    /// Each outcome is logged. A file that cannot be read or used leaves its
+    /// layer as it was and is kept in `failures` until it loads.
+    fn reload(
+        &mut self,
+        now: Instant,
+        array: &mut TextureArray,
+        failures: &mut ReloadFailures,
+    ) -> bool {
+        let mut changed = false;
+        for index in self.watcher.poll(now) {
+            let file = &self.files[index];
+            let result = read_bytes(&file.path)
+                .map_err(|error| format!("cannot read {}: {error}", file.path))
+                .and_then(|png| {
+                    textures::reload(array, file.layer, &png).map_err(|error| error.to_string())
+                });
+            match result {
+                Ok(()) => {
+                    log::info!("texture {} reloaded", file.name);
+                    failures.succeed(&file.name);
+                    changed = true;
+                }
+                Err(message) => {
+                    log::error!("texture {} not reloaded: {message}", file.name);
+                    failures.fail(&file.name, message);
+                }
+            }
+        }
+        changed
     }
 }
 
@@ -101,6 +190,9 @@ pub(super) struct App<G: Game> {
     failure: Rc<RefCell<Option<RunError>>>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
+    /// The game's textures, decoded before the loop started and handed to the
+    /// renderer when it arrives.
+    textures: TextureArray,
     frame: Frame,
     /// The frame's cubes as the renderer takes them, kept between frames to
     /// reuse the allocation.
@@ -139,20 +231,30 @@ pub(super) struct App<G: Game> {
     /// The shader files watched for hot reload; `None` when it is off.
     shader_watch: Option<ShaderWatch>,
     /// The shaders whose last reload failed, for the panel.
-    shader_errors: ShaderFailures,
+    shader_errors: ReloadFailures,
+    /// The texture files watched for hot reload; `None` when it is off or the
+    /// game gave no file to watch.
+    texture_watch: Option<TextureWatch>,
+    /// The textures whose last reload failed, for the panel.
+    texture_errors: ReloadFailures,
 }
 
 impl<G: Game> App<G> {
     pub(super) fn new(
         runner: Runner<G>,
+        textures: TextureArray,
         title: String,
         proxy: EventLoopProxy<UserEvent>,
         failure: Rc<RefCell<Option<RunError>>>,
         tick_rate: TickRate,
-        shader_reload: bool,
+        hot_reload: bool,
     ) -> Self {
         let now = Instant::now();
         let chunk_cache = ChunkCache::new(runner.world().inner().registry());
+        let watching = watches_files(hot_reload, IS_WEB);
+        let texture_watch = watching
+            .then(|| TextureWatch::new(runner.textures()))
+            .flatten();
         Self {
             runner,
             title,
@@ -160,6 +262,7 @@ impl<G: Game> App<G> {
             failure,
             window: None,
             renderer: None,
+            textures,
             frame: Frame::default(),
             instances: Vec::new(),
             chunk_cache,
@@ -177,9 +280,10 @@ impl<G: Game> App<G> {
             render_settings: RenderSettings::default(),
             chunk_settings: ChunkSettings::default(),
             capture: CursorCapture::new(),
-            // The web has no files to watch: no point in a warning per shader.
-            shader_watch: (shader_reload && !IS_WEB).then(ShaderWatch::new).flatten(),
-            shader_errors: ShaderFailures::default(),
+            shader_watch: watching.then(ShaderWatch::new).flatten(),
+            shader_errors: ReloadFailures::default(),
+            texture_watch,
+            texture_errors: ReloadFailures::default(),
         }
     }
 
@@ -218,6 +322,17 @@ impl<G: Game> App<G> {
                     self.shader_errors.fail(file.name, error.to_string());
                 }
             }
+        }
+    }
+
+    /// Uploads the textures again if a file of one was saved since the last
+    /// frame and could be used, if hot reload is on and the renderer exists.
+    fn reload_textures(&mut self) {
+        let (Some(watch), Some(renderer)) = (&mut self.texture_watch, &mut self.renderer) else {
+            return;
+        };
+        if watch.reload(Instant::now(), &mut self.textures, &mut self.texture_errors) {
+            renderer.set_block_textures(&self.textures);
         }
     }
 
@@ -280,10 +395,12 @@ impl<G: Game> App<G> {
         };
         self.last_frame = now;
         self.timer.begin(&mut self.metrics, now);
-        // Before the frame is drawn, so a saved shader shows in this one. Its
-        // cost (reading the file, building the module and the pipeline) lands
-        // in this frame's time, which can briefly show over budget.
+        // Before the frame is drawn, so a saved file shows in this one. The
+        // cost (reading it, then building the pipeline or decoding and
+        // uploading the textures) lands in this frame's time, which can
+        // briefly show over budget.
         self.reload_shaders();
+        self.reload_textures();
 
         let stopwatch = Stopwatch::start();
         let ticks = self.runner.frame(elapsed);
@@ -379,6 +496,7 @@ impl<G: Game> App<G> {
             &mut self.metrics,
             &mut settings,
             self.shader_errors.as_slice(),
+            self.texture_errors.as_slice(),
         );
         state.handle_platform_output(window, std::mem::take(&mut frame.platform_output));
         Some(frame)
@@ -505,6 +623,7 @@ impl<G: Game> App<G> {
                 }
                 renderer.resize(self.size.width, self.size.height);
                 renderer.apply_settings(&self.render_settings);
+                renderer.set_block_textures(&self.textures);
                 if let Some(state) = &mut self.egui_state {
                     state.set_max_texture_side(renderer.max_texture_side() as usize);
                     if let Some(window) = &self.window {
@@ -694,5 +813,115 @@ impl<G: Game> ApplicationHandler<UserEvent> for App<G> {
             _ => ControlFlow::Wait,
         };
         event_loop.set_control_flow(flow);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use hive_platform::watch::POLL_INTERVAL;
+
+    use super::*;
+    use crate::Image;
+
+    /// A directory of its own under the system temp directory, removed on drop.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(test: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("hive-app-{}-{test}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("create the test directory");
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// An opaque grey picture of `side`, as PNG bytes. Files of different
+    /// sides have different lengths, which the watcher sees even when the
+    /// file system's times are coarse.
+    fn png(side: u32, grey: u8) -> Vec<u8> {
+        let image = Image {
+            width: side,
+            height: side,
+            rgba: [grey, grey, grey, 255].repeat((side * side) as usize),
+        };
+        image.to_png().expect("encode the test picture")
+    }
+
+    fn def(name: &str, path: Option<String>) -> TextureDef {
+        TextureDef {
+            name: name.to_owned(),
+            png: png(4, 255),
+            path,
+        }
+    }
+
+    #[test]
+    fn files_are_watched_only_when_asked_for_and_never_on_the_web() {
+        assert!(watches_files(true, false));
+        assert!(!watches_files(false, false));
+        assert!(!watches_files(true, true));
+        assert!(!watches_files(false, true));
+    }
+
+    #[test]
+    fn a_game_with_no_texture_file_has_nothing_to_watch() {
+        let missing = "no/such/file.png".to_owned();
+        let defs = [def("test:a", None), def("test:b", Some(missing))];
+        assert!(TextureWatch::new(&defs).is_none());
+    }
+
+    #[test]
+    fn a_saved_file_reaches_its_layer_and_a_failure_lasts_until_it_loads() {
+        let dir = TempDir::new("textures");
+        let path = dir.0.join("b.png");
+        fs::write(&path, png(4, 255)).unwrap();
+        let file = path.to_str().expect("a UTF-8 temp directory").to_owned();
+        // The texture with no file comes first, so that the watcher's index
+        // and the layer differ.
+        let defs = [def("test:a", None), def("test:b", Some(file))];
+        let mut array = textures::decode(&defs).unwrap();
+        let before = array.clone();
+        let mut failures = ReloadFailures::default();
+        let mut watch = TextureWatch::new(&defs).expect("one file to watch");
+
+        let start = Instant::now();
+        let mut polls = 0;
+        // A change is reported by the second check that sees it.
+        let mut settle = |array: &mut TextureArray, failures: &mut ReloadFailures| {
+            let mut changed = false;
+            for _ in 0..2 {
+                polls += 1;
+                changed |= watch.reload(start + POLL_INTERVAL * polls, array, failures);
+            }
+            changed
+        };
+
+        fs::write(&path, b"not a picture").unwrap();
+        assert!(!settle(&mut array, &mut failures));
+        assert_eq!(array, before);
+        let failure = &failures.as_slice()[0];
+        assert_eq!(failure.name, "test:b");
+        assert!(failure.message.contains("PNG"), "{}", failure.message);
+
+        fs::write(&path, png(8, 0)).unwrap();
+        assert!(!settle(&mut array, &mut failures));
+        assert_eq!(array, before);
+        assert_eq!(failures.as_slice().len(), 1);
+        assert!(failures.as_slice()[0].message.contains("side 8"));
+
+        fs::write(&path, png(4, 0)).unwrap();
+        assert!(settle(&mut array, &mut failures));
+        assert_eq!(array.level(0, 0), before.level(0, 0));
+        assert_eq!(array.level(1, 0), [0, 0, 0, 255].repeat(16));
+        assert!(failures.as_slice().is_empty());
     }
 }

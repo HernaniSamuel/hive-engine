@@ -23,7 +23,7 @@ A crate is created by the milestone that first needs it, not before.
 | 0 Foundation | `hive-diagnostics` | metric names, the stopwatch, per-frame statistics, settings types | skeleton |
 | 0 Foundation | `hive-jobs` | background work on threads (native) or time-sliced (web) | planned (M7) |
 | 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | skeleton |
-| 1 Data | `hive-assets` | textures, block models, shader sources, hot reload | planned (M5) |
+| 1 Data | `hive-assets` | decoding textures, their mip levels and texture arrays; block models later | skeleton |
 | 2 Systems | `hive-worldgen` | terrain, biomes, structures | planned (M6) |
 | 2 Systems | `hive-mesh` | chunk → GPU-ready geometry | skeleton |
 | 2 Systems | `hive-lighting` | CPU light propagation (block light, skylight) | planned (phase 3) |
@@ -36,10 +36,11 @@ A crate is created by the milestone that first needs it, not before.
 | 5 Games | `examples/sandbox` | test game, native and web | skeleton |
 | Boundary | `hive-api` | the Game API: the only crate game modules see (contract 6) | planned (M12) |
 
-`hive-assets` is to own the shaders and their hot reload; until M5 creates it
-the pieces live where they are needed: the file watcher in `hive-platform`
-(`watch.rs`), the reload in `hive-render` (`shaders.rs`) and the wiring in
-`hive` (`client/app.rs`). See "Shader hot reload" below.
+`hive-assets` turns the bytes of asset files into data: it reads and watches no
+file. Shaders are not among them: they and their reload stay in `hive-render`
+(`shaders.rs`), since each `.wgsl` depends on the Rust layouts beside it. The
+file watcher is in `hive-platform` (`watch.rs`) and the wiring in `hive`
+(`client/app.rs`). See "Hot reload" below; textures are reloaded there too.
 
 ### Dependency rule
 
@@ -155,13 +156,24 @@ frame times, button events and mouse motion (`InputCollector` folds them into
 one `TickInput` per tick), runs the ticks the clock owes, and fills the
 `Frame` to draw.
 
+A game declares **textures** in `init` with `Setup::texture(&TextureDef)` (a
+name, the bytes of a PNG and, optionally, the path they came from, ADR 0016;
+`hive::texture!(name, path)` embeds a file of the game's crate) and gets a
+`TextureId` for each, from 0. `Setup` checks names and count only, and
+`Simulation::textures()` gives the definitions. The client decodes them into
+one texture array right after `init`, in `run` and `screenshot`, and stops
+with `RunError::Texture` or `ScreenshotError::Texture`, naming the texture,
+when one cannot be used; a headless build keeps the bytes and never looks at
+them. A block shows them when its `BlockDef::textures` (a `BlockTextures`, one
+id per face, `None` by default) says so.
+
 A game declares **blocks** in `init` with `Setup::block(&BlockDef)` (a name,
-a debug color and whether the block is `opaque`, that is, hides the faces of
-its neighbours that touch it, true by default and false for `hive:air`; ADR
-0012) and gets a `BlockId` for each, from 1: 0 is
-`hive:air`, and the `hive` namespace is the engine's. Blocks have their own
-names, apart from actions and parameters. After `init` the registry is frozen,
-and `Simulation` builds the world from it (ADR 0013). `hive::World` is the
+textures or none, a debug color and whether the block is `opaque`, that is,
+hides the faces of its neighbours that touch it, true by default and false for
+`hive:air`; ADR 0012) and gets a `BlockId` for each, from 1: 0 is
+`hive:air`, and the `hive` namespace is the engine's. Blocks and textures each
+have their own names, apart from actions and parameters. After `init` the
+registry is frozen, and `Simulation` builds the world from it (ADR 0013). `hive::World` is the
 Game API's face of `hive-world`: `block`, `set_block` and `set_blocks` (a
 batch, applied in order, checked whole first), usable only in `tick`; chunks,
 registry and versions stay behind it for engine systems, which `hive` reaches
@@ -219,7 +231,7 @@ mesh pipeline (`mesh.wgsl`, the same sun and the same winding and culling): the
 renderer keeps a vertex and an index buffer per origin, grown when too small and
 reused for a smaller mesh, with the same upload rule; the vertices are
 `hive_mesh::MeshVertex` as they are (`hive-render` depends on `hive-mesh` for
-it, ADR 0014; `hive-world` only as a dev-dependency, to build meshes in tests),
+it, ADR 0014, and on `hive-assets` for the block textures, below; `hive-world` only as a dev-dependency, to build meshes in tests),
 with chunk-local positions, so each chunk drawn is one instance of a small
 buffer of origins, rewritten every frame, picked by `first_instance`. A debug
 build checks the mesh's invariant (quads of 4 vertices and 6 indices, every
@@ -271,10 +283,33 @@ The corners are `f32` from `origin` and `size`, uploaded every frame (288 bytes
 a chunk). The *ui* pass follows (below). Both `Renderer` and `Offscreen` encode
 them through one function and build the cube, mesh and line pipelines through
 one constructor each, so they cannot draw differently; `Offscreen::apply_settings`
-takes the same `RenderSettings` (only `chunk_borders` and `wireframe` mean
-anything there).
+takes the same `RenderSettings` (only `chunk_borders`, `wireframe` and
+`textures` mean anything there).
 The scene pass's CPU time (uploading the camera, the cubes, the meshes and the
 changed chunks, encoding) is the metric `render.scene`.
+
+**Block textures.** `Renderer::set_block_textures` (and the same on `Offscreen`)
+uploads a `hive_assets::TextureArray`, every mip level, as one
+`Rgba8UnormSrgb` array texture, bound as group 1 of the cube and mesh pipelines
+with its sampler (nearest when magnified, nearest within a mip level and linear
+between levels when minified, repeating) and a 16-byte uniform with the number
+of layers in use (`textures.rs`). Each face names a layer: a mesh vertex in its
+`texture`, a `CubeInstance` in its six `textures`. `fs_main` and `fs_wireframe`
+show the texel where the number is below the count, else the face's color; the
+count is 0 with `RenderSettings::textures` off, with no array and with an empty
+one, so there is one pipeline shape. `fs_xray` does not sample. The vertex
+shader computes `(u, v)` from the position, `u` to the right and `v` down in the
+picture as seen from outside the block (side faces have their top towards +Y,
+the top face is seen with -Z up, the bottom one with +Z up):
+
+| Face | +X | -X | +Y | -Y | +Z | -Z |
+|---|---|---|---|---|---|---|
+| u | -z | +z | +x | +x | +x | -x |
+| v | -y | -y | +z | -z | -y | -y |
+
+`mesh.wgsl` uses the chunk-local position, so a quad over several blocks
+repeats its picture with no new vertex data; `cube.wgsl` uses the corner in the
+unit cell. The quad coordinate of the wireframe is separate.
 
 **Look conventions** (ADR 0009). Mouse motion is summed between ticks:
 `TickInput::look` is the sum since the previous tick's input was taken (`x` to
@@ -367,11 +402,11 @@ key never reaches the game. A changed parameter reaches the game through
 `frame.work`, `sim`, `sim.ticks`, `present`, `ui`, `render`) with
 `hive_diagnostics::Metrics`, and a screenshot records its ticks the same way.
 
-**Shader hot reload** (desktop, debug builds by default). The engine's shaders
+**Hot reload** (desktop, debug builds by default). The engine's shaders
 are embedded in the binary with `include_str!`, so a build needs no file at run
 time and the web has the same sources. `hive_render::SHADER_FILES` also lists
 each shader's name (`cube`, `mesh`, `lines`, `ui`) and its source path at compile time
-(`CARGO_MANIFEST_DIR`). With `hive::Config::shader_reload` (default
+(`CARGO_MANIFEST_DIR`). With `hive::Config::hot_reload` (default
 `cfg!(debug_assertions)`; never on the web) the app watches those files with
 `hive_platform::watch::FileWatcher`, which polls `std::fs::metadata` at most
 every 250 ms and reports a file once, after its modification time and size
@@ -392,7 +427,16 @@ use. The app logs each outcome and keeps the last error of each shader for the
 panel, which lists it in red under "Shaders" until that shader loads again.
 `cargo test` also validates every `.wgsl` file with naga and checks that
 `SHADER_FILES` lists every shader file of `hive-render`, so a shader error or a
-forgotten entry fails the gate, not the window. Hot reload of game code is M12.
+forgotten entry fails the gate, not the window.
+
+The same switch watches, with a second `FileWatcher`, the file of each texture
+whose `TextureDef::path` exists at start. A saved one is read with
+`hive_platform::watch::read_bytes`, decoded, put in its layer of the client's
+`TextureArray` (`TextureArray::replace`) and the whole array is uploaded again
+with `set_block_textures`. A file that cannot be read, is not a usable PNG or
+has another size leaves the old picture, is logged, and is listed on the panel
+under "Textures" until that texture loads again. Hot reload of game code is
+M12.
 
 Simulation code is deterministic where clients must agree: world generation
 gives the same result for the same seed on native and web, so it avoids
@@ -424,7 +468,8 @@ run their tests under Miri.
   to an image, with or without the panel; how agents see a step's result.
 - `hive_render::Renderer::reload_shader` and `SHADER_FILES`
   (`crates/hive-render/src/shaders.rs`), driven by the app
-  (`crates/hive/src/client/app.rs`, `reload_shaders`): shader hot reload.
+  (`crates/hive/src/client/app.rs`, `reload_shaders`): shader hot reload; the
+  textures' is `reload_textures` there.
 - `hive_mesh::Mesher` (`crates/hive-mesh/src/lib.rs`): turns a `ChunkView`
   (a chunk, its six neighbours and a `BlockTable`) into a `ChunkMesh`;
   `NaiveMesher` and `CullingMesher` implement it, and the shared test suite

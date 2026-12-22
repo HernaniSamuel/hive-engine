@@ -13,6 +13,7 @@ use std::error::Error;
 use std::fmt;
 use std::io;
 
+use hive_assets::TextureError;
 use hive_diagnostics::{Instant, Metrics, Settings, Stopwatch};
 use hive_platform::IS_WEB;
 use hive_platform::window::block_on;
@@ -24,6 +25,7 @@ use super::debug::{DebugPanel, FrameTimer, PanelFrame};
 use super::drawing::{ChunkDrawing, ChunkSettings};
 use super::panel::{PRESENT, RENDER, SIM};
 use super::scene::scene_of;
+use super::textures;
 use crate::{Frame, Game, Runner, SetupError, TickRate};
 
 /// What [`screenshot`] renders: the picture's size and how far the game runs
@@ -119,6 +121,14 @@ impl Image {
 pub enum ScreenshotError {
     /// The game's `init` was refused ([`SetupError`]).
     Setup(SetupError),
+    /// A texture the game declared cannot be used: not a PNG that can be a
+    /// texture, or of another size than the others.
+    Texture {
+        /// The texture's name, as declared.
+        name: String,
+        /// What is wrong with it.
+        error: TextureError,
+    },
     /// The GPU could not be set up, was lost, or could not be read back.
     Render(RenderError),
     /// A side of the picture is zero or over what the device can draw.
@@ -138,6 +148,9 @@ impl fmt::Display for ScreenshotError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Setup(e) => write!(f, "the game could not start: {e}"),
+            Self::Texture { name, error } => {
+                write!(f, "the texture {name:?} cannot be used: {error}")
+            }
             Self::Render(e) => write!(f, "the renderer failed: {e}"),
             Self::Size { width, height, max } => write!(
                 f,
@@ -152,6 +165,7 @@ impl Error for ScreenshotError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Setup(e) => Some(e),
+            Self::Texture { error, .. } => Some(error),
             Self::Render(e) => Some(e),
             Self::Size { .. } | Self::Unsupported => None,
         }
@@ -174,7 +188,8 @@ impl From<RenderError> for ScreenshotError {
 /// exact at any tick rate (a clock clamps a frame to 250 ms, which is shorter
 /// than a tick below 4 Hz). The game is presented with `alpha` 0 and no pending
 /// look (nothing collects mouse motion here), and its clear color, camera,
-/// cubes and the world's chunks (drawn as `spec.chunk_drawing`) are what the
+/// cubes and the world's chunks (drawn as `spec.chunk_drawing`, their blocks
+/// with the textures the game declared) are what the
 /// picture shows, drawn by the same code as the window's frame. With `spec.debug_panel` the debug panel is drawn
 /// over it, listing the timings of the ticks and of the first two of its three
 /// renders (the last render's own are not yet recorded when the panel is
@@ -186,6 +201,7 @@ impl From<RenderError> for ScreenshotError {
 ///
 /// [`ScreenshotError::Unsupported`] on the web, before anything is
 /// rendered; [`ScreenshotError::Setup`] if the game's `init` fails;
+/// [`ScreenshotError::Texture`] if a texture it declared cannot be used;
 /// [`ScreenshotError::Size`] for a zero side or one over the device's limit;
 /// [`ScreenshotError::Render`] when there is no adapter (not even a software
 /// one), the device is refused or lost, or the pixels cannot be read.
@@ -194,6 +210,8 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
         return Err(ScreenshotError::Unsupported);
     }
     let mut runner = Runner::new(game, spec.tick_rate).map_err(ScreenshotError::Setup)?;
+    let textures = textures::decode(runner.textures())
+        .map_err(|(name, error)| ScreenshotError::Texture { name, error })?;
     // The device comes before the ticks, so a bad size fails at once.
     let mut offscreen =
         block_on(Offscreen::new(spec.width, spec.height)).ok_or(ScreenshotError::Unsupported)??;
@@ -219,6 +237,7 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
         ..RenderSettings::default()
     };
     offscreen.apply_settings(&settings);
+    offscreen.set_block_textures(&textures);
     let (width, height) = offscreen.size();
     let max_texture_side = offscreen.max_texture_side();
     let renders = if spec.debug_panel { PANEL_RENDERS } else { 1 };
@@ -236,9 +255,9 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
         let ui = panel.as_mut().map(|panel| {
             // A second between runs, as a clock would give egui.
             let input = raw_input(width, height, max_texture_side, f64::from(render));
-            // A screenshot has no hot reload, so no shader has failed.
+            // A screenshot has no hot reload, so nothing has failed to.
             let mut groups: [&mut dyn Settings; 2] = [&mut settings, &mut chunk_settings];
-            panel.run(input, &mut runner, &mut metrics, &mut groups, &[])
+            panel.run(input, &mut runner, &mut metrics, &mut groups, &[], &[])
         });
         chunk_cache.update(runner.world().inner(), chunk_settings, &mut metrics);
         let chunks = chunk_cache.scene_chunks();
@@ -510,13 +529,174 @@ mod tests {
         assert_ne!(off, on);
     }
 
-    /// A few chunks' worth of blocks of three colors that cross a chunk border
+    /// A picture of `side` x `side` texels, `texel` giving each by column and
+    /// row (row 0 the top), as the definition a game would declare.
+    fn texture_def(
+        name: &str,
+        side: u32,
+        texel: impl Fn(u32, u32) -> [u8; 3],
+    ) -> crate::TextureDef {
+        let rgba = (0..side * side)
+            .flat_map(|i| {
+                let [r, g, b] = texel(i % side, i / side);
+                [r, g, b, 255]
+            })
+            .collect();
+        let image = Image {
+            width: side,
+            height: side,
+            rgba,
+        };
+        crate::TextureDef {
+            name: name.to_owned(),
+            png: image.to_png().unwrap(),
+            path: None,
+        }
+    }
+
+    /// The colors of the quadrants of [`Quadrants`]'s texture: top left, top
+    /// right, bottom left, bottom right.
+    const QUADRANTS: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]];
+
+    /// One block whose faces show a 2x2 texture of the [`QUADRANTS`], its +Z
+    /// face seen straight on from 2 m, where that face fills the middle of the
+    /// picture.
+    #[derive(Default)]
+    struct Quadrants {
+        block: Option<crate::BlockId>,
+    }
+
+    impl Game for Quadrants {
+        fn init(&mut self, setup: &mut crate::Setup) -> Result<(), SetupError> {
+            let texture = setup.texture(&texture_def("test:quadrants", 2, |x, y| {
+                QUADRANTS[(y * 2 + x) as usize]
+            }))?;
+            let mut block = crate::BlockDef::new("test:quadrants");
+            block.textures = Some(crate::BlockTextures::all(texture));
+            self.block = Some(setup.block(&block)?);
+            Ok(())
+        }
+
+        fn tick(&mut self, _input: &TickInput, world: &mut crate::World) {
+            let pos = crate::WorldPos::new(16, 16, 16);
+            world.set_block(pos, self.block.unwrap()).unwrap();
+        }
+
+        fn present(&self, _: &crate::PresentInput, frame: &mut Frame) {
+            frame.camera.position = crate::math::Vec3::new(16.5, 16.5, 19.0);
+        }
+    }
+
+    #[test]
+    fn a_textured_block_shows_its_texels_upright_in_every_mode() {
+        for chunk_drawing in [
+            ChunkDrawing::Cubes,
+            ChunkDrawing::NaiveMesh,
+            ChunkDrawing::CullingMesh,
+        ] {
+            let image = shoot(
+                Quadrants::default(),
+                &Screenshot {
+                    width: 128,
+                    height: 128,
+                    chunk_drawing,
+                    ..spec(1, 30)
+                },
+            )
+            .unwrap();
+            // 12 px from the middle each way is well inside each quadrant of
+            // the face, which is over 40 px wide.
+            for ((x, y), texel) in [(52, 52), (76, 52), (52, 76), (76, 76)]
+                .into_iter()
+                .zip(QUADRANTS)
+            {
+                // The face is lit, so a channel is compared with zero and not
+                // with the texel's value.
+                let [r, g, b, _] = image.pixel(x, y);
+                assert_eq!(
+                    [r, g, b].map(|c| c > 60),
+                    texel.map(|c| c > 0),
+                    "{chunk_drawing:?} at ({x}, {y}): {r} {g} {b}"
+                );
+            }
+        }
+    }
+
+    /// A game whose second texture is `png`, with no block that uses either.
+    struct Declaring {
+        png: Vec<u8>,
+    }
+
+    impl Game for Declaring {
+        fn init(&mut self, setup: &mut crate::Setup) -> Result<(), SetupError> {
+            setup.texture(&texture_def("test:good", 2, |_, _| [9, 9, 9]))?;
+            setup.texture(&crate::TextureDef {
+                name: "test:broken".to_owned(),
+                png: self.png.clone(),
+                path: None,
+            })?;
+            Ok(())
+        }
+
+        fn tick(&mut self, _input: &TickInput, _world: &mut crate::World) {}
+
+        fn present(&self, _: &crate::PresentInput, _: &mut Frame) {}
+    }
+
+    #[test]
+    fn a_bad_png_is_a_texture_error_with_its_name_and_the_game_runs_headless() {
+        let broken = || Declaring {
+            png: b"not a picture".to_vec(),
+        };
+        match shoot(broken(), &spec(1, 30)) {
+            Err(ScreenshotError::Texture { name, error }) => {
+                assert_eq!(name, "test:broken");
+                assert!(matches!(error, TextureError::Decode(_)), "{error:?}");
+            }
+            other => panic!("expected Texture, got {other:?}"),
+        }
+        let mut runner = Runner::new(broken(), TickRate::DEFAULT).unwrap();
+        runner.step();
+        assert_eq!(runner.textures()[1].png, b"not a picture");
+    }
+
+    /// A few chunks' worth of blocks of three kinds that cross a chunk border
     /// (x = 32), with holes in them, so that the three drawing modes differ in
     /// what they build: the culling mesh leaves out the faces between blocks
     /// and across the border, the naive one keeps them, the cubes are whole.
+    /// The kinds differ by color, or, when `textured`, by their textures.
     #[derive(Default)]
     struct Shapes {
+        textured: bool,
         blocks: Vec<crate::BlockId>,
+    }
+
+    /// The textures of the textured [`Shapes`]: one 8x8 picture for each of
+    /// the top, the sides and the bottom of each block, of its own color, with
+    /// a dark column on the left and a less dark row at the top, so that a face
+    /// with another texture, turned or mirrored is another picture.
+    fn shape_textures(
+        setup: &mut crate::Setup,
+        kind: usize,
+    ) -> Result<crate::BlockTextures, SetupError> {
+        let mut face = |part: usize| {
+            let mut color = [60; 3];
+            color[kind] = 255;
+            color[(kind + 1) % 3] = 60 + 90 * part as u8;
+            let name = format!("test:t{kind}_{part}");
+            setup.texture(&texture_def(&name, 8, |x, y| {
+                // Two shades, or swapping u and v would give the same picture.
+                let shade = if x < 2 {
+                    3
+                } else if y < 2 {
+                    2
+                } else {
+                    1
+                };
+                color.map(|c| c / shade)
+            }))
+        };
+        Ok(crate::BlockTextures::column(face(0)?, face(1)?, face(2)?))
     }
 
     impl Game for Shapes {
@@ -528,6 +708,9 @@ mod tests {
             ] {
                 let mut block = crate::BlockDef::new(name);
                 block.color = Color { r, g, b };
+                if self.textured {
+                    block.textures = Some(shape_textures(setup, self.blocks.len())?);
+                }
                 self.blocks.push(setup.block(&block)?);
             }
             Ok(())
@@ -581,6 +764,11 @@ mod tests {
     /// The `Shapes` world as a 320x180 picture, drawn as `chunk_drawing` with
     /// `wireframe`.
     fn shoot_shapes(chunk_drawing: ChunkDrawing, wireframe: Wireframe) -> Image {
+        shoot_world(Shapes::default(), chunk_drawing, wireframe)
+    }
+
+    /// As [`shoot_shapes`], with the world given.
+    fn shoot_world(world: Shapes, chunk_drawing: ChunkDrawing, wireframe: Wireframe) -> Image {
         let spec = Screenshot {
             width: 320,
             height: 180,
@@ -588,7 +776,7 @@ mod tests {
             wireframe,
             ..spec(1, 30)
         };
-        shoot(Shapes::default(), &spec).unwrap()
+        shoot(world, &spec).unwrap()
     }
 
     /// The pictures of `Shapes` in the three drawing modes, in the order
@@ -639,6 +827,31 @@ mod tests {
 
         assert_same_picture("cubes and naive", &cubes, &naive);
         assert_same_picture("cubes and culling", &cubes, &culling);
+    }
+
+    #[test]
+    fn with_textures_the_three_drawing_modes_give_the_same_picture() {
+        let textured = || Shapes {
+            textured: true,
+            ..Shapes::default()
+        };
+        for wireframe in [Wireframe::Off, Wireframe::On] {
+            let [cubes, naive, culling] = [
+                ChunkDrawing::Cubes,
+                ChunkDrawing::NaiveMesh,
+                ChunkDrawing::CullingMesh,
+            ]
+            .map(|drawing| shoot_world(textured(), drawing, wireframe));
+            // Far from the picture of the colors, so the textures are on it.
+            let colored = shoot_shapes(ChunkDrawing::Cubes, wireframe);
+            let (_, differing) = compare(&cubes, &colored, 2);
+            assert!(
+                differing > 320 * 180 / 20,
+                "{wireframe:?}: only {differing} pixels differ from the untextured world"
+            );
+            assert_same_picture("cubes and naive", &cubes, &naive);
+            assert_same_picture("cubes and culling", &cubes, &culling);
+        }
     }
 
     /// The sRGB 8-bit value of the x-ray grey, linear 0.35 (`XRAY_COLOR` in the

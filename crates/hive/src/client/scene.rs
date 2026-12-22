@@ -1,5 +1,6 @@
 //! A game's [`Frame`] turned into what the renderer draws.
 
+use hive_mesh::NO_TEXTURE;
 use hive_render::{CubeInstance, Scene, SceneCamera, SceneChunk};
 
 use crate::Frame;
@@ -21,8 +22,9 @@ pub(super) fn scene_of<'a>(
     instances.extend(frame.cubes.iter().map(|cube| CubeInstance {
         center: cube.center.to_array(),
         size: cube.size,
-        // Cubes are opaque: the alpha is unused.
-        color: [cube.color.r, cube.color.g, cube.color.b, 1.0],
+        color: [cube.color.r, cube.color.g, cube.color.b],
+        // A game's loose cubes have no textures.
+        textures: [NO_TEXTURE; 6],
     }));
     Scene {
         clear: [
@@ -92,7 +94,8 @@ mod tests {
             [CubeInstance {
                 center: [4.0, 5.0, 6.0],
                 size: 2.0,
-                color: [0.5, 0.6, 0.7, 1.0],
+                color: [0.5, 0.6, 0.7],
+                textures: [NO_TEXTURE; 6],
             }]
         );
     }

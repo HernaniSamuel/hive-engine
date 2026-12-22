@@ -3,8 +3,8 @@
 //!
 //! [`show`] takes an `egui::Context` and a [`PanelData`] (the metrics, the
 //! settings, the parameter definitions and their values, the tick rate, the
-//! tick and the shaders that failed to reload) and draws one window in the
-//! top-left corner. It owns nothing and reads no clock, so a test runs it on a
+//! tick and the shaders and textures that failed to reload) and draws one
+//! window in the top-left corner. It owns nothing and reads no clock, so a test runs it on a
 //! fixed `RawInput` and reads back what it drew, and the window and
 //! [`screenshot`](super::screenshot) share it (ADR 0006). The loop's own metric
 //! names are here too, because the panel is their reader.
@@ -38,8 +38,8 @@ pub(super) const RENDER: Metric = Metric::new("render");
 /// a glance on the dark panel, light enough to read.
 pub(super) const OVER_BUDGET: Color32 = Color32::from_rgb(255, 96, 96);
 
-/// The color of a shader's error message: the same red, for the same reason.
-const SHADER_ERROR: Color32 = OVER_BUDGET;
+/// The color of a failed reload's message: the same red, for the same reason.
+const RELOAD_ERROR: Color32 = OVER_BUDGET;
 
 /// The panel's width in points at least, so that numbers changing from frame
 /// to frame do not make the window jitter.
@@ -63,29 +63,38 @@ pub(super) struct PanelData<'a, 's> {
     pub(super) tick: Tick,
     /// The shaders whose last reload failed; the panel shows the section
     /// "Shaders" only when there are any.
-    pub(super) shader_errors: &'a [ShaderFailure],
+    pub(super) shader_errors: &'a [ReloadFailure],
+    /// The textures whose last reload failed; the panel shows the section
+    /// "Textures" only when there are any.
+    pub(super) texture_errors: &'a [ReloadFailure],
 }
 
-/// A shader whose last reload failed, and why.
+/// An asset (a shader or a texture) whose last reload failed, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ShaderFailure {
-    /// The shader's name, as in `hive_render::SHADER_FILES`.
-    pub(super) name: &'static str,
-    /// What went wrong: the compiler's message, or why the file was not read.
+pub(super) struct ReloadFailure {
+    /// The asset's name: a shader's as in `hive_render::SHADER_FILES`, a
+    /// texture's as the game declared it.
+    pub(super) name: String,
+    /// What went wrong: the compiler's or the decoder's message, or why the
+    /// file was not read.
     pub(super) message: String,
 }
 
-/// The last failure of each shader, kept until that shader loads again.
+/// The last failure of each asset of one kind, kept until that asset loads
+/// again.
 #[derive(Debug, Default)]
-pub(super) struct ShaderFailures(Vec<ShaderFailure>);
+pub(super) struct ReloadFailures(Vec<ReloadFailure>);
 
-impl ShaderFailures {
+impl ReloadFailures {
     /// Records that the last reload of `name` failed with `message`, replacing
     /// its earlier failure.
-    pub(super) fn fail(&mut self, name: &'static str, message: String) {
+    pub(super) fn fail(&mut self, name: &str, message: String) {
         match self.0.iter_mut().find(|failure| failure.name == name) {
             Some(failure) => failure.message = message,
-            None => self.0.push(ShaderFailure { name, message }),
+            None => self.0.push(ReloadFailure {
+                name: name.to_owned(),
+                message,
+            }),
         }
     }
 
@@ -95,7 +104,7 @@ impl ShaderFailures {
     }
 
     /// The failures, in the order they first happened.
-    pub(super) fn as_slice(&self) -> &[ShaderFailure] {
+    pub(super) fn as_slice(&self) -> &[ReloadFailure] {
         &self.0
     }
 }
@@ -153,19 +162,27 @@ pub(super) fn show(ctx: &egui::Context, data: &mut PanelData<'_, '_>) {
                         }
                     });
             }
-            if !data.shader_errors.is_empty() {
-                egui::CollapsingHeader::new("Shaders")
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        for failure in data.shader_errors {
-                            ui.label(RichText::new(failure.name).strong());
-                            ui.label(
-                                RichText::new(&failure.message)
-                                    .monospace()
-                                    .color(SHADER_ERROR),
-                            );
-                        }
-                    });
+            failures(ui, "Shaders", data.shader_errors);
+            failures(ui, "Textures", data.texture_errors);
+        });
+}
+
+/// The section `title` with the failed reloads of one kind of asset, shown only
+/// when there are any.
+fn failures(ui: &mut egui::Ui, title: &str, failures: &[ReloadFailure]) {
+    if failures.is_empty() {
+        return;
+    }
+    egui::CollapsingHeader::new(title)
+        .default_open(true)
+        .show(ui, |ui| {
+            for failure in failures {
+                ui.label(RichText::new(&failure.name).strong());
+                ui.label(
+                    RichText::new(&failure.message)
+                        .monospace()
+                        .color(RELOAD_ERROR),
+                );
             }
         });
 }
@@ -468,6 +485,7 @@ mod tests {
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
                 shader_errors: &[],
+                texture_errors: &[],
                 tick: Tick(7),
             },
         );
@@ -499,6 +517,7 @@ mod tests {
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
                 shader_errors: &[],
+                texture_errors: &[],
                 tick: Tick(0),
             },
         );
@@ -525,6 +544,7 @@ mod tests {
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
                 shader_errors: &[],
+                texture_errors: &[],
                 tick: Tick(0),
             },
         );
@@ -549,6 +569,7 @@ mod tests {
                 values: &mut values,
                 tick_rate: TickRate::DEFAULT,
                 shader_errors: &[],
+                texture_errors: &[],
                 tick: Tick(0),
             },
         );
@@ -574,6 +595,7 @@ mod tests {
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
                 shader_errors: &[],
+                texture_errors: &[],
                 tick: Tick(0),
             },
         );
@@ -611,6 +633,7 @@ mod tests {
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
                 shader_errors: &[],
+                texture_errors: &[],
                 tick: Tick(0),
             },
         );
@@ -713,6 +736,7 @@ mod tests {
                     values: &mut [],
                     tick_rate: TickRate::DEFAULT,
                     shader_errors: &[],
+                    texture_errors: &[],
                     tick: Tick(0),
                 },
             ))
@@ -759,6 +783,7 @@ mod tests {
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
                 shader_errors: &[],
+                texture_errors: &[],
                 tick: Tick(0),
             },
         );
@@ -781,6 +806,7 @@ mod tests {
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
                 shader_errors: &[],
+                texture_errors: &[],
                 tick: Tick(0),
             },
         );
@@ -804,6 +830,7 @@ mod tests {
                     values: &mut [],
                     tick_rate: TickRate::DEFAULT,
                     shader_errors: &[],
+                    texture_errors: &[],
                     tick: Tick(0),
                 },
             )
@@ -857,6 +884,7 @@ mod tests {
                         values: &mut [],
                         tick_rate: TickRate::DEFAULT,
                         shader_errors: &[],
+                        texture_errors: &[],
                         tick: Tick(0),
                     },
                 );
@@ -865,11 +893,13 @@ mod tests {
         }
     }
 
-    /// Runs the panel on `ctx` with `failures` and returns what it drew.
+    /// Runs the panel on `ctx` with the failures of each kind and returns what
+    /// it drew.
     fn with_failures(
         ctx: &egui::Context,
         metrics: &Metrics,
-        failures: &ShaderFailures,
+        shaders: &ReloadFailures,
+        textures: &ReloadFailures,
     ) -> Vec<(String, Pos2, Color32)> {
         let output = frame(
             ctx,
@@ -880,7 +910,8 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
-                shader_errors: failures.as_slice(),
+                shader_errors: shaders.as_slice(),
+                texture_errors: textures.as_slice(),
                 tick: Tick(0),
             },
         );
@@ -891,14 +922,15 @@ mod tests {
     fn a_shader_error_is_shown_in_red_and_hidden_after_a_success() {
         let metrics = Metrics::new();
         let ctx = egui::Context::default();
-        let mut failures = ShaderFailures::default();
+        let mut failures = ReloadFailures::default();
+        let none = ReloadFailures::default();
 
         // Nothing failed: no section.
-        let texts = with_failures(&ctx, &metrics, &failures);
+        let texts = with_failures(&ctx, &metrics, &failures, &none);
         assert!(!has(&texts, "Shaders"), "{texts:?}");
 
         failures.fail("cube", "12:5: expected `;`".to_owned());
-        let texts = with_failures(&ctx, &metrics, &failures);
+        let texts = with_failures(&ctx, &metrics, &failures, &none);
         assert!(has(&texts, "Shaders") && has(&texts, "cube"), "{texts:?}");
         let message = texts
             .iter()
@@ -908,30 +940,64 @@ mod tests {
 
         // A reload of another shader does not clear it.
         failures.succeed("ui");
-        let texts = with_failures(&ctx, &metrics, &failures);
+        let texts = with_failures(&ctx, &metrics, &failures, &none);
         assert!(has(&texts, "12:5: expected `;`"), "{texts:?}");
 
         failures.succeed("cube");
-        let texts = with_failures(&ctx, &metrics, &failures);
+        let texts = with_failures(&ctx, &metrics, &failures, &none);
         assert!(!has(&texts, "Shaders") && !has(&texts, "cube"), "{texts:?}");
         assert!(!has(&texts, "12:5: expected `;`"), "{texts:?}");
     }
 
     #[test]
+    fn textures_are_listed_apart_from_shaders_and_only_while_they_fail() {
+        let metrics = Metrics::new();
+        let ctx = egui::Context::default();
+        let mut shaders = ReloadFailures::default();
+        let mut textures = ReloadFailures::default();
+
+        textures.fail("test:stone", "not a readable PNG".to_owned());
+        let texts = with_failures(&ctx, &metrics, &shaders, &textures);
+        assert!(
+            has(&texts, "Textures") && has(&texts, "test:stone"),
+            "{texts:?}"
+        );
+        assert!(!has(&texts, "Shaders"), "{texts:?}");
+        let message = texts
+            .iter()
+            .find(|(text, ..)| text == "not a readable PNG")
+            .unwrap_or_else(|| panic!("the message is missing from {texts:?}"));
+        assert_eq!(message.2, OVER_BUDGET);
+
+        shaders.fail("cube", "expected `;`".to_owned());
+        let texts = with_failures(&ctx, &metrics, &shaders, &textures);
+        assert!(
+            has(&texts, "Textures") && has(&texts, "Shaders"),
+            "{texts:?}"
+        );
+
+        textures.succeed("test:stone");
+        let texts = with_failures(&ctx, &metrics, &shaders, &textures);
+        assert!(has(&texts, "Shaders"), "{texts:?}");
+        assert!(!has(&texts, "Textures"), "{texts:?}");
+        assert!(!has(&texts, "test:stone"), "{texts:?}");
+    }
+
+    #[test]
     fn a_new_failure_of_a_shader_replaces_its_old_one() {
-        let mut failures = ShaderFailures::default();
+        let mut failures = ReloadFailures::default();
         failures.fail("cube", "first".to_owned());
         failures.fail("ui", "other".to_owned());
         failures.fail("cube", "second".to_owned());
         assert_eq!(
             failures.as_slice(),
             [
-                ShaderFailure {
-                    name: "cube",
+                ReloadFailure {
+                    name: "cube".to_owned(),
                     message: "second".to_owned()
                 },
-                ShaderFailure {
-                    name: "ui",
+                ReloadFailure {
+                    name: "ui".to_owned(),
                     message: "other".to_owned()
                 },
             ]

@@ -5,6 +5,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 
+use hive_assets::TextureArray;
 use hive_diagnostics::{Metrics, Stopwatch};
 
 use crate::Presented;
@@ -19,6 +20,7 @@ use crate::metrics::{RENDER_SUBMIT, RENDER_UI};
 use crate::scene::Scene;
 use crate::settings::RenderSettings;
 use crate::shaders::{ShaderError, reload};
+use crate::textures::BlockTextureGroup;
 use crate::ui::{UiFrame, UiPainter};
 
 /// The format of the offscreen texture and of the bytes
@@ -43,6 +45,7 @@ pub struct Offscreen {
     pub(crate) cubes: CubePainter,
     pub(crate) meshes: MeshPainter,
     lines: LinePainter,
+    textures: BlockTextureGroup,
     /// Made once: the texture never changes size. In an `Option` because
     /// that is what [`DepthBuffer::view_for`] takes.
     depth: Option<DepthBuffer>,
@@ -96,8 +99,9 @@ impl Offscreen {
             texture_binding_view_dimension: None,
         });
         let painter = UiPainter::new(&gpu.device);
-        let cubes = CubePainter::new(&gpu.device, FORMAT);
-        let meshes = MeshPainter::new(&gpu.device, FORMAT, cubes.camera_layout());
+        let textures = BlockTextureGroup::new(&gpu.device, RenderSettings::default().textures);
+        let cubes = CubePainter::new(&gpu.device, FORMAT, &textures);
+        let meshes = MeshPainter::new(&gpu.device, FORMAT, cubes.camera_layout(), &textures);
         let lines = LinePainter::new(
             &gpu.device,
             FORMAT,
@@ -111,6 +115,7 @@ impl Offscreen {
             cubes,
             meshes,
             lines,
+            textures,
             depth,
             texture,
             ui_format: PLAIN_FORMAT,
@@ -132,9 +137,10 @@ impl Offscreen {
 
     /// Applies `settings` to the frames after this call, as
     /// [`Renderer::apply_settings`](crate::Renderer::apply_settings) does for a
-    /// window: here [`RenderSettings::chunk_borders`] and
-    /// [`RenderSettings::wireframe`] mean something, and there is no surface to
-    /// present (`vsync` is ignored). Until called, the target runs with
+    /// window: here [`RenderSettings::chunk_borders`],
+    /// [`RenderSettings::wireframe`] and [`RenderSettings::textures`] mean
+    /// something, and there is no surface to present (`vsync` is ignored).
+    /// Until called, the target runs with
     /// [`RenderSettings::default`], so a picture of a scene with chunks
     /// depends on the build profile unless the caller applies its own
     /// settings.
@@ -142,6 +148,16 @@ impl Offscreen {
         self.lines.set_enabled(settings.chunk_borders);
         self.cubes.set_wireframe(settings.wireframe);
         self.meshes.set_wireframe(settings.wireframe);
+        self.textures
+            .set_enabled(&self.gpu.queue, settings.textures);
+    }
+
+    /// Sets the block textures the frames after this call draw from, as
+    /// [`Renderer::set_block_textures`](crate::Renderer::set_block_textures)
+    /// does for a window.
+    pub fn set_block_textures(&mut self, array: &TextureArray) {
+        self.textures
+            .set_array(&self.gpu.device, &self.gpu.queue, array);
     }
 
     /// Draws one frame: the scene (the whole texture cleared to its color,
@@ -195,6 +211,7 @@ impl Offscreen {
                 cubes: &mut self.cubes,
                 meshes: &mut self.meshes,
                 lines: &mut self.lines,
+                textures: &self.textures,
                 ui: &mut self.painter,
             },
             &target,
@@ -234,6 +251,7 @@ impl Offscreen {
                 cubes: &mut self.cubes,
                 meshes: &mut self.meshes,
                 lines: &mut self.lines,
+                textures: &self.textures,
                 ui: &mut self.painter,
             },
             self.ui_format,

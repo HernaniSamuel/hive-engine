@@ -10,6 +10,7 @@ use crate::lines::LinePainter;
 use crate::mesh::MeshPainter;
 use crate::metrics::{RENDER_CHUNK_UPLOADS, RENDER_SCENE, RENDER_TRIANGLES, RENDER_UI};
 use crate::scene::Scene;
+use crate::textures::BlockTextureGroup;
 use crate::ui::UiPainter;
 
 /// Where a frame is drawn: two views of one texture, and the depth buffer.
@@ -35,6 +36,8 @@ pub(crate) struct Painters<'a> {
     pub(crate) cubes: &'a mut CubePainter,
     pub(crate) meshes: &'a mut MeshPainter,
     pub(crate) lines: &'a mut LinePainter,
+    /// The block textures the cube and mesh pipelines bind.
+    pub(crate) textures: &'a BlockTextureGroup,
     pub(crate) ui: &'a mut UiPainter,
 }
 
@@ -105,8 +108,10 @@ fn draw_scene(
         cubes,
         meshes,
         lines,
+        textures,
         ..
     } = painters;
+    let textures = textures.group();
     let cube_uploads = cubes.prepare(
         &gpu.device,
         &gpu.queue,
@@ -145,11 +150,11 @@ fn draw_scene(
         }),
         ..wgpu::RenderPassDescriptor::default()
     });
-    cubes.paint(&mut pass);
-    meshes.paint(&mut pass, cubes.camera_group());
+    cubes.paint(&mut pass, textures);
+    meshes.paint(&mut pass, cubes.camera_group(), textures);
     // The grey edges of hidden faces, over the fill and under the borders.
-    cubes.paint_xray(&mut pass);
-    meshes.paint_xray(&mut pass, cubes.camera_group());
+    cubes.paint_xray(&mut pass, textures);
+    meshes.paint_xray(&mut pass, cubes.camera_group(), textures);
     lines.paint(&mut pass, cubes.camera_group());
     Drawn {
         uploads: cube_uploads.saturating_add(mesh_uploads),
