@@ -361,7 +361,7 @@ mod tests {
     const AMBIENT: f32 = 0.25;
     const DIFFUSE: f32 = 0.75;
 
-    /// A cube of `size` at `center`, sRGB grey `grey`.
+    /// A cube of `size` at `center`, of linear RGB `color` (opaque).
     fn cube(center: [f32; 3], size: f32, color: [f32; 3]) -> CubeInstance {
         CubeInstance {
             center,

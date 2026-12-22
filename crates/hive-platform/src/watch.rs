@@ -16,7 +16,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use web_time::Instant;
+
+use crate::time::Instant;
 
 /// How often [`FileWatcher::poll`] looks at the disk at most.
 ///
@@ -169,7 +170,7 @@ fn stamp(path: &Path) -> Option<Stamp> {
 /// Returns the file system's error when the file cannot be read or is not
 /// valid UTF-8. On the web there are no files and the error is
 /// [`io::ErrorKind::Unsupported`].
-pub fn read_to_string(path: &Path) -> io::Result<String> {
+pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         std::fs::read_to_string(path)

@@ -10,10 +10,10 @@
 //!
 //! # What it does
 //!
-//! - [`Renderer::new`]: creates the wgpu instance, the surface of a window, the
-//!   adapter and the device, and configures the surface (`wgpu::Limits::default()`,
-//!   no optional features, the present mode of [`RenderSettings::default`]:
-//!   `Fifo`).
+//! - [`Renderer::new`]: creates the wgpu instance, the surface of a window,
+//!   the adapter and the device, and configures the surface
+//!   (`wgpu::Limits::default()`, no optional features, the present mode of
+//!   [`RenderSettings::default`]: `Fifo`).
 //! - [`Renderer::resize`] and [`Renderer::render`]: one frame is one
 //!   `render(scene, ui, metrics)`; it recovers from an outdated or lost
 //!   surface by itself and reports whether anything was shown ([`Presented`]).
@@ -37,10 +37,10 @@
 //!   instance buffer per chunk `origin` and uploads again only when its
 //!   `version` changes; an origin missing from a scene frees its buffer. The
 //!   camera is uploaded for every scene, with cubes or without.
-//! - Timings: `render` adds [`RENDER_ACQUIRE`], [`RENDER_SCENE`], [`RENDER_UI`]
-//!   and [`RENDER_SUBMIT`] to the `Metrics` it is given, in the frame the caller
-//!   has open, and sets the gauge [`RENDER_CHUNK_UPLOADS`]; the caller closes
-//!   the frame, and times the whole call itself.
+//! - Timings: `render` adds [`RENDER_ACQUIRE`], [`RENDER_SCENE`],
+//!   [`RENDER_UI`] and [`RENDER_SUBMIT`] to the `Metrics` it is given, in the
+//!   frame the caller has open, and sets the gauge [`RENDER_CHUNK_UPLOADS`];
+//!   the caller closes the frame, and times the whole call itself.
 //! - The egui painter: [`UiFrame`] is what egui produced for a frame (meshes,
 //!   texture changes, scale), and `render` draws it over the scene. egui is
 //!   re-exported as [`egui`], so the caller uses the version this crate was
@@ -52,13 +52,13 @@
 //!   (native only). It is what screenshots and the GPU tests use; both
 //!   targets encode the frame through one private function, so they cannot
 //!   draw differently.
-//! - Shader reload: [`Renderer::reload_shader`] and [`Offscreen::reload_shader`]
-//!   replace the `cube`, `lines` or `ui` shader with a new source while running
-//!   (hot reload). The new source is built inside a validation error scope
-//!   and swapped in only if it made no error, so a bad edit returns a
-//!   [`ShaderError`] and the old shader keeps drawing. [`SHADER_FILES`] lists
-//!   the shaders' names and source paths for a caller that watches them; the
-//!   crate does not watch files itself.
+//! - Shader reload: [`Renderer::reload_shader`] and
+//!   [`Offscreen::reload_shader`] replace the `cube`, `lines` or `ui` shader
+//!   with a new source while running (hot reload). The new source is built
+//!   inside a validation error scope and swapped in only if it made no error,
+//!   so a bad edit returns a [`ShaderError`] and the old shader keeps drawing.
+//!   [`SHADER_FILES`] lists the shaders' names and source paths for a caller
+//!   that watches them; the crate does not watch files itself.
 //! - Pure helpers, tested without a GPU: [`surface_formats`], [`clamp_size`],
 //!   [`surface_action`] and [`view_projection`].
 //!
@@ -78,9 +78,10 @@
 //!   drawn by games (block outlines, boxes) come with the milestone that needs
 //!   them.
 //! - It draws no shadows, specular light, more than one light, sky, textures
-//!   or anti-aliasing, and does no culling of cubes or chunks: it draws every cube
-//!   it is given (frustum culling is phase 2, textures M5). It does not know
-//!   what a block is: a chunk is a list of cubes the caller keeps up to date.
+//!   or anti-aliasing, and does no culling of cubes or chunks: it draws every
+//!   cube it is given (frustum culling is phase 2, textures M5). It does not
+//!   know what a block is: a chunk is a list of cubes the caller keeps up to
+//!   date.
 //! - It has no frame pacing and no clock: `hive` decides when a frame happens.
 //! - It does not run egui: `hive` owns the `egui::Context`, its input and its
 //!   widgets, and hands the output over. Paint callbacks (custom GPU drawing
@@ -128,7 +129,9 @@ pub use egui;
 pub use metrics::{RENDER_ACQUIRE, RENDER_CHUNK_UPLOADS, RENDER_SCENE, RENDER_SUBMIT, RENDER_UI};
 pub use offscreen::Offscreen;
 pub use renderer::{Presented, RenderError, Renderer};
-pub use scene::{CubeInstance, Scene, SceneCamera, SceneChunk, view_projection};
+pub use scene::{
+    CubeInstance, FOV_Y_FALLBACK, FOV_Y_RANGE, Scene, SceneCamera, SceneChunk, view_projection,
+};
 pub use settings::RenderSettings;
 pub use shaders::{SHADER_FILES, ShaderError, ShaderFile};
 pub use surface::{SurfaceAction, SurfaceStatus, clamp_size, surface_action, surface_formats};

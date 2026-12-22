@@ -92,8 +92,8 @@ pub(crate) fn create_module(
 }
 
 /// Runs `build`, which makes a shader module and something from it (a
-/// pipeline), inside a validation error scope: both when it made no error,
-/// [`ShaderError::Invalid`] when it did.
+/// pipeline), inside a validation error scope, and returns both if the scope
+/// caught no error, or [`ShaderError::Invalid`] if it caught one.
 ///
 /// The message is the compiler's, `line:column: text` for each error, read
 /// from the module's compilation info: the error wgpu puts in the scope for a
@@ -138,7 +138,9 @@ pub(crate) async fn checked<T>(
 ///
 /// For `cube` and `lines`, builds the module and the pipeline with it; for
 /// `ui`, the module and the pipeline for `ui_format`, the format its pass draws
-/// in.
+/// in. `ui` is checked for that format only: a source that lacks the entry
+/// point another format would need still passes. That cannot happen while
+/// `ui_format` is fixed for the renderer's life.
 /// Nothing is swapped in unless both are made without a validation error, so
 /// a bad source leaves the old shader drawing.
 pub(crate) async fn reload(

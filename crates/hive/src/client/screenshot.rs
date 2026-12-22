@@ -160,13 +160,13 @@ impl From<RenderError> for ScreenshotError {
 ///
 /// The ticks come from [`Runner::step`], not from a clock, so the count is
 /// exact at any tick rate (a clock clamps a frame to 250 ms, which is shorter
-/// than a tick below 4 Hz). The game is presented with `alpha` 0 and no
-/// pending look (nothing collects mouse motion here), and its clear color,
-/// camera, cubes and the world's chunks are what the picture shows, drawn by the same code as
-/// the window's frame. With `spec.debug_panel` the debug panel is drawn over it,
-/// listing the timings of the ticks and of the first two of its three renders
-/// (the last render's own are not yet recorded when the panel is built), and
-/// the game's parameters at their defaults.
+/// than a tick below 4 Hz). The game is presented with `alpha` 0 and no pending
+/// look (nothing collects mouse motion here), and its clear color, camera,
+/// cubes and the world's chunks are what the picture shows, drawn by the same
+/// code as the window's frame. With `spec.debug_panel` the debug panel is drawn
+/// over it, listing the timings of the ticks and of the first two of its three
+/// renders (the last render's own are not yet recorded when the panel is
+/// built), and the game's parameters at their defaults.
 ///
 /// Native only: it blocks until the GPU is done.
 ///
@@ -482,8 +482,8 @@ mod tests {
         for image in [&off, &on] {
             let [r, g, b, a] = image.pixel(64, 64);
             assert!(r > 100 && g == 0 && b == 0 && a == 255, "{r} {g} {b}");
-            // Above the chunk's far top edge (row 18), between its diagonals: the
-            // clear color.
+            // Above the chunk's far top edge (row 18), between its diagonals:
+            // the clear color.
             assert_eq!(image.pixel(64, 2), [0, 0, 255, 255]);
         }
         assert_eq!(border_pixels(&off), 0, "borders off draw none");

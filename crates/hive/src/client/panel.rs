@@ -3,11 +3,11 @@
 //!
 //! [`show`] takes an `egui::Context` and a [`PanelData`] (the metrics, the
 //! settings, the parameter definitions and their values, the tick rate, the
-//! tick and the shaders that failed to reload) and draws one window in the top-left corner. It owns nothing and
-//! reads no clock, so a test runs it on a fixed `RawInput` and reads back what
-//! it drew, and the window and [`screenshot`](super::screenshot) share it
-//! (ADR 0006). The loop's own metric names are here too, because the panel is
-//! their reader.
+//! tick and the shaders that failed to reload) and draws one window in the
+//! top-left corner. It owns nothing and reads no clock, so a test runs it on a
+//! fixed `RawInput` and reads back what it drew, and the window and
+//! [`screenshot`](super::screenshot) share it (ADR 0006). The loop's own metric
+//! names are here too, because the panel is their reader.
 
 use std::time::Duration;
 
@@ -123,8 +123,7 @@ pub(super) fn show(ctx: &egui::Context, data: &mut PanelData<'_, '_>) {
             } else {
                 frame_summary(ui, data.metrics);
                 ui.separator();
-                timing_table(ui, data.metrics, &budgets);
-                gauge_table(ui, data.metrics);
+                metrics_table(ui, data.metrics, &budgets);
             }
             ui.label(format!(
                 "tick {} at {} Hz",
@@ -187,13 +186,27 @@ fn frame_summary(ui: &mut egui::Ui, metrics: &Metrics) {
     }
 }
 
-/// One row per timing metric, in name order, with the over-budget ones red.
-fn timing_table(ui: &mut egui::Ui, metrics: &Metrics, budgets: &Budgets) {
-    egui::Grid::new("timings").striped(true).show(ui, |ui| {
-        ui.label(RichText::new("timing").weak());
-        ui.label(RichText::new("mean").weak());
-        ui.label(RichText::new("max").weak());
+/// The width, in characters, of every number column of the metrics table:
+/// `999.999 ms` fits, the longest time under the largest budget the panel
+/// offers. A fixed width keeps the columns from changing size: egui sizes a
+/// grid's columns from the frame before, so a value that grew in this frame
+/// used to overflow into its neighbour.
+const NUMBER_WIDTH: usize = 10;
+
+/// One table of the metrics: a row per timing metric, in name order, with the
+/// over-budget ones red; then, if there are any, a row per gauge. One grid,
+/// so the gauges' columns line up with the timings'. The numbers are
+/// monospace and right-aligned in [`NUMBER_WIDTH`] characters.
+fn metrics_table(ui: &mut egui::Ui, metrics: &Metrics, budgets: &Budgets) {
+    let header = |ui: &mut egui::Ui, columns: [&str; 3]| {
+        let [name, first, second] = columns;
+        ui.label(RichText::new(name).weak());
+        ui.label(RichText::new(number(first)).monospace().weak());
+        ui.label(RichText::new(number(second)).monospace().weak());
         ui.end_row();
+    };
+    egui::Grid::new("metrics").striped(true).show(ui, |ui| {
+        header(ui, ["timing", "mean", "max"]);
         for (metric, stats) in metrics.timings() {
             let over = budgets.over(metric, stats.mean);
             let cell = |text: String| {
@@ -201,34 +214,29 @@ fn timing_table(ui: &mut egui::Ui, metrics: &Metrics, budgets: &Budgets) {
                 if over { text.color(OVER_BUDGET) } else { text }
             };
             ui.label(cell(metric.name().to_owned()));
-            ui.label(cell(millis(stats.mean)));
-            ui.label(cell(millis(stats.max)));
+            ui.label(cell(number(&millis(stats.mean))));
+            ui.label(cell(number(&millis(stats.max))));
             ui.end_row();
         }
-    });
-}
-
-/// One row per gauge, in name order.
-fn gauge_table(ui: &mut egui::Ui, metrics: &Metrics) {
-    let mut gauges = metrics.gauges().peekable();
-    if gauges.peek().is_none() {
-        return;
-    }
-    egui::Grid::new("gauges").striped(true).show(ui, |ui| {
-        ui.label(RichText::new("gauge").weak());
-        ui.label(RichText::new("last").weak());
-        ui.label(RichText::new("max").weak());
-        ui.end_row();
+        let mut gauges = metrics.gauges().peekable();
+        if gauges.peek().is_some() {
+            header(ui, ["gauge", "last", "max"]);
+        }
         for (metric, stats) in gauges {
             ui.label(RichText::new(metric.name()).monospace());
-            ui.label(RichText::new(stats.last.to_string()).monospace());
-            ui.label(RichText::new(stats.max.to_string()).monospace());
+            ui.label(RichText::new(number(&stats.last.to_string())).monospace());
+            ui.label(RichText::new(number(&stats.max.to_string())).monospace());
             ui.end_row();
         }
     });
 }
 
-/// A time as milliseconds with three decimals (microseconds), for the table.
+/// `text` right-aligned in a number column.
+fn number(text: &str) -> String {
+    format!("{text:>NUMBER_WIDTH$}")
+}
+
+/// A time as milliseconds with three decimals (microseconds).
 fn millis(time: Duration) -> String {
     format!("{:.3} ms", time.as_secs_f64() * 1000.0)
 }
@@ -282,7 +290,10 @@ impl SettingsVisitor for PanelVisitor<'_> {
             ui.add(
                 egui::DragValue::new(&mut ms)
                     .speed(0.05)
+                    // The range limits what a drag can reach; a budget set
+                    // above it in code stays as it is until the user edits it.
                     .range(0.0..=1000.0)
+                    .clamp_existing_to_range(false)
                     .fixed_decimals(2)
                     .suffix(" ms"),
             );
@@ -391,8 +402,10 @@ mod tests {
         out
     }
 
+    /// Whether some drawn text is `wanted`, ignoring the spaces that align
+    /// the number columns.
     fn has(texts: &[(String, Pos2, Color32)], wanted: &str) -> bool {
-        texts.iter().any(|(text, ..)| text == wanted)
+        texts.iter().any(|(text, ..)| text.trim() == wanted)
     }
 
     /// Runs the panel for one frame, after one that only lays the window out:
@@ -548,7 +561,7 @@ mod tests {
         }
         assert!(has(&texts, "render.shadows budget"), "{texts:?}");
         assert!(
-            has(&texts, "2.00") && has(&texts, " ms"),
+            has(&texts, "2.00") && has(&texts, "ms"),
             "the budget's field: {texts:?}"
         );
     }
@@ -656,27 +669,30 @@ mod tests {
     #[test]
     fn an_untouched_budget_does_not_drift() {
         // 0.1 ms is not exact in f64 milliseconds; a frame with no edit must
-        // leave the `Duration` as it was.
-        let metrics = Metrics::new();
-        let mut settings = test_settings();
-        settings.budget = Duration::from_nanos(123_457);
-        let ctx = egui::Context::default();
-        for _ in 0..3 {
-            frame(
-                &ctx,
-                vec![],
-                &mut PanelData {
-                    metrics: &metrics,
-                    settings: &mut [&mut settings],
-                    params: &[],
-                    values: &mut [],
-                    tick_rate: TickRate::DEFAULT,
-                    shader_errors: &[],
-                    tick: Tick(0),
-                },
-            );
+        // leave the `Duration` as it was. Nor is a budget beyond the drag
+        // range (1000 ms) clamped into it.
+        for budget in [Duration::from_nanos(123_457), Duration::from_millis(1500)] {
+            let metrics = Metrics::new();
+            let mut settings = test_settings();
+            settings.budget = budget;
+            let ctx = egui::Context::default();
+            for _ in 0..3 {
+                frame(
+                    &ctx,
+                    vec![],
+                    &mut PanelData {
+                        metrics: &metrics,
+                        settings: &mut [&mut settings],
+                        params: &[],
+                        values: &mut [],
+                        tick_rate: TickRate::DEFAULT,
+                        shader_errors: &[],
+                        tick: Tick(0),
+                    },
+                );
+            }
+            assert_eq!(settings.budget, budget);
         }
-        assert_eq!(settings.budget, Duration::from_nanos(123_457));
     }
 
     /// Runs the panel on `ctx` with `failures` and returns what it drew.

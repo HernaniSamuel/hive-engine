@@ -70,7 +70,8 @@ const MAX_PITCH: f32 = 89.0_f32.to_radians();
 /// `sandbox:sensitivity` (radians per unit of mouse motion). Chosen by eye: 10
 /// m/s crosses the 32-block chunk in about 3 seconds; 0.002 rad per unit turns
 /// about 11 degrees per 100 units, a usual mouse feel. The ranges are 1 to 50
-/// m/s and a factor of 100 around the sensitivity (0.0001 to 0.01).
+/// m/s and 0.0001 to 0.01 rad per unit: each spans a factor of 50 or 100 from
+/// end to end, with the default inside it.
 const DEFAULT_SPEED: f32 = 10.0;
 const DEFAULT_SENSITIVITY: f32 = 0.002;
 
@@ -479,12 +480,12 @@ enum Scene {
 }
 
 /// Ticks of the scenes `chunk` and `panel`, at `SCREENSHOT_HZ`; the first one
-/// fills the chunk. The picture is
-/// drawn with `alpha` 0, so it shows the hue of the tick before the last: 25 of
-/// a turn of 300, the middle of the first sector (`sector` = 0.5 in
-/// `hue_color`), whose color is orange, sRGB (0.8, 0.56, 0.32). A hue in the
-/// middle of a sector keeps one ulp of float error from flipping the color into
-/// the next sector. Nothing moves the camera, so it is at the start view.
+/// fills the chunk. The picture is drawn with `alpha` 0, so it shows the hue
+/// of the tick before the last: 25 of a turn of 300, the middle of the first
+/// sector (`sector` = 0.5 in `hue_color`), whose color is orange, sRGB (0.8,
+/// 0.56, 0.32). A hue in the middle of a sector keeps one ulp of float error
+/// from flipping the color into the next sector. Nothing moves the camera, so
+/// it is at the start view.
 const SCENE_TICKS: u32 = 26;
 
 /// Tick rate of the scenes: the default, written out so that a scene does not
@@ -495,9 +496,13 @@ const SCREENSHOT_HZ: u32 = 30;
 /// quickly.
 const SCREENSHOT_SIZE: (u32, u32) = (1280, 720);
 
-/// Where screenshots go, relative to the current directory (agents run from
-/// the repository root). `target/` is not committed.
-const SCREENSHOT_DIR: &str = "target/screenshots";
+/// Where screenshots go, `target/screenshots`, relative to the current
+/// directory (agents run from the repository root). `target/` is not
+/// committed. Built from its components, so that the path printed on Windows
+/// has one kind of separator.
+fn screenshot_dir() -> PathBuf {
+    ["target", "screenshots"].iter().collect()
+}
 
 impl Scene {
     const ALL: [Self; 2] = [Self::Chunk, Self::Panel];
@@ -521,7 +526,9 @@ impl Scene {
 
     fn spec(self) -> Screenshot {
         let (width, height) = SCREENSHOT_SIZE;
-        let tick_rate = TickRate::new(SCREENSHOT_HZ).unwrap_or(TickRate::DEFAULT);
+        // A constant out of range is a bug to see, not to replace quietly with
+        // the default (the scene tests run this).
+        let tick_rate = TickRate::new(SCREENSHOT_HZ).expect("SCREENSHOT_HZ is a valid tick rate");
         Screenshot {
             width,
             height,
@@ -570,13 +577,14 @@ fn parse_command(args: impl IntoIterator<Item = String>) -> Result<Command, Usag
     }
 }
 
-/// Renders `scene` and writes it to `SCREENSHOT_DIR/<scene>.png`, returning
-/// the path.
+/// Renders `scene` and writes it to `<screenshot_dir()>/<scene>.png`,
+/// returning the path.
 fn take_screenshot(scene: Scene) -> Result<PathBuf, Box<dyn Error>> {
     let image = hive::screenshot(Sandbox::new(), &scene.spec())?;
     let png = image.to_png()?;
-    fs::create_dir_all(SCREENSHOT_DIR)?;
-    let path = PathBuf::from(SCREENSHOT_DIR).join(format!("{}.png", scene.name()));
+    let dir = screenshot_dir();
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{}.png", scene.name()));
     fs::write(&path, png)?;
     Ok(path)
 }
@@ -909,9 +917,9 @@ mod tests {
 
     /// The corners of the `chunk` scene are the orange of the middle of the
     /// first hue sector, the background of M1's `clear`: the whole chunk is in
-    /// view. Where the sphere's centre is seen is green, the color of its block,
-    /// and not the background. A GPU test: it renders offscreen, so it needs an
-    /// adapter (ADR 0004: a software adapter will do).
+    /// view. Where the sphere's centre is seen is green, the color of its
+    /// block, and not the background. A GPU test: it renders offscreen, so it
+    /// needs an adapter (ADR 0004: a software adapter will do).
     #[test]
     fn the_chunk_scene_has_a_green_sphere_on_an_orange_background() {
         let image = shoot(Scene::Chunk);
@@ -1200,6 +1208,33 @@ mod tests {
         let tipped = camera_of(&r, 0.0, Vec2::new(0.0, 100.0));
         assert!(tipped.forward().y < before.forward().y);
         assert!((turn_angle(before.rotation, tipped.rotation) - 100.0 * sensitivity).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_long_turn_wraps_the_yaw_and_keeps_the_view() {
+        // 5000 units at the default sensitivity is 10 radians, more than a
+        // whole turn: the yaw comes back into 0..TAU, and the view is the one
+        // the unwrapped angle gives.
+        let start = 1.0;
+        let delta = 5000.0;
+        let (yaw, pitch) = turned(
+            start,
+            0.0,
+            Look::new(Vec2::new(delta, 0.0)),
+            DEFAULT_SENSITIVITY,
+        );
+        assert!((0.0..TAU).contains(&yaw), "{yaw}");
+        assert_eq!(
+            pitch.to_bits(),
+            0.0_f32.to_bits(),
+            "a sideways turn leaves the pitch"
+        );
+        let unwrapped = start - delta * DEFAULT_SENSITIVITY;
+        assert!(unwrapped < -TAU, "the turn must wrap: {unwrapped}");
+        assert!(same_view(
+            orientation(yaw, 0.0),
+            orientation(unwrapped, 0.0)
+        ));
     }
 
     #[test]

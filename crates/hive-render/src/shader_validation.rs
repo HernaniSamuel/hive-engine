@@ -135,5 +135,8 @@ fn an_optional_feature_is_refused() {
     // `f16` needs the `SHADER_F16` feature, which the device does not have; with
     // `Capabilities::all()` this would pass here and fail on the device.
     let source = "enable f16;\nfn f() -> f16 { return 1h; }\n";
-    assert!(validate_wgsl("f16.wgsl", source).is_err());
+    let message = validate_wgsl("f16.wgsl", source).expect_err("f16 without the feature");
+    // The refusal must be for the missing capability, not some other error in
+    // the source.
+    assert!(message.contains("FLOAT16"), "{message}");
 }

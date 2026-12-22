@@ -18,15 +18,29 @@ pub(crate) const NEAR_PLANE: f32 = 0.05;
 /// The camera of a [`Scene`]: where it is and which way it looks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneCamera {
-    /// Where the camera is, in world space.
+    /// Where the camera is, in world space. A non-finite one is taken as the
+    /// origin.
     pub position: Vec3,
     /// The rotation that takes the camera's own axes (−Z forward, +X right,
     /// +Y up) to the world's. A rotation that is not of unit length is
     /// normalized; a zero or non-finite one is taken as the identity.
     pub rotation: Quat,
-    /// The vertical field of view, in radians.
+    /// The vertical field of view, in radians. Clamped to
+    /// [`FOV_Y_RANGE`]; a NaN one is taken as [`FOV_Y_FALLBACK`].
     pub fov_y: f32,
 }
+
+/// The vertical fields of view [`view_projection`] accepts, in radians: 1 to
+/// 179 degrees. At 0 the picture is a point and at 180 degrees and beyond the
+/// projection inverts, so a value outside is clamped rather than left to give
+/// a blank frame.
+pub const FOV_Y_RANGE: std::ops::RangeInclusive<f32> =
+    1.0_f32.to_radians()..=179.0_f32.to_radians();
+
+/// The vertical field of view used in place of a NaN one: 90 degrees, a
+/// right angle, which has no reason to be nearer one end of
+/// [`FOV_Y_RANGE`] than the other.
+pub const FOV_Y_FALLBACK: f32 = std::f32::consts::FRAC_PI_2;
 
 /// One cube to draw: 32 bytes with no padding, the layout of the instance
 /// vertex buffer the cube pipeline reads.
@@ -89,6 +103,11 @@ pub struct SceneChunk<'a> {
 /// after the perspective divide, one infinitely far has depth 0. The view
 /// matrix is the inverse of the camera's rigid transform, built from the
 /// conjugate rotation instead of a general matrix inverse.
+///
+/// Every field of `camera` is sanitised as its docs say, so a bad camera
+/// gives a picture from a plausible viewpoint instead of a NaN matrix and a
+/// blank frame. Nothing is logged: this runs every frame, and the picture
+/// itself shows that the camera is wrong.
 pub fn view_projection(camera: &SceneCamera, aspect: f32) -> Mat4 {
     let q = camera.rotation;
     let rotation = if q.is_finite() && q.length_squared() > f32::MIN_POSITIVE {
@@ -96,12 +115,22 @@ pub fn view_projection(camera: &SceneCamera, aspect: f32) -> Mat4 {
     } else {
         Quat::IDENTITY
     };
+    let position = if camera.position.is_finite() {
+        camera.position
+    } else {
+        Vec3::ZERO
+    };
+    let fov_y = if camera.fov_y.is_nan() {
+        FOV_Y_FALLBACK
+    } else {
+        camera.fov_y.clamp(*FOV_Y_RANGE.start(), *FOV_Y_RANGE.end())
+    };
     let inverse = rotation.inverse();
-    let view = Mat4::from_rotation_translation(inverse, inverse * -camera.position);
+    let view = Mat4::from_rotation_translation(inverse, inverse * -position);
     // glam 0.34 keeps its projections in `camera::rh::proj`, by clip-space
     // convention; `directx` is WebGPU's (the older `Mat4::perspective_*_rh`
     // constructors no longer exist).
-    proj::perspective_infinite_reverse(camera.fov_y, aspect, NEAR_PLANE) * view
+    proj::perspective_infinite_reverse(fov_y, aspect, NEAR_PLANE) * view
 }
 
 #[cfg(test)]
@@ -214,5 +243,35 @@ mod tests {
         };
         let a = view_projection(&scaled, 1.0);
         assert!(a.abs_diff_eq(reference, 1e-6));
+    }
+
+    #[test]
+    fn a_position_that_is_not_finite_is_the_origin() {
+        let reference = view_projection(&camera(), 1.0);
+        for position in [Vec3::NAN, Vec3::new(f32::INFINITY, 0.0, 0.0)] {
+            let broken = SceneCamera {
+                position,
+                ..camera()
+            };
+            assert_eq!(view_projection(&broken, 1.0), reference);
+        }
+    }
+
+    #[test]
+    fn a_field_of_view_out_of_range_is_clamped_and_nan_falls_back() {
+        let with_fov = |fov_y| view_projection(&SceneCamera { fov_y, ..camera() }, 1.0);
+        let narrowest = with_fov(*FOV_Y_RANGE.start());
+        let widest = with_fov(*FOV_Y_RANGE.end());
+        for fov_y in [0.0, -1.0, f32::NEG_INFINITY] {
+            assert_eq!(with_fov(fov_y), narrowest, "{fov_y}");
+        }
+        for fov_y in [std::f32::consts::PI, 4.0, f32::INFINITY] {
+            assert_eq!(with_fov(fov_y), widest, "{fov_y}");
+        }
+        assert_eq!(with_fov(f32::NAN), with_fov(FOV_Y_FALLBACK));
+        // Every one of them is a usable matrix.
+        for matrix in [narrowest, widest, with_fov(f32::NAN)] {
+            assert!(matrix.is_finite(), "{matrix}");
+        }
     }
 }

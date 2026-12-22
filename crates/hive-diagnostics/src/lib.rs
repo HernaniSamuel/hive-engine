@@ -1,5 +1,6 @@
 //! `hive-diagnostics`, the foundation every other crate can use to say how long
-//! it took: metric names, a stopwatch and per-frame statistics.
+//! it took and what it can be tuned to: metric names, a stopwatch, per-frame
+//! statistics, and the quality-settings pattern.
 //!
 //! This crate implements contract 5 of `docs/ARCHITECTURE.md` (metrics) and
 //! ADR 0008, and the types of contract 4 (quality settings). It is layer 0, so
