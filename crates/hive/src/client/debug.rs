@@ -11,7 +11,7 @@ use hive_platform::window::winit::keyboard::KeyCode;
 use hive_render::UiFrame;
 use hive_render::egui::{self, ClippedPrimitive, TexturesDelta};
 
-use super::panel::{self, FRAME, FRAME_WORK, PanelData, SIM_TICKS, ShaderFailure, UI};
+use super::panel::{self, FRAME, FRAME_WORK, PanelData, ReloadFailure, SIM_TICKS, UI};
 use crate::{Game, ParamId, Runner, TickRate};
 
 /// The key that shows and hides the panel: the one left of `1`, by physical
@@ -188,7 +188,8 @@ impl DebugPanel {
     /// and the game's parameters, delivers a changed parameter to the game
     /// through `runner` (it reaches the next tick), and tessellates.
     ///
-    /// `shader_errors` are the shaders whose last reload failed, listed in red.
+    /// `shader_errors` and `texture_errors` are the shaders and textures whose
+    /// last reload failed, listed in red.
     ///
     /// Records `ui`, the time of all that, in `metrics`; the panel itself
     /// reads the frames closed before this one.
@@ -198,7 +199,8 @@ impl DebugPanel {
         runner: &mut Runner<G>,
         metrics: &mut Metrics,
         settings: &mut [&mut dyn Settings],
-        shader_errors: &[ShaderFailure],
+        shader_errors: &[ReloadFailure],
+        texture_errors: &[ReloadFailure],
     ) -> PanelFrame {
         let stopwatch = Stopwatch::start();
         let count = runner.simulation().params().len();
@@ -215,6 +217,7 @@ impl DebugPanel {
             tick_rate: self.tick_rate,
             tick: runner.tick(),
             shader_errors,
+            texture_errors,
         };
         let mut output = self
             .ctx

@@ -40,7 +40,7 @@ A crate is created by the milestone that first needs it, not before.
 file. Shaders are not among them: they and their reload stay in `hive-render`
 (`shaders.rs`), since each `.wgsl` depends on the Rust layouts beside it. The
 file watcher is in `hive-platform` (`watch.rs`) and the wiring in `hive`
-(`client/app.rs`). See "Shader hot reload" below.
+(`client/app.rs`). See "Hot reload" below; textures are reloaded there too.
 
 ### Dependency rule
 
@@ -402,11 +402,11 @@ key never reaches the game. A changed parameter reaches the game through
 `frame.work`, `sim`, `sim.ticks`, `present`, `ui`, `render`) with
 `hive_diagnostics::Metrics`, and a screenshot records its ticks the same way.
 
-**Shader hot reload** (desktop, debug builds by default). The engine's shaders
+**Hot reload** (desktop, debug builds by default). The engine's shaders
 are embedded in the binary with `include_str!`, so a build needs no file at run
 time and the web has the same sources. `hive_render::SHADER_FILES` also lists
 each shader's name (`cube`, `mesh`, `lines`, `ui`) and its source path at compile time
-(`CARGO_MANIFEST_DIR`). With `hive::Config::shader_reload` (default
+(`CARGO_MANIFEST_DIR`). With `hive::Config::hot_reload` (default
 `cfg!(debug_assertions)`; never on the web) the app watches those files with
 `hive_platform::watch::FileWatcher`, which polls `std::fs::metadata` at most
 every 250 ms and reports a file once, after its modification time and size
@@ -427,7 +427,16 @@ use. The app logs each outcome and keeps the last error of each shader for the
 panel, which lists it in red under "Shaders" until that shader loads again.
 `cargo test` also validates every `.wgsl` file with naga and checks that
 `SHADER_FILES` lists every shader file of `hive-render`, so a shader error or a
-forgotten entry fails the gate, not the window. Hot reload of game code is M12.
+forgotten entry fails the gate, not the window.
+
+The same switch watches, with a second `FileWatcher`, the file of each texture
+whose `TextureDef::path` exists at start. A saved one is read with
+`hive_platform::watch::read_bytes`, decoded, put in its layer of the client's
+`TextureArray` (`TextureArray::replace`) and the whole array is uploaded again
+with `set_block_textures`. A file that cannot be read, is not a usable PNG or
+has another size leaves the old picture, is logged, and is listed on the panel
+under "Textures" until that texture loads again. Hot reload of game code is
+M12.
 
 Simulation code is deterministic where clients must agree: world generation
 gives the same result for the same seed on native and web, so it avoids
@@ -459,7 +468,8 @@ run their tests under Miri.
   to an image, with or without the panel; how agents see a step's result.
 - `hive_render::Renderer::reload_shader` and `SHADER_FILES`
   (`crates/hive-render/src/shaders.rs`), driven by the app
-  (`crates/hive/src/client/app.rs`, `reload_shaders`): shader hot reload.
+  (`crates/hive/src/client/app.rs`, `reload_shaders`): shader hot reload; the
+  textures' is `reload_textures` there.
 - `hive_mesh::Mesher` (`crates/hive-mesh/src/lib.rs`): turns a `ChunkView`
   (a chunk, its six neighbours and a `BlockTable`) into a `ChunkMesh`;
   `NaiveMesher` and `CullingMesher` implement it, and the shared test suite

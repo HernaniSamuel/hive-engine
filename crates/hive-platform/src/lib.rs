@@ -17,9 +17,9 @@
 //!   pointer lock events (winit reports none) to a caller that captures the
 //!   mouse.
 //! - [`watch`]: a polling [`watch::FileWatcher`] that reports which files of a
-//!   list changed, and [`watch::read_to_string`], for shader hot reload. On the
-//!   web there are no files: it watches nothing and reading fails with
-//!   `Unsupported`.
+//!   list changed, and [`watch::read_to_string`] and [`watch::read_bytes`], for
+//!   the hot reload of shaders and textures. On the web there are no files: it
+//!   watches nothing and reading fails with `Unsupported`.
 //!
 //! # What it deliberately does not do
 //!

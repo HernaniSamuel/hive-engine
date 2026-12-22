@@ -1,14 +1,15 @@
 //! Polling file watcher, for hot reload.
 //!
 //! [`FileWatcher`] reports which of a fixed list of files changed on disk, and
-//! [`read_to_string`] reads one. It polls `std::fs::metadata` instead of using
-//! the operating system's change notifications: polling is the same code on
-//! Windows, Linux and macOS, needs no dependency, and a handful of shader
-//! files polled four times a second costs nothing measurable.
+//! [`read_to_string`] and [`read_bytes`] read one. It polls
+//! `std::fs::metadata` instead of using the operating system's change
+//! notifications: polling is the same code on Windows, Linux and macOS, needs
+//! no dependency, and a handful of shader and texture files polled four times
+//! a second costs nothing measurable.
 //!
-//! On the web there is no file system: a watcher watches nothing and
-//! [`read_to_string`] fails with [`io::ErrorKind::Unsupported`], so the
-//! `cfg` stays in this crate and callers need none.
+//! On the web there is no file system: a watcher watches nothing and reading
+//! fails with [`io::ErrorKind::Unsupported`], so the `cfg` stays in this crate
+//! and callers need none.
 //!
 //! The caller passes the time to [`FileWatcher::poll`], so tests drive it
 //! with explicit instants instead of sleeping.
@@ -178,11 +179,32 @@ pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     #[cfg(target_arch = "wasm32")]
     {
         let _ = path;
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "the web has no file system",
-        ))
+        Err(no_file_system())
     }
+}
+
+/// Reads the file at `path` as bytes.
+///
+/// # Errors
+///
+/// Returns the file system's error when the file cannot be read. On the web
+/// there are no files and the error is [`io::ErrorKind::Unsupported`].
+pub fn read_bytes(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::fs::read(path)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = path;
+        Err(no_file_system())
+    }
+}
+
+/// The error of reading a file on the web.
+#[cfg(target_arch = "wasm32")]
+fn no_file_system() -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, "the web has no file system")
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -407,6 +429,19 @@ mod tests {
         dir.write("b.wgsl", "three", 3000);
         assert!(watcher.poll(tick(start, 2)).is_empty());
         assert_eq!(watcher.poll(tick(start, 3)), vec![0, 1]);
+    }
+
+    #[test]
+    fn read_bytes_reads_a_file_that_is_not_text_and_reports_a_missing_one() {
+        let dir = TempDir::new("read_bytes");
+        let path = dir.0.join("a.png");
+        fs::write(&path, [0x89, 0, 0xFF]).expect("write the test file");
+        assert_eq!(read_bytes(&path).unwrap(), [0x89, 0, 0xFF]);
+        let missing = dir.0.join("nope.png");
+        assert_eq!(
+            read_bytes(&missing).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     #[test]

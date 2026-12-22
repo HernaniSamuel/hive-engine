@@ -255,9 +255,9 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
         let ui = panel.as_mut().map(|panel| {
             // A second between runs, as a clock would give egui.
             let input = raw_input(width, height, max_texture_side, f64::from(render));
-            // A screenshot has no hot reload, so no shader has failed.
+            // A screenshot has no hot reload, so nothing has failed to.
             let mut groups: [&mut dyn Settings; 2] = [&mut settings, &mut chunk_settings];
-            panel.run(input, &mut runner, &mut metrics, &mut groups, &[])
+            panel.run(input, &mut runner, &mut metrics, &mut groups, &[], &[])
         });
         chunk_cache.update(runner.world().inner(), chunk_settings, &mut metrics);
         let chunks = chunk_cache.scene_chunks();

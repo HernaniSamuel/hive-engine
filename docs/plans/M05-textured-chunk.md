@@ -445,7 +445,7 @@ Dependencies: no new one. `png` 0.18.1 (pure Rust, already built for wasm by
     list it: "each block type in its own color" became false.
 
 ## 7. feat(hive): reload a texture when its file is saved
-- Status: todo
+- Status: done
 - Changes: `hive-platform`'s `watch.rs` (`read_bytes`), `client.rs`
   (`hot_reload`), `client/app.rs`, `client/panel.rs` (the failure list, now for
   any named asset); ARCHITECTURE.md (hot reload).
@@ -453,3 +453,27 @@ Dependencies: no new one. `png` 0.18.1 (pure Rust, already built for wasm by
   for a good PNG, a broken one and one of another size, the array unchanged by
   the last two; the panel lists "Textures" only while there is a failure, apart
   from "Shaders"; the web build has no watcher.
+- Decisions:
+  - The reload function is `textures::reload(array, layer, png)`, beside
+    `decode` in `client/textures.rs`, a file the step does not list: the two are
+    where pictures meet the array.
+  - `TextureWatch` is in `client/app.rs`, beside `ShaderWatch`. Its `reload`
+    takes the clock, the array and the failure list, so a test drives it from a
+    saved file to the changed layer with no window; `App` only uploads.
+  - As for shaders, a texture file that does not exist at start is logged once
+    and not watched (`watchable`, shared by both): one missing later, as when an
+    editor deletes and recreates it, is still followed.
+  - Several files saved in the same check make one upload, of the whole array.
+    Textures are polled only once the renderer exists, as shaders are.
+  - "The web build has no watcher" is `watches_files(hot_reload, web)`, tested
+    natively with both values: no test runs on wasm. `FileWatcher` watches
+    nothing there anyway.
+  - `ShaderFailure(s)` became `ReloadFailure(s)`, with an owned `name`: a
+    texture's is not `&'static str`. The panel holds one list per kind and draws
+    both with one function.
+  - `read_bytes` and `read_to_string` share nothing but the web's error, moved
+    to `no_file_system`.
+  - `setup.rs`, not listed: `TextureDef::path` now names the switch and says
+    what happens to a missing file. `texture!`'s docs already matched.
+  - Not run in a window: the manual check (edit a PNG with the sandbox open, and
+    save a broken one) is the owner's.

@@ -37,7 +37,8 @@ pub struct TextureDef {
     /// The bytes of a PNG file.
     pub png: Vec<u8>,
     /// The file the bytes came from, if the game wants it known: what hot
-    /// reload watches on desktop. A file that does not exist is not an error.
+    /// reload watches on desktop (`Config::hot_reload`). A file that does not
+    /// exist is not an error: it is logged and not watched.
     pub path: Option<String>,
 }
 

@@ -22,9 +22,10 @@
 //! before any window or device ([`textures`]); [`app`] keeps it and hands it to
 //! the renderer when that arrives.
 //!
-//! With [`Config::shader_reload`] (on in debug builds) [`app`] also watches the
-//! renderer's shader files and reloads one when it is saved; a failure is
-//! listed on the panel until that shader loads again.
+//! With [`Config::hot_reload`] (on in debug builds) [`app`] also watches the
+//! renderer's shader files and the files of the game's textures, and reloads
+//! one when it is saved; a failure is listed on the panel until that shader or
+//! texture loads again.
 
 mod app;
 mod buttons;
@@ -61,15 +62,18 @@ pub struct Config {
     pub title: String,
     /// The simulation's ticks per second.
     pub tick_rate: TickRate,
-    /// Watch the engine's shader files (`hive_render::SHADER_FILES`) and swap
-    /// in a new source when one is saved, without a restart. A source that
-    /// does not compile is refused: the last good shader keeps drawing and the
-    /// error shows on the debug panel and in the log. The files are found at
-    /// their source path at compile time, so this works only on the machine
-    /// that built the program; a path that does not exist is logged once and
-    /// not watched. No effect on the web, which has no files. Defaults to
-    /// `cfg!(debug_assertions)`: on in debug builds, off in release.
-    pub shader_reload: bool,
+    /// Watch the engine's shader files (`hive_render::SHADER_FILES`) and the
+    /// files of the game's textures ([`TextureDef::path`](crate::TextureDef)),
+    /// and swap in the new content of one when it is saved, without a restart.
+    /// A shader that does not compile, or a picture that cannot be read or
+    /// used (not a texture, or of another size), is refused: the last good one
+    /// keeps drawing and the error shows on the debug panel and in the log.
+    /// Shader files are found at their source path at compile time, so this
+    /// works only on the machine that built the program. A file that does not
+    /// exist at the start is logged once and not watched. No effect on the
+    /// web, which has no files. Defaults to `cfg!(debug_assertions)`: on in
+    /// debug builds, off in release.
+    pub hot_reload: bool,
 }
 
 impl Default for Config {
@@ -77,7 +81,7 @@ impl Default for Config {
         Self {
             title: "HIVE".to_owned(),
             tick_rate: TickRate::DEFAULT,
-            shader_reload: cfg!(debug_assertions),
+            hot_reload: cfg!(debug_assertions),
         }
     }
 }
@@ -141,10 +145,11 @@ enum UserEvent {
 /// pointer is over the panel, or a text field of it has the keyboard focus,
 /// the game does not receive that input. A left click outside the panel
 /// captures the mouse for looking around (that click does not reach the
-/// game); Escape while it is captured releases it and never reaches the game. A shader that fails to hot reload
-/// is listed on the panel and logged, so with the panel hidden the log still
-/// has it. While the window is minimized or hidden the loop sleeps and the
-/// simulation pauses; a long stall drops time instead of catching up (see
+/// game); Escape while it is captured releases it and never reaches the
+/// game. A shader or texture that fails to hot reload is listed on the panel
+/// and logged, so with the panel hidden the log still has it. While the
+/// window is minimized or hidden the loop sleeps and the simulation pauses;
+/// a long stall drops time instead of catching up (see
 /// [`FixedClock`](crate::FixedClock)).
 ///
 /// Native: returns when the window closes. Web: the browser owns the loop, so
@@ -180,7 +185,7 @@ pub fn run<G: Game>(game: G, config: Config) -> Result<(), RunError> {
         event_loop.create_proxy(),
         Rc::clone(&failure),
         config.tick_rate,
-        config.shader_reload,
+        config.hot_reload,
     );
     run_event_loop(event_loop, app).map_err(|e| fatal(RunError::Window(Box::new(e))))?;
     // The binding ends the borrow before `failure` is dropped.
