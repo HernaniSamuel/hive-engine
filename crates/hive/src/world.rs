@@ -1,7 +1,11 @@
-//! The world as a game sees it: blocks read and written by position, in
-//! [`Game::tick`](crate::Game::tick) only (ADR 0013).
+//! The world as a game sees it: blocks read and written by position, and
+//! terrain asked for, in [`Game::tick`](crate::Game::tick) only (ADR 0013,
+//! 0018).
 
 use hive_world::{BlockId, BlockRegistry, WorldError, WorldPos};
+use hive_worldgen::WorldGenDef;
+
+use crate::generation::{ChunkArea, GenerateError, Generation};
 
 /// The blocks of the game's world, which the engine owns.
 ///
@@ -11,14 +15,17 @@ use hive_world::{BlockId, BlockRegistry, WorldError, WorldPos};
 /// [`hive_world::World`] and offers only what the Game API allows (ADR 0003):
 /// blocks named by [`WorldPos`] and [`BlockId`], plain values, and writes one
 /// at a time or in batches, which is one call per batch across the future
-/// module boundary (M12). The world's chunks, registry and versions stay
-/// behind it, for engine systems.
+/// module boundary (M12), and [`generate`](Self::generate), which has the
+/// engine make the terrain of an area. The world's chunks, registry and
+/// versions stay behind it, for engine systems.
 ///
 /// Reading a position no write has reached gives [`BlockId::AIR`]; the world
 /// has no edge (every `i32` coordinate is valid).
 #[derive(Debug)]
 pub struct World {
     inner: hive_world::World,
+    /// The terrain asked for and how much of it is done.
+    generation: Generation,
 }
 
 impl World {
@@ -27,6 +34,7 @@ impl World {
     pub(crate) fn new(registry: BlockRegistry) -> Self {
         Self {
             inner: hive_world::World::new(registry),
+            generation: Generation::new(),
         }
     }
 
@@ -37,6 +45,43 @@ impl World {
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn inner(&self) -> &hive_world::World {
         &self.inner
+    }
+
+    /// Generates what the current request still owes, one tick's worth. The
+    /// simulation calls it after each [`Game::tick`](crate::Game::tick).
+    pub(crate) fn generate_step(&mut self) {
+        self.generation.step(&mut self.inner);
+    }
+
+    /// The chunks generated since the world was made, whether or not they
+    /// changed it.
+    // Only the client (feature `client`) reads it outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn chunks_generated(&self) -> u64 {
+        self.generation.total()
+    }
+
+    /// Asks the engine to generate the terrain of `def` in `area` (ADR 0018).
+    ///
+    /// The call only records the request, which replaces the previous one:
+    /// after each [`Game::tick`](crate::Game::tick) the engine generates its
+    /// next 64 chunks, whole columns from the area's centre outwards, until
+    /// the area is done. Repeating the request in force does nothing, so a
+    /// game can call this every tick; a different one starts again from the
+    /// centre. Settings out of range are clamped
+    /// ([`WorldGenDef::clamped`]), and two definitions that clamp to the same
+    /// one are the same request.
+    ///
+    /// A generated chunk replaces the whole chunk that was there, edits
+    /// included. Chunks outside the area are left as they are.
+    ///
+    /// # Errors
+    ///
+    /// [`GenerateError::UnknownBlock`] if a block of `def` is not one this
+    /// game declared, and [`GenerateError::AreaTooLarge`] if `area` has more
+    /// than 16 384 chunks. The previous request stays in force.
+    pub fn generate(&mut self, def: &WorldGenDef, area: ChunkArea) -> Result<(), GenerateError> {
+        self.generation.request(def, area, self.inner.registry())
     }
 
     /// The block at `pos`: [`BlockId::AIR`] where nothing was ever written.

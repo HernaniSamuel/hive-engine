@@ -1024,6 +1024,7 @@ dependencies = [
  "hive-platform",
  "hive-render",
  "hive-world",
+ "hive-worldgen",
  "log",
  "png",
 ]

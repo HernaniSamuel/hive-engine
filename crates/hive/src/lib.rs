@@ -30,6 +30,11 @@
 //!   registry is frozen. [`Simulation`] makes the [`World`] from it and passes
 //!   it to every [`Game::tick`]; [`Simulation::world`] and [`Runner::world`]
 //!   read it back.
+//! - **Terrain** (ADR 0018): in a tick a game asks with [`World::generate`]
+//!   for the terrain of a [`ChunkArea`], described by a [`WorldGenDef`] (a
+//!   seed and a [`TerrainDef`], which names the game's blocks), and
+//!   [`Simulation`] generates it after each tick, 64 chunks at a time, with
+//!   `hive-worldgen`; [`GenerateError`] says why a request was refused.
 //! - **Textures** (ADR 0016): a game declares each with [`Setup::texture`] and
 //!   a [`TextureDef`] (name and PNG bytes, built by [`texture!`]), gets its
 //!   [`TextureId`] and names it per face in [`BlockDef::textures`]
@@ -57,10 +62,11 @@
 //! Everything except `client` has no window, no GPU and no clock access: time
 //! comes in as [`std::time::Duration`]s, so every test is exact and the
 //! simulation can run on a dedicated server (ADR 0004). Built with
-//! `--no-default-features`, this crate depends on glam (ADR 0010) and
-//! `hive-world` (the world, ADR 0013) and no other crate; the gate `headless`
-//! of `scripts/check.sh` checks that winit and wgpu stay out and that these are
-//! its only direct dependencies.
+//! `--no-default-features`, this crate depends on glam (ADR 0010),
+//! `hive-world` (the world, ADR 0013) and `hive-worldgen` (its terrain, ADR
+//! 0018) and no other crate; the gate `headless` of `scripts/check.sh` checks
+//! that winit and wgpu stay out and that these are its only direct
+//! dependencies.
 //!
 //! # Invariants
 //!
@@ -70,7 +76,8 @@
 //!   tick.
 //! - [`Game::tick`] is the only place game state changes; [`Game::present`]
 //!   takes `&self`. The world is changed only through the `&mut World` that
-//!   [`Game::tick`] receives, so every change goes through `hive-world` and is
+//!   [`Game::tick`] receives and the generation it asks for there, which runs
+//!   in [`Simulation::step`], so every change goes through `hive-world` and is
 //!   versioned (ADR 0013, ADR 0004 rule 4).
 //! - World space is right-handed with +Y up, one unit a metre, angles in
 //!   radians; a camera with the identity rotation looks along −Z (ADR 0010).
@@ -85,6 +92,7 @@ mod clock;
 mod collector;
 mod frame;
 mod game;
+mod generation;
 mod input;
 mod param;
 mod runner;
@@ -100,12 +108,14 @@ pub use clock::{FixedClock, TickRate};
 pub use collector::InputCollector;
 pub use frame::{Camera, Color, Cube, Frame};
 pub use game::Game;
+pub use generation::{ChunkArea, GenerateError};
 pub use glam as math;
 #[cfg(feature = "client")]
 pub use hive_assets::TextureError;
 pub use hive_world::{
     BlockId, BlockTextures, CHUNK_SIZE, ChunkPos, LocalPos, TextureId, WorldError, WorldPos,
 };
+pub use hive_worldgen::{TerrainDef, WorldGenDef};
 pub use input::{ActionId, ActionSet, Button, Look, PresentInput, Tick, TickInput};
 pub use param::{ParamChanges, ParamDef, ParamId};
 pub use runner::Runner;

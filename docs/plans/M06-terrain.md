@@ -302,7 +302,7 @@ Node, any version since 18, for the gate.
     stops with its message without Node.
 
 ## 5. feat(hive): let a game generate its world
-- Status: todo
+- Status: done
 - Changes: `generation.rs`, `world.rs`, `simulation.rs`, `lib.rs`,
   `Cargo.toml`, the gauge in `client/`; the `headless` gate's list and
   comments; ARCHITECTURE.md (Game API, headless dependencies) and CLAUDE.md if
@@ -313,6 +313,35 @@ Node, any version since 18, for the gate.
   `AreaTooLarge`; two simulations with the same inputs hold equal worlds
   after every tick; a chunk outside the area is untouched; the gauge counts
   several ticks in one frame.
+- Decisions:
+  - `generation.rs` holds `ChunkArea`, `GenerateError` and `Generation` (the
+    request, the reused `ChunkBlocks` and the running total); `hive::World`
+    owns a `Generation`, so each world has its own generator (ADR 0018). The
+    total is read through `World::chunks_generated`.
+  - The reused blocks outlive a request, so a slider dragged does not allocate
+    them again at each change.
+  - `ChunkArea` derives `Debug`, `Clone`, `Copy`, `PartialEq` and `Eq` and has
+    no accessors: nothing reads its corners outside the module yet.
+  - `GenerateError` derives the same and implements `Display` and `Error`, as
+    the other errors do. A request with both faults reports `UnknownBlock`,
+    the first of surface, soil and rock; all three are checked, even a soil of
+    depth 0.
+  - A request is compared by its clamped definition and its normalised area.
+    Positions are all listed and sorted when it is made (at most 16 384); x
+    and z of the distance are doubled, so a centre between two chunks stays an
+    integer.
+  - The total counts generated chunks, changed or not: it measures the work.
+  - The gauge `worldgen.chunks` is set only once the total is above 0, then in
+    every frame, zeros included: a game without terrain lists no such line, so
+    the `panel` reference image does not change. Screenshots set it too, one
+    frame per tick, as with `sim`. The window and the screenshot share
+    `debug::record_chunks_generated`.
+  - `ChunkArea::new` allows `clippy::missing_panics_doc`: its `expect` cannot
+    fail, since each coordinate comes from a valid position.
+  - Tests of the request use flat terrain far above the area, so every
+    generated chunk is solid and its presence shows what was generated. The
+    per-tick rule and the order are tested on `World::generate_step`, and two
+    `Simulation`s cover that `step` runs it after the game's tick.
 
 ## 6. feat(hive): draw large worlds with the culling mesh only
 - Status: todo

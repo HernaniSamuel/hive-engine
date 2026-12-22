@@ -183,6 +183,18 @@ registry and versions stay behind it for engine systems, which `hive` reaches
 through a `pub(crate)` accessor. `Simulation::world()` and `Runner::world()`
 read it from outside.
 
+A game gets **terrain** by asking for it in `tick` (ADR 0018):
+`World::generate(&WorldGenDef, ChunkArea)`, where the definition is the seed and
+the terrain's settings, blocks included, and the area a box of chunks. The call
+only records the request (`generation.rs`); after each `Game::tick`,
+`Simulation` generates its next 64 chunks with `hive-worldgen` and writes each
+with `World::replace_chunk`, whole columns from the area's centre outwards.
+Repeating the request does nothing and a different one starts again. It is
+refused, leaving the previous one, when it names an unknown block or the area
+has more than 16 384 chunks (`GenerateError`). The client shows the gauge
+`worldgen.chunks`, the chunks generated in the frame, once there are any; their
+time is part of `sim`.
+
 A game also declares **parameters** in `init` (`Setup::param(name, min..=max,
 default)`, ADR 0007): `f32` values that tools, such as the debug panel, change
 while it runs. A change is clamped to the range and reaches the game as
@@ -194,11 +206,11 @@ for callers that need a tick count regardless of the tick rate (screenshots).
 `hive` has a Cargo feature `client`, on by default: it adds `hive::run`, which
 opens the window (`hive-platform`), starts the renderer (`hive-render`) and
 runs a `Runner` frame by frame, for desktop and web alike. Without it `hive`
-depends on glam (ADR 0010) and `hive-world` (ADR 0013) and no other crate, so
-a dedicated server can use the simulation and `Runner`. The gate `headless` in
-`scripts/check.sh` builds `hive` that way and fails if winit or wgpu show up in
-its dependency tree, or if its direct normal dependencies are anything but
-those two.
+depends on glam (ADR 0010), `hive-world` (ADR 0013) and `hive-worldgen` (ADR
+0018) and no other crate, so a dedicated server can use the simulation and
+`Runner`. The gate `headless` in `scripts/check.sh` builds `hive` that way and
+fails if winit or wgpu show up in its dependency tree, or if its direct normal
+dependencies are anything but those three.
 
 **Space conventions** (ADR 0010). World space is right-handed with +Y up; one
 unit is one block, one metre; angles are radians. A camera with the identity
@@ -402,7 +414,8 @@ toggle key (`Backquote`, the key left of `1`) never reach egui, and the toggle
 key never reaches the game. A changed parameter reaches the game through
 `Runner::input_param` on the next tick; a changed setting is applied with
 `Renderer::apply_settings`. The loop records its own metrics (`frame`,
-`frame.work`, `sim`, `sim.ticks`, `present`, `ui`, `render`) with
+`frame.work`, `sim`, `sim.ticks`, `worldgen.chunks`, `present`, `ui`,
+`render`) with
 `hive_diagnostics::Metrics`, and a screenshot records its ticks the same way.
 
 **Hot reload** (desktop, debug builds by default). The engine's shaders
@@ -481,7 +494,8 @@ run their tests under Miri.
   named `Stage`s over one chunk, each with seeds of its own (ADR 0019).
   `Generator::new` takes a `WorldGenDef` (ADR 0018) and runs the terrain stage
   (`src/terrain.rs`, noise in `src/noise.rs`); `cargo bench -p hive-worldgen`
-  times it. `hive` does not use it yet. That native and web generate the same
+  times it. `hive` drives it from `crates/hive/src/generation.rs`
+  (`World::generate`). That native and web generate the same
   chunks is checked against hashes of fixed cases
   (`crates/hive-worldgen/tests/fingerprint/mod.rs`), by
   `tests/determinism.rs` and by the gate `worldgen-wasm`

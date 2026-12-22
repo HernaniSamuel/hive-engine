@@ -21,7 +21,7 @@ use hive_render::egui::{Pos2, RawInput, Rect, Vec2};
 use hive_render::{CubeInstance, Offscreen, RenderError, RenderSettings, Wireframe};
 
 use super::chunks::ChunkCache;
-use super::debug::{DebugPanel, FrameTimer, PanelFrame};
+use super::debug::{DebugPanel, FrameTimer, PanelFrame, record_chunks_generated};
 use super::drawing::{ChunkDrawing, ChunkSettings};
 use super::panel::{PRESENT, RENDER, SIM};
 use super::scene::scene_of;
@@ -222,9 +222,12 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
     let mut timer = FrameTimer::new();
     for _ in 0..spec.ticks {
         timer.begin(&mut metrics, Instant::now());
+        let generated = runner.world().chunks_generated();
         let stopwatch = Stopwatch::start();
         runner.step();
         metrics.record(SIM, stopwatch.elapsed());
+        let total = runner.world().chunks_generated();
+        record_chunks_generated(&mut metrics, generated, total);
         timer.end(&mut metrics, 1, true);
     }
 

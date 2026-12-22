@@ -25,6 +25,9 @@ pub(super) const FRAME_WORK: Metric = Metric::new("frame.work");
 /// The time in `Runner::frame` (or `Runner::step`), in the frames that ran a
 /// tick.
 pub(super) const SIM: Metric = Metric::new("sim");
+/// A gauge: the chunks of terrain generated in the frame. Set only once the
+/// game has had some generated. Their time is part of `sim`.
+pub(super) const WORLDGEN_CHUNKS: Metric = Metric::new("worldgen.chunks");
 /// A gauge: the ticks run in the frame.
 pub(super) const SIM_TICKS: Metric = Metric::new("sim.ticks");
 /// `Game::present`.
