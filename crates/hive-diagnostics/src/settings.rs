@@ -74,6 +74,21 @@ pub trait SettingsVisitor {
     /// `value`. The budget is keyed by the metric it limits, so it needs no
     /// label of its own.
     fn budget(&mut self, metric: Metric, value: &mut Duration);
+
+    /// One of a fixed list: `selected` is the index into `options`.
+    ///
+    /// A settings struct maps its enum to the index and back. A visitor may
+    /// write any `usize`, so the struct must map an index out of range to its
+    /// default instead of indexing with it. A panel never writes one, but it
+    /// may be handed one (a value set in code), and then shows no option as
+    /// selected. Labels are unique within a group: a panel keys its widgets
+    /// by group and label.
+    fn choice(
+        &mut self,
+        label: &'static str,
+        options: &'static [&'static str],
+        selected: &mut usize,
+    );
 }
 
 #[cfg(test)]
@@ -82,11 +97,23 @@ mod tests {
 
     const SHADOWS: Metric = Metric::new("render.shadows");
 
+    /// A fixed list of two, as a settings struct would map from an enum.
+    const MODES: &[&str] = &["fast", "fine"];
+
     /// One field of each kind, in an order that is not alphabetical.
     struct TestSettings {
         enabled: bool,
         quality: Quality,
+        mode: usize,
         budget: Duration,
+    }
+
+    impl TestSettings {
+        /// The mode the index names, or the default (the first) for an index
+        /// out of range: what the contract asks of a struct with a choice.
+        fn mode(&self) -> &'static str {
+            MODES.get(self.mode).copied().unwrap_or(MODES[0])
+        }
     }
 
     impl Settings for TestSettings {
@@ -97,6 +124,7 @@ mod tests {
         fn visit(&mut self, visitor: &mut dyn SettingsVisitor) {
             visitor.toggle("enabled", &mut self.enabled);
             visitor.quality("quality", &mut self.quality);
+            visitor.choice("mode", MODES, &mut self.mode);
             visitor.budget(SHADOWS, &mut self.budget);
         }
     }
@@ -105,6 +133,7 @@ mod tests {
     enum Seen {
         Toggle(&'static str, bool),
         Quality(&'static str, Quality),
+        Choice(&'static str, &'static [&'static str], usize),
         Budget(Metric, Duration),
     }
 
@@ -125,6 +154,16 @@ mod tests {
             *value = Quality::Ultra;
         }
 
+        fn choice(
+            &mut self,
+            label: &'static str,
+            options: &'static [&'static str],
+            selected: &mut usize,
+        ) {
+            self.seen.push(Seen::Choice(label, options, *selected));
+            *selected = options.len() - 1;
+        }
+
         fn budget(&mut self, metric: Metric, value: &mut Duration) {
             self.seen.push(Seen::Budget(metric, *value));
             *value *= 2;
@@ -135,6 +174,7 @@ mod tests {
         TestSettings {
             enabled: false,
             quality: Quality::Low,
+            mode: 0,
             budget: Duration::from_millis(2),
         }
     }
@@ -149,6 +189,7 @@ mod tests {
             [
                 Seen::Toggle("enabled", false),
                 Seen::Quality("quality", Quality::Low),
+                Seen::Choice("mode", MODES, 0),
                 Seen::Budget(SHADOWS, Duration::from_millis(2)),
             ]
         );
@@ -161,7 +202,16 @@ mod tests {
         settings.visit(&mut Recorder::default());
         assert!(settings.enabled);
         assert_eq!(settings.quality, Quality::Ultra);
+        assert_eq!(settings.mode, 1);
+        assert_eq!(settings.mode(), "fine");
         assert_eq!(settings.budget, Duration::from_millis(4));
+    }
+
+    #[test]
+    fn an_index_out_of_range_reads_as_the_default() {
+        let mut settings = settings();
+        settings.mode = usize::MAX;
+        assert_eq!(settings.mode(), "fast");
     }
 
     #[test]
@@ -175,6 +225,7 @@ mod tests {
             [
                 Seen::Toggle("enabled", true),
                 Seen::Quality("quality", Quality::Ultra),
+                Seen::Choice("mode", MODES, 1),
                 Seen::Budget(SHADOWS, Duration::from_millis(4)),
             ]
         );

@@ -34,10 +34,11 @@ use hive_render::{
 
 use super::buttons::{button_from_key, button_from_mouse};
 use super::capture::{CursorCapture, Grab, hidden_from_egui};
-use super::chunks::ChunkCubes;
+use super::chunks::ChunkCache;
 use super::debug::{
     DebugPanel, FrameTimer, PanelFrame, is_toggle_key, key_to_egui, key_to_game, mouse_to_game,
 };
+use super::drawing::ChunkSettings;
 use super::panel::{PRESENT, RENDER, SIM, ShaderFailures};
 use super::scene::scene_of;
 use super::stats::FrameStats;
@@ -104,8 +105,9 @@ pub(super) struct App<G: Game> {
     /// The frame's cubes as the renderer takes them, kept between frames to
     /// reuse the allocation.
     instances: Vec<CubeInstance>,
-    /// The world's chunks as cubes, rebuilt when a chunk's version changes.
-    chunk_cubes: ChunkCubes,
+    /// The world's chunks as cubes or meshes, rebuilt when a chunk or a
+    /// neighbour it reads changes.
+    chunk_cache: ChunkCache,
     /// The window's size in physical pixels, as of the last event.
     size: PhysicalSize<u32>,
     /// Winit reported `Occluded(true)`.
@@ -130,6 +132,8 @@ pub(super) struct App<G: Game> {
     egui_state: Option<egui_winit::State>,
     /// The renderer's settings, which the panel edits and the app applies.
     render_settings: RenderSettings,
+    /// How the chunks are drawn, which the panel edits and the cache reads.
+    chunk_settings: ChunkSettings,
     /// Whether the mouse is captured for mouse look (see [`super::capture`]).
     capture: CursorCapture,
     /// The shader files watched for hot reload; `None` when it is off.
@@ -148,6 +152,7 @@ impl<G: Game> App<G> {
         shader_reload: bool,
     ) -> Self {
         let now = Instant::now();
+        let chunk_cache = ChunkCache::new(runner.world().inner().registry());
         Self {
             runner,
             title,
@@ -157,7 +162,7 @@ impl<G: Game> App<G> {
             renderer: None,
             frame: Frame::default(),
             instances: Vec::new(),
-            chunk_cubes: ChunkCubes::new(),
+            chunk_cache,
             size: PhysicalSize::new(0, 0),
             occluded: false,
             asleep: false,
@@ -170,6 +175,7 @@ impl<G: Game> App<G> {
             panel: DebugPanel::new(tick_rate),
             egui_state: None,
             render_settings: RenderSettings::default(),
+            chunk_settings: ChunkSettings::default(),
             capture: CursorCapture::new(),
             // The web has no files to watch: no point in a warning per shader.
             shader_watch: (shader_reload && !IS_WEB).then(ShaderWatch::new).flatten(),
@@ -313,9 +319,14 @@ impl<G: Game> App<G> {
                 renderer.apply_settings(&self.render_settings);
             }
             // The simulation is the only writer, so this finds the world as
-            // the last tick left it.
-            self.chunk_cubes.update(self.runner.world().inner());
-            let chunks = self.chunk_cubes.scene_chunks();
+            // the last tick left it. After the panel, so that a mode chosen
+            // in this frame is drawn in it.
+            self.chunk_cache.update(
+                self.runner.world().inner(),
+                self.chunk_settings,
+                &mut self.metrics,
+            );
+            let chunks = self.chunk_cache.scene_chunks();
             let scene = scene_of(&self.frame, &mut self.instances, &chunks);
             let stopwatch = Stopwatch::start();
             let result = renderer.render(
@@ -360,7 +371,8 @@ impl<G: Game> App<G> {
         let window = self.window.as_ref()?;
         let state = self.egui_state.as_mut()?;
         let input = state.take_egui_input(window);
-        let mut settings: [&mut dyn Settings; 1] = [&mut self.render_settings];
+        let mut settings: [&mut dyn Settings; 2] =
+            [&mut self.render_settings, &mut self.chunk_settings];
         let mut frame = self.panel.run(
             input,
             &mut self.runner,

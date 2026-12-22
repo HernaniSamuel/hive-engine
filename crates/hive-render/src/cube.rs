@@ -1,5 +1,6 @@
 //! The cube pipeline: instanced, lit, depth-tested cubes, and the chunks'
-//! instance buffers that stay on the GPU between frames.
+//! instance buffers that stay on the GPU between frames (the chunks that are
+//! meshes go to [`MeshPainter`](crate::mesh::MeshPainter)).
 //!
 //! One painter per device, built by one constructor for both
 //! [`Renderer`](crate::Renderer) and [`Offscreen`](crate::Offscreen), so they
@@ -8,13 +9,16 @@
 use std::collections::BTreeMap;
 
 use crate::depth::DEPTH_FORMAT;
-use crate::scene::{CubeInstance, SceneCamera, SceneChunk, view_projection};
+use crate::scene::{ChunkGeometry, CubeInstance, SceneCamera, SceneChunk, view_projection};
 use crate::shaders::{CUBE_SOURCE, create_module};
 use crate::ui::GrowBuffer;
 
 /// Vertices of a cube: six faces of two triangles, generated in the shader
 /// from `vertex_index` (there is no vertex buffer).
 const VERTICES_PER_CUBE: u32 = 36;
+
+/// Triangles of a cube: two a face.
+pub(crate) const TRIANGLES_PER_CUBE: u64 = 12;
 
 /// How many cubes the instance buffer holds before it first grows (a power of
 /// two, since it grows to powers of two). A few, so the sandbox's one cube and
@@ -36,33 +40,42 @@ struct ChunkBuffer {
 
 /// What to do with the chunk buffers for a scene, decided before any GPU call.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct ChunkPlan {
-    /// Indices into the scene's chunks whose cubes must be uploaded: new
+pub(crate) struct ChunkPlan {
+    /// Indices into the scene's chunks whose geometry must be uploaded: new
     /// origins and changed versions, in scene order.
-    upload: Vec<usize>,
-    /// Stored origins the scene no longer has, in origin order.
-    free: Vec<[i32; 3]>,
+    pub(crate) upload: Vec<usize>,
+    /// Stored origins the scene no longer has (for this kind of geometry), in
+    /// origin order.
+    pub(crate) free: Vec<[i32; 3]>,
 }
 
-/// Compares the scene's chunks with the stored ones (`version` reads the
-/// version a stored value was uploaded for). Pure, so the rule is tested
-/// without a GPU.
-fn plan_chunks<T>(
+/// Compares the scene's chunks whose geometry `wanted` accepts with the stored
+/// ones (`version` reads the version a stored value was uploaded for). The
+/// cube painter and the mesh painter each call it with their own kind, so a
+/// chunk that changes kind is uploaded by one and freed by the other. Pure, so
+/// the rule is tested without a GPU.
+pub(crate) fn plan_chunks<T>(
     scene: &[SceneChunk<'_>],
     stored: &BTreeMap<[i32; 3], T>,
     version: impl Fn(&T) -> u64,
+    wanted: impl Fn(&ChunkGeometry<'_>) -> bool,
 ) -> ChunkPlan {
     let upload = scene
         .iter()
         .enumerate()
+        .filter(|(_, chunk)| wanted(&chunk.geometry))
         .filter(|(_, chunk)| stored.get(&chunk.origin).map(&version) != Some(chunk.version))
         .map(|(index, _)| index)
         .collect();
 
-    // One sorted copy of the scene's origins, searched for each stored one:
+    // One sorted copy of the wanted origins, searched for each stored one:
     // right whatever the scene holds (a repeated origin included), at the cost
     // of one allocation a frame, small beside the scene's own work.
-    let mut present: Vec<[i32; 3]> = scene.iter().map(|chunk| chunk.origin).collect();
+    let mut present: Vec<[i32; 3]> = scene
+        .iter()
+        .filter(|chunk| wanted(&chunk.geometry))
+        .map(|chunk| chunk.origin)
+        .collect();
     present.sort_unstable();
     let free = stored
         .keys()
@@ -213,7 +226,12 @@ impl CubePainter {
             self.count = instance_count(cubes);
         }
 
-        let plan = plan_chunks(chunks, &self.chunks, |chunk| chunk.version);
+        let plan = plan_chunks(
+            chunks,
+            &self.chunks,
+            |chunk| chunk.version,
+            |geometry| matches!(geometry, ChunkGeometry::Cubes(_)),
+        );
         for origin in &plan.free {
             self.chunks.remove(origin);
         }
@@ -225,19 +243,23 @@ impl CubePainter {
         u32::try_from(plan.upload.len()).unwrap_or(u32::MAX)
     }
 
-    /// Writes `chunk`'s cubes into its buffer, making it for a new origin.
+    /// Writes `chunk`'s cubes into its buffer, making it for a new origin. A
+    /// chunk that carries no cubes is left alone (the plan never asks for one).
     fn upload_chunk(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, chunk: &SceneChunk<'_>) {
+        let ChunkGeometry::Cubes(cubes) = chunk.geometry else {
+            return;
+        };
         let stored = self.chunks.entry(chunk.origin).or_insert(ChunkBuffer {
             version: chunk.version,
             instances: None,
             count: 0,
         });
         stored.version = chunk.version;
-        stored.count = instance_count(chunk.cubes);
-        if chunk.cubes.is_empty() {
+        stored.count = instance_count(cubes);
+        if cubes.is_empty() {
             return;
         }
-        let bytes: &[u8] = bytemuck::cast_slice(chunk.cubes);
+        let bytes: &[u8] = bytemuck::cast_slice(cubes);
         let buffer = stored.instances.get_or_insert_with(|| {
             GrowBuffer::new(
                 device,
@@ -248,6 +270,23 @@ impl CubePainter {
         });
         buffer.reserve(device, bytes.len() as u64);
         queue.write_buffer(&buffer.buffer, 0, bytes);
+    }
+
+    /// How many chunks have buffers, for the tests of what is freed.
+    #[cfg(test)]
+    pub(crate) fn chunk_count(&self) -> usize {
+        self.chunks.len()
+    }
+
+    /// Triangles [`paint`](Self::paint) draws: 12 a cube, loose or in a chunk.
+    pub(crate) fn triangles(&self) -> u64 {
+        let in_chunks: u64 = self
+            .chunks
+            .values()
+            .filter(|chunk| chunk.instances.is_some())
+            .map(|chunk| u64::from(chunk.count))
+            .sum();
+        (u64::from(self.count) + in_chunks) * TRIANGLES_PER_CUBE
     }
 
     /// Draws what [`prepare`](Self::prepare) uploaded, into a pass that has
@@ -344,12 +383,13 @@ fn create_pipeline(
 mod tests {
     use glam::{Quat, Vec3};
     use hive_diagnostics::Metrics;
+    use hive_mesh::ChunkMesh;
 
     use super::*;
     use crate::Scene;
     use crate::test_support::{
-        CLEAR_BYTES, assert_all_pixels_near, clear_color, linear_to_srgb_byte, offscreen,
-        origin_camera, read, srgb_to_linear,
+        CLEAR_BYTES, assert_all_pixels_near, clear_color, gauge, linear_to_srgb_byte, offscreen,
+        origin_camera, read, render_frame, srgb_to_linear,
     };
 
     const WIDTH: u32 = 64;
@@ -522,7 +562,20 @@ mod tests {
             origin,
             size: 32,
             version,
-            cubes: &[],
+            geometry: ChunkGeometry::Cubes(&[]),
+        }
+    }
+
+    fn mesh_chunk(origin: [i32; 3], version: u64) -> SceneChunk<'static> {
+        static EMPTY: ChunkMesh = ChunkMesh {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+        };
+        SceneChunk {
+            origin,
+            size: 32,
+            version,
+            geometry: ChunkGeometry::Mesh(&EMPTY),
         }
     }
 
@@ -531,7 +584,12 @@ mod tests {
     }
 
     fn plan(scene: &[SceneChunk<'_>], stored: &BTreeMap<[i32; 3], u64>) -> ChunkPlan {
-        plan_chunks(scene, stored, |version| *version)
+        plan_chunks(
+            scene,
+            stored,
+            |version| *version,
+            |geometry| matches!(geometry, ChunkGeometry::Cubes(_)),
+        )
     }
 
     #[test]
@@ -589,6 +647,16 @@ mod tests {
         assert_eq!(got.free, [[32, 0, 0]]);
     }
 
+    #[test]
+    fn a_chunk_that_carries_a_mesh_is_not_the_cube_painters() {
+        // The cube painter plans only for cubes: a mesh at an origin it holds
+        // frees the cubes there, and a mesh at a new one uploads nothing.
+        let scene = [mesh_chunk([0, 0, 0], 2), mesh_chunk([32, 0, 0], 1)];
+        let got = plan(&scene, &stored(&[([0, 0, 0], 1)]));
+        assert!(got.upload.is_empty());
+        assert_eq!(got.free, [[0, 0, 0]]);
+    }
+
     // On the GPU.
 
     /// The cubes of the chunk tests: one per chunk, in front of the camera,
@@ -605,7 +673,7 @@ mod tests {
             origin: [0, 0, -32],
             size: 32,
             version,
-            cubes,
+            geometry: ChunkGeometry::Cubes(cubes),
         }
     }
 
@@ -625,32 +693,19 @@ mod tests {
         [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
     }
 
-    /// Renders `scene` on `target` and returns the pixels and the frame's
+    /// Renders `chunks` and returns the pixels and the frame's
     /// `render.chunk_uploads`.
     fn draw_on(target: &mut crate::Offscreen, chunks: &[SceneChunk<'_>]) -> (Vec<u8>, u64) {
-        use crate::RENDER_CHUNK_UPLOADS;
-        use hive_diagnostics::Instant;
-        let mut metrics = Metrics::new();
-        target
-            .render(
-                &Scene {
-                    clear: clear_color(),
-                    camera: origin_camera(),
-                    cubes: &[],
-                    chunks,
-                },
-                None,
-                &mut metrics,
-            )
-            .expect("render");
-        metrics.end_frame(Instant::now());
-        let uploads = metrics
-            .gauges()
-            .find(|&(metric, _)| metric == RENDER_CHUNK_UPLOADS)
-            .expect("the gauge is set every frame")
-            .1
-            .last;
-        (read(target), uploads)
+        let (rgba, metrics) = render_frame(
+            target,
+            &Scene {
+                clear: clear_color(),
+                camera: origin_camera(),
+                cubes: &[],
+                chunks,
+            },
+        );
+        (rgba, gauge(&metrics, crate::RENDER_CHUNK_UPLOADS))
     }
 
     #[test]

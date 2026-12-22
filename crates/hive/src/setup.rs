@@ -33,10 +33,14 @@ pub struct BlockDef {
     pub name: String,
     /// The block's debug color, linear RGB.
     pub color: Color,
+    /// Whether the block hides the faces of its neighbours that touch it. Set
+    /// it to `false` for a block you can see through; the block's own faces
+    /// are drawn either way.
+    pub opaque: bool,
 }
 
 impl BlockDef {
-    /// A block named `name`, white until its fields are set.
+    /// An opaque block named `name`, white until its fields are set.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -45,6 +49,7 @@ impl BlockDef {
                 g: 1.0,
                 b: 1.0,
             },
+            opaque: true,
         }
     }
 }
@@ -236,6 +241,7 @@ impl Setup {
     pub fn block(&mut self, def: &BlockDef) -> Result<BlockId, SetupError> {
         let properties = BlockProperties {
             color: [def.color.r, def.color.g, def.color.b],
+            opaque: def.opaque,
         };
         self.blocks
             .register(&def.name, properties)
@@ -477,6 +483,19 @@ mod tests {
         let bits = |id| registry.properties(id).unwrap().color.map(f32::to_bits);
         assert_eq!(bits(a), [1.0_f32, 0.0, 0.0].map(f32::to_bits));
         assert_eq!(bits(b), [1.0_f32; 3].map(f32::to_bits));
+    }
+
+    #[test]
+    fn a_block_def_is_opaque_by_default_and_the_registry_keeps_what_was_declared() {
+        assert!(BlockDef::new("game:stone").opaque);
+        let mut s = setup();
+        let solid = s.block(&BlockDef::new("game:solid")).unwrap();
+        let mut glass = BlockDef::new("game:glass");
+        glass.opaque = false;
+        let glass = s.block(&glass).unwrap();
+        let (_, _, registry) = s.into_parts();
+        assert!(registry.properties(solid).unwrap().opaque);
+        assert!(!registry.properties(glass).unwrap().opaque);
     }
 
     #[test]

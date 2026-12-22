@@ -13,10 +13,13 @@ bytemuck.workspace = true
 egui.workspace = true
 glam.workspace = true
 hive-diagnostics = { path = "../hive-diagnostics" }
+hive-mesh = { path = "../hive-mesh" }
 log.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]
+# Builds the meshes the GPU tests draw.
+hive-world = { path = "../hive-world" }
 naga.workspace = true
 png.workspace = true
 pollster.workspace = true

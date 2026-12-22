@@ -11,6 +11,7 @@ use crate::depth::DepthBuffer;
 use crate::device::Gpu;
 use crate::frame::{FrameTarget, Painters, encode_frame};
 use crate::lines::LinePainter;
+use crate::mesh::MeshPainter;
 use crate::metrics::{RENDER_ACQUIRE, RENDER_SUBMIT, RENDER_UI};
 use crate::scene::Scene;
 use crate::settings::{RenderSettings, present_mode};
@@ -111,6 +112,7 @@ pub struct Renderer {
     create_surface: SurfaceFactory,
     painter: UiPainter,
     cubes: CubePainter,
+    meshes: MeshPainter,
     lines: LinePainter,
     /// The scene pass's depth buffer, the size of the surface texture drawn
     /// last; made again when that changes.
@@ -182,6 +184,7 @@ impl Renderer {
 
         let painter = UiPainter::new(&gpu.device);
         let cubes = CubePainter::new(&gpu.device, view_format);
+        let meshes = MeshPainter::new(&gpu.device, view_format, cubes.camera_layout());
         let lines = LinePainter::new(
             &gpu.device,
             view_format,
@@ -193,6 +196,7 @@ impl Renderer {
             create_surface,
             painter,
             cubes,
+            meshes,
             lines,
             depth: None,
             gpu,
@@ -272,7 +276,7 @@ impl Renderer {
         }
     }
 
-    /// Replaces the shader called `name` (`cube`, `lines` or `ui`, see
+    /// Replaces the shader called `name` (`cube`, `mesh`, `lines` or `ui`, see
     /// [`SHADER_FILES`](crate::SHADER_FILES)) with `source`, WGSL text, for
     /// the frames after this call. The new source is built inside a
     /// validation error scope and swapped in only if that made no error; the
@@ -289,9 +293,12 @@ impl Renderer {
     pub async fn reload_shader(&mut self, name: &str, source: &str) -> Result<(), ShaderError> {
         reload(
             &self.gpu,
-            &mut self.cubes,
-            &mut self.lines,
-            &mut self.painter,
+            &mut Painters {
+                cubes: &mut self.cubes,
+                meshes: &mut self.meshes,
+                lines: &mut self.lines,
+                ui: &mut self.painter,
+            },
             self.ui_format,
             name,
             source,
@@ -305,7 +312,8 @@ impl Renderer {
     ///
     /// The time of its parts is added to `metrics`, in the frame the caller
     /// has open: `render.acquire` (the surface texture, where a vsynced
-    /// present waits), `render.scene`, the gauge `render.chunk_uploads`,
+    /// present waits), `render.scene`, the gauges `render.chunk_uploads` and
+    /// `render.triangles`,
     /// `render.ui` (only when `ui` is given) and `render.submit`. A skipped
     /// frame records what it did.
     ///
@@ -458,6 +466,7 @@ impl Renderer {
             &self.gpu,
             &mut Painters {
                 cubes: &mut self.cubes,
+                meshes: &mut self.meshes,
                 lines: &mut self.lines,
                 ui: &mut self.painter,
             },

@@ -234,7 +234,7 @@ mod tests {
         CLEAR_BYTES, assert_all_pixels_near, assert_matches_golden, clear_color,
         linear_to_srgb_byte, looking_at, offscreen, origin_camera, pixel_of, read, srgb_to_linear,
     };
-    use crate::{CubeInstance, Offscreen, RenderSettings, Scene};
+    use crate::{ChunkGeometry, CubeInstance, Offscreen, RenderSettings, Scene};
 
     const WIDTH: u32 = 64;
     const HEIGHT: u32 = 64;
@@ -257,7 +257,7 @@ mod tests {
             origin,
             size,
             version: 1,
-            cubes: &[],
+            geometry: ChunkGeometry::Cubes(&[]),
         }
     }
 
@@ -538,7 +538,7 @@ mod tests {
                         origin: [0, 0, 0],
                         size: 8,
                         version: 1,
-                        cubes: &cubes,
+                        geometry: ChunkGeometry::Cubes(&cubes),
                     }],
                 },
                 None,

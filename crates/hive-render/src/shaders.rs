@@ -12,13 +12,14 @@
 
 use std::fmt;
 
-use crate::cube::CubePainter;
 use crate::device::Gpu;
-use crate::lines::LinePainter;
-use crate::ui::UiPainter;
+use crate::frame::Painters;
 
 /// The cube shader as it was built into the binary.
 pub(crate) const CUBE_SOURCE: &str = include_str!("cube.wgsl");
+
+/// The chunk mesh shader as it was built into the binary.
+pub(crate) const MESH_SOURCE: &str = include_str!("mesh.wgsl");
 
 /// The chunk borders' shader as it was built into the binary.
 pub(crate) const LINES_SOURCE: &str = include_str!("lines.wgsl");
@@ -45,6 +46,10 @@ pub const SHADER_FILES: &[ShaderFile] = &[
     ShaderFile {
         name: "cube",
         path: concat!(env!("CARGO_MANIFEST_DIR"), "/src/cube.wgsl"),
+    },
+    ShaderFile {
+        name: "mesh",
+        path: concat!(env!("CARGO_MANIFEST_DIR"), "/src/mesh.wgsl"),
     },
     ShaderFile {
         name: "lines",
@@ -136,7 +141,7 @@ pub(crate) async fn checked<T>(
 
 /// Replaces the shader called `name` with `source`, if `source` works.
 ///
-/// For `cube` and `lines`, builds the module and the pipeline with it; for
+/// For `cube`, `mesh` and `lines`, builds the module and the pipeline with it; for
 /// `ui`, the module and the pipeline for `ui_format`, the format its pass draws
 /// in. `ui` is checked for that format only: a source that lacks the entry
 /// point another format would need still passes. That cannot happen while
@@ -145,18 +150,27 @@ pub(crate) async fn checked<T>(
 /// a bad source leaves the old shader drawing.
 pub(crate) async fn reload(
     gpu: &Gpu,
-    cubes: &mut CubePainter,
-    lines: &mut LinePainter,
-    ui: &mut UiPainter,
+    painters: &mut Painters<'_>,
     ui_format: wgpu::TextureFormat,
     name: &str,
     source: &str,
 ) -> Result<(), ShaderError> {
+    let Painters {
+        cubes,
+        meshes,
+        lines,
+        ui,
+    } = painters;
     match name {
         "cube" => {
             let (_, pipeline) =
                 checked(&gpu.device, || cubes.build_pipeline(&gpu.device, source)).await?;
             cubes.set_pipeline(pipeline);
+        }
+        "mesh" => {
+            let (_, pipeline) =
+                checked(&gpu.device, || meshes.build_pipeline(&gpu.device, source)).await?;
+            meshes.set_pipeline(pipeline);
         }
         "lines" => {
             let (_, pipeline) =
@@ -182,10 +196,10 @@ mod tests {
 
     use super::*;
     use crate::test_support::{
-        CLEAR_BYTES, assert_all_pixels_near, clear_color, clear_scene, offscreen, origin_camera,
-        read,
+        CLEAR_BYTES, assert_all_pixels_near, block_mesh, clear_color, clear_scene, offscreen,
+        origin_camera, read,
     };
-    use crate::{CubeInstance, Offscreen, Scene, UiFrame};
+    use crate::{ChunkGeometry, CubeInstance, Offscreen, Scene, SceneChunk, UiFrame};
 
     const WIDTH: u32 = 64;
     const HEIGHT: u32 = 64;
@@ -203,6 +217,15 @@ mod tests {
     fn red_cube_source() -> String {
         edited(
             CUBE_SOURCE,
+            "return vec4<f32>(in.color * light, 1.0);",
+            "return vec4<f32>(1.0, 0.0, 0.0, 1.0);",
+        )
+    }
+
+    /// The mesh shader with a fragment stage that outputs constant red.
+    fn red_mesh_source() -> String {
+        edited(
+            MESH_SOURCE,
             "return vec4<f32>(in.color * light, 1.0);",
             "return vec4<f32>(1.0, 0.0, 0.0, 1.0);",
         )
@@ -248,6 +271,31 @@ mod tests {
         let cubes = a_cube();
         target
             .render(&cube_scene(&cubes), None, &mut Metrics::new())
+            .expect("render");
+        read(target)
+    }
+
+    /// A 2 by 2 wall of blocks straight ahead of the camera, as a chunk mesh,
+    /// so it covers the centre pixel.
+    fn draw_mesh(target: &mut Offscreen) -> Vec<u8> {
+        let mesh = block_mesh(&[[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], [0.5; 3]);
+        let chunks = [SceneChunk {
+            origin: [-1, -1, -5],
+            size: 32,
+            version: 1,
+            geometry: ChunkGeometry::Mesh(&mesh),
+        }];
+        target
+            .render(
+                &Scene {
+                    clear: clear_color(),
+                    camera: origin_camera(),
+                    cubes: &[],
+                    chunks: &chunks,
+                },
+                None,
+                &mut Metrics::new(),
+            )
             .expect("render");
         read(target)
     }
@@ -305,6 +353,7 @@ mod tests {
     fn the_listed_files_are_the_embedded_sources() {
         for (name, embedded) in [
             ("cube", CUBE_SOURCE),
+            ("mesh", MESH_SOURCE),
             ("lines", LINES_SOURCE),
             ("ui", UI_SOURCE),
         ] {
@@ -372,6 +421,51 @@ mod tests {
         assert!(matches!(error, ShaderError::Invalid(_)), "{error:?}");
 
         assert_eq!(draw_cube(&mut target), before);
+    }
+
+    #[test]
+    fn a_valid_mesh_source_changes_the_picture_and_the_embedded_one_does_not() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let before = draw_mesh(&mut target);
+        assert_ne!(centre(&before), RED);
+        assert_ne!(centre(&before), CLEAR_BYTES);
+
+        block_reload(&mut target, "mesh", MESH_SOURCE).expect("the shipped source");
+        assert_eq!(draw_mesh(&mut target), before);
+
+        block_reload(&mut target, "mesh", &red_mesh_source()).expect("valid source");
+        let after = draw_mesh(&mut target);
+        assert_eq!(centre(&after), RED);
+        // The cube pipeline and the clear color are not touched.
+        assert_eq!(&after[..4], &CLEAR_BYTES);
+    }
+
+    #[test]
+    fn a_bad_mesh_source_is_refused_and_the_old_one_keeps_drawing() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let before = draw_mesh(&mut target);
+
+        let broken = edited(
+            MESH_SOURCE,
+            "return vec4<f32>(in.color * light, 1.0);",
+            "return 1.0;",
+        );
+        let error = block_reload(&mut target, "mesh", &broken).expect_err("type error");
+        let ShaderError::Invalid(message) = &error else {
+            panic!("expected Invalid, got {error:?}");
+        };
+        let line = 1 + broken
+            .lines()
+            .position(|l| l.contains("return 1.0;"))
+            .unwrap();
+        assert!(message.starts_with(&format!("{line}:")), "{message}");
+
+        // A module with no `vs_main`: the module is fine, the pipeline is not.
+        let no_vertex = edited(MESH_SOURCE, "fn vs_main", "fn vertex_main");
+        let error = block_reload(&mut target, "mesh", &no_vertex).expect_err("no vs_main");
+        assert!(matches!(error, ShaderError::Invalid(_)), "{error:?}");
+
+        assert_eq!(draw_mesh(&mut target), before);
     }
 
     #[test]

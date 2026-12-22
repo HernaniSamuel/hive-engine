@@ -14,6 +14,7 @@ use crate::depth::DepthBuffer;
 use crate::device::Gpu;
 use crate::frame::{FrameTarget, Painters, encode_frame};
 use crate::lines::LinePainter;
+use crate::mesh::MeshPainter;
 use crate::metrics::{RENDER_SUBMIT, RENDER_UI};
 use crate::scene::Scene;
 use crate::settings::RenderSettings;
@@ -40,6 +41,7 @@ pub struct Offscreen {
     pub(crate) gpu: Gpu,
     pub(crate) painter: UiPainter,
     pub(crate) cubes: CubePainter,
+    pub(crate) meshes: MeshPainter,
     lines: LinePainter,
     /// Made once: the texture never changes size. In an `Option` because
     /// that is what [`DepthBuffer::view_for`] takes.
@@ -95,6 +97,7 @@ impl Offscreen {
         });
         let painter = UiPainter::new(&gpu.device);
         let cubes = CubePainter::new(&gpu.device, FORMAT);
+        let meshes = MeshPainter::new(&gpu.device, FORMAT, cubes.camera_layout());
         let lines = LinePainter::new(
             &gpu.device,
             FORMAT,
@@ -106,6 +109,7 @@ impl Offscreen {
             gpu,
             painter,
             cubes,
+            meshes,
             lines,
             depth,
             texture,
@@ -146,8 +150,8 @@ impl Offscreen {
     ///
     /// The texture changes of `ui` are applied before drawing and the frees
     /// after it, as `Renderer::render` does, and the time of the frame is
-    /// added to `metrics` as there: `render.scene`, the gauge
-    /// `render.chunk_uploads`, `render.ui` (only when `ui` is given) and
+    /// added to `metrics` as there: `render.scene`, the gauges
+    /// `render.chunk_uploads`, `render.triangles`, `render.ui` (only when `ui` is given) and
     /// `render.submit`; there is no surface, so no `render.acquire`.
     ///
     /// # Errors
@@ -186,6 +190,7 @@ impl Offscreen {
             &self.gpu,
             &mut Painters {
                 cubes: &mut self.cubes,
+                meshes: &mut self.meshes,
                 lines: &mut self.lines,
                 ui: &mut self.painter,
             },
@@ -205,7 +210,7 @@ impl Offscreen {
         Ok(Presented::Yes)
     }
 
-    /// Replaces the shader called `name` (`cube`, `lines` or `ui`, see
+    /// Replaces the shader called `name` (`cube`, `mesh`, `lines` or `ui`, see
     /// [`SHADER_FILES`](crate::SHADER_FILES)) with `source`, WGSL text, for
     /// the frames after this call. The new source is built inside a
     /// validation error scope and swapped in only if that made no error; the
@@ -222,9 +227,12 @@ impl Offscreen {
     pub async fn reload_shader(&mut self, name: &str, source: &str) -> Result<(), ShaderError> {
         reload(
             &self.gpu,
-            &mut self.cubes,
-            &mut self.lines,
-            &mut self.painter,
+            &mut Painters {
+                cubes: &mut self.cubes,
+                meshes: &mut self.meshes,
+                lines: &mut self.lines,
+                ui: &mut self.painter,
+            },
             self.ui_format,
             name,
             source,

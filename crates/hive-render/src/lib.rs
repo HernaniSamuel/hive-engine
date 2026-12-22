@@ -4,8 +4,8 @@
 //! This crate implements the "Presentation" layer of `docs/ARCHITECTURE.md`
 //! and, from phase 3, its contract 3 (the render graph). Until the graph
 //! exists its pass list is two passes: the scene (clear the target, then draw
-//! lit cubes with a depth buffer, then the chunks' borders), then the debug UI
-//! over it (ADR 0006). It reports its timings as metrics (contract 5) and takes
+//! lit cubes and chunk meshes with a depth buffer, then the chunks' borders),
+//! then the debug UI over it (ADR 0006). It reports its timings as metrics (contract 5) and takes
 //! its quality settings as a struct (contract 4).
 //!
 //! # What it does
@@ -33,14 +33,19 @@
 //!   `Depth32Float` buffer the size of the target, which the renderer keeps.
 //!   Cubes are instanced and lit by one fixed sun (`cube.wgsl`); front faces
 //!   are counter-clockwise and back faces are culled, so a camera inside a
-//!   cube sees none of it. A [`SceneChunk`] is cubes the renderer keeps in one
-//!   instance buffer per chunk `origin` and uploads again only when its
-//!   `version` changes; an origin missing from a scene frees its buffer. The
-//!   camera is uploaded for every scene, with cubes or without.
+//!   cube sees none of it. A [`SceneChunk`] carries a [`ChunkGeometry`]:
+//!   cubes, or a [`ChunkMesh`](hive_mesh::ChunkMesh) from `hive-mesh` drawn by
+//!   its own pipeline with the same sun (`mesh.wgsl`; chunk-local positions,
+//!   one instance of chunk origins per chunk drawn). The renderer keeps the
+//!   chunk's buffers per `origin`, uploads again only when its `version`
+//!   changes, and frees them when the origin leaves the scene or changes kind
+//!   of geometry. The camera is uploaded for every scene, with cubes or
+//!   without.
 //! - Timings: `render` adds [`RENDER_ACQUIRE`], [`RENDER_SCENE`],
 //!   [`RENDER_UI`] and [`RENDER_SUBMIT`] to the `Metrics` it is given, in the
-//!   frame the caller has open, and sets the gauge [`RENDER_CHUNK_UPLOADS`];
-//!   the caller closes the frame, and times the whole call itself.
+//!   frame the caller has open, and sets the gauges [`RENDER_CHUNK_UPLOADS`]
+//!   and [`RENDER_TRIANGLES`]; the caller closes the frame, and times the
+//!   whole call itself.
 //! - The egui painter: [`UiFrame`] is what egui produced for a frame (meshes,
 //!   texture changes, scale), and `render` draws it over the scene. egui is
 //!   re-exported as [`egui`], so the caller uses the version this crate was
@@ -53,7 +58,7 @@
 //!   targets encode the frame through one private function, so they cannot
 //!   draw differently.
 //! - Shader reload: [`Renderer::reload_shader`] and
-//!   [`Offscreen::reload_shader`] replace the `cube`, `lines` or `ui` shader
+//!   [`Offscreen::reload_shader`] replace the `cube`, `mesh`, `lines` or `ui` shader
 //!   with a new source while running (hot reload). The new source is built
 //!   inside a validation error scope and swapped in only if it made no error,
 //!   so a bad edit returns a [`ShaderError`] and the old shader keeps drawing.
@@ -79,9 +84,10 @@
 //!   them.
 //! - It draws no shadows, specular light, more than one light, sky, textures
 //!   or anti-aliasing, and does no culling of cubes or chunks: it draws every
-//!   cube it is given (frustum culling is phase 2, textures M5). It does not
-//!   know what a block is: a chunk is a list of cubes the caller keeps up to
-//!   date.
+//!   cube and mesh it is given (frustum culling is phase 2, textures M5). It
+//!   does not read chunks or the block registry: a chunk is a list of cubes or
+//!   a mesh the caller keeps up to date, and it draws the geometry `hive-mesh`
+//!   makes without knowing which blocks it came from (ADR 0014).
 //! - It has no frame pacing and no clock: `hive` decides when a frame happens.
 //! - It does not run egui: `hive` owns the `egui::Context`, its input and its
 //!   widgets, and hands the output over. Paint callbacks (custom GPU drawing
@@ -89,8 +95,14 @@
 //!
 //! # Invariants
 //!
-//! - It depends on one HIVE crate, `hive-diagnostics` (layer 0), for the
-//!   metrics and the settings pattern.
+//! - It depends on two HIVE crates: `hive-diagnostics` (layer 0), for the
+//!   metrics and the settings pattern, and `hive-mesh` (layer 2), for the
+//!   vertex format of a chunk mesh, which `mesh.wgsl` is written against
+//!   (ADR 0014). `hive-world` is a dev-dependency only, to build meshes in
+//!   tests.
+//! - A mesh is uploaded as `hive-mesh` made it: quads of 4 vertices and 6
+//!   indices, every index below the vertex count. A debug build checks this at
+//!   upload; a release build trusts it.
 //! - The 3D frame is always drawn through an sRGB view of the surface format,
 //!   so a linear color looks the same on every platform: desktop surfaces offer
 //!   sRGB formats, web canvases only an sRGB *view* of a plain format.
@@ -112,6 +124,7 @@ mod depth;
 mod device;
 mod frame;
 mod lines;
+mod mesh;
 mod metrics;
 mod offscreen;
 mod renderer;
@@ -126,11 +139,14 @@ mod test_support;
 mod ui;
 
 pub use egui;
-pub use metrics::{RENDER_ACQUIRE, RENDER_CHUNK_UPLOADS, RENDER_SCENE, RENDER_SUBMIT, RENDER_UI};
+pub use metrics::{
+    RENDER_ACQUIRE, RENDER_CHUNK_UPLOADS, RENDER_SCENE, RENDER_SUBMIT, RENDER_TRIANGLES, RENDER_UI,
+};
 pub use offscreen::Offscreen;
 pub use renderer::{Presented, RenderError, Renderer};
 pub use scene::{
-    CubeInstance, FOV_Y_FALLBACK, FOV_Y_RANGE, Scene, SceneCamera, SceneChunk, view_projection,
+    ChunkGeometry, CubeInstance, FOV_Y_FALLBACK, FOV_Y_RANGE, Scene, SceneCamera, SceneChunk,
+    view_projection,
 };
 pub use settings::RenderSettings;
 pub use shaders::{SHADER_FILES, ShaderError, ShaderFile};

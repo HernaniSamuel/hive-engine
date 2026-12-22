@@ -1,0 +1,80 @@
+//! `hive-mesh`, the system that turns a chunk into GPU-ready geometry, behind
+//! a trait so that meshers can be swapped and measured side by side.
+//!
+//! This crate is layer 2. It depends on `hive-world` (layer 1), on
+//! `hive-diagnostics` (layer 0) for the metric names and on `bytemuck`. It
+//! implements the "swappable implementations" rule of `docs/ARCHITECTURE.md`
+//! with ADR 0014, and reads the world only through contract 1 (`Chunk::get`
+//! and `Chunk::blocks`, never its storage).
+//!
+//! # What it does
+//!
+//! - [`Mesher`]: `name` and `mesh(&ChunkView, &mut ChunkMesh)`, which clears
+//!   the output and fills it, so a caller reuses allocations. A mesher is
+//!   `Send + Sync`, for the day meshing leaves the main thread (M7).
+//! - [`NaiveMesher`]: six faces for every block that is not air, as the
+//!   instanced cubes of M3 are drawn.
+//! - [`CullingMesher`]: the same, minus the faces an opaque block across them
+//!   hides, neighbour chunks included.
+//! - [`ChunkMesh`] and [`MeshVertex`]: the output, which `hive-render` uploads
+//!   as it is. A [`ChunkMesh`] is quads (4 vertices and 6 `u32` indices
+//!   each, in a fixed pattern its docs state); [`ChunkMesh::push_quad`]
+//!   keeps it.
+//! - [`Face`]: the six faces in the order of `cube.wgsl`.
+//! - [`BlockTable`]: whether each block is opaque, and its color, built once
+//!   from the frozen registry so the meshing loop touches no `String`.
+//! - [`ChunkView`]: the chunk, its six face neighbours and the table.
+//! - [`MESH`] and [`MESH_CHUNKS`]: the names of the metrics the caller
+//!   records.
+//!
+//! # What it deliberately does not do
+//!
+//! - It draws nothing and knows no GPU: [`MeshVertex`] is plain data.
+//! - It records no metric: the caller times the call (it owns the frame).
+//! - It does not cache, schedule or version meshes: whoever meshes remeshes a
+//!   chunk when its version, or a neighbour's, changes (ADR 0013). Meshing off
+//!   the main thread is M7's, greedy meshing and a packed vertex are phase 2,
+//!   texture coordinates M5 and ambient occlusion phase 3.
+//! - It has no transparent blocks: `opaque: false` only stops a block from
+//!   hiding its neighbours' faces.
+//!
+//! # Invariants
+//!
+//! - Positions are chunk-local, in `0.0..=32.0`: a mesh does not depend on
+//!   where its chunk is.
+//! - A [`ChunkMesh`] made by a mesher is quads in the pattern of its docs, so
+//!   `vertices.len() == 4 * quad_count()`, every index is below the vertex
+//!   count and a face is counter-clockwise seen from outside.
+//! - A missing neighbour chunk, or an id the [`BlockTable`] lacks, reads like
+//!   air.
+
+mod culling;
+mod face;
+mod mesh;
+mod metrics;
+mod naive;
+mod table;
+mod view;
+
+pub use culling::CullingMesher;
+pub use face::Face;
+pub use mesh::{ChunkMesh, MeshVertex};
+pub use metrics::{MESH, MESH_CHUNKS};
+pub use naive::NaiveMesher;
+pub use table::BlockTable;
+pub use view::ChunkView;
+
+/// Turns one chunk into a mesh (ADR 0014).
+///
+/// Every implementation passes the same tests and runs in the same benchmark;
+/// an old one stays as a reference for the new. Its output obeys the
+/// invariants of the [crate docs](crate) and of [`ChunkMesh`].
+pub trait Mesher: Send + Sync {
+    /// A short stable name, for tests, benchmarks and the debug panel.
+    fn name(&self) -> &'static str;
+
+    /// Clears `out` and fills it with the geometry of `view`'s chunk. `out`'s
+    /// allocations are kept, so reusing one mesh makes no allocation once it
+    /// is big enough.
+    fn mesh(&self, view: &ChunkView<'_>, out: &mut ChunkMesh);
+}

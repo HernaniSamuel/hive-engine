@@ -39,7 +39,10 @@
 //!   and draws a debug panel over the game (frame rate, timings, settings, the
 //!   game's parameters as sliders); and [`screenshot`] runs a game for a
 //!   number of ticks and renders it to an [`Image`], with or without the
-//!   panel, with no window (desktop only).
+//!   panel, with no window (desktop only). Both draw the world's chunks as
+//!   `hive-mesh`'s face-culling mesh by default; the panel's `chunks` group
+//!   switches live to the naive mesh or to M3's instanced cubes
+//!   ([`ChunkDrawing`], which a [`Screenshot`] states too).
 //!
 //! # What it deliberately does not do
 //!
@@ -82,7 +85,9 @@ mod simulation;
 mod world;
 
 #[cfg(feature = "client")]
-pub use client::{Config, Image, RunError, Screenshot, ScreenshotError, run, screenshot};
+pub use client::{
+    ChunkDrawing, Config, Image, RunError, Screenshot, ScreenshotError, run, screenshot,
+};
 pub use clock::{FixedClock, TickRate};
 pub use collector::InputCollector;
 pub use frame::{Camera, Color, Cube, Frame};

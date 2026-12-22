@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use glam::{Quat, Vec3};
+use hive_diagnostics::{Instant, Metric, Metrics};
+use hive_mesh::{BlockTable, ChunkMesh, ChunkView, CullingMesher, Mesher};
+use hive_world::{BlockProperties, ChunkPos, RegistryBuilder, World, WorldPos};
 
 use crate::{Offscreen, RenderError, RenderSettings, Scene, SceneCamera, view_projection};
 
@@ -125,6 +128,54 @@ pub(crate) fn pixel_of(camera: &SceneCamera, size: (u32, u32), point: [f32; 3]) 
     let x = (ndc.x * 0.5 + 0.5) * size.0 as f32;
     let y = (0.5 - ndc.y * 0.5) * size.1 as f32;
     (x as u32, y as u32)
+}
+
+/// Renders `scene` on `target` as one frame and returns its pixels and the
+/// metrics, with the frame closed so that the gauges can be read.
+pub(crate) fn render_frame(target: &mut Offscreen, scene: &Scene<'_>) -> (Vec<u8>, Metrics) {
+    let mut metrics = Metrics::new();
+    target.render(scene, None, &mut metrics).expect("render");
+    metrics.end_frame(Instant::now());
+    (read(target), metrics)
+}
+
+/// The value a gauge had in the frame [`render_frame`] closed.
+pub(crate) fn gauge(metrics: &Metrics, metric: Metric) -> u64 {
+    metrics
+        .gauges()
+        .find(|&(found, _)| found == metric)
+        .unwrap_or_else(|| panic!("{metric:?} is set every frame"))
+        .1
+        .last
+}
+
+/// The mesh of the chunk at `ChunkPos` (0, 0, 0) of a world with one stone
+/// block of linear `color` at each of `cells` (chunk-local, each in `0..32`),
+/// made by the face-culling mesher: six quads for a block that touches no
+/// other, so the cells are meant to be apart.
+pub(crate) fn block_mesh(cells: &[[i32; 3]], color: [f32; 3]) -> ChunkMesh {
+    let mut builder = RegistryBuilder::new();
+    let stone = builder
+        .register(
+            "test:stone",
+            BlockProperties {
+                color,
+                opaque: true,
+            },
+        )
+        .expect("a fresh registry takes a valid name");
+    let mut world = World::new(builder.build());
+    for &[x, y, z] in cells {
+        world
+            .set_block(WorldPos::new(x, y, z), stone)
+            .expect("the cell is inside the world");
+    }
+    let table = BlockTable::new(world.registry());
+    let pos = ChunkPos::new(0, 0, 0).expect("the origin chunk exists");
+    let view = ChunkView::new(&world, &table, pos).expect("the blocks made the chunk");
+    let mut mesh = ChunkMesh::new();
+    CullingMesher.mesh(&view, &mut mesh);
+    mesh
 }
 
 /// A scene of nothing but the clear color, seen from [`origin_camera`].

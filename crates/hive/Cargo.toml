@@ -16,6 +16,7 @@ default = ["client"]
 client = [
     "dep:egui-winit",
     "dep:hive-diagnostics",
+    "dep:hive-mesh",
     "dep:hive-platform",
     "dep:hive-render",
     "dep:log",
@@ -26,6 +27,7 @@ client = [
 egui-winit = { workspace = true, optional = true }
 glam.workspace = true
 hive-diagnostics = { path = "../hive-diagnostics", optional = true }
+hive-mesh = { path = "../hive-mesh", optional = true }
 hive-platform = { path = "../hive-platform", features = ["window"], optional = true }
 hive-render = { path = "../hive-render", optional = true }
 hive-world = { path = "../hive-world" }

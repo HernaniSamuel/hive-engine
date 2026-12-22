@@ -13,14 +13,15 @@ use std::error::Error;
 use std::fmt;
 use std::io;
 
-use hive_diagnostics::{Instant, Metrics, Stopwatch};
+use hive_diagnostics::{Instant, Metrics, Settings, Stopwatch};
 use hive_platform::IS_WEB;
 use hive_platform::window::block_on;
 use hive_render::egui::{Pos2, RawInput, Rect, Vec2};
 use hive_render::{CubeInstance, Offscreen, RenderError, RenderSettings};
 
-use super::chunks::ChunkCubes;
+use super::chunks::ChunkCache;
 use super::debug::{DebugPanel, FrameTimer, PanelFrame};
+use super::drawing::{ChunkDrawing, ChunkSettings};
 use super::panel::{PRESENT, RENDER, SIM};
 use super::scene::scene_of;
 use crate::{Frame, Game, Runner, SetupError, TickRate};
@@ -48,6 +49,12 @@ pub struct Screenshot {
     /// ([`RenderSettings::chunk_borders`]). Set here, not left to the build
     /// profile, so that a picture does not depend on it.
     pub chunk_borders: bool,
+    /// How the world's chunks are drawn: as instanced cubes or as the mesh of
+    /// one of `hive-mesh`'s meshers (the `chunks` group of the debug panel in
+    /// the window). The three give the same picture, within what the
+    /// rasterizer does with equal triangles. As with the borders, it is set
+    /// here and not left to a default, so that a picture says how it was made.
+    pub chunk_drawing: ChunkDrawing,
 }
 
 /// A rendered picture: `width * height` pixels, RGBA, 8 bits per channel,
@@ -162,8 +169,8 @@ impl From<RenderError> for ScreenshotError {
 /// exact at any tick rate (a clock clamps a frame to 250 ms, which is shorter
 /// than a tick below 4 Hz). The game is presented with `alpha` 0 and no pending
 /// look (nothing collects mouse motion here), and its clear color, camera,
-/// cubes and the world's chunks are what the picture shows, drawn by the same
-/// code as the window's frame. With `spec.debug_panel` the debug panel is drawn
+/// cubes and the world's chunks (drawn as `spec.chunk_drawing`) are what the
+/// picture shows, drawn by the same code as the window's frame. With `spec.debug_panel` the debug panel is drawn
 /// over it, listing the timings of the ticks and of the first two of its three
 /// renders (the last render's own are not yet recorded when the panel is
 /// built), and the game's parameters at their defaults.
@@ -211,7 +218,10 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
     let renders = if spec.debug_panel { PANEL_RENDERS } else { 1 };
     let mut frame = Frame::default();
     let mut instances: Vec<CubeInstance> = Vec::new();
-    let mut chunk_cubes = ChunkCubes::new();
+    let mut chunk_settings = ChunkSettings::drawing(spec.chunk_drawing);
+    // The cache meshes in the first render and not in the later ones of a
+    // panel scene, so the panel's `mesh.chunks` has a maximum of 1.
+    let mut chunk_cache = ChunkCache::new(runner.world().inner().registry());
     for render in 0..renders {
         timer.begin(&mut metrics, Instant::now());
         let stopwatch = Stopwatch::start();
@@ -221,10 +231,11 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
             // A second between runs, as a clock would give egui.
             let input = raw_input(width, height, max_texture_side, f64::from(render));
             // A screenshot has no hot reload, so no shader has failed.
-            panel.run(input, &mut runner, &mut metrics, &mut [&mut settings], &[])
+            let mut groups: [&mut dyn Settings; 2] = [&mut settings, &mut chunk_settings];
+            panel.run(input, &mut runner, &mut metrics, &mut groups, &[])
         });
-        chunk_cubes.update(runner.world().inner());
-        let chunks = chunk_cubes.scene_chunks();
+        chunk_cache.update(runner.world().inner(), chunk_settings, &mut metrics);
+        let chunks = chunk_cache.scene_chunks();
         let scene = scene_of(&frame, &mut instances, &chunks);
         let stopwatch = Stopwatch::start();
         offscreen.render(&scene, ui.as_ref().map(PanelFrame::ui), &mut metrics)?;
@@ -346,6 +357,7 @@ mod tests {
             ticks,
             debug_panel: false,
             chunk_borders: false,
+            chunk_drawing: ChunkDrawing::default(),
         }
     }
 
@@ -489,6 +501,116 @@ mod tests {
         assert_eq!(border_pixels(&off), 0, "borders off draw none");
         assert!(border_pixels(&on) > 100, "{} pixels", border_pixels(&on));
         assert_ne!(off, on);
+    }
+
+    /// A few chunks' worth of blocks of three colors that cross a chunk border
+    /// (x = 32), with holes in them, so that the three drawing modes differ in
+    /// what they build: the culling mesh leaves out the faces between blocks
+    /// and across the border, the naive one keeps them, the cubes are whole.
+    #[derive(Default)]
+    struct Shapes {
+        blocks: Vec<crate::BlockId>,
+    }
+
+    impl Game for Shapes {
+        fn init(&mut self, setup: &mut crate::Setup) -> Result<(), SetupError> {
+            for (name, (r, g, b)) in [
+                ("test:red", (1.0, 0.1, 0.1)),
+                ("test:green", (0.1, 1.0, 0.1)),
+                ("test:blue", (0.2, 0.3, 1.0)),
+            ] {
+                let mut block = crate::BlockDef::new(name);
+                block.color = Color { r, g, b };
+                self.blocks.push(setup.block(&block)?);
+            }
+            Ok(())
+        }
+
+        fn tick(&mut self, _input: &TickInput, world: &mut crate::World) {
+            let mut edits = Vec::new();
+            for x in 27..37 {
+                for y in 0..4 {
+                    for z in 0..6 {
+                        let hole = (x, y, z) == (31, 1, 2) || (x, y, z) == (32, 1, 2);
+                        let hole = hole || (y == 3 && (x + z) % 3 == 0);
+                        if !hole {
+                            let block = self.blocks[(x + y + z) as usize % 3];
+                            edits.push((crate::WorldPos::new(x, y, z), block));
+                        }
+                    }
+                }
+            }
+            // A block alone in the next chunk up, which touches nothing.
+            edits.push((crate::WorldPos::new(30, 40, 3), self.blocks[0]));
+            world.set_blocks(&edits).unwrap();
+        }
+
+        fn present(&self, _: &crate::PresentInput, frame: &mut Frame) {
+            frame.clear_color = Color::from_srgb(0.1, 0.1, 0.3);
+            // Seen from above and from the side, so that the top and two sides
+            // of the shapes show, from 12 m away.
+            let rotation =
+                crate::math::Quat::from_rotation_y(0.5) * crate::math::Quat::from_rotation_x(-0.45);
+            let target = crate::math::Vec3::new(32.0, 2.0, 3.0);
+            frame.camera.rotation = rotation;
+            frame.camera.position = target - rotation * crate::math::Vec3::Z * -12.0;
+        }
+    }
+
+    /// The largest difference in any channel of any pixel, and how many pixels
+    /// differ by more than `tolerance` in some channel.
+    fn compare(a: &Image, b: &Image, tolerance: u8) -> (u8, usize) {
+        assert_eq!((a.width, a.height), (b.width, b.height));
+        let mut largest = 0;
+        let mut differing = 0;
+        for (p, q) in a.rgba.chunks_exact(4).zip(b.rgba.chunks_exact(4)) {
+            let diff = p.iter().zip(q).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
+            largest = largest.max(diff);
+            differing += usize::from(diff > tolerance);
+        }
+        (largest, differing)
+    }
+
+    #[test]
+    fn the_three_drawing_modes_give_the_same_picture() {
+        let shoot_as = |chunk_drawing| {
+            let spec = Screenshot {
+                width: 320,
+                height: 180,
+                chunk_drawing,
+                ..spec(1, 30)
+            };
+            shoot(Shapes::default(), &spec).unwrap()
+        };
+        let cubes = shoot_as(ChunkDrawing::Cubes);
+        let naive = shoot_as(ChunkDrawing::NaiveMesh);
+        let culling = shoot_as(ChunkDrawing::CullingMesh);
+
+        // The picture shows something: not the clear color alone.
+        let clear = cubes.pixel(0, 0);
+        let drawn = cubes
+            .rgba
+            .chunks_exact(4)
+            .filter(|p| p[..3] != clear[..3])
+            .count();
+        assert!(drawn > 320 * 180 / 10, "only {drawn} pixels are drawn");
+
+        // Equal triangles through equal vertices rasterize alike, and the hidden
+        // faces the naive mesh and the cubes keep lie inside the shapes, behind
+        // faces that are drawn. Measured on the software adapter (WARP): no
+        // pixel differs at all, in either comparison. The slack is for another
+        // driver rasterizing the cube shader's and the mesh shader's identical
+        // vertices a hair apart: up to 2 levels in a channel is the same
+        // picture, and at most 0.5% of the pixels (288 of 57 600) may be more
+        // than that off, which covers a few pixels on silhouettes.
+        let budget = 320 * 180 / 200;
+        for (name, other) in [("naive", &naive), ("culling", &culling)] {
+            let (largest, differing) = compare(&cubes, other, 2);
+            assert!(
+                differing <= budget,
+                "cubes and {name}: {differing} pixels differ by more than 2 levels (largest difference {largest})"
+            );
+        }
     }
 
     #[test]

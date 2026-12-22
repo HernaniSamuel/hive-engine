@@ -7,7 +7,8 @@ use crate::cube::CubePainter;
 use crate::depth::DEPTH_CLEAR;
 use crate::device::Gpu;
 use crate::lines::LinePainter;
-use crate::metrics::{RENDER_CHUNK_UPLOADS, RENDER_SCENE, RENDER_UI};
+use crate::mesh::MeshPainter;
+use crate::metrics::{RENDER_CHUNK_UPLOADS, RENDER_SCENE, RENDER_TRIANGLES, RENDER_UI};
 use crate::scene::Scene;
 use crate::ui::UiPainter;
 
@@ -32,22 +33,23 @@ pub(crate) struct FrameTarget<'a> {
 /// The painters a frame is drawn with, borrowed from the target that owns them.
 pub(crate) struct Painters<'a> {
     pub(crate) cubes: &'a mut CubePainter,
+    pub(crate) meshes: &'a mut MeshPainter,
     pub(crate) lines: &'a mut LinePainter,
     pub(crate) ui: &'a mut UiPainter,
 }
 
 /// Encodes one frame into `target`: the scene pass (the whole target cleared
-/// to the scene's color, the depth buffer cleared, the cubes, the chunks and
-/// then the chunks' borders, if they are on, drawn), then `ui` over it if
-/// there is any.
+/// to the scene's color, the depth buffer cleared, the cubes, the chunks (cubes,
+/// then meshes) and then the chunks' borders, if they are on, drawn), then `ui`
+/// over it if there is any.
 ///
 /// The one place that knows the pass list; a surface texture and the offscreen
 /// texture are drawn by it alike. Passes that follow the scene go here.
 ///
 /// The time spent preparing and encoding the scene is added to `RENDER_SCENE`
 /// in `metrics`, and that of `ui` to `RENDER_UI`; with no `ui` nothing is
-/// recorded for it. `RENDER_CHUNK_UPLOADS` is set every frame, to 0 when no
-/// chunk changed.
+/// recorded for it. `RENDER_CHUNK_UPLOADS` and `RENDER_TRIANGLES` are set every
+/// frame, the first to 0 when no chunk changed.
 pub(crate) fn encode_frame(
     gpu: &Gpu,
     painters: &mut Painters<'_>,
@@ -63,16 +65,10 @@ pub(crate) fn encode_frame(
         });
 
     let stopwatch = Stopwatch::start();
-    let uploads = draw_scene(
-        &mut encoder,
-        gpu,
-        painters.cubes,
-        painters.lines,
-        target,
-        scene,
-    );
+    let drawn = draw_scene(&mut encoder, gpu, painters, target, scene);
     metrics.record(RENDER_SCENE, stopwatch.elapsed());
-    metrics.gauge(RENDER_CHUNK_UPLOADS, u64::from(uploads));
+    metrics.gauge(RENDER_CHUNK_UPLOADS, u64::from(drawn.uploads));
+    metrics.gauge(RENDER_TRIANGLES, drawn.triangles);
 
     // With nothing to draw there is no pass, so a frame without a panel costs
     // what it did before the panel existed.
@@ -84,19 +80,32 @@ pub(crate) fn encode_frame(
     encoder.finish()
 }
 
+/// What the scene pass did, for the frame's gauges.
+struct Drawn {
+    /// Chunks whose geometry (cubes or mesh) was uploaded for the pass.
+    uploads: u32,
+    /// Triangles its fill draws.
+    triangles: u64,
+}
+
 /// The scene pass: clears the color to the scene's color and the depth to
 /// [`DEPTH_CLEAR`], then draws the cubes and the chunks, if any, and over them
-/// the chunks' borders when they are on. Returns the number of chunks whose
-/// cubes were uploaded for it.
+/// the chunks' borders when they are on.
 fn draw_scene(
     encoder: &mut wgpu::CommandEncoder,
     gpu: &Gpu,
-    cubes: &mut CubePainter,
-    lines: &mut LinePainter,
+    painters: &mut Painters<'_>,
     target: &FrameTarget<'_>,
     scene: &Scene<'_>,
-) -> u32 {
-    let uploads = cubes.prepare(
+) -> Drawn {
+    // The scene pass draws with every painter but the egui one.
+    let Painters {
+        cubes,
+        meshes,
+        lines,
+        ..
+    } = painters;
+    let cube_uploads = cubes.prepare(
         &gpu.device,
         &gpu.queue,
         &scene.camera,
@@ -104,6 +113,7 @@ fn draw_scene(
         scene.chunks,
         target.size,
     );
+    let mesh_uploads = meshes.prepare(&gpu.device, &gpu.queue, scene.chunks);
     lines.prepare(&gpu.device, &gpu.queue, scene.chunks);
     let [r, g, b] = scene.clear;
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -134,8 +144,12 @@ fn draw_scene(
         ..wgpu::RenderPassDescriptor::default()
     });
     cubes.paint(&mut pass);
+    meshes.paint(&mut pass, cubes.camera_group());
     lines.paint(&mut pass, cubes.camera_group());
-    uploads
+    Drawn {
+        uploads: cube_uploads.saturating_add(mesh_uploads),
+        triangles: cubes.triangles() + meshes.triangles(),
+    }
 }
 
 /// The egui pass over what the frame already holds: nothing when the painter

@@ -1,0 +1,134 @@
+//! Benchmark of every [`Mesher`] on five chunks (ADR 0015): run it with
+//! `cargo bench -p hive-mesh`.
+//!
+//! One group, `mesh`, with one measurement per mesher and chunk, named
+//! `mesh/<mesher>/<chunk>`. Adding a mesher is one more line in `meshers()`.
+//! The chunks and the [`BlockTable`] are built once, outside the timing; one
+//! [`ChunkMesh`] is reused per measurement, so what is timed is a mesher's
+//! work and not the first growth of its output. Each chunk lives in a world
+//! of its own, so none has neighbours.
+//!
+//! The chunks, from the best case to the worst for a culling mesher:
+//!
+//! - `empty`: no block; the cost of scanning 32 768 air cells.
+//! - `solid`: every block stone; culling leaves the six outer faces.
+//! - `checker`: a 3D checkerboard, no block touches another by a face, so
+//!   culling drops nothing: the worst case.
+//! - `terrain`: a heightmap from a fixed integer formula, about half full;
+//!   the shape real chunks have, and the one the 1 ms target of M4a is for.
+//! - `noise`: half the blocks at random, from a fixed-seed xorshift (no
+//!   `rand`), so every run meshes the same chunk.
+
+// The criterion macros generate undocumented public items.
+#![allow(missing_docs)]
+// Clippy exempts `unwrap` only inside `#[test]` functions; a benchmark may
+// stop at the first error, as a test does.
+#![allow(clippy::unwrap_used)]
+
+use std::hint::black_box;
+
+use criterion::{Criterion, criterion_group, criterion_main};
+use hive_mesh::{BlockTable, ChunkMesh, ChunkView, CullingMesher, Mesher, NaiveMesher};
+use hive_world::{
+    BlockId, BlockProperties, CHUNK_SIZE, ChunkPos, RegistryBuilder, World, WorldPos,
+};
+
+/// Every mesher measured.
+fn meshers() -> Vec<Box<dyn Mesher>> {
+    vec![Box::new(NaiveMesher), Box::new(CullingMesher)]
+}
+
+/// The side of a chunk, an `i32` as a [`WorldPos`] coordinate is.
+const SIDE: i32 = CHUNK_SIZE;
+
+/// Seed of the `noise` chunk. Any non-zero value works for xorshift; this one
+/// is arbitrary and fixed, so every run and every machine meshes the same
+/// chunk.
+const NOISE_SEED: u64 = 0x2545_F491_4F6C_DD1D;
+
+/// A world with one chunk at the origin, filled by `solid(x, y, z)` (local
+/// coordinates), and the table of its registry.
+fn world_with(mut solid: impl FnMut(i32, i32, i32) -> bool) -> (World, BlockTable) {
+    let mut builder = RegistryBuilder::new();
+    let stone: BlockId = builder
+        .register(
+            "bench:stone",
+            BlockProperties {
+                color: [0.5, 0.5, 0.5],
+                opaque: true,
+            },
+        )
+        .unwrap();
+    let mut world = World::new(builder.build());
+    let mut edits = Vec::new();
+    for y in 0..SIDE {
+        for z in 0..SIDE {
+            for x in 0..SIDE {
+                if solid(x, y, z) {
+                    edits.push((WorldPos::new(x, y, z), stone));
+                }
+            }
+        }
+    }
+    if edits.is_empty() {
+        // A world makes a chunk only for a non-air write: write a block and
+        // then air over it, as the tests do, to get an empty chunk.
+        world.set_block(WorldPos::new(0, 0, 0), stone).unwrap();
+        world
+            .set_block(WorldPos::new(0, 0, 0), BlockId::AIR)
+            .unwrap();
+    } else {
+        world.set_blocks(&edits).unwrap();
+    }
+    let table = BlockTable::new(world.registry());
+    (world, table)
+}
+
+/// The five chunks, by name (see the module docs).
+fn chunks() -> Vec<(&'static str, World, BlockTable)> {
+    let mut state = NOISE_SEED;
+    let mut xorshift = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let cases: Vec<(&'static str, (World, BlockTable))> = vec![
+        ("empty", world_with(|_, _, _| false)),
+        ("solid", world_with(|_, _, _| true)),
+        ("checker", world_with(|x, y, z| (x + y + z) % 2 == 0)),
+        (
+            "terrain",
+            // Column heights from 9 to 23 (mean 16, half of 32), varying from
+            // one column to the next so there are steps for culling to find.
+            world_with(|x, y, z| y < 16 + (x * 3) % 8 - (z * 5) % 8),
+        ),
+        // The top bit of the 64-bit state is the best mixed.
+        ("noise", world_with(|_, _, _| xorshift() >> 63 == 1)),
+    ];
+    cases
+        .into_iter()
+        .map(|(name, (world, table))| (name, world, table))
+        .collect()
+}
+
+fn bench_meshers(c: &mut Criterion) {
+    let chunks = chunks();
+    let mut group = c.benchmark_group("mesh");
+    for mesher in meshers() {
+        for (name, world, table) in &chunks {
+            let view = ChunkView::new(world, table, ChunkPos::new(0, 0, 0).unwrap())
+                .expect("the chunk exists");
+            let mut out = ChunkMesh::new();
+            group.bench_function(format!("{}/{name}", mesher.name()), |b| {
+                b.iter(|| {
+                    mesher.mesh(black_box(&view), black_box(&mut out));
+                });
+            });
+        }
+    }
+    group.finish();
+}
+
+criterion_group!(benches, bench_meshers);
+criterion_main!(benches);
