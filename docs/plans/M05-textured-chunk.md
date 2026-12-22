@@ -283,7 +283,7 @@ Dependencies: no new one. `png` 0.18.1 (pure Rust, already built for wasm by
     base's block has no textures, as the field did not exist there.
 
 ## 4. feat(render): draw block faces from a texture array
-- Status: todo
+- Status: done
 - Changes: `textures.rs`, `cube.rs`, `mesh.rs`, `scene.rs`, both shaders,
   `frame.rs`, `renderer.rs`, `offscreen.rs`, `settings.rs`, `lib.rs`; in `hive`,
   `client/chunks.rs` and `client/scene.rs` fill `CubeInstance::textures`;
@@ -306,6 +306,56 @@ Dependencies: no new one. `png` 0.18.1 (pure Rust, already built for wasm by
   checkerboard is mid-grey, so mip levels are uploaded and used;
   `set_block_textures` twice shows the second, and called with the setting off
   leaves textures off; the reload tests still refuse a broken `cube` or `mesh`.
+- Decisions:
+  - Group 1 is one type, `BlockTextureGroup` (`textures.rs`), owned by each
+    target beside its painters and lent to the scene pass through `Painters`:
+    both pipelines bind the same group, and `hive_world::BlockTextures` already
+    has the obvious name.
+  - The layer count is written only when the array or the setting changes, not
+    every frame. The group keeps both, so the order of `set_block_textures` and
+    `apply_settings` does not matter.
+  - `CubeInstance::textures` reaches the shader as two `Uint32x3` attributes
+    (faces +X, −X, +Y and −Y, +Z, −Z): a vertex format holds at most four
+    numbers.
+  - `face_uv` and `base_color` are copied in `cube.wgsl` and `mesh.wgsl`, as
+    the light and the edge test are: there is no include in WGSL, and a test
+    compares the pixels of the two.
+  - A layer past the array's last is passed to `textureSample` as it is: WGSL
+    clamps the index, and the `select` discards that texel.
+  - `set_block_textures` returns nothing: a `TextureArray` already keeps the
+    device's limits (256 layers, side 256), so there is no error to give.
+  - `hive-render` has `hive-assets` as a normal dependency and does not
+    re-export it: the caller that builds a `TextureArray` depends on the crate.
+  - The toggle `textures` is listed after `wireframe`, the order of the struct's
+    fields.
+  - The GPU tests are one module of their own, `texture_tests.rs`, since they
+    compare the cube and mesh pipelines and belong to neither. Their copy of the
+    orientation table is written as vectors, and the camera built from it must
+    be a rotation, so a mirrored row fails.
+  - The reference image's textures are 8x8, one color a face (+X red, −X green,
+    +Y blue, −Y orange, +Z purple, −Z teal) with a white "F", which reads
+    differently turned or mirrored. It is drawn with the mesh pipeline, the
+    game's default; another test holds the cube pipeline to the same pixels.
+  - `test_support::textured_block_mesh` declares textures up to the highest
+    layer asked for, since a `TextureId` comes only from a registry.
+  - One test added that the step does not name, in `client/chunks.rs`: a cube
+    of a chunk carries each face's layer, which no `hive-render` test covers.
+  - Hardware and software (fallback, WARP) adapters on the development machine,
+    on the 57 600 pixels of `textured_blocks`: 20 differ by more than 3 in a
+    channel (the golden test allows 288), 243 at most: single pixels on an
+    edge of an "F", where the two take another texel. Another 37 972 differ by
+    1: the clear color, (26, 26, 31) against (25, 25, 31).
+  - From the review: the texture is created with
+    `texture_binding_view_dimension: D2Array`. Left to infer it, the GL backend
+    takes one layer (the placeholder, an array of one texture) as `D2` and
+    refuses the array view. No test covers it, as the tests use the default
+    adapter; checked by hand with the texture tests forced onto GL, which also
+    needed the offscreen target's `view_formats` taken out for the run.
+    `Offscreen` has asked for that since before this step, and GL refuses it,
+    so `Offscreen` still does not work on GL.
+  - From the review: the textured wireframe has its own test, on a point of
+    the face off its sides and both diagonals, since the other wireframe tests
+    use untextured blocks.
 
 ## 5. feat(hive): let a game declare textures for its blocks
 - Status: todo

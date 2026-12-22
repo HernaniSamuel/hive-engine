@@ -430,7 +430,8 @@ mod tests {
         let cube = CubeInstance {
             center: [0.0, 0.0, -3.0],
             size: 2.0,
-            color: [1.0, 0.0, 0.0, 1.0],
+            color: [1.0, 0.0, 0.0],
+            textures: [hive_mesh::NO_TEXTURE; 6],
         };
         let rgba = draw(&mut target, &[cube], &[chunk([-1, -1, -8], 2)]);
         let hidden = pixel_of(&origin_camera(), (WIDTH, HEIGHT), [0.0, 1.0, -6.0]);
@@ -524,7 +525,8 @@ mod tests {
                 CubeInstance {
                     center: [x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5],
                     size: 1.0,
-                    color: [r, g, b, 1.0],
+                    color: [r, g, b],
+                    textures: [hive_mesh::NO_TEXTURE; 6],
                 }
             })
             .collect();

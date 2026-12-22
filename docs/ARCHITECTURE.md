@@ -220,7 +220,7 @@ mesh pipeline (`mesh.wgsl`, the same sun and the same winding and culling): the
 renderer keeps a vertex and an index buffer per origin, grown when too small and
 reused for a smaller mesh, with the same upload rule; the vertices are
 `hive_mesh::MeshVertex` as they are (`hive-render` depends on `hive-mesh` for
-it, ADR 0014; `hive-world` only as a dev-dependency, to build meshes in tests),
+it, ADR 0014, and on `hive-assets` for the block textures, below; `hive-world` only as a dev-dependency, to build meshes in tests),
 with chunk-local positions, so each chunk drawn is one instance of a small
 buffer of origins, rewritten every frame, picked by `first_instance`. A debug
 build checks the mesh's invariant (quads of 4 vertices and 6 indices, every
@@ -272,10 +272,33 @@ The corners are `f32` from `origin` and `size`, uploaded every frame (288 bytes
 a chunk). The *ui* pass follows (below). Both `Renderer` and `Offscreen` encode
 them through one function and build the cube, mesh and line pipelines through
 one constructor each, so they cannot draw differently; `Offscreen::apply_settings`
-takes the same `RenderSettings` (only `chunk_borders` and `wireframe` mean
-anything there).
+takes the same `RenderSettings` (only `chunk_borders`, `wireframe` and
+`textures` mean anything there).
 The scene pass's CPU time (uploading the camera, the cubes, the meshes and the
 changed chunks, encoding) is the metric `render.scene`.
+
+**Block textures.** `Renderer::set_block_textures` (and the same on `Offscreen`)
+uploads a `hive_assets::TextureArray`, every mip level, as one
+`Rgba8UnormSrgb` array texture, bound as group 1 of the cube and mesh pipelines
+with its sampler (nearest when magnified, nearest within a mip level and linear
+between levels when minified, repeating) and a 16-byte uniform with the number
+of layers in use (`textures.rs`). Each face names a layer: a mesh vertex in its
+`texture`, a `CubeInstance` in its six `textures`. `fs_main` and `fs_wireframe`
+show the texel where the number is below the count, else the face's color; the
+count is 0 with `RenderSettings::textures` off, with no array and with an empty
+one, so there is one pipeline shape. `fs_xray` does not sample. The vertex
+shader computes `(u, v)` from the position, `u` to the right and `v` down in the
+picture as seen from outside the block (side faces have their top towards +Y,
+the top face is seen with -Z up, the bottom one with +Z up):
+
+| Face | +X | -X | +Y | -Y | +Z | -Z |
+|---|---|---|---|---|---|---|
+| u | -z | +z | +x | +x | +x | -x |
+| v | -y | -y | +z | -z | -y | -y |
+
+`mesh.wgsl` uses the chunk-local position, so a quad over several blocks
+repeats its picture with no new vertex data; `cube.wgsl` uses the corner in the
+unit cell. The quad coordinate of the wireframe is separate.
 
 **Look conventions** (ADR 0009). Mouse motion is summed between ticks:
 `TickInput::look` is the sum since the previous tick's input was taken (`x` to

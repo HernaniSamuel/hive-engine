@@ -18,6 +18,15 @@
 //! - [`Renderer::resize`] and [`Renderer::render`]: one frame is one
 //!   `render(scene, ui, metrics)`; it recovers from an outdated or lost
 //!   surface by itself and reports whether anything was shown ([`Presented`]).
+//! - [`Renderer::set_block_textures`] takes a `hive-assets` `TextureArray`
+//!   (also on [`Offscreen`]): the pictures the faces of blocks show. A mesh
+//!   vertex and a face of a [`CubeInstance`] name a layer of it; a layer in
+//!   use is sampled (nearest when magnified, linear between mip levels when
+//!   minified, repeating), any other number, [`NO_TEXTURE`](hive_mesh::NO_TEXTURE)
+//!   included, shows the face's color. With no array, an empty one or the
+//!   setting `textures` off, every face shows its color. Where each point of a
+//!   face falls in its picture is the orientation table of
+//!   `docs/ARCHITECTURE.md`, computed in `cube.wgsl` and `mesh.wgsl`.
 //! - [`RenderSettings`] and [`Renderer::apply_settings`]: `vsync` picks the
 //!   present mode and reconfigures the surface when it changes;
 //!   `chunk_borders` draws the twelve edges of each scene chunk's box (1 px
@@ -28,7 +37,8 @@
 //!   keeps the depth it has with the wireframe off), and with
 //!   `Wireframe::XRay` also the edges of the faces hidden behind others, in
 //!   grey (a second draw of the same geometry after the fill, which tests
-//!   against the fill's depth for what is farther). `RenderSettings` implements
+//!   against the fill's depth for what is farther); `textures` shows the block
+//!   textures (on by default). `RenderSettings` implements
 //!   [`Settings`](hive_diagnostics::Settings) under the name `render`.
 //!   [`Offscreen::apply_settings`] takes the same struct (`vsync` means
 //!   nothing there).
@@ -92,10 +102,13 @@
 //!   second pass's), about 1 to 2 px wide, and rely on every drawn face being a quad (a [`ChunkMesh`](hive_mesh::ChunkMesh)'s
 //!   or a cube's): geometry that is not quads, such as block models, needs
 //!   another way to find its edges.
-//! - It draws no shadows, specular light, more than one light, sky, textures
-//!   or anti-aliasing, and does no culling of cubes or chunks: it draws every
-//!   cube and mesh it is given (frustum culling is phase 2, textures M5). It
-//!   does not read chunks or the block registry: a chunk is a list of cubes or
+//! - It draws no shadows, specular light, more than one light, sky or
+//!   anti-aliasing, and does no culling of cubes or chunks: it draws every
+//!   cube and mesh it is given (frustum culling is phase 2). Its textures are
+//!   the block faces' color only: no transparency, normal or roughness maps,
+//!   anisotropic filtering or animation, and it decodes no picture and makes
+//!   no mip level (`hive-assets` does). It does not read chunks or the block
+//!   registry: a chunk is a list of cubes or
 //!   a mesh the caller keeps up to date, and it draws the geometry `hive-mesh`
 //!   makes without knowing which blocks it came from (ADR 0014).
 //! - It has no frame pacing and no clock: `hive` decides when a frame happens.
@@ -105,11 +118,12 @@
 //!
 //! # Invariants
 //!
-//! - It depends on two HIVE crates: `hive-diagnostics` (layer 0), for the
-//!   metrics and the settings pattern, and `hive-mesh` (layer 2), for the
-//!   vertex format of a chunk mesh, which `mesh.wgsl` is written against
-//!   (ADR 0014). `hive-world` is a dev-dependency only, to build meshes in
-//!   tests.
+//! - It depends on three HIVE crates: `hive-diagnostics` (layer 0), for the
+//!   metrics and the settings pattern, `hive-assets` (layer 1), for the
+//!   [`TextureArray`](hive_assets::TextureArray) it uploads, and `hive-mesh`
+//!   (layer 2), for the vertex format of a chunk mesh, which `mesh.wgsl` is
+//!   written against (ADR 0014). `hive-world` is a dev-dependency only, to
+//!   build meshes in tests.
 //! - A mesh is uploaded as `hive-mesh` made it: quads of 4 vertices and 6
 //!   indices, every index below the vertex count. A debug build checks this at
 //!   upload; a release build trusts it.
@@ -146,6 +160,9 @@ mod shaders;
 mod surface;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod texture_tests;
+mod textures;
 mod ui;
 
 pub use egui;

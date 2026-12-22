@@ -43,7 +43,7 @@ pub const FOV_Y_RANGE: std::ops::RangeInclusive<f32> =
 /// [`FOV_Y_RANGE`] than the other.
 pub const FOV_Y_FALLBACK: f32 = std::f32::consts::FRAC_PI_2;
 
-/// One cube to draw: 32 bytes with no padding, the layout of the instance
+/// One cube to draw: 52 bytes with no padding, the layout of the instance
 /// vertex buffer the cube pipeline reads.
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 #[repr(C)]
@@ -52,8 +52,13 @@ pub struct CubeInstance {
     pub center: [f32; 3],
     /// The length of an edge, in metres.
     pub size: f32,
-    /// Linear RGBA. The alpha is unused (always 1): cubes are opaque.
-    pub color: [f32; 4],
+    /// Linear RGB, shown by the faces that have no texture. Cubes are opaque.
+    pub color: [f32; 3],
+    /// The layer of the texture array each face shows, in the face order +X,
+    /// −X, +Y, −Y, +Z, −Z: the same numbers as a mesh vertex carries, so
+    /// [`NO_TEXTURE`](hive_mesh::NO_TEXTURE), or any layer past the array's
+    /// last, shows `color`.
+    pub textures: [u32; 6],
 }
 
 /// One frame's worth of things to draw.
@@ -172,8 +177,8 @@ mod tests {
     }
 
     #[test]
-    fn a_cube_instance_is_32_bytes_with_no_padding() {
-        assert_eq!(size_of::<CubeInstance>(), 32);
+    fn a_cube_instance_is_52_bytes_with_no_padding() {
+        assert_eq!(size_of::<CubeInstance>(), 52);
         assert_eq!(align_of::<CubeInstance>(), 4);
     }
 

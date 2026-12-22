@@ -162,6 +162,7 @@ pub(crate) async fn reload(
         meshes,
         lines,
         ui,
+        ..
     } = painters;
     match name {
         "cube" => {
@@ -219,7 +220,7 @@ mod tests {
     fn red_cube_source() -> String {
         edited(
             CUBE_SOURCE,
-            "return vec4<f32>(shade(in.normal, in.color), 1.0);",
+            "return vec4<f32>(shade(in.normal, base_color(in.texture, in.uv, in.color)), 1.0);",
             "return vec4<f32>(1.0, 0.0, 0.0, 1.0);",
         )
     }
@@ -228,7 +229,7 @@ mod tests {
     fn red_mesh_source() -> String {
         edited(
             MESH_SOURCE,
-            "return vec4<f32>(shade(in.normal, in.color), 1.0);",
+            "return vec4<f32>(shade(in.normal, base_color(in.texture, in.uv, in.color)), 1.0);",
             "return vec4<f32>(1.0, 0.0, 0.0, 1.0);",
         )
     }
@@ -265,7 +266,8 @@ mod tests {
         [CubeInstance {
             center: [0.0, 0.0, -3.0],
             size: 1.0,
-            color: [0.5, 0.5, 0.5, 1.0],
+            color: [0.5; 3],
+            textures: [hive_mesh::NO_TEXTURE; 6],
         }]
     }
 
@@ -395,7 +397,7 @@ mod tests {
 
         let broken = edited(
             CUBE_SOURCE,
-            "return vec4<f32>(shade(in.normal, in.color), 1.0);",
+            "return vec4<f32>(shade(in.normal, base_color(in.texture, in.uv, in.color)), 1.0);",
             "return 1.0;",
         );
         let error = block_reload(&mut target, "cube", &broken).expect_err("type error");
@@ -572,7 +574,7 @@ mod tests {
 
         let broken = edited(
             MESH_SOURCE,
-            "return vec4<f32>(shade(in.normal, in.color), 1.0);",
+            "return vec4<f32>(shade(in.normal, base_color(in.texture, in.uv, in.color)), 1.0);",
             "return 1.0;",
         );
         let error = block_reload(&mut target, "mesh", &broken).expect_err("type error");

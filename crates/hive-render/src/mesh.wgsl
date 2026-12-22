@@ -12,6 +12,52 @@ struct Camera {
 };
 @group(0) @binding(0) var<uniform> camera: Camera;
 
+// The blocks' texture array and the number of its layers in use (`textures.rs`):
+// 0 with the setting off or with no textures, so no face is textured then.
+struct Textures {
+    layers: u32,
+};
+@group(1) @binding(0) var block_textures: texture_2d_array<f32>;
+@group(1) @binding(1) var block_sampler: sampler;
+@group(1) @binding(2) var<uniform> textures: Textures;
+
+// Where a point of a face falls in its texture, `u` to the right and `v` down
+// as seen from outside: a side face's top row is towards +Y, the top face's
+// towards -Z and the bottom face's towards +Z (the table of
+// ARCHITECTURE.md). Whole and negative numbers are fine, the sampler repeats.
+// `mesh.wgsl` and `cube.wgsl` copy this function: they must agree.
+fn face_uv(face: u32, p: vec3<f32>) -> vec2<f32> {
+    switch face {
+        case 0u: {
+            return vec2<f32>(-p.z, -p.y);
+        }
+        case 1u: {
+            return vec2<f32>(p.z, -p.y);
+        }
+        case 2u: {
+            return vec2<f32>(p.x, p.z);
+        }
+        case 3u: {
+            return vec2<f32>(p.x, -p.z);
+        }
+        case 4u: {
+            return vec2<f32>(p.x, -p.y);
+        }
+        default: {
+            return vec2<f32>(-p.x, -p.y);
+        }
+    }
+}
+
+// The color of a face before the light: the texel of its texture, or `color`
+// when `texture` is no layer in use. The sample is taken first and chosen with
+// `select`, since WebGPU allows `textureSample` only in uniform control flow
+// (an index past the array is clamped, not an error).
+fn base_color(texture: u32, uv: vec2<f32>, color: vec3<f32>) -> vec3<f32> {
+    let texel = textureSample(block_textures, block_sampler, uv, texture);
+    return select(color, texel.rgb, texture < textures.layers);
+}
+
 // The light of `cube.wgsl`, constant for constant: the two shaders must agree
 // so that a chunk looks the same drawn as cubes or as a mesh. The GPU test
 // `a_meshed_block_draws_the_pixels_of_its_cube` and the three-mode screenshot
@@ -71,8 +117,7 @@ struct Vertex {
     // 0 to 5: +X, -X, +Y, -Y, +Z, -Z (`Face::index`), the order of `cube.wgsl`.
     @location(1) face: u32,
     @location(2) color: vec3<f32>,
-    // The layer of the texture array, or `u32::MAX` for none; not read yet, the
-    // faces show `color`.
+    // The layer of the texture array, or `u32::MAX` for none.
     @location(3) texture: u32,
     // Per instance: the chunk's minimum corner, in world space.
     @location(4) origin: vec3<f32>,
@@ -85,6 +130,8 @@ struct VertexOutput {
     // The corner's coordinate in its face's quad, 0 or 1 each, interpolated
     // across the face; only `fs_wireframe` reads it.
     @location(2) quad: vec2<f32>,
+    @location(3) uv: vec2<f32>,
+    @location(4) @interpolate(flat) texture: u32,
 };
 
 // The unit vector along axis 0 (x), 1 (y) or 2 (z).
@@ -102,6 +149,10 @@ fn vs_main(vertex: Vertex, @builtin(vertex_index) index: u32) -> VertexOutput {
     out.position = camera.view_projection * vec4<f32>(vertex.origin + vertex.position, 1.0);
     out.normal = normal;
     out.color = vertex.color;
+    // The chunk-local position, so a larger quad repeats its texture with no
+    // new vertex data.
+    out.uv = face_uv(vertex.face, vertex.position);
+    out.texture = vertex.texture;
     // The corner of the quad, from the vertex's number. In an indexed draw
     // `vertex_index` is the index read from the buffer plus the draw's base
     // vertex, and `ChunkMesh` makes a quad of 4 consecutive vertices whose
@@ -116,14 +167,15 @@ fn vs_main(vertex: Vertex, @builtin(vertex_index) index: u32) -> VertexOutput {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    return vec4<f32>(shade(in.normal, in.color), 1.0);
+    return vec4<f32>(shade(in.normal, base_color(in.texture, in.uv, in.color)), 1.0);
 }
 
 // The lit color, with the quad's edges in black over it.
 @fragment
 fn fs_wireframe(in: VertexOutput) -> @location(0) vec4<f32> {
     let coverage = edge_coverage(in.quad);
-    return vec4<f32>(mix(shade(in.normal, in.color), EDGE_COLOR, coverage), 1.0);
+    let color = shade(in.normal, base_color(in.texture, in.uv, in.color));
+    return vec4<f32>(mix(color, EDGE_COLOR, coverage), 1.0);
 }
 
 // The edges of a face that is hidden behind another, in grey, and nothing

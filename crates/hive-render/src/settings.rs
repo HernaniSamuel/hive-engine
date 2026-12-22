@@ -24,6 +24,10 @@ pub struct RenderSettings {
     /// chunk drawing, loose cubes included: a debug aid to see the geometry
     /// the renderer is given. Off by default in every build profile.
     pub wireframe: Wireframe,
+    /// Show the textures of the block faces that have one. Off, every face
+    /// shows its flat color, as a block without textures always does. On by
+    /// default in every build profile.
+    pub textures: bool,
 }
 
 /// How the edges of the triangles are drawn over the scene's faces
@@ -75,12 +79,14 @@ impl Default for RenderSettings {
     /// Vsync on: the one mode every platform has, and no tearing. Chunk
     /// borders on in a debug build, where they help while developing, and off
     /// in a release build, which a player runs. The wireframe off: a debug view
-    /// turned on by hand, in every profile.
+    /// turned on by hand, in every profile. Textures on: they are the picture
+    /// the game declared.
     fn default() -> Self {
         Self {
             vsync: true,
             chunk_borders: cfg!(debug_assertions),
             wireframe: Wireframe::Off,
+            textures: true,
         }
     }
 }
@@ -96,6 +102,7 @@ impl Settings for RenderSettings {
         let mut selected = self.wireframe.index();
         visitor.choice("wireframe", Wireframe::NAMES, &mut selected);
         self.wireframe = Wireframe::from_index(selected);
+        visitor.toggle("textures", &mut self.textures);
     }
 }
 
@@ -149,14 +156,18 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_are_named_render_and_list_vsync_chunk_borders_and_the_wireframe_choice() {
+    fn the_settings_are_named_render_and_list_their_toggles_and_the_wireframe_choice() {
         let mut settings = RenderSettings::default();
         assert_eq!(settings.name(), "render");
         let mut fields = Fields::default();
         settings.visit(&mut fields);
         assert_eq!(
             fields.toggles,
-            [("vsync", true), ("chunk borders", cfg!(debug_assertions))]
+            [
+                ("vsync", true),
+                ("chunk borders", cfg!(debug_assertions)),
+                ("textures", true)
+            ]
         );
         assert_eq!(
             fields.choices,
@@ -240,6 +251,7 @@ mod tests {
         settings.visit(&mut Flip);
         assert_eq!(settings.vsync, !before.vsync);
         assert_eq!(settings.chunk_borders, !before.chunk_borders);
+        assert_eq!(settings.textures, !before.textures);
     }
 
     #[test]

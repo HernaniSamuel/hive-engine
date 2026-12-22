@@ -5,7 +5,8 @@
 //! [`Renderer`](crate::Renderer) and [`Offscreen`](crate::Offscreen), like the
 //! [cube painter](crate::cube::CubePainter) whose camera uniform it reads and
 //! whose upload rule it follows: per origin, a new version uploads whatever
-//! the chunk carries. The shader is `mesh.wgsl`.
+//! the chunk carries. The shader is `mesh.wgsl`, with the camera in group 0
+//! and the [block textures](crate::textures) in group 1.
 //!
 //! The vertices are [`MeshVertex`]es as `hive-mesh` made them, uploaded with no
 //! conversion. Their positions are chunk-local, so each chunk is one instance
@@ -25,6 +26,7 @@ use crate::cube::{ChunkPlan, PipelineKind, Pipelines, plan_chunks};
 use crate::scene::{ChunkGeometry, SceneChunk};
 use crate::settings::Wireframe;
 use crate::shaders::{MESH_SOURCE, create_module};
+use crate::textures::BlockTextureGroup;
 use crate::ui::GrowBuffer;
 
 /// How many chunk origins the instance buffer holds before it first grows (a
@@ -94,15 +96,17 @@ pub(crate) struct MeshPainter {
 
 impl MeshPainter {
     /// Builds the pipeline for a target viewed as `color_format`, reading the
-    /// camera through `camera_layout` (the cube painter's).
+    /// camera through `camera_layout` (the cube painter's) and the block
+    /// textures through the layout of `textures`.
     pub(crate) fn new(
         device: &wgpu::Device,
         color_format: wgpu::TextureFormat,
         camera_layout: &wgpu::BindGroupLayout,
+        textures: &BlockTextureGroup,
     ) -> Self {
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("hive mesh"),
-            bind_group_layouts: &[Some(camera_layout)],
+            bind_group_layouts: &[Some(camera_layout), Some(textures.layout())],
             immediate_size: 0,
         });
         let pipelines = create_pipelines(
@@ -259,18 +263,34 @@ impl MeshPainter {
     }
 
     /// Draws what [`prepare`](Self::prepare) uploaded, into a pass that has
-    /// the depth attachment, reading the camera from `camera`.
-    pub(crate) fn paint(&self, pass: &mut wgpu::RenderPass<'_>, camera: &wgpu::BindGroup) {
-        self.draw(pass, camera, self.pipelines.fill_for(self.wireframe));
+    /// the depth attachment, reading the camera from `camera` and the block
+    /// textures from `textures`.
+    pub(crate) fn paint(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        camera: &wgpu::BindGroup,
+        textures: &wgpu::BindGroup,
+    ) {
+        self.draw(
+            pass,
+            camera,
+            textures,
+            self.pipelines.fill_for(self.wireframe),
+        );
     }
 
     /// With the wireframe at `XRay`, draws the same chunks again with the
     /// pipeline of the grey edges of hidden faces, after [`paint`](Self::paint);
     /// otherwise nothing. The one `draw` serves both, so they cannot disagree
     /// on which chunk is which instance of the origins buffer.
-    pub(crate) fn paint_xray(&self, pass: &mut wgpu::RenderPass<'_>, camera: &wgpu::BindGroup) {
+    pub(crate) fn paint_xray(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        camera: &wgpu::BindGroup,
+        textures: &wgpu::BindGroup,
+    ) {
         if self.wireframe == Wireframe::XRay {
-            self.draw(pass, camera, &self.pipelines.xray);
+            self.draw(pass, camera, textures, &self.pipelines.xray);
         }
     }
 
@@ -279,6 +299,7 @@ impl MeshPainter {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         camera: &wgpu::BindGroup,
+        textures: &wgpu::BindGroup,
         pipeline: &wgpu::RenderPipeline,
     ) {
         let mut instance = 0_u32;
@@ -292,6 +313,7 @@ impl MeshPainter {
             if instance == 0 {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, camera, &[]);
+                pass.set_bind_group(1, textures, &[]);
                 pass.set_vertex_buffer(1, self.origins.buffer.slice(..));
             }
             pass.set_vertex_buffer(0, gpu.vertices.buffer.slice(..));
@@ -527,7 +549,8 @@ mod tests {
         let cube = [CubeInstance {
             center: middle,
             size: 1.0,
-            color: [color[0], color[1], color[2], 1.0],
+            color,
+            textures: [NO_TEXTURE; 6],
         }];
         let mut target = offscreen(WIDTH, HEIGHT);
         set_wireframe(&mut target, wireframe);
@@ -626,7 +649,8 @@ mod tests {
         let cubes = [CubeInstance {
             center: [-3.5, -0.5, -7.5],
             size: 1.0,
-            color: [0.5, 0.5, 0.5, 1.0],
+            color: [0.5; 3],
+            textures: [NO_TEXTURE; 6],
         }];
         let as_cubes = SceneChunk {
             origin: ORIGIN,
@@ -780,12 +804,14 @@ mod tests {
         let loose = [CubeInstance {
             center: [0.0, 0.0, -9.0],
             size: 1.0,
-            color: [0.5, 0.5, 0.5, 1.0],
+            color: [0.5; 3],
+            textures: [NO_TEXTURE; 6],
         }];
         let chunk_cubes = [CubeInstance {
             center: [0.0, 0.0, -9.0],
             size: 1.0,
-            color: [0.5, 0.5, 0.5, 1.0],
+            color: [0.5; 3],
+            textures: [NO_TEXTURE; 6],
         }; 2];
         let two = block_mesh(&[[0, 0, 0], [2, 0, 0]], grey(0.8));
         let chunks = [
@@ -842,7 +868,8 @@ mod tests {
         let cube = [CubeInstance {
             center: [4.5, 0.5, 1.0],
             size: 1.0,
-            color: [r, g, b, 1.0],
+            color: [r, g, b],
+            textures: [NO_TEXTURE; 6],
         }];
         let chunks = [with([0, 0, 0], 1, &mesh)];
         target
