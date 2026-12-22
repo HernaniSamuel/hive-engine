@@ -141,12 +141,14 @@ pub(crate) async fn checked<T>(
 
 /// Replaces the shader called `name` with `source`, if `source` works.
 ///
-/// For `cube`, `mesh` and `lines`, builds the module and the pipeline with it; for
+/// For `cube` and `mesh`, builds the module and its pipelines (the fill and the
+/// one with edges) inside one error scope and swaps them together; for `lines`,
+/// the module and the pipeline with it; for
 /// `ui`, the module and the pipeline for `ui_format`, the format its pass draws
 /// in. `ui` is checked for that format only: a source that lacks the entry
 /// point another format would need still passes. That cannot happen while
 /// `ui_format` is fixed for the renderer's life.
-/// Nothing is swapped in unless both are made without a validation error, so
+/// Nothing is swapped in unless everything is made without a validation error, so
 /// a bad source leaves the old shader drawing.
 pub(crate) async fn reload(
     gpu: &Gpu,
@@ -163,14 +165,14 @@ pub(crate) async fn reload(
     } = painters;
     match name {
         "cube" => {
-            let (_, pipeline) =
-                checked(&gpu.device, || cubes.build_pipeline(&gpu.device, source)).await?;
-            cubes.set_pipeline(pipeline);
+            let (_, pipelines) =
+                checked(&gpu.device, || cubes.build_pipelines(&gpu.device, source)).await?;
+            cubes.set_pipelines(pipelines);
         }
         "mesh" => {
-            let (_, pipeline) =
-                checked(&gpu.device, || meshes.build_pipeline(&gpu.device, source)).await?;
-            meshes.set_pipeline(pipeline);
+            let (_, pipelines) =
+                checked(&gpu.device, || meshes.build_pipelines(&gpu.device, source)).await?;
+            meshes.set_pipelines(pipelines);
         }
         "lines" => {
             let (_, pipeline) =
@@ -197,9 +199,9 @@ mod tests {
     use super::*;
     use crate::test_support::{
         CLEAR_BYTES, assert_all_pixels_near, block_mesh, clear_color, clear_scene, offscreen,
-        origin_camera, read,
+        origin_camera, read, set_wireframe,
     };
-    use crate::{ChunkGeometry, CubeInstance, Offscreen, Scene, SceneChunk, UiFrame};
+    use crate::{ChunkGeometry, CubeInstance, Offscreen, Scene, SceneChunk, UiFrame, Wireframe};
 
     const WIDTH: u32 = 64;
     const HEIGHT: u32 = 64;
@@ -217,7 +219,7 @@ mod tests {
     fn red_cube_source() -> String {
         edited(
             CUBE_SOURCE,
-            "return vec4<f32>(in.color * light, 1.0);",
+            "return vec4<f32>(shade(in.normal, in.color), 1.0);",
             "return vec4<f32>(1.0, 0.0, 0.0, 1.0);",
         )
     }
@@ -226,7 +228,7 @@ mod tests {
     fn red_mesh_source() -> String {
         edited(
             MESH_SOURCE,
-            "return vec4<f32>(in.color * light, 1.0);",
+            "return vec4<f32>(shade(in.normal, in.color), 1.0);",
             "return vec4<f32>(1.0, 0.0, 0.0, 1.0);",
         )
     }
@@ -393,7 +395,7 @@ mod tests {
 
         let broken = edited(
             CUBE_SOURCE,
-            "return vec4<f32>(in.color * light, 1.0);",
+            "return vec4<f32>(shade(in.normal, in.color), 1.0);",
             "return 1.0;",
         );
         let error = block_reload(&mut target, "cube", &broken).expect_err("type error");
@@ -423,6 +425,129 @@ mod tests {
         assert_eq!(draw_cube(&mut target), before);
     }
 
+    /// Draws the two shaders' scene: the cube or the mesh wall.
+    type DrawFn = fn(&mut Offscreen) -> Vec<u8>;
+
+    #[test]
+    fn a_source_missing_fs_wireframe_is_refused_and_both_pipelines_keep_drawing() {
+        let shaders: [(&str, &str, DrawFn); 2] = [
+            ("cube", CUBE_SOURCE, draw_cube),
+            ("mesh", MESH_SOURCE, draw_mesh),
+        ];
+        for (name, source, draw) in shaders {
+            let mut target = offscreen(WIDTH, HEIGHT);
+            let off = draw(&mut target);
+            set_wireframe(&mut target, Wireframe::On);
+            let on = draw(&mut target);
+            assert_ne!(on, off, "{name}: the wireframe draws edges");
+
+            // The module is fine and `fs_main` is there; the edged pipeline is
+            // the one that cannot be made, and with it the whole reload.
+            let broken = edited(source, "fn fs_wireframe", "fn fragment_wireframe");
+            let error = block_reload(&mut target, name, &broken).expect_err("no fs_wireframe");
+            assert!(
+                matches!(error, ShaderError::Invalid(_)),
+                "{name}: {error:?}"
+            );
+
+            assert_eq!(draw(&mut target), on, "{name}: the edged pipeline changed");
+            set_wireframe(&mut target, Wireframe::Off);
+            assert_eq!(draw(&mut target), off, "{name}: the fill pipeline changed");
+        }
+    }
+
+    #[test]
+    fn a_source_missing_fs_xray_is_refused_and_the_three_pipelines_keep_drawing() {
+        let shaders: [(&str, &str, DrawFn); 2] = [
+            ("cube", CUBE_SOURCE, draw_cube),
+            ("mesh", MESH_SOURCE, draw_mesh),
+        ];
+        for (name, source, draw) in shaders {
+            let mut target = offscreen(WIDTH, HEIGHT);
+            let off = draw(&mut target);
+            set_wireframe(&mut target, Wireframe::On);
+            let on = draw(&mut target);
+            set_wireframe(&mut target, Wireframe::XRay);
+            let xray = draw(&mut target);
+            assert_ne!(xray, on, "{name}: x-ray draws grey edges");
+
+            // `fs_main` and `fs_wireframe` are there; the x-ray pipeline is
+            // the one that cannot be made, and with it the whole reload.
+            let broken = edited(source, "fn fs_xray", "fn fragment_xray");
+            let error = block_reload(&mut target, name, &broken).expect_err("no fs_xray");
+            assert!(
+                matches!(error, ShaderError::Invalid(_)),
+                "{name}: {error:?}"
+            );
+
+            assert_eq!(
+                draw(&mut target),
+                xray,
+                "{name}: the x-ray pipeline changed"
+            );
+            set_wireframe(&mut target, Wireframe::On);
+            assert_eq!(draw(&mut target), on, "{name}: the edged pipeline changed");
+            set_wireframe(&mut target, Wireframe::Off);
+            assert_eq!(draw(&mut target), off, "{name}: the fill pipeline changed");
+        }
+    }
+
+    #[test]
+    fn a_valid_source_swaps_the_x_ray_pipeline_too() {
+        let shaders: [(&str, &str, DrawFn); 2] = [
+            ("cube", CUBE_SOURCE, draw_cube),
+            ("mesh", MESH_SOURCE, draw_mesh),
+        ];
+        for (name, source, draw) in shaders {
+            let mut target = offscreen(WIDTH, HEIGHT);
+            set_wireframe(&mut target, Wireframe::XRay);
+            let before = draw(&mut target);
+
+            let changed = edited(
+                source,
+                "const XRAY_COLOR: vec3<f32> = vec3<f32>(0.35, 0.35, 0.35);",
+                "const XRAY_COLOR: vec3<f32> = vec3<f32>(1.0, 1.0, 1.0);",
+            );
+            block_reload(&mut target, name, &changed).expect("valid source");
+            let after = draw(&mut target);
+            assert_ne!(after, before, "{name}: the x-ray edges did not change");
+            // Only the grey edges changed: with the x-ray color white they
+            // are lighter, and nothing else is.
+            assert!(
+                before.iter().zip(&after).all(|(b, a)| a >= b),
+                "{name}: a channel is darker"
+            );
+        }
+    }
+
+    #[test]
+    fn a_valid_source_swaps_the_edged_pipeline_too() {
+        let shaders: [(&str, &str, DrawFn); 2] = [
+            ("cube", CUBE_SOURCE, draw_cube),
+            ("mesh", MESH_SOURCE, draw_mesh),
+        ];
+        for (name, source, draw) in shaders {
+            let mut target = offscreen(WIDTH, HEIGHT);
+            set_wireframe(&mut target, Wireframe::On);
+            let before = draw(&mut target);
+
+            let red = edited(
+                source,
+                "const EDGE_COLOR: vec3<f32> = vec3<f32>(0.0, 0.0, 0.0);",
+                "const EDGE_COLOR: vec3<f32> = vec3<f32>(1.0, 0.0, 0.0);",
+            );
+            block_reload(&mut target, name, &red).expect("valid source");
+            let after = draw(&mut target);
+            let red_pixels = |rgba: &[u8]| {
+                rgba.chunks_exact(4)
+                    .filter(|p| p[0] > 200 && p[1] < 40 && p[2] < 40)
+                    .count()
+            };
+            assert_eq!(red_pixels(&before), 0, "{name}");
+            assert!(red_pixels(&after) > 20, "{name}: the edges are not red");
+        }
+    }
+
     #[test]
     fn a_valid_mesh_source_changes_the_picture_and_the_embedded_one_does_not() {
         let mut target = offscreen(WIDTH, HEIGHT);
@@ -447,7 +572,7 @@ mod tests {
 
         let broken = edited(
             MESH_SOURCE,
-            "return vec4<f32>(in.color * light, 1.0);",
+            "return vec4<f32>(shade(in.normal, in.color), 1.0);",
             "return 1.0;",
         );
         let error = block_reload(&mut target, "mesh", &broken).expect_err("type error");

@@ -43,6 +43,7 @@ use hive_platform::window::{run_event_loop, show_fatal_error};
 use hive_render::{RenderError, Renderer};
 
 pub use drawing::ChunkDrawing;
+pub use hive_render::Wireframe;
 pub use screenshot::{Image, Screenshot, ScreenshotError, screenshot};
 
 use crate::{Game, Runner, SetupError, TickRate};

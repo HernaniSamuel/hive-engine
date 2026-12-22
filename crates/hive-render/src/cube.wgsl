@@ -22,6 +22,51 @@ const SUN_DIRECTION: vec3<f32> = normalize(vec3<f32>(0.3, 1.0, 0.5));
 const AMBIENT: f32 = 0.25;
 const DIFFUSE: f32 = 0.75;
 
+// The lit color of a face with `normal` and `color`: the light of `fs_main`
+// and of `fs_wireframe`.
+fn shade(normal: vec3<f32>, color: vec3<f32>) -> vec3<f32> {
+    let light = AMBIENT + DIFFUSE * max(dot(normal, SUN_DIRECTION), 0.0);
+    return color * light;
+}
+
+// The edges of a quad, drawn in the fragment shader by `fs_wireframe`. `quad`
+// is the fragment's coordinate in the face's quad, (0, 0) to (1, 1), with the
+// two triangles sharing the diagonal u = v. For each of the five edges the
+// distance to it is measured in the quantity that is zero on it (u, v or
+// u - v) and compared with how much that quantity changes across one pixel
+// (`fwidthFine`): the edge covers the fragment fully within half a pixel and
+// not at all past one and a half, a smooth border so that an adapter that
+// rounds a derivative differently shades a pixel a little differently instead
+// of flipping it. An edge shared by two faces is then about 2 px wide and a
+// silhouette about 1 px. `mesh.wgsl` copies this function: the two must agree
+// so that cubes and meshes draw the same edges.
+const EDGE_INNER: f32 = 0.5;
+const EDGE_OUTER: f32 = 1.5;
+// Keeps the two limits of `smoothstep` apart on a face seen edge-on, where the
+// derivative is 0 (`smoothstep` is undefined when they are equal).
+const MIN_WIDTH: f32 = 1e-6;
+const EDGE_COLOR: vec3<f32> = vec3<f32>(0.0, 0.0, 0.0);
+// The edges of hidden faces in `fs_xray`: mid grey, linear (about sRGB 0.63),
+// so that it reads against the black of the visible edges and against the
+// faces of any color.
+const XRAY_COLOR: vec3<f32> = vec3<f32>(0.35, 0.35, 0.35);
+// Less coverage than one level of an 8-bit channel is not drawn at all.
+const XRAY_MIN_COVERAGE: f32 = 1.0 / 255.0;
+
+// How much of the fragment the edges cover, 0 to 1. The derivatives are taken
+// first, before any branch on the fragment's data: WebGPU computes them only
+// in uniform control flow.
+fn edge_coverage(quad: vec2<f32>) -> f32 {
+    let diagonal = quad.x - quad.y;
+    let width_u = max(fwidthFine(quad.x), MIN_WIDTH);
+    let width_v = max(fwidthFine(quad.y), MIN_WIDTH);
+    let width_d = max(fwidthFine(diagonal), MIN_WIDTH);
+    let along_u = 1.0 - smoothstep(EDGE_INNER * width_u, EDGE_OUTER * width_u, min(quad.x, 1.0 - quad.x));
+    let along_v = 1.0 - smoothstep(EDGE_INNER * width_v, EDGE_OUTER * width_v, min(quad.y, 1.0 - quad.y));
+    let across = 1.0 - smoothstep(EDGE_INNER * width_d, EDGE_OUTER * width_d, abs(diagonal));
+    return max(max(along_u, along_v), across);
+}
+
 struct Instance {
     @location(0) center: vec3<f32>,
     @location(1) size: f32,
@@ -32,6 +77,9 @@ struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) @interpolate(flat) normal: vec3<f32>,
     @location(1) @interpolate(flat) color: vec3<f32>,
+    // The corner's coordinate in its face's quad, 0 or 1 each, interpolated
+    // across the face; only `fs_wireframe` reads it.
+    @location(2) quad: vec2<f32>,
 };
 
 // The unit vector along axis 0 (x), 1 (y) or 2 (z).
@@ -75,11 +123,33 @@ fn vs_main(@builtin(vertex_index) vertex: u32, instance: Instance) -> VertexOutp
     out.position = camera.view_projection * vec4<f32>(world, 1.0);
     out.normal = normal;
     out.color = instance.color.rgb;
+    // The step's -1 or +1 as the quad's 0 or 1. The two triangles share the
+    // corners (-,-) and (+,+), so the diagonal is u = v, as in `mesh.wgsl`.
+    out.quad = vec2<f32>(step_across + 1.0, step_up + 1.0) * 0.5;
     return out;
 }
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let light = AMBIENT + DIFFUSE * max(dot(in.normal, SUN_DIRECTION), 0.0);
-    return vec4<f32>(in.color * light, 1.0);
+    return vec4<f32>(shade(in.normal, in.color), 1.0);
+}
+
+// The lit color, with the quad's edges in black over it.
+@fragment
+fn fs_wireframe(in: VertexOutput) -> @location(0) vec4<f32> {
+    let coverage = edge_coverage(in.quad);
+    return vec4<f32>(mix(shade(in.normal, in.color), EDGE_COLOR, coverage), 1.0);
+}
+
+// The edges of a face that is hidden behind another, in grey, and nothing
+// elsewhere: the pipeline blends the coverage as alpha over what is drawn. The
+// coverage, and with it the derivatives, comes before the `discard`, which
+// makes the control flow after it non-uniform.
+@fragment
+fn fs_xray(in: VertexOutput) -> @location(0) vec4<f32> {
+    let coverage = edge_coverage(in.quad);
+    if coverage < XRAY_MIN_COVERAGE {
+        discard;
+    }
+    return vec4<f32>(XRAY_COLOR, coverage);
 }

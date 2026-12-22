@@ -242,16 +242,37 @@ window and in screenshots alike. The mode and `remesh every frame` are the
 panel's `chunks` settings group (`ChunkSettings`, next to `render`); the group
 is the app's, not the renderer's, since what a mesher does is not the
 renderer's. The camera uniform
-is written for every scene, with cubes or without. The scene pass ends with
-the chunks' *borders* when `RenderSettings::chunk_borders` is on (default: in
-a debug build): the twelve edges of each scene chunk's box, empty chunks too,
+is written for every scene, with cubes or without. With
+`RenderSettings::wireframe` `On` (default `Off`, in every profile) the cubes and
+the meshes are drawn by a second pipeline of the same state whose fragment entry
+point, `fs_wireframe`, mixes black into the lit color where the fragment is near
+an edge of its quad: each vertex carries its corner's coordinate in the quad
+(`cube.wgsl`: from the corner the vertex shader already computes; `mesh.wgsl`:
+`vertex_index % 4`, which relies on `ChunkMesh`'s quads of 4 consecutive vertices
+and a draw's base vertex staying a multiple of 4), and the edge test, copied in
+both shaders, measures the distance to the four sides and the diagonal in pixels
+with `fwidthFine`, about 1 px for a silhouette and 2 px for an edge two faces
+share. It adds no draw and no depth change, so faces keep the depth they have
+with the wireframe off. With `XRay` the edged fill is followed, in the same pass,
+by a third pipeline per shader (`fs_xray`) that draws the same buffers again for the
+edges of the faces behind others, in grey: depth `Less` against the fill's (a
+face is hidden where it is farther; reverse-Z), no depth write, no back-face
+culling (the far side of a shape is geometry the mesher made), alpha blending of
+the edge's coverage, and a small slope-scaled bias towards the camera so that a
+hidden face's edge lying on a visible one loses the test and the black stays
+black. The cube painter and the mesh painter each walk their chunks with one
+function for both draws, and `render.triangles` stays the fill's count. The
+three pipelines of a shader are built together, so a reload of `cube` or `mesh`
+swaps all or none. The scene pass ends with the chunks' *borders* when `RenderSettings::chunk_borders` is on (default: in
+a debug build; after the x-ray edges, so they stay on top): the twelve edges of each scene chunk's box, empty chunks too,
 1 px lines (`LineList`) in one color (`lines.wgsl`), with no depth test so they
 show through the cubes, using the camera uniform and bind group of the cubes.
 The corners are `f32` from `origin` and `size`, uploaded every frame (288 bytes
 a chunk). The *ui* pass follows (below). Both `Renderer` and `Offscreen` encode
 them through one function and build the cube, mesh and line pipelines through
 one constructor each, so they cannot draw differently; `Offscreen::apply_settings`
-takes the same `RenderSettings` (only `chunk_borders` means anything there).
+takes the same `RenderSettings` (only `chunk_borders` and `wireframe` mean
+anything there).
 The scene pass's CPU time (uploading the camera, the cubes, the meshes and the
 changed chunks, encoding) is the metric `render.scene`.
 
@@ -311,8 +332,12 @@ the game's ticks wrote (`client/chunks.rs`, the same cache as the window's, so
 the two pictures are drawn alike), `Screenshot::chunk_borders` says whether
 their borders are on: the screenshot applies it to its `Offscreen`, so a picture
 does not depend on the build profile, and `Screenshot::chunk_drawing` is the
-`ChunkDrawing` the chunks are built in. A test renders one world in the three
-modes and finds the pictures equal within a stated tolerance. The cache meshes
+`ChunkDrawing` the chunks are built in. `Screenshot::wireframe` (`Wireframe`,
+re-exported by `hive`) is applied the same way, so the edges of the triangles
+(`on`) and the hidden ones (`x-ray`) are in a picture only when the spec says.
+A test renders one world in the three modes and finds the pictures equal within
+a stated tolerance, with the wireframe off and on, and with `x-ray` for the cubes
+and the naive mesh. The cache meshes
 in the first of a panel scene's three renders and not in the later two, so the
 panel lists `mesh.chunks` with a maximum of 1.
 
@@ -406,6 +431,6 @@ run their tests under Miri.
   is `crates/hive-mesh/tests/meshers.rs`.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
   and the model for the next ones; it declares four blocks and fills one chunk
-  of test shapes (`--screenshot chunk`).
+  of test shapes (`--screenshot chunk`, `panel`, `wireframe`, `xray`).
 
 This section lists more entry points as code appears.

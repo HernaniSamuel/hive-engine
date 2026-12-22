@@ -4,7 +4,8 @@
 //! This crate implements the "Presentation" layer of `docs/ARCHITECTURE.md`
 //! and, from phase 3, its contract 3 (the render graph). Until the graph
 //! exists its pass list is two passes: the scene (clear the target, then draw
-//! lit cubes and chunk meshes with a depth buffer, then the chunks' borders),
+//! lit cubes and chunk meshes with a depth buffer, then the x-ray edges when
+//! asked, then the chunks' borders),
 //! then the debug UI over it (ADR 0006). It reports its timings as metrics (contract 5) and takes
 //! its quality settings as a struct (contract 4).
 //!
@@ -21,7 +22,13 @@
 //!   present mode and reconfigures the surface when it changes;
 //!   `chunk_borders` draws the twelve edges of each scene chunk's box (1 px
 //!   lines, one color, over everything, `lines.wgsl`; on by default in a debug
-//!   build). `RenderSettings` implements
+//!   build); `wireframe` draws the edges of every visible triangle in black
+//!   over its face (`Wireframe::On`; cubes and meshes alike, computed in the
+//!   fragment shader from the quad coordinate each vertex carries, so a face
+//!   keeps the depth it has with the wireframe off), and with
+//!   `Wireframe::XRay` also the edges of the faces hidden behind others, in
+//!   grey (a second draw of the same geometry after the fill, which tests
+//!   against the fill's depth for what is farther). `RenderSettings` implements
 //!   [`Settings`](hive_diagnostics::Settings) under the name `render`.
 //!   [`Offscreen::apply_settings`] takes the same struct (`vsync` means
 //!   nothing there).
@@ -81,7 +88,10 @@
 //!   blocks the thread, so it is not meant for the web's page thread.
 //! - It draws no line but the chunk borders, and none wider than 1 px: lines
 //!   drawn by games (block outlines, boxes) come with the milestone that needs
-//!   them.
+//!   them. The wireframe's edges are the fill's own shading (and, in x-ray, the
+//!   second pass's), about 1 to 2 px wide, and rely on every drawn face being a quad (a [`ChunkMesh`](hive_mesh::ChunkMesh)'s
+//!   or a cube's): geometry that is not quads, such as block models, needs
+//!   another way to find its edges.
 //! - It draws no shadows, specular light, more than one light, sky, textures
 //!   or anti-aliasing, and does no culling of cubes or chunks: it draws every
 //!   cube and mesh it is given (frustum culling is phase 2, textures M5). It
@@ -148,7 +158,7 @@ pub use scene::{
     ChunkGeometry, CubeInstance, FOV_Y_FALLBACK, FOV_Y_RANGE, Scene, SceneCamera, SceneChunk,
     view_projection,
 };
-pub use settings::RenderSettings;
+pub use settings::{RenderSettings, Wireframe};
 pub use shaders::{SHADER_FILES, ShaderError, ShaderFile};
 pub use surface::{SurfaceAction, SurfaceStatus, clamp_size, surface_action, surface_formats};
 pub use ui::UiFrame;

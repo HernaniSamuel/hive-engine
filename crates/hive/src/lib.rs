@@ -42,7 +42,8 @@
 //!   panel, with no window (desktop only). Both draw the world's chunks as
 //!   `hive-mesh`'s face-culling mesh by default; the panel's `chunks` group
 //!   switches live to the naive mesh or to M3's instanced cubes
-//!   ([`ChunkDrawing`], which a [`Screenshot`] states too).
+//!   ([`ChunkDrawing`], which a [`Screenshot`] states too, as it does the
+//!   [`Wireframe`] of the renderer's debug view).
 //!
 //! # What it deliberately does not do
 //!
@@ -86,7 +87,7 @@ mod world;
 
 #[cfg(feature = "client")]
 pub use client::{
-    ChunkDrawing, Config, Image, RunError, Screenshot, ScreenshotError, run, screenshot,
+    ChunkDrawing, Config, Image, RunError, Screenshot, ScreenshotError, Wireframe, run, screenshot,
 };
 pub use clock::{FixedClock, TickRate};
 pub use collector::InputCollector;

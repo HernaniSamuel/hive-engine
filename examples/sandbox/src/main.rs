@@ -36,8 +36,10 @@
 //! start view after a fixed number of ticks, the culling mesh, chunk borders on) to
 //! `target/screenshots/chunk.png` without opening a window, and exits: how
 //! agents see what a step draws. The scene `panel` is the same with the debug
-//! panel. It is desktop only and
-//! takes no other argument.
+//! panel; `wireframe` is the same as `chunk` with the edges of every visible
+//! triangle drawn over the faces, and `xray` is the naive mesh with the edges of
+//! the hidden faces too (the panel's `wireframe` choice, `on` and `x-ray`). It is
+//! desktop only and takes no other argument.
 //!
 //! It depends only on `hive` (layer 5 of `docs/ARCHITECTURE.md`) and has no
 //! `cfg` for the platform: `hive::run` and `hive::screenshot` do that work.
@@ -52,7 +54,8 @@ use std::path::PathBuf;
 use hive::math::{Quat, Vec3};
 use hive::{
     ActionId, BlockDef, BlockId, Button, Camera, ChunkDrawing, Color, Config, Frame, Game, Look,
-    ParamId, PresentInput, Screenshot, Setup, SetupError, TickInput, TickRate, World, WorldPos,
+    ParamId, PresentInput, Screenshot, Setup, SetupError, TickInput, TickRate, Wireframe, World,
+    WorldPos,
 };
 
 /// Seconds the hue takes to turn once, at any tick rate.
@@ -485,6 +488,12 @@ enum Scene {
     Chunk,
     /// The same, with the debug panel over it.
     Panel,
+    /// The same as `Chunk`, with the edges of every visible triangle drawn
+    /// over the faces (`Wireframe::On`).
+    Wireframe,
+    /// The chunk as the naive mesh, with the edges of the hidden faces too
+    /// (`Wireframe::XRay`): the faces between blocks show through.
+    XRay,
 }
 
 /// Ticks of the scenes `chunk` and `panel`, at `SCREENSHOT_HZ`; the first one
@@ -513,13 +522,15 @@ fn screenshot_dir() -> PathBuf {
 }
 
 impl Scene {
-    const ALL: [Self; 2] = [Self::Chunk, Self::Panel];
+    const ALL: [Self; 4] = [Self::Chunk, Self::Panel, Self::Wireframe, Self::XRay];
 
     /// The name on the command line and in the file name.
     fn name(self) -> &'static str {
         match self {
             Self::Chunk => "chunk",
             Self::Panel => "panel",
+            Self::Wireframe => "wireframe",
+            Self::XRay => "xray",
         }
     }
 
@@ -547,8 +558,19 @@ impl Scene {
             // build (`RenderSettings::chunk_borders` is on in debug only).
             chunk_borders: true,
             // What the window starts with, stated so that a change of the
-            // default does not change the scenes.
-            chunk_drawing: ChunkDrawing::CullingMesh,
+            // default does not change the scenes. `xray` is the naive mesh,
+            // whose faces between blocks the x-ray shows.
+            chunk_drawing: match self {
+                Self::XRay => ChunkDrawing::NaiveMesh,
+                _ => ChunkDrawing::CullingMesh,
+            },
+            // Off unless the scene is about the edges, stated like the two
+            // above.
+            wireframe: match self {
+                Self::Wireframe => Wireframe::On,
+                Self::XRay => Wireframe::XRay,
+                _ => Wireframe::Off,
+            },
         }
     }
 }
@@ -784,6 +806,32 @@ mod tests {
             parse_command(args(&["--screenshot", "panel"])).unwrap(),
             Command::Screenshot(Scene::Panel)
         );
+        assert_eq!(
+            parse_command(args(&["--screenshot", "wireframe"])).unwrap(),
+            Command::Screenshot(Scene::Wireframe)
+        );
+        assert_eq!(
+            parse_command(args(&["--screenshot", "xray"])).unwrap(),
+            Command::Screenshot(Scene::XRay)
+        );
+    }
+
+    /// Every scene states its drawing, wireframe and borders, so none depends on
+    /// a default: `wireframe` is the culling mesh with `on`, `xray` the naive
+    /// mesh with `x-ray`, and the others have it `off`; the borders are on in all.
+    #[test]
+    fn the_scenes_carry_their_drawing_and_wireframe() {
+        for (scene, drawing, wireframe) in [
+            (Scene::Chunk, ChunkDrawing::CullingMesh, Wireframe::Off),
+            (Scene::Panel, ChunkDrawing::CullingMesh, Wireframe::Off),
+            (Scene::Wireframe, ChunkDrawing::CullingMesh, Wireframe::On),
+            (Scene::XRay, ChunkDrawing::NaiveMesh, Wireframe::XRay),
+        ] {
+            let spec = scene.spec();
+            assert_eq!(spec.chunk_drawing, drawing, "{}", scene.name());
+            assert_eq!(spec.wireframe, wireframe, "{}", scene.name());
+            assert!(spec.chunk_borders, "{}", scene.name());
+        }
     }
 
     #[test]
@@ -791,7 +839,9 @@ mod tests {
         let message = |a: &[&str]| parse_command(args(a)).unwrap_err().to_string();
         let unknown = message(&["--screenshot", "nope"]);
         assert!(
-            unknown.contains("\"nope\"") && unknown.contains("chunk") && unknown.contains("panel"),
+            ["\"nope\"", "chunk", "panel", "wireframe", "xray"]
+                .iter()
+                .all(|name| unknown.contains(name)),
             "{unknown}"
         );
         let missing = message(&["--screenshot"]);

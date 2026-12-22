@@ -7,10 +7,12 @@ use std::sync::{Mutex, PoisonError};
 
 use glam::{Quat, Vec3};
 use hive_diagnostics::{Instant, Metric, Metrics};
-use hive_mesh::{BlockTable, ChunkMesh, ChunkView, CullingMesher, Mesher};
+use hive_mesh::{BlockTable, ChunkMesh, ChunkView, CullingMesher, Mesher, NaiveMesher};
 use hive_world::{BlockProperties, ChunkPos, RegistryBuilder, World, WorldPos};
 
-use crate::{Offscreen, RenderError, RenderSettings, Scene, SceneCamera, view_projection};
+use crate::{
+    Offscreen, RenderError, RenderSettings, Scene, SceneCamera, Wireframe, view_projection,
+};
 
 /// Held while a test creates its device. Creating many wgpu instances at once
 /// (one per test thread, 16 on a typical desktop) intermittently deadlocks in
@@ -33,6 +35,17 @@ pub(crate) fn try_offscreen(width: u32, height: u32) -> Result<Offscreen, Render
         ..RenderSettings::default()
     });
     Ok(target)
+}
+
+/// Draws `target`'s next frames with `wireframe`, the borders off (as
+/// [`try_offscreen`] leaves them, so that a picture does not depend on the
+/// build profile).
+pub(crate) fn set_wireframe(target: &mut Offscreen, wireframe: Wireframe) {
+    target.apply_settings(&RenderSettings {
+        chunk_borders: false,
+        wireframe,
+        ..RenderSettings::default()
+    });
 }
 
 /// The linear value of an sRGB channel in 0..=1 (IEC 61966-2-1); the same
@@ -154,6 +167,17 @@ pub(crate) fn gauge(metrics: &Metrics, metric: Metric) -> u64 {
 /// made by the face-culling mesher: six quads for a block that touches no
 /// other, so the cells are meant to be apart.
 pub(crate) fn block_mesh(cells: &[[i32; 3]], color: [f32; 3]) -> ChunkMesh {
+    mesh_of_blocks(&CullingMesher, cells, color)
+}
+
+/// [`block_mesh`] made by the naive mesher: six quads for every block, the
+/// faces between touching blocks included.
+pub(crate) fn naive_block_mesh(cells: &[[i32; 3]], color: [f32; 3]) -> ChunkMesh {
+    mesh_of_blocks(&NaiveMesher, cells, color)
+}
+
+/// The mesh `mesher` makes of the blocks of [`block_mesh`].
+fn mesh_of_blocks(mesher: &dyn Mesher, cells: &[[i32; 3]], color: [f32; 3]) -> ChunkMesh {
     let mut builder = RegistryBuilder::new();
     let stone = builder
         .register(
@@ -174,7 +198,7 @@ pub(crate) fn block_mesh(cells: &[[i32; 3]], color: [f32; 3]) -> ChunkMesh {
     let pos = ChunkPos::new(0, 0, 0).expect("the origin chunk exists");
     let view = ChunkView::new(&world, &table, pos).expect("the blocks made the chunk");
     let mut mesh = ChunkMesh::new();
-    CullingMesher.mesh(&view, &mut mesh);
+    mesher.mesh(&view, &mut mesh);
     mesh
 }
 

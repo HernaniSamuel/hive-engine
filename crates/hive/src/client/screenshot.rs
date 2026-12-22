@@ -17,7 +17,7 @@ use hive_diagnostics::{Instant, Metrics, Settings, Stopwatch};
 use hive_platform::IS_WEB;
 use hive_platform::window::block_on;
 use hive_render::egui::{Pos2, RawInput, Rect, Vec2};
-use hive_render::{CubeInstance, Offscreen, RenderError, RenderSettings};
+use hive_render::{CubeInstance, Offscreen, RenderError, RenderSettings, Wireframe};
 
 use super::chunks::ChunkCache;
 use super::debug::{DebugPanel, FrameTimer, PanelFrame};
@@ -55,6 +55,11 @@ pub struct Screenshot {
     /// rasterizer does with equal triangles. As with the borders, it is set
     /// here and not left to a default, so that a picture says how it was made.
     pub chunk_drawing: ChunkDrawing,
+    /// How the edges of the triangles are drawn over the faces
+    /// ([`RenderSettings::wireframe`], the `wireframe` choice of the panel's
+    /// `render` group). Set here, like the borders: the build profile and
+    /// `RenderSettings::default` do not decide it.
+    pub wireframe: Wireframe,
 }
 
 /// A rendered picture: `width * height` pixels, RGBA, 8 bits per channel,
@@ -206,10 +211,11 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
     }
 
     let mut panel = spec.debug_panel.then(|| DebugPanel::new(spec.tick_rate));
-    // Every other setting is the default; the borders are the spec's, so the
-    // picture is the same in a debug and a release build.
+    // Every other setting is the default; the borders and the wireframe are
+    // the spec's, so the picture is the same in a debug and a release build.
     let mut settings = RenderSettings {
         chunk_borders: spec.chunk_borders,
+        wireframe: spec.wireframe,
         ..RenderSettings::default()
     };
     offscreen.apply_settings(&settings);
@@ -358,6 +364,7 @@ mod tests {
             debug_panel: false,
             chunk_borders: false,
             chunk_drawing: ChunkDrawing::default(),
+            wireframe: Wireframe::Off,
         }
     }
 
@@ -571,46 +578,169 @@ mod tests {
         (largest, differing)
     }
 
-    #[test]
-    fn the_three_drawing_modes_give_the_same_picture() {
-        let shoot_as = |chunk_drawing| {
-            let spec = Screenshot {
-                width: 320,
-                height: 180,
-                chunk_drawing,
-                ..spec(1, 30)
-            };
-            shoot(Shapes::default(), &spec).unwrap()
+    /// The `Shapes` world as a 320x180 picture, drawn as `chunk_drawing` with
+    /// `wireframe`.
+    fn shoot_shapes(chunk_drawing: ChunkDrawing, wireframe: Wireframe) -> Image {
+        let spec = Screenshot {
+            width: 320,
+            height: 180,
+            chunk_drawing,
+            wireframe,
+            ..spec(1, 30)
         };
-        let cubes = shoot_as(ChunkDrawing::Cubes);
-        let naive = shoot_as(ChunkDrawing::NaiveMesh);
-        let culling = shoot_as(ChunkDrawing::CullingMesh);
+        shoot(Shapes::default(), &spec).unwrap()
+    }
 
-        // The picture shows something: not the clear color alone.
-        let clear = cubes.pixel(0, 0);
-        let drawn = cubes
+    /// The pictures of `Shapes` in the three drawing modes, in the order
+    /// cubes, naive mesh, culling mesh.
+    fn shapes_in_the_three_modes(wireframe: Wireframe) -> [Image; 3] {
+        [
+            ChunkDrawing::Cubes,
+            ChunkDrawing::NaiveMesh,
+            ChunkDrawing::CullingMesh,
+        ]
+        .map(|drawing| shoot_shapes(drawing, wireframe))
+    }
+
+    /// Equal triangles through equal vertices rasterize alike, and the hidden
+    /// faces the naive mesh and the cubes keep lie inside the shapes, behind
+    /// faces that are drawn. Measured on the software adapter (WARP): no pixel
+    /// differs at all, in either comparison. The slack is for another driver
+    /// rasterizing the cube shader's and the mesh shader's identical vertices a
+    /// hair apart: up to 2 levels in a channel is the same picture, and at most
+    /// 0.5% of the pixels (288 of 57 600) may be more than that off, which
+    /// covers a few pixels on silhouettes.
+    fn assert_same_picture(name: &str, a: &Image, b: &Image) {
+        let budget = 320 * 180 / 200;
+        let (largest, differing) = compare(a, b, 2);
+        assert!(
+            differing <= budget,
+            "{name}: {differing} pixels differ by more than 2 levels (largest difference {largest})"
+        );
+    }
+
+    /// How many pixels of `image` are not the clear color of its corner.
+    fn drawn_pixels(image: &Image) -> usize {
+        let clear = image.pixel(0, 0);
+        image
             .rgba
             .chunks_exact(4)
             .filter(|p| p[..3] != clear[..3])
-            .count();
+            .count()
+    }
+
+    #[test]
+    fn the_three_drawing_modes_give_the_same_picture() {
+        let [cubes, naive, culling] = shapes_in_the_three_modes(Wireframe::Off);
+
+        // The picture shows something: not the clear color alone.
+        let drawn = drawn_pixels(&cubes);
         assert!(drawn > 320 * 180 / 10, "only {drawn} pixels are drawn");
 
-        // Equal triangles through equal vertices rasterize alike, and the hidden
-        // faces the naive mesh and the cubes keep lie inside the shapes, behind
-        // faces that are drawn. Measured on the software adapter (WARP): no
-        // pixel differs at all, in either comparison. The slack is for another
-        // driver rasterizing the cube shader's and the mesh shader's identical
-        // vertices a hair apart: up to 2 levels in a channel is the same
-        // picture, and at most 0.5% of the pixels (288 of 57 600) may be more
-        // than that off, which covers a few pixels on silhouettes.
-        let budget = 320 * 180 / 200;
-        for (name, other) in [("naive", &naive), ("culling", &culling)] {
-            let (largest, differing) = compare(&cubes, other, 2);
-            assert!(
-                differing <= budget,
-                "cubes and {name}: {differing} pixels differ by more than 2 levels (largest difference {largest})"
-            );
+        assert_same_picture("cubes and naive", &cubes, &naive);
+        assert_same_picture("cubes and culling", &cubes, &culling);
+    }
+
+    /// The sRGB 8-bit value of the x-ray grey, linear 0.35 (`XRAY_COLOR` in the
+    /// shaders): 1.055 * 0.35^(1/2.4) - 0.055 = 0.6263, times 255.
+    const XRAY_GREY: u8 = 160;
+
+    /// How many pixels of `image` are the x-ray grey, each channel within 3
+    /// levels of it: an edge at full coverage, with nothing of the face under
+    /// it showing. The test world's block colors are saturated, so no lit face
+    /// is that grey (asserted on the picture with the wireframe off).
+    fn grey_pixels(image: &Image) -> usize {
+        image
+            .rgba
+            .chunks_exact(4)
+            .filter(|p| p[..3].iter().all(|c| c.abs_diff(XRAY_GREY) <= 3))
+            .count()
+    }
+
+    #[test]
+    fn with_the_wireframe_on_the_three_drawing_modes_give_the_same_picture() {
+        let [cubes, naive, culling] = shapes_in_the_three_modes(Wireframe::On);
+
+        // The edges are drawn (how many pixels they darken is the next
+        // test's): this is not the plain picture, so the three below are not
+        // equal for having no edges at all.
+        let [plain, ..] = shapes_in_the_three_modes(Wireframe::Off);
+        assert_ne!(cubes, plain, "the wireframe is on and draws nothing");
+
+        // The visible triangles are the same in the three modes, so their
+        // edges are.
+        assert_same_picture("cubes and naive", &cubes, &naive);
+        assert_same_picture("cubes and culling", &cubes, &culling);
+    }
+
+    #[test]
+    fn with_the_wireframe_on_the_picture_differs_from_off_only_where_it_is_darker() {
+        for drawing in [ChunkDrawing::Cubes, ChunkDrawing::CullingMesh] {
+            let off = shoot_shapes(drawing, Wireframe::Off);
+            let on = shoot_shapes(drawing, Wireframe::On);
+            let mut darker = 0;
+            for (i, (p, q)) in off
+                .rgba
+                .chunks_exact(4)
+                .zip(on.rgba.chunks_exact(4))
+                .enumerate()
+            {
+                // An edge mixes black into the lit color: no channel gets
+                // lighter, and alpha stays opaque.
+                assert!(
+                    p.iter().zip(q).all(|(off, on)| on <= off),
+                    "{drawing:?}: pixel {i} is lighter with the wireframe on: {p:?} -> {q:?}"
+                );
+                darker += usize::from(p != q);
+            }
+            // 1 to 2 px lines on a few hundred quads: 6 603 pixels measured
+            // in both modes; the floor is far under that and far over a stray
+            // pixel.
+            assert!(darker > 500, "{drawing:?}: only {darker} pixels darker");
         }
+    }
+
+    #[test]
+    fn the_x_ray_grey_is_not_in_the_picture_without_it() {
+        let [cubes, naive, culling] = shapes_in_the_three_modes(Wireframe::Off);
+        for (name, image) in [("cubes", &cubes), ("naive", &naive), ("culling", &culling)] {
+            assert_eq!(grey_pixels(image), 0, "{name} with the wireframe off");
+        }
+        let on = shoot_shapes(ChunkDrawing::NaiveMesh, Wireframe::On);
+        assert_eq!(grey_pixels(&on), 0, "the visible edges are black, not grey");
+    }
+
+    #[test]
+    fn with_the_x_ray_cubes_and_the_naive_mesh_give_the_same_picture_and_the_culling_mesh_less_grey()
+     {
+        let [cubes, naive, culling] = shapes_in_the_three_modes(Wireframe::XRay);
+
+        // Cubes and the naive mesh draw every face of every block, so their
+        // hidden edges are the same.
+        assert_same_picture("cubes and naive", &cubes, &naive);
+
+        // The culling mesh leaves out the faces between blocks and across the
+        // chunk border: those edges are not drawn.
+        let (cubes_grey, naive_grey, culling_grey) = (
+            grey_pixels(&cubes),
+            grey_pixels(&naive),
+            grey_pixels(&culling),
+        );
+        // Measured on the default adapter: 6 356 grey pixels for the cubes and the
+        // naive mesh, 4 799 for the culling mesh. The bounds leave room for
+        // another adapter's rounding of the soft edge.
+        assert!(
+            naive_grey > 200,
+            "the naive mesh shows only {naive_grey} grey pixels"
+        );
+        assert!(
+            culling_grey < naive_grey && culling_grey * 10 < naive_grey * 9,
+            "{culling_grey} grey pixels of the culling mesh, {naive_grey} of the naive one"
+        );
+        assert!(
+            cubes_grey.abs_diff(naive_grey) * 20 <= naive_grey,
+            "{cubes_grey} grey pixels of the cubes, {naive_grey} of the naive mesh"
+        );
     }
 
     #[test]
