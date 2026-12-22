@@ -75,7 +75,13 @@ mod tests {
     fn world() -> (World, BlockId) {
         let mut builder = RegistryBuilder::new();
         let stone = builder
-            .register("test:stone", BlockProperties { color: [0.5; 3] })
+            .register(
+                "test:stone",
+                BlockProperties {
+                    color: [0.5; 3],
+                    opaque: true,
+                },
+            )
             .unwrap();
         (World::new(builder.build()), stone)
     }
@@ -111,7 +117,13 @@ mod tests {
         let mut foreign = BlockId::AIR;
         for name in ["a:a", "a:b", "a:c"] {
             foreign = other
-                .register(name, BlockProperties { color: [0.0; 3] })
+                .register(
+                    name,
+                    BlockProperties {
+                        color: [0.0; 3],
+                        opaque: true,
+                    },
+                )
                 .unwrap();
         }
         let result = world.set_blocks(&[(at, stone), (WorldPos::new(5, 3, 3), foreign)]);

@@ -36,13 +36,17 @@ impl BlockId {
 }
 
 /// What the engine's systems read about a block (the "engine properties" of
-/// ADR 0012). It grows with the milestones that need more: M4 adds whether the
-/// block hides its neighbours' faces, M5 its textures. Game rules are not here.
+/// ADR 0012). It grows with the milestones that need more: M5 adds textures.
+/// Game rules are not here.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BlockProperties {
     /// The block's debug color in linear RGB, each channel in `0.0..=1.0`:
     /// what M3 draws the block with, before textures (M5).
     pub color: [f32; 3],
+    /// Whether the block hides the faces of its neighbours that touch it. A
+    /// mesher leaves out a face when the block across it is opaque. `hive:air`
+    /// is not. A non-opaque block still has its own faces drawn.
+    pub opaque: bool,
 }
 
 /// Why a block could not be registered. [`RegistryBuilder::register`] checks
@@ -103,7 +107,13 @@ impl RegistryBuilder {
     pub fn new() -> Self {
         let air = "hive:air".to_owned();
         Self {
-            blocks: vec![(air.clone(), BlockProperties { color: [0.0; 3] })],
+            blocks: vec![(
+                air.clone(),
+                BlockProperties {
+                    color: [0.0; 3],
+                    opaque: false,
+                },
+            )],
             by_name: BTreeMap::from([(air, BlockId::AIR)]),
         }
     }
@@ -218,9 +228,11 @@ mod tests {
 
     const RED: BlockProperties = BlockProperties {
         color: [1.0, 0.0, 0.0],
+        opaque: true,
     };
     const GREEN: BlockProperties = BlockProperties {
         color: [0.0, 1.0, 0.0],
+        opaque: false,
     };
 
     #[test]
@@ -232,8 +244,27 @@ mod tests {
         assert_eq!(registry.name(BlockId::AIR), Some("hive:air"));
         assert_eq!(
             registry.properties(BlockId::AIR),
-            Some(&BlockProperties { color: [0.0; 3] })
+            Some(&BlockProperties {
+                color: [0.0; 3],
+                opaque: false
+            })
         );
+    }
+
+    #[test]
+    fn air_is_not_opaque() {
+        let registry = RegistryBuilder::new().build();
+        assert!(!registry.properties(BlockId::AIR).unwrap().opaque);
+    }
+
+    #[test]
+    fn a_block_keeps_the_opacity_it_was_declared_with() {
+        let mut builder = RegistryBuilder::new();
+        let solid = builder.register("game:solid", RED).unwrap();
+        let glassy = builder.register("game:glassy", GREEN).unwrap();
+        let registry = builder.build();
+        assert!(registry.properties(solid).unwrap().opaque);
+        assert!(!registry.properties(glassy).unwrap().opaque);
     }
 
     #[test]

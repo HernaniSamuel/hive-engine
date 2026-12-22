@@ -148,8 +148,10 @@ frame times, button events and mouse motion (`InputCollector` folds them into
 one `TickInput` per tick), runs the ticks the clock owes, and fills the
 `Frame` to draw.
 
-A game declares **blocks** in `init` with `Setup::block(&BlockDef)` (a name
-and a debug color; ADR 0012) and gets a `BlockId` for each, from 1: 0 is
+A game declares **blocks** in `init` with `Setup::block(&BlockDef)` (a name,
+a debug color and whether the block is `opaque`, that is, hides the faces of
+its neighbours that touch it, true by default and false for `hive:air`; ADR
+0012) and gets a `BlockId` for each, from 1: 0 is
 `hive:air`, and the `hive` namespace is the engine's. Blocks have their own
 names, apart from actions and parameters. After `init` the registry is frozen,
 and `Simulation` builds the world from it (ADR 0013). `hive::World` is the

@@ -165,7 +165,10 @@ mod tests {
     use super::*;
     use crate::{BlockProperties, LocalPos, RegistryBuilder};
 
-    const GREY: BlockProperties = BlockProperties { color: [0.5; 3] };
+    const GREY: BlockProperties = BlockProperties {
+        color: [0.5; 3],
+        opaque: true,
+    };
 
     /// A world with `game:stone` and `game:dirt`.
     fn world() -> (World, BlockId, BlockId) {

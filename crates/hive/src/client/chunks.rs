@@ -140,6 +140,7 @@ mod tests {
                 "test:red",
                 BlockProperties {
                     color: [1.0, 0.25, 0.5],
+                    opaque: true,
                 },
             )
             .unwrap();
@@ -148,6 +149,7 @@ mod tests {
                 "test:blue",
                 BlockProperties {
                     color: [0.0, 0.5, 1.0],
+                    opaque: true,
                 },
             )
             .unwrap();

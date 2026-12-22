@@ -98,7 +98,10 @@ mod tests {
             last = builder
                 .register(
                     &format!("game:b{i}"),
-                    crate::BlockProperties { color: [1.0; 3] },
+                    crate::BlockProperties {
+                        color: [1.0; 3],
+                        opaque: true,
+                    },
                 )
                 .unwrap();
         }

@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0014, 0015
 Implementer model: sonnet
+Base: 566a179
 Goal: `hive-mesh` with a `Mesher` trait, a naive and a face-culling mesher,
 and a benchmark; the chunk drawn from its mesh, switchable live with M3's
 instancing.
@@ -197,7 +198,7 @@ deprecated in 0.8 and the gate denies warnings. `bytemuck` (already in the
 workspace) becomes a dependency of `hive-mesh`.
 
 ## 1. feat(world): let a block say whether it hides its neighbours' faces
-- Status: todo
+- Status: done
 - Changes: `hive-world` `registry.rs` (`BlockProperties::opaque`, air not
   opaque); `hive` `setup.rs` (`BlockDef::opaque`, default `true`, passed by
   `Setup::block`); struct literals in tests; `BlockProperties`' doc
@@ -205,6 +206,24 @@ workspace) becomes a dependency of `hive-mesh`.
   faces": now it does); ARCHITECTURE.md's block paragraph.
 - Tests: air is not opaque; a declared block keeps the `opaque` it was
   given, both values; `BlockDef::new` is opaque.
+- Decisions:
+  - `BlockProperties::opaque` is a plain `pub bool` field, as `color` is,
+    with no builder or constructor: the struct is already built by literal
+    everywhere, and a missing field is then a compile error, which is what
+    finds every literal.
+  - `BlockProperties`' doc comment no longer promises M4 ("M4 adds ...");
+    it now lists only M5's textures as to come.
+  - The sandbox's `BlockDef` literal (`examples/sandbox/src/main.rs`) gained
+    `opaque: true`, though the step does not list it: `BlockDef` has no
+    `Default`, so the literal would not compile. Every sandbox block stays
+    opaque, as the plan's defaults say.
+  - Test literals of `BlockProperties` (`hive-world` chunk, world and
+    registry tests, `hive`'s `world.rs` and `client/chunks.rs`) are
+    `opaque: true`, except the registry tests' `GREEN` constant, which is
+    `opaque: false` so the registry test with two blocks covers both values.
+  - The `BlockDef` test (default opaque, registry keeps both values) is one
+    test in `setup.rs`, where `Setup::block` is, and the registry-level
+    tests (air, both values) are in `registry.rs`.
 
 ## 2. feat(diagnostics): add a choice field to the settings pattern
 - Status: todo
