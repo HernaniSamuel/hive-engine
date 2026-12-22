@@ -1018,6 +1018,7 @@ dependencies = [
  "cargo_metadata",
  "egui-winit",
  "glam",
+ "hive-assets",
  "hive-diagnostics",
  "hive-mesh",
  "hive-platform",

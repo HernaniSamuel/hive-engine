@@ -15,6 +15,7 @@ default = ["client"]
 # checks that it then pulls in neither winit nor wgpu.
 client = [
     "dep:egui-winit",
+    "dep:hive-assets",
     "dep:hive-diagnostics",
     "dep:hive-mesh",
     "dep:hive-platform",
@@ -26,6 +27,7 @@ client = [
 [dependencies]
 egui-winit = { workspace = true, optional = true }
 glam.workspace = true
+hive-assets = { path = "../hive-assets", optional = true }
 hive-diagnostics = { path = "../hive-diagnostics", optional = true }
 hive-mesh = { path = "../hive-mesh", optional = true }
 hive-platform = { path = "../hive-platform", features = ["window"], optional = true }

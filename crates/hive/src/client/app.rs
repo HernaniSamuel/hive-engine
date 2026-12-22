@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use hive_assets::TextureArray;
 use hive_diagnostics::{Metrics, Settings, Stopwatch};
 use hive_platform::IS_WEB;
 use hive_platform::time::Instant;
@@ -101,6 +102,9 @@ pub(super) struct App<G: Game> {
     failure: Rc<RefCell<Option<RunError>>>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
+    /// The game's textures, decoded before the loop started and handed to the
+    /// renderer when it arrives.
+    textures: TextureArray,
     frame: Frame,
     /// The frame's cubes as the renderer takes them, kept between frames to
     /// reuse the allocation.
@@ -145,6 +149,7 @@ pub(super) struct App<G: Game> {
 impl<G: Game> App<G> {
     pub(super) fn new(
         runner: Runner<G>,
+        textures: TextureArray,
         title: String,
         proxy: EventLoopProxy<UserEvent>,
         failure: Rc<RefCell<Option<RunError>>>,
@@ -160,6 +165,7 @@ impl<G: Game> App<G> {
             failure,
             window: None,
             renderer: None,
+            textures,
             frame: Frame::default(),
             instances: Vec::new(),
             chunk_cache,
@@ -505,6 +511,7 @@ impl<G: Game> App<G> {
                 }
                 renderer.resize(self.size.width, self.size.height);
                 renderer.apply_settings(&self.render_settings);
+                renderer.set_block_textures(&self.textures);
                 if let Some(state) = &mut self.egui_state {
                     state.set_max_texture_side(renderer.max_texture_side() as usize);
                     if let Some(window) = &self.window {

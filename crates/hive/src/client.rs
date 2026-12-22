@@ -18,6 +18,10 @@
 //! ([`ChunkDrawing`], chosen live in the panel's `chunks` group, [`drawing`]),
 //! rebuilt only when the chunk or a neighbour it reads changes.
 //!
+//! The game's textures are decoded into one texture array right after `init`,
+//! before any window or device ([`textures`]); [`app`] keeps it and hands it to
+//! the renderer when that arrives.
+//!
 //! With [`Config::shader_reload`] (on in debug builds) [`app`] also watches the
 //! renderer's shader files and reloads one when it is saved; a failure is
 //! listed on the panel until that shader loads again.
@@ -32,12 +36,14 @@ mod panel;
 mod scene;
 mod screenshot;
 mod stats;
+mod textures;
 
 use std::cell::RefCell;
 use std::error::Error;
 use std::fmt;
 use std::rc::Rc;
 
+use hive_assets::TextureError;
 use hive_platform::window::winit::event_loop::{ControlFlow, EventLoop};
 use hive_platform::window::{run_event_loop, show_fatal_error};
 use hive_render::{RenderError, Renderer};
@@ -81,6 +87,14 @@ impl Default for Config {
 pub enum RunError {
     /// The game's `init` was refused ([`SetupError`]).
     Setup(SetupError),
+    /// A texture the game declared cannot be used: not a PNG that can be a
+    /// texture, or of another size than the others.
+    Texture {
+        /// The texture's name, as declared.
+        name: String,
+        /// What is wrong with it.
+        error: TextureError,
+    },
     /// The event loop or the window could not be created or ended abnormally.
     Window(Box<dyn Error + Send + Sync>),
     /// The GPU could not be set up, or was lost.
@@ -91,6 +105,9 @@ impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Setup(e) => write!(f, "the game could not start: {e}"),
+            Self::Texture { name, error } => {
+                write!(f, "the texture {name:?} cannot be used: {error}")
+            }
             Self::Window(e) => write!(f, "the window failed: {e}"),
             Self::Render(e) => write!(f, "the renderer failed: {e}"),
         }
@@ -101,6 +118,7 @@ impl Error for RunError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Setup(e) => Some(e),
+            Self::Texture { error, .. } => Some(error),
             Self::Window(e) => Some(e.as_ref()),
             Self::Render(e) => Some(e),
         }
@@ -135,15 +153,18 @@ enum UserEvent {
 ///
 /// # Errors
 ///
-/// [`RunError::Setup`] if the game's `init` fails, [`RunError::Window`] if
-/// the event loop or the window cannot be made, [`RunError::Render`] if the
-/// GPU cannot be set up or is lost (native only: on the web the failure is
+/// [`RunError::Setup`] if the game's `init` fails, [`RunError::Texture`] if a
+/// texture it declared cannot be used (before any window opens),
+/// [`RunError::Window`] if the event loop or the window cannot be made,
+/// [`RunError::Render`] if the GPU cannot be set up or is lost (native only: on the web the failure is
 /// reported in the page, after this has returned). The error is also shown with
 /// `hive_platform::window::show_fatal_error`.
 pub fn run<G: Game>(game: G, config: Config) -> Result<(), RunError> {
     hive_platform::init_logging();
 
     let runner = Runner::new(game, config.tick_rate).map_err(|e| fatal(RunError::Setup(e)))?;
+    let textures = textures::decode(runner.textures())
+        .map_err(|(name, error)| fatal(RunError::Texture { name, error }))?;
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .map_err(|e| fatal(RunError::Window(Box::new(e))))?;
@@ -154,6 +175,7 @@ pub fn run<G: Game>(game: G, config: Config) -> Result<(), RunError> {
     let failure = Rc::new(RefCell::new(None));
     let app = app::App::new(
         runner,
+        textures,
         config.title,
         event_loop.create_proxy(),
         Rc::clone(&failure),
@@ -170,4 +192,40 @@ pub fn run<G: Game>(game: G, config: Config) -> Result<(), RunError> {
 fn fatal(error: RunError) -> RunError {
     show_fatal_error(&error.to_string());
     error
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Frame, PresentInput, Setup, TextureDef, TickInput, World};
+
+    struct BrokenTexture;
+
+    impl Game for BrokenTexture {
+        fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
+            setup.texture(&TextureDef {
+                name: "test:broken".to_owned(),
+                png: b"not a picture".to_vec(),
+                path: None,
+            })?;
+            Ok(())
+        }
+
+        fn tick(&mut self, _: &TickInput, _: &mut World) {}
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+    }
+
+    #[test]
+    fn run_stops_at_an_unusable_texture_before_any_window() {
+        // No display is needed: `run` returns before it makes the event loop,
+        // which would panic here, off the main thread.
+        match run(BrokenTexture, Config::default()) {
+            Err(RunError::Texture { name, error }) => {
+                assert_eq!(name, "test:broken");
+                assert!(matches!(error, TextureError::Decode(_)), "{error:?}");
+            }
+            other => panic!("expected Texture, got {other:?}"),
+        }
+    }
 }

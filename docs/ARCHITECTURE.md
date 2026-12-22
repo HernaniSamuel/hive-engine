@@ -156,13 +156,24 @@ frame times, button events and mouse motion (`InputCollector` folds them into
 one `TickInput` per tick), runs the ticks the clock owes, and fills the
 `Frame` to draw.
 
+A game declares **textures** in `init` with `Setup::texture(&TextureDef)` (a
+name, the bytes of a PNG and, optionally, the path they came from, ADR 0016;
+`hive::texture!(name, path)` embeds a file of the game's crate) and gets a
+`TextureId` for each, from 0. `Setup` checks names and count only, and
+`Simulation::textures()` gives the definitions. The client decodes them into
+one texture array right after `init`, in `run` and `screenshot`, and stops
+with `RunError::Texture` or `ScreenshotError::Texture`, naming the texture,
+when one cannot be used; a headless build keeps the bytes and never looks at
+them. A block shows them when its `BlockDef::textures` (a `BlockTextures`, one
+id per face, `None` by default) says so.
+
 A game declares **blocks** in `init` with `Setup::block(&BlockDef)` (a name,
-a debug color and whether the block is `opaque`, that is, hides the faces of
-its neighbours that touch it, true by default and false for `hive:air`; ADR
-0012) and gets a `BlockId` for each, from 1: 0 is
-`hive:air`, and the `hive` namespace is the engine's. Blocks have their own
-names, apart from actions and parameters. After `init` the registry is frozen,
-and `Simulation` builds the world from it (ADR 0013). `hive::World` is the
+textures or none, a debug color and whether the block is `opaque`, that is,
+hides the faces of its neighbours that touch it, true by default and false for
+`hive:air`; ADR 0012) and gets a `BlockId` for each, from 1: 0 is
+`hive:air`, and the `hive` namespace is the engine's. Blocks and textures each
+have their own names, apart from actions and parameters. After `init` the
+registry is frozen, and `Simulation` builds the world from it (ADR 0013). `hive::World` is the
 Game API's face of `hive-world`: `block`, `set_block` and `set_blocks` (a
 batch, applied in order, checked whole first), usable only in `tick`; chunks,
 registry and versions stay behind it for engine systems, which `hive` reaches

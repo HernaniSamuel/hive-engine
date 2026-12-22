@@ -290,6 +290,7 @@ impl Game for Sandbox {
                 name: name.to_owned(),
                 color: Color::from_srgb(r, g, b),
                 opaque: true,
+                textures: None,
             })
         };
         self.blocks = Some(Blocks {

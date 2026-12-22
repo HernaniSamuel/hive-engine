@@ -358,7 +358,7 @@ Dependencies: no new one. `png` 0.18.1 (pure Rust, already built for wasm by
     use untextured blocks.
 
 ## 5. feat(hive): let a game declare textures for its blocks
-- Status: todo
+- Status: done
 - Changes: `setup.rs`, `simulation.rs`, `lib.rs` (`texture!`), `client.rs`,
   `client/app.rs`, `client/screenshot.rs`, `Cargo.toml` (`hive-assets` under
   `client`); ARCHITECTURE.md (Game API); the sandbox's `BlockDef`s compile
@@ -368,6 +368,37 @@ Dependencies: no new one. `png` 0.18.1 (pure Rust, already built for wasm by
   textured world shows its texels, and the three modes give the same picture
   with the wireframe off and on; a bad PNG is `ScreenshotError::Texture` with
   its name, and the same game starts headless.
+- Decisions:
+  - `TextureDef` is in `setup.rs` beside `BlockDef`; `Setup` keeps the
+    definitions in a `Vec` indexed by `TextureId`, pushed only after the
+    registry accepts the name, since the registry holds names only.
+  - `Setup::into_parts` returns a `pub(crate)` struct `Declared`: a tuple of
+    four, three of them vectors, reads badly. One function, `setup_error`, maps
+    `RegistryError` for `block` and `texture` alike.
+  - `Runner::textures` is `pub(crate)` and built only with `client`: the plan
+    gives the public accessor to `Simulation`, and the client holds a `Runner`.
+  - The decoding shared by `run` and `screenshot` is `client/textures.rs`, a
+    file the step does not list, so neither owns it. It names a picture that
+    does not decode before one of another size; the second is the first whose
+    size differs from the first texture's. `TooManyLayers` cannot happen
+    (`Setup` declares at most 256), so it has no name of its own.
+  - `texture!` takes any expression as the name and a literal as the path
+    (`concat!` needs one). It is defined in `lib.rs`, with no module of its
+    own. Its test embeds the crate's `Cargo.toml`: the macro does not read the
+    file as a PNG, so no binary fixture is committed.
+  - The test textures are encoded in the tests with `Image::to_png`.
+  - `a_textured_block_shows_its_texels_upright_in_every_mode` looks at one
+    face (+Z) through the Game API; the table's other faces are covered by
+    `hive-render`'s tests of step 4.
+  - The three-modes test with textures is beside the untextured one, on the
+    same `Shapes` world (now with a `textured` flag), with the wireframe off
+    and on, not x-ray: `fs_xray` does not sample. On the default adapter of the
+    development machine no pixel differs between the modes.
+  - The messages of `SetupError` left untested by step 1 are tested here.
+  - From the review: `run`'s `RunError::Texture` has its own test, in
+    `client.rs`, which calls `run`: it returns before the event loop, so it
+    needs no window. The hand-over to the window's renderer is left to the
+    manual check.
 
 ## 6. feat(sandbox): texture the test blocks
 - Status: todo

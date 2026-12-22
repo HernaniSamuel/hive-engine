@@ -1,8 +1,8 @@
 //! A game together with its tick counter.
 
 use crate::{
-    ActionDef, Frame, Game, ParamDef, PresentInput, Setup, SetupError, Tick, TickInput, TickRate,
-    World,
+    ActionDef, Frame, Game, ParamDef, PresentInput, Setup, SetupError, TextureDef, Tick, TickInput,
+    TickRate, World,
 };
 
 /// A [`Game`] after `init`, with the [`World`] its blocks live in, advancing
@@ -16,13 +16,14 @@ pub struct Simulation<G: Game> {
     tick: Tick,
     actions: Vec<ActionDef>,
     params: Vec<ParamDef>,
+    textures: Vec<TextureDef>,
     world: World,
 }
 
 impl<G: Game> Simulation<G> {
-    /// Runs [`Game::init`] with a [`Setup`] for `rate`, keeps the actions and
-    /// parameters it declared, and makes the empty [`World`] of the blocks it
-    /// declared (ADR 0013).
+    /// Runs [`Game::init`] with a [`Setup`] for `rate`, keeps the actions,
+    /// parameters and textures it declared, and makes the empty [`World`] of
+    /// the blocks it declared (ADR 0013).
     ///
     /// # Errors
     ///
@@ -30,13 +31,14 @@ impl<G: Game> Simulation<G> {
     pub fn new(mut game: G, rate: TickRate) -> Result<Self, SetupError> {
         let mut setup = Setup::new(rate);
         game.init(&mut setup)?;
-        let (actions, params, registry) = setup.into_parts();
+        let declared = setup.into_parts();
         Ok(Self {
             game,
             tick: Tick(0),
-            actions,
-            params,
-            world: World::new(registry),
+            actions: declared.actions,
+            params: declared.params,
+            textures: declared.textures,
+            world: World::new(declared.blocks),
         })
     }
 
@@ -74,6 +76,14 @@ impl<G: Game> Simulation<G> {
     /// [`ParamId`]: crate::ParamId
     pub fn params(&self) -> &[ParamDef] {
         &self.params
+    }
+
+    /// The textures the game declared, in the order of their [`TextureId`]s,
+    /// with their pictures as declared: not decoded, and not checked.
+    ///
+    /// [`TextureId`]: crate::TextureId
+    pub fn textures(&self) -> &[TextureDef] {
+        &self.textures
     }
 
     /// The world, read-only: what the game wrote in its ticks so far.
