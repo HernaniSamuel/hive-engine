@@ -64,9 +64,11 @@ uses them does not apply.
   borders on, no panel), `panel` (the same with the debug panel and its
   timings), `wireframe` (the same with the edges of every visible triangle drawn
   over the faces), `xray` (the naive mesh with the edges of the hidden faces
-  too), `terrain` (the generated hills from their start view, borders off) and
+  too), `terrain` (the generated hills from their start view, borders off),
   `streaming` (that view with the terrain partly loaded, under the panel and
-  the map of the columns).
+  the map of the columns) and `editing` (the shapes from close by, with blocks
+  broken and placed and the targeted one outlined). Every scene has the
+  crosshair and the cube of the chosen block.
   Agents use it whenever a step changes what is drawn, and open the image
   to look at it.
   Screenshots go to `target/screenshots/`: never committed.

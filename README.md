@@ -3,8 +3,8 @@
 A Rust voxel engine for native and web games, aiming at shaderpack-level
 graphics as built-in features, with every subsystem optimizable on its own.
 
-Early development: a sandbox to fly over generated, textured terrain, on
-desktop and in the browser. See [docs/ROADMAP.md](docs/ROADMAP.md).
+Early development: a sandbox to fly over generated, textured terrain and to
+break and place its blocks, on desktop and in the browser. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Prerequisites
 
@@ -30,6 +30,14 @@ hue; I turns interpolation between ticks off and on. A left click captures the
 mouse: move it to look, W/A/S/D to fly, Space and Left Shift to go up and down,
 Left Control to fly four times faster, Escape to release the mouse.
 
+A crosshair marks the middle of the picture, and the block under it, up to 8 m
+away, has a black outline. The left button breaks it and the right one places a
+block against it; holding repeats 5 times a second. Keys 1 to 4 choose stone,
+dirt, brick or grass, the middle button copies the targeted block, and a small
+cube in the lower right shows the choice. Edits are kept when their part of the
+terrain unloads and returns, but not saved; moving a slider of the terrain
+discards them.
+
 The key left of `1` hides and shows the debug panel, which scrolls when it is
 taller than the window. In the terrain it comes with a map of the columns of
 chunks around the camera, in the top-right corner, colored by how far each has
@@ -45,7 +53,8 @@ cargo run -p sandbox -- --tick-rate 2   # 2 ticks/s: the steps show
 
 In the terrain, on desktop and in the browser, F plays a recorded flight, a
 minute long and repeating, and stops it, leaving the camera where it is. While
-it plays, the movement keys and the mouse do nothing. Two things are desktop
+it plays, the movement keys and the mouse do nothing, and there is no editing,
+outline, crosshair or cube. Two things are desktop
 only, each alone on the command line:
 
 ```sh

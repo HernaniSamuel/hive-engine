@@ -45,6 +45,17 @@
 //! `sandbox:speed`, `sandbox:sensitivity`, ADR 0007): the debug panel shows a
 //! slider for each, and a change reaches the game on the next tick.
 //!
+//! The player edits the world (ADR 0022, `editing.rs`): a crosshair, a black
+//! outline around the block under it, up to 8 m away, and a small cube in the
+//! lower right that shows the chosen block, stone at the start. The left mouse
+//! button breaks the block and the right one places the chosen block against
+//! it, on the press and then 5 times a second while held; keys 1 to 4 choose
+//! stone, dirt, brick or grass, and the middle button copies the targeted
+//! block. No block is placed in the cell the camera is in. While a flight plays
+//! there is no editing, outline, crosshair or cube. What the player changed in
+//! the terrain stays when its column unloads and returns, until a slider of the
+//! terrain is moved (ADR 0021).
+//!
 //! F plays the recorded flight of the terrain (`flight.rs`,
 //! `assets/flights/default.flight`) and stops it, leaving the camera there; it
 //! repeats from the start, and while it plays the movement keys and the mouse
@@ -64,13 +75,17 @@
 //! and `x-ray`). The scene `terrain` is the terrain from its start view, borders
 //! off. The scene `streaming` is that view with only part of the terrain
 //! loaded and meshed, the same part on every machine, under the debug panel
-//! and the map of the columns. `--screenshot` is desktop only and takes no
-//! other argument.
+//! and the map of the columns. The scene `editing` is the shapes from close by
+//! after a fixed list of edits, one a tick, with the outline of the targeted
+//! block. Every scene has the crosshair and the cube of the chosen block, as the
+//! window does; the other scenes' views have no block within reach, so no
+//! outline. `--screenshot` is desktop only and takes no other argument.
 //!
 //! It depends only on `hive` (layer 5 of `docs/ARCHITECTURE.md`) and has no
 //! `cfg` for the platform: `hive::run`, `hive::screenshot` and
 //! `hive::benchmark` do that work.
 
+mod editing;
 mod flight;
 mod shapes;
 mod terrain;
@@ -91,6 +106,7 @@ use hive::{
     TickRate, Wireframe, World,
 };
 
+use editing::{Editing, SCENE_STEPS, Step};
 use flight::{Flight, HOLD_TICKS, Pilot, Pose, Recording};
 use shapes::shapes;
 use terrain::TerrainWorld;
@@ -181,6 +197,31 @@ struct Blocks {
     brick: BlockId,
     /// The terrain's surface; the shapes' sphere.
     grass: BlockId,
+}
+
+/// The colors of the blocks, in sRGB: what they show with textures off, and
+/// the color of the cube that shows the chosen block. Chosen by eye, clearly
+/// apart from each other and from the orange of the first sector of the
+/// background.
+const STONE_COLOR: (f32, f32, f32) = (0.55, 0.55, 0.58);
+const DIRT_COLOR: (f32, f32, f32) = (0.40, 0.26, 0.15);
+const BRICK_COLOR: (f32, f32, f32) = (0.70, 0.18, 0.18);
+const GRASS_COLOR: (f32, f32, f32) = (0.25, 0.65, 0.20);
+
+impl Blocks {
+    /// The flat color of `block`, linear; black for a block the game did not
+    /// declare.
+    fn color(self, block: BlockId) -> Color {
+        [
+            (self.stone, STONE_COLOR),
+            (self.dirt, DIRT_COLOR),
+            (self.brick, BRICK_COLOR),
+            (self.grass, GRASS_COLOR),
+        ]
+        .into_iter()
+        .find(|&(id, _)| id == block)
+        .map_or_else(Color::default, |(_, (r, g, b))| Color::from_srgb(r, g, b))
+    }
 }
 
 /// Which world the game has, the `--world` argument.
@@ -287,20 +328,23 @@ struct Sandbox {
     scenery: Scenery,
     /// Who flies the camera: the player or a recorded flight.
     pilot: Pilot,
+    /// The player's editing; `None` before `init`.
+    editing: Option<Editing>,
+    /// What is left of the edits of the scene `editing`, one a tick; empty in
+    /// the window and in the other scenes.
+    script: &'static [Step],
 }
 
 impl Sandbox {
     fn new(world: WorldKind) -> Self {
-        // The start view looks at the start's target. For the rotation
-        // `orientation` builds, the view direction is `(-sin(yaw) cos(pitch),
-        // sin(pitch), -cos(yaw) cos(pitch))`; this inverts it.
+        // The start view looks at the start's target.
         let start = world.start();
-        let toward_target = (start.target - start.position).normalize();
+        let (yaw, pitch) = looking(start.position, start.target);
         Self {
             position: start.position,
             previous_position: start.position,
-            yaw: (-toward_target.x).atan2(-toward_target.z),
-            pitch: toward_target.y.asin(),
+            yaw,
+            pitch,
             speed: start.speed,
             sensitivity: DEFAULT_SENSITIVITY,
             tick_hz: TickRate::DEFAULT.hz(),
@@ -327,7 +371,16 @@ impl Sandbox {
                 WorldKind::Terrain => Some(Flight::embedded()),
                 WorldKind::Shapes => None,
             }),
+            editing: None,
+            script: &[],
         }
+    }
+
+    /// The game as the scene `editing` runs it: its next ticks each move the
+    /// camera and edit, as `SCENE_STEPS` says.
+    fn scripted(mut self) -> Self {
+        self.script = &SCENE_STEPS;
+        self
     }
 
     /// The game with R recording into `recording`.
@@ -397,9 +450,6 @@ impl Game for Sandbox {
             "sandbox:grass_side",
             "assets/textures/grass_side.png"
         ))?;
-        // The colors are what the blocks show with textures off. Chosen by
-        // eye, in sRGB, clearly apart from each other and from the orange of
-        // the first sector of the background.
         let mut block = |name: &str, (r, g, b): (f32, f32, f32), textures: BlockTextures| {
             setup.block(&BlockDef {
                 name: name.to_owned(),
@@ -408,24 +458,18 @@ impl Game for Sandbox {
                 textures: Some(textures),
             })
         };
-        self.blocks = Some(Blocks {
-            stone: block(
-                "sandbox:stone",
-                (0.55, 0.55, 0.58),
-                BlockTextures::all(stone),
-            )?,
-            dirt: block("sandbox:dirt", (0.40, 0.26, 0.15), BlockTextures::all(dirt))?,
-            brick: block(
-                "sandbox:brick",
-                (0.70, 0.18, 0.18),
-                BlockTextures::all(brick),
-            )?,
+        let blocks = Blocks {
+            stone: block("sandbox:stone", STONE_COLOR, BlockTextures::all(stone))?,
+            dirt: block("sandbox:dirt", DIRT_COLOR, BlockTextures::all(dirt))?,
+            brick: block("sandbox:brick", BRICK_COLOR, BlockTextures::all(brick))?,
             grass: block(
                 "sandbox:grass",
-                (0.25, 0.65, 0.20),
+                GRASS_COLOR,
                 BlockTextures::column(grass_top, grass_side, dirt),
             )?,
-        });
+        };
+        self.blocks = Some(blocks);
+        self.editing = Some(Editing::declare(setup, blocks)?);
         Ok(())
     }
 
@@ -494,6 +538,9 @@ impl Game for Sandbox {
         {
             terrain.tick(input, blocks, self.position, world);
         }
+        // After the camera has moved and the terrain has been asked for, since
+        // the first request removes what was written before it.
+        self.edit(input, world);
     }
 
     fn present(&self, input: &PresentInput, frame: &mut Frame) {
@@ -516,7 +563,13 @@ impl Game for Sandbox {
             rotation: orientation(yaw, pitch),
             ..Camera::default()
         };
-        // No cubes: the engine draws the world's chunks itself.
+        // The engine draws the world's chunks itself: the only cube is the one
+        // that shows the chosen block.
+        if let Some(editing) = &self.editing
+            && !self.pilot.flying()
+        {
+            editing.present(frame);
+        }
         let ticks = if self.interpolate {
             // The short way round: from `turn - 1` to 0 is one step forward,
             // not a trip back through the whole turn.
@@ -534,6 +587,25 @@ impl Game for Sandbox {
 }
 
 impl Sandbox {
+    /// The tick's edits: the script's in the scene `editing`, else the
+    /// player's, who has none while a flight plays.
+    fn edit(&mut self, input: &TickInput, world: &mut World) {
+        let Some(editing) = &mut self.editing else {
+            return;
+        };
+        if let Some((&step, rest)) = self.script.split_first() {
+            self.script = rest;
+            // A cut to the step's view: nothing to interpolate from.
+            (self.position, self.previous_position) = (step.eye, step.eye);
+            (self.yaw, self.pitch) = looking(step.eye, step.at);
+            let forward = orientation(self.yaw, self.pitch) * Vec3::NEG_Z;
+            step.apply(editing, forward, world);
+        } else if !self.pilot.flying() {
+            let forward = orientation(self.yaw, self.pitch) * Vec3::NEG_Z;
+            editing.tick(input, self.position, forward, world);
+        }
+    }
+
     /// The player's tick of flying: turns by the mouse, then moves by the keys.
     fn steer(&mut self, input: &TickInput) {
         // Turn before moving: the keys act on the view the mouse has just
@@ -555,6 +627,14 @@ impl Sandbox {
 /// pitch about the camera's own X, no roll (ADR 0010).
 fn orientation(yaw: f32, pitch: f32) -> Quat {
     Quat::from_euler(hive::math::EulerRot::YXZ, yaw, pitch, 0.0)
+}
+
+/// The yaw and the pitch of a camera at `from` that looks at `at`. For the
+/// rotation `orientation` builds, the view direction is `(-sin(yaw)
+/// cos(pitch), sin(pitch), -cos(yaw) cos(pitch))`; this inverts it.
+fn looking(from: Vec3, at: Vec3) -> (f32, f32) {
+    let toward = (at - from).normalize();
+    ((-toward.x).atan2(-toward.z), toward.y.asin())
 }
 
 /// `yaw` and `pitch` after mouse motion `look`: motion to the right (+x) turns
@@ -685,6 +765,9 @@ enum Scene {
     /// The same view partly loaded (`STREAMING_JOBS_PER_TICK`), with the debug
     /// panel and the map of the columns.
     Streaming,
+    /// The shapes from close by after the edits of `SCENE_STEPS`, with what
+    /// editing adds to a frame: the outline, the crosshair and the cube.
+    Editing,
 }
 
 /// Ticks of every scene, at `SCREENSHOT_HZ`; the first one fills the chunk of
@@ -717,13 +800,14 @@ fn screenshot_dir() -> PathBuf {
 }
 
 impl Scene {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Chunk,
         Self::Panel,
         Self::Wireframe,
         Self::XRay,
         Self::Terrain,
         Self::Streaming,
+        Self::Editing,
     ];
 
     /// The name on the command line and in the file name.
@@ -735,6 +819,7 @@ impl Scene {
             Self::XRay => "xray",
             Self::Terrain => "terrain",
             Self::Streaming => "streaming",
+            Self::Editing => "editing",
         }
     }
 
@@ -751,7 +836,18 @@ impl Scene {
     fn world(self) -> WorldKind {
         match self {
             Self::Terrain | Self::Streaming => WorldKind::Terrain,
-            Self::Chunk | Self::Panel | Self::Wireframe | Self::XRay => WorldKind::Shapes,
+            Self::Chunk | Self::Panel | Self::Wireframe | Self::XRay | Self::Editing => {
+                WorldKind::Shapes
+            }
+        }
+    }
+
+    /// The game the scene runs.
+    fn game(self) -> Sandbox {
+        let game = Sandbox::new(self.world());
+        match self {
+            Self::Editing => game.scripted(),
+            _ => game,
         }
     }
 
@@ -769,7 +865,7 @@ impl Scene {
             // Stated in every scene, so that a picture does not depend on the
             // build (`RenderSettings::chunk_borders` is on in debug only). The
             // terrain's thousand chunks would bury it in edges.
-            chunk_borders: self.world() == WorldKind::Shapes,
+            chunk_borders: self.world() == WorldKind::Shapes && self != Self::Editing,
             // What the window starts with, stated so that a change of the
             // default does not change the scenes. `xray` is the naive mesh,
             // whose faces between blocks the x-ray shows.
@@ -870,7 +966,7 @@ fn parse_command(args: impl IntoIterator<Item = String>) -> Result<Command, Usag
 /// Renders `scene` and writes it to `<screenshot_dir()>/<scene>.png`,
 /// returning the path.
 fn take_screenshot(scene: Scene) -> Result<PathBuf, Box<dyn Error>> {
-    let image = hive::screenshot(Sandbox::new(scene.world()), &scene.spec())?;
+    let image = hive::screenshot(scene.game(), &scene.spec())?;
     let png = image.to_png()?;
     let dir = screenshot_dir();
     fs::create_dir_all(&dir)?;
@@ -1381,7 +1477,7 @@ mod tests {
         let _turn = ONE_AT_A_TIME
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        hive::screenshot(Sandbox::new(scene.world()), &scene.spec()).unwrap()
+        hive::screenshot(scene.game(), &scene.spec()).unwrap()
     }
 
     /// The pixel where `point` is seen from `camera` in a picture of `width` by
@@ -1511,6 +1607,27 @@ mod tests {
         }
     }
 
+    /// The `editing` scene shows the crosshair in the middle, the black outline
+    /// of the grass block there and the green cube in the lower right. A GPU
+    /// test.
+    #[test]
+    fn the_editing_scene_shows_the_outline_the_crosshair_and_the_cube() {
+        let image = shoot(Scene::Editing);
+        assert_eq!(image.pixel(640, 360), [255, 255, 255, 255]);
+        // The cube is 1 half-height right and 0.75 down: at 16:9, 0.78 of the
+        // width and 0.875 of the height.
+        let [red, green, blue, _] = image.pixel(1000, 630);
+        assert!(green > red && green > blue, "{red} {green} {blue}");
+        // The front top edge of the targeted block, (9, 2, 10), grown by the
+        // outline's margin. A line 1 px wide, so look around the pixel.
+        let last = SCENE_STEPS[SCENE_STEPS.len() - 1];
+        let camera = Camera::look_at(last.eye, last.at);
+        let (x, y) = pixel_of(&camera, Vec3::new(9.3, 3.002, 11.002), 1280, 720);
+        let black =
+            (x - 1..=x + 1).any(|x| (y - 1..=y + 1).any(|y| image.pixel(x, y)[..3] == [0, 0, 0]));
+        assert!(black, "no outline around ({x}, {y})");
+    }
+
     /// The five textures, in the order of their ids, are 16×16 PNGs, each with
     /// the path of its file for hot reload in a debug build.
     #[test]
@@ -1620,10 +1737,10 @@ mod tests {
         assert!((0.0..32.0).contains(&START_TARGET.x));
         assert!((0.0..32.0).contains(&START_TARGET.y));
         assert!((0.0..32.0).contains(&START_TARGET.z));
-        // The game draws no cubes of its own: the world is the engine's.
+        // The world is the engine's: the one cube is that of the chosen block.
         let mut frame = Frame::default();
         r.simulation().present(&at(0.0), &mut frame);
-        assert!(frame.cubes.is_empty());
+        assert_eq!(frame.cubes.len(), 1);
     }
 
     #[test]

@@ -310,6 +310,68 @@ mod tests {
         assert!(!r.world().is_loaded(column(0, 9)), "{camera}");
     }
 
+    /// Blocks the player broke and placed are still there after flying until
+    /// their column has unloaded, and back.
+    #[test]
+    fn an_edit_in_the_terrain_survives_a_round_trip() {
+        let mut game = Sandbox::new(WorldKind::Terrain);
+        // Above flat ground, whose top is near `BASE_HEIGHT`, looking down and
+        // a little forward, so that strafing is level.
+        let eye = Vec3::new(0.5, BASE_HEIGHT + 5.0, 200.5);
+        (game.position, game.previous_position) = (eye, eye);
+        (game.yaw, game.pitch) = crate::looking(eye, eye + Vec3::new(0.0, -5.0, -1.0));
+        let mut r = Runner::new(game, TickRate::DEFAULT).unwrap();
+        r.input_param(id_of(&r, "sandbox:amplitude"), 0.0);
+        let speed = r.simulation().game().params.unwrap().speed;
+        r.input_param(speed, 50.0);
+        load(&mut r);
+
+        let tap = |r: &mut Runner<Sandbox>, button| {
+            r.input_button(button, true, false);
+            r.input_button(button, false, false);
+            r.step();
+        };
+        let target = |r: &Runner<Sandbox>| {
+            // Alpha 1: where the camera is after the last tick.
+            let camera = camera_of(r, 1.0, Vec2::ZERO);
+            r.world()
+                .raycast(&hive::Ray {
+                    origin: camera.position,
+                    direction: camera.forward(),
+                    reach: 8.0,
+                })
+                .expect("the ground is in reach")
+        };
+        let broken = target(&r).block;
+        tap(&mut r, hive::Button::MouseLeft);
+        // Two blocks to the side, a brick on the ground.
+        for _ in 0..2 {
+            fly(&mut r, &[hive::Button::D], Vec2::ZERO);
+        }
+        let placed = target(&r).before.expect("the camera is above the ground");
+        tap(&mut r, hive::Button::Digit3);
+        tap(&mut r, hive::Button::MouseRight);
+        let brick = r.simulation().game().blocks.unwrap().brick;
+        let edited = |r: &Runner<Sandbox>| {
+            assert_eq!(r.world().block(broken), BlockId::AIR);
+            assert_eq!(r.world().block(placed), brick);
+        };
+        edited(&r);
+
+        // 60 ticks at 200 m/s are 400 m: beyond the 6 chunks that are kept.
+        let sweep = |r: &mut Runner<Sandbox>, key| {
+            for _ in 0..60 {
+                fly(r, &[key, hive::Button::LeftControl], Vec2::ZERO);
+            }
+            r.finish_loading();
+        };
+        sweep(&mut r, hive::Button::D);
+        assert!(!r.world().is_loaded(broken) && !r.world().is_loaded(placed));
+        sweep(&mut r, hive::Button::A);
+        assert!(r.world().is_loaded(broken) && r.world().is_loaded(placed));
+        edited(&r);
+    }
+
     #[test]
     fn each_slider_reaches_the_generator() {
         let mut base = runner();

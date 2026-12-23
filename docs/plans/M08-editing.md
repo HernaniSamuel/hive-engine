@@ -342,7 +342,7 @@ other by `path`, so the root `Cargo.toml` does not change.
     no sandbox scene sets them before step 7.
 
 ## 7. feat(sandbox): break and place blocks
-- Status: todo
+- Status: done
 - Changes: `sandbox` (`editing.rs`, `main.rs`, the scene `editing`); README,
   CLAUDE.md (the list of scenes), ARCHITECTURE.md. The commit body has the three
   benchmark reports.
@@ -350,3 +350,93 @@ other by `path`, so the root `Cargo.toml` does not change.
   shorter than a tick; nothing placed in the camera's cell; nothing happens
   beyond the reach or while a flight plays; an edit in the terrain survives a
   round trip.
+- Decisions:
+  - `editing.rs` holds an `Editing` made by `init` after the blocks, `None`
+    before it, so it always has its block ids. One table, `BINDINGS`, names
+    each action, its button (`sandbox:break`, `sandbox:place`, `sandbox:pick`
+    and `sandbox:stone_key` to `sandbox:grass_key` on keys 1 to 4) and what it
+    does; the scene's script goes through the same table.
+  - A tick applies the table in order: choosing and copying before breaking,
+    breaking before placing, so a key and a click of one tick place the new
+    block. With two number keys on one tick, the higher number wins.
+  - Only breaking and placing repeat: the plan's "You see" says holding repeats
+    after naming those two buttons, and a held middle button or number key that
+    acted again would add nothing wanted.
+  - A press restarts the wait, so tapping is not held back by the repeat. A
+    button still held after a flight acts again when its wait runs out.
+  - The period is `max(tick_hz / 5, 1)`, in integers.
+  - Editing runs at the end of `tick`, after the terrain has asked for its
+    stream: the first request removes what was written before it.
+  - While a flight plays the number keys are ignored too, as choosing is part of
+    editing. The benchmark is a flight, so it edits and shows nothing.
+  - The blocks' flat colors became constants in `main.rs`, shared by `init` and
+    `Blocks::color`, which gives the cube its color.
+  - The yaw and pitch of "look at" moved from `Sandbox::new` into `looking`,
+    which the script and the tests use too.
+  - The scene's script is `SCENE_STEPS`, a view and a button a tick, kept in the
+    game (`Sandbox::scripted`) because a screenshot has no input. A step sets
+    the position and the previous one (a cut), so `alpha` 0 shows it.
+  - The script's edits are made from (7, 7, 13), within reach of all of them,
+    and the picture is taken from (10.5, 6, 15.5), both chosen by looking at it:
+    a notch in the stairs, a hole in the floor, two columns of two, and the
+    top grass block outlined and copied into the cube.
+  - The scene `editing` has chunk borders off, unlike the other scenes of the
+    shapes: they are lines like the outline it shows.
+  - `present` adds the outline, crosshair and cube in every screenshot scene,
+    not only `editing`: the plan hides them only while a flight plays, and a
+    scene shows what the window does. Only `editing` has a block within reach,
+    so the others show the crosshair and the cube alone, with their triangle
+    edges in `wireframe` and `xray`. The `//!` of `main.rs` and the scene list
+    of CLAUDE.md say so (from the review).
+  - Its test reads three things from the picture (the white middle, the green
+    cube, a black pixel on the outline's edge); the blocks of the script are
+    checked without a GPU. No reference image: the plan names none.
+  - The round trip test is in `terrain.rs`, beside the sliders' helpers it uses,
+    on flat ground (amplitude 0), strafing 400 m away and back. The flight test
+    gives the shapes a flight of one pose, built from the file format.
+  - The older test that the shapes' frame has no cube now expects the one of
+    the chosen block.
+  - `--benchmark` in release on the development machine (RTX 3060, Vulkan),
+    three runs; no frame over 16.7 ms in two and one in the other:
+
+    ```
+    === run 1 ===
+    frames: 48875
+    mean: 1.23 ms
+    median: 1.22 ms
+    99th percentile: 1.80 ms
+    maximum: 6.07 ms
+    over 16.70 ms: 0
+    slowest:
+      6.07 ms at tick 1032
+      5.64 ms at tick 327
+      5.17 ms at tick 641
+      5.14 ms at tick 620
+      5.03 ms at tick 175
+    === run 2 ===
+    frames: 48117
+    mean: 1.25 ms
+    median: 1.24 ms
+    99th percentile: 1.83 ms
+    maximum: 20.44 ms
+    over 16.70 ms: 1
+    slowest:
+      20.44 ms at tick 320
+      6.03 ms at tick 1542
+      5.93 ms at tick 1032
+      5.22 ms at tick 1564
+      5.16 ms at tick 1744
+    === run 3 ===
+    frames: 48060
+    mean: 1.25 ms
+    median: 1.24 ms
+    99th percentile: 1.88 ms
+    maximum: 6.12 ms
+    over 16.70 ms: 0
+    slowest:
+      6.12 ms at tick 1032
+      5.59 ms at tick 1504
+      5.24 ms at tick 444
+      5.21 ms at tick 758
+      5.20 ms at tick 1465
+    ```
