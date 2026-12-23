@@ -1,0 +1,12 @@
+[package]
+name = "hive-jobs"
+description = "HIVE foundation layer: background jobs on threads, or time-sliced on the web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+web-time.workspace = true

@@ -26,8 +26,8 @@
 //!
 //! - No global or thread-local recorder: whoever records receives a
 //!   `&mut Metrics`, so a test builds one and reads it back (ADR 0008).
-//!   Metrics from worker threads arrive with `hive-jobs`, as results the job
-//!   system records.
+//!   A job on a worker thread records nothing: `hive-jobs` measures its time,
+//!   and whoever takes the result records it (ADR 0020).
 //! - No clock of its own: `end_frame` takes the instant, so tests drive time
 //!   exactly. Only [`Stopwatch`] reads the clock.
 //! - No timeline, flame graph or GPU timing.

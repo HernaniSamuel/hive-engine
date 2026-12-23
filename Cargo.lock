@@ -1044,6 +1044,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hive-jobs"
+version = "0.1.0"
+dependencies = [
+ "web-time",
+]
+
+[[package]]
 name = "hive-mesh"
 version = "0.1.0"
 dependencies = [

@@ -22,7 +22,7 @@ A crate is created by the milestone that first needs it, not before.
 | Layer | Crate | Owns | Status |
 |---|---|---|---|
 | 0 Foundation | `hive-diagnostics` | metric names, the stopwatch, per-frame statistics, settings types | skeleton |
-| 0 Foundation | `hive-jobs` | background work on threads (native) or time-sliced (web) | planned (M7) |
+| 0 Foundation | `hive-jobs` | background work on threads (native) or time-sliced (web) | skeleton |
 | 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | skeleton |
 | 1 Data | `hive-assets` | decoding textures, their mip levels and texture arrays; block models later | skeleton |
 | 2 Systems | `hive-worldgen` | terrain, biomes, structures | skeleton |
@@ -77,7 +77,11 @@ Each is defined (in code, with docs) by the milestone listed.
    so the storage format can change (flat array → palette → octree) freely.
 2. **Jobs** (`hive-jobs`, M7). Heavy work (generation, meshing, light
    propagation) is submitted as jobs. Systems never spawn threads, so the same
-   code runs on native (thread pool) and web (time-sliced).
+   code runs on native (thread pool) and web (time-sliced). `Jobs` is a
+   cloneable handle to a first-in, first-out queue; each system submits through
+   a `JobGroup<T>` of its own and takes each result with the time its job took.
+   There are no priorities and no cancelling, and a job is pure and short,
+   about 1 ms at most (ADR 0020).
 3. **Render graph** (`hive-render`, phase 3; a fixed pass list until then).
    Every visual feature is a pass that declares what it reads and writes. A
    feature can be turned off, replaced or measured on its own.
@@ -487,6 +491,9 @@ run their tests under Miri.
   crates' settings and the game's parameters.
 - `hive_diagnostics::Metrics` (`crates/hive-diagnostics/src/metrics.rs`): how a
   crate reports its time per frame (contract 5).
+- `hive_jobs::Jobs` (`crates/hive-jobs/src/pool.rs`): the pool that runs
+  background work, and its `JobGroup` (`group.rs`), through which a system
+  submits jobs and takes their results (contract 2).
 - `hive::screenshot` (`crates/hive/src/client/screenshot.rs`): a game rendered
   to an image, with or without the panel; how agents see a step's result.
 - `hive_render::Renderer::reload_shader` and `SHADER_FILES`

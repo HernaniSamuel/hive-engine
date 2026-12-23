@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0020, 0021 (build on 0004, 0008, 0013, 0014; 0021 supersedes 0018)
 Implementer model: sonnet
+Base: e3e01f90dec6208bc133482b910fb91c8451836a
 Goal: chunks load and unload around the camera with no frame spikes above
 budget, shown by a recorded camera flight that is both demo and benchmark.
 
@@ -236,11 +237,46 @@ Dependencies: no new external crate. `hive-jobs` uses `web-time`, already in
 the workspace.
 
 ## 1. feat(jobs): add a job pool with an inline mode for the web
-- Status: todo
+- Status: done
 - Changes: `crates/hive-jobs`; ARCHITECTURE.md (crate map, contract 2).
 - Tests: every result comes back once, threaded and inline; `run_pending`
   stops after its budget and always runs one; a panic reaches the taker;
   dropping with jobs queued returns; `wait_next` ends when none is in flight.
+- Decisions:
+  - `pool.rs` holds the queue, the workers and `Jobs`; `group.rs` holds
+    `JobGroup` and `Finished`: the two sides a reader looks for.
+  - `Jobs` and `JobGroup` share an `Arc<Pool>`; the workers hold only the queue
+    and its condvar. The last handle's `Drop` then needs no count of its own.
+  - The queue holds boxed closures that already time the job, catch its panic
+    and send the outcome on the group's `std::sync::mpsc` channel, so the pool
+    knows nothing of result types.
+  - `threads()` before the first job is the number that job will try to start,
+    not 0, which would read as inline.
+  - If some threads start and one fails, the pool keeps those that did; with
+    none it is inline. Both are unit-tested through a spawn function the tests
+    make fail, since a real failure cannot be provoked portably.
+  - The web case is `cfg!(target_arch = "wasm32")` in `Jobs::new`, the one `cfg`
+    of the crate, so both builds compile the same code. A machine whose
+    processor count is unknown gets one thread.
+  - `wait_next` calls `run_one` until it is `false` and then blocks on the
+    channel: that covers threads, and an inline job another thread is running.
+  - `Drop` skips joining the current thread, so a job that held the last handle
+    does not hang its own worker. The crate docs say a job should hold none: on
+    an inline pool a queued one would keep the pool alive for ever.
+  - Dropping a group that is not the last handle leaves its queued jobs to run
+    and throws their results away: ADR 0020 has no cancelling.
+  - Threads are named `hive-job-<n>`, for debuggers and profilers.
+  - `Jobs` implements `Default` as `new`, which clippy asks for.
+  - `hive-diagnostics`' docs said the job system records the job timings; ADR
+    0020 amends that, so the sentence changes here.
+  - The tests' own channel waits and the loop that polls `try_next` give up
+    after one minute. A hang inside `wait_next` or a pool's drop is not
+    guarded: neither takes a timeout. From the review.
+  - The test of dropping a threaded pool uses no sleeps: the running jobs end
+    only when a queued job's captured sender is dropped.
+  - That `Finished::time` leaves out the queue is tested with a 200 ms wait
+    before an empty inline job, far above what running it takes. From the
+    review.
 
 ## 2. feat(world): share chunks and move them in and out of a world
 - Status: todo
