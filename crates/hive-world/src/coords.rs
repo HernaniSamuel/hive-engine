@@ -119,14 +119,6 @@ impl ChunkPos {
         self.z
     }
 
-    /// The column this chunk is part of.
-    pub const fn column(self) -> ColumnPos {
-        ColumnPos {
-            x: self.x,
-            z: self.z,
-        }
-    }
-
     /// The block of this chunk with the lowest coordinates.
     pub const fn origin(self) -> WorldPos {
         // In range by the invariant: `MIN * 32` is `i64::MIN`.
@@ -146,39 +138,6 @@ impl ChunkPos {
             y: origin.y + local.y as i64,
             z: origin.z + local.z as i64,
         }
-    }
-}
-
-/// A column of chunks: those that share an `x` and a `z`, at every height.
-///
-/// Its coordinates are chunk coordinates, in the same range as a
-/// [`ChunkPos`]'s, so every column holds chunks; the fields are private to keep
-/// it so. Ordering is by `x`, then `z`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ColumnPos {
-    x: i64,
-    z: i64,
-}
-
-impl ColumnPos {
-    /// The column at `(x, z)`, or `None` if a coordinate is outside
-    /// [`ChunkPos::MIN`]`..=`[`ChunkPos::MAX`].
-    pub const fn new(x: i64, z: i64) -> Option<Self> {
-        if ChunkPos::axis_ok(x) && ChunkPos::axis_ok(z) {
-            Some(Self { x, z })
-        } else {
-            None
-        }
-    }
-
-    /// The column's `x` coordinate, in chunks.
-    pub const fn x(self) -> i64 {
-        self.x
-    }
-
-    /// The column's `z` coordinate, in chunks.
-    pub const fn z(self) -> i64 {
-        self.z
     }
 }
 
@@ -428,38 +387,6 @@ mod tests {
                 chunk(0, 1, 0),
                 chunk(1, 0, 0),
             ]
-        );
-    }
-
-    #[test]
-    fn a_negative_position_gives_the_column_of_its_chunk() {
-        let column = |x, z| ColumnPos::new(x, z).expect("in range");
-        assert_eq!(WorldPos::new(-1, -40, -33).chunk().column(), column(-1, -2));
-        assert_eq!(WorldPos::new(-32, 100, 31).chunk().column(), column(-1, 0));
-        // Every height is the same column.
-        assert_eq!(chunk(-3, -5, -7).column(), chunk(-3, 9, -7).column());
-        let c = chunk(-3, 4, -7).column();
-        assert_eq!((c.x(), c.z()), (-3, -7));
-    }
-
-    #[test]
-    fn a_column_has_the_range_of_a_chunk() {
-        let (min, max) = (ChunkPos::MIN, ChunkPos::MAX);
-        assert!(ColumnPos::new(min, max).is_some());
-        assert_eq!(ColumnPos::new(min - 1, 0), None);
-        assert_eq!(ColumnPos::new(max + 1, 0), None);
-        assert_eq!(ColumnPos::new(0, min - 1), None);
-        assert_eq!(ColumnPos::new(0, max + 1), None);
-    }
-
-    #[test]
-    fn columns_sort_by_x_then_z() {
-        let column = |x, z| ColumnPos::new(x, z).expect("in range");
-        let mut columns = vec![column(1, -5), column(0, 1), column(-1, 9), column(0, -1)];
-        columns.sort();
-        assert_eq!(
-            columns,
-            [column(-1, 9), column(0, -1), column(0, 1), column(1, -5)]
         );
     }
 }

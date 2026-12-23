@@ -39,8 +39,8 @@ terrain unloads and returns, but not saved; moving a slider of the terrain
 discards them.
 
 The key left of `1` hides and shows the debug panel, which scrolls when it is
-taller than the window. In the terrain it comes with a map of the columns of
-chunks around the camera, in the top-right corner, colored by how far each has
+taller than the window. In the terrain it comes with a map of the chunks around
+the camera at its height, in the top-right corner, colored by how far each has
 got: waiting, generating, loaded or drawn.
 
 Desktop:

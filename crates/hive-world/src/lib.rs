@@ -12,11 +12,10 @@
 //!
 //! # What it does
 //!
-//! - [`WorldPos`], [`ChunkPos`], [`ColumnPos`] and [`LocalPos`]: one type per
-//!   coordinate space, with the conversions between them ([`WorldPos::chunk`],
-//!   [`WorldPos::local`], [`ChunkPos::column`], [`ChunkPos::origin`],
-//!   [`ChunkPos::block`]). Chunks are cubes of [`CHUNK_SIZE`] blocks; a column
-//!   is the chunks that share an `x` and a `z`.
+//! - [`WorldPos`], [`ChunkPos`] and [`LocalPos`]: one type per coordinate
+//!   space, with the conversions between them ([`WorldPos::chunk`],
+//!   [`WorldPos::local`], [`ChunkPos::origin`], [`ChunkPos::block`]). Chunks
+//!   are cubes of [`CHUNK_SIZE`] blocks.
 //! - [`Face`]: the six faces of a block or a chunk, which meshes and border
 //!   versions are named by.
 //! - [`is_valid_name`]: the one rule for `namespace:name` identifiers (blocks,
@@ -86,7 +85,7 @@ mod registry;
 mod world;
 
 pub use chunk::{Chunk, ChunkBlocks};
-pub use coords::{CHUNK_SIZE, ChunkPos, ColumnPos, LocalPos, WorldPos};
+pub use coords::{CHUNK_SIZE, ChunkPos, LocalPos, WorldPos};
 pub use face::Face;
 pub use name::is_valid_name;
 pub use registry::{

@@ -151,12 +151,11 @@ The old implementation stays as long as it is useful as a reference in tests.
 
 Each coordinate space is its own type, in `hive-world`: `WorldPos` (block in
 the world, any `i64` on each axis), `ChunkPos` (which chunk, a cube of
-`CHUNK_SIZE` = 32 blocks, ordered by x, then y, then z), `ColumnPos` (the
-chunks that share an x and a z, ordered by x, then z) and `LocalPos` (block
+`CHUNK_SIZE` = 32 blocks, ordered by x, then y, then z) and `LocalPos` (block
 inside a chunk, `0..32`). Conversions are explicit functions
-(`WorldPos::chunk`, `WorldPos::local`, `ChunkPos::column`, `ChunkPos::origin`,
-`ChunkPos::block`); negative positions floor, and `ChunkPos` and `ColumnPos`
-only hold the chunks that contain an `i64` block (−2^58 to 2^58 − 1), so no
+(`WorldPos::chunk`, `WorldPos::local`, `ChunkPos::origin`,
+`ChunkPos::block`); negative positions floor, and `ChunkPos`
+only holds the chunks that contain an `i64` block (−2^58 to 2^58 − 1), so no
 conversion overflows. Mixing spaces is a compile error, not a visual bug.
 
 What an `i64` leaves to the code (ADR 0024): a squared distance between chunks
@@ -225,23 +224,26 @@ not trail the view by a tick; the box is the block grown by 0.002 on every
 side. `Frame::crosshair` (a color) asks for the cross in the middle. Both are
 `None` by default.
 
-A game gets **terrain** by asking for it in `tick` (ADR 0021):
+A game gets **terrain** by asking for it in `tick` (ADR 0025):
 `World::stream(&WorldGenDef, &StreamArea)`, where the definition is the seed and
-the terrain's settings, blocks included, and the area a centre, a radius in
-chunks and the chunk layers. The unit is the **column**, the chunks of those
-layers at one (x, z). The call only records the request (`streaming.rs`), and
-`Simulation::step` does the rest around `Game::tick`: before it, at most 16
-columns whose jobs are done come into the world (`World::replace_chunk`); after
-it, the columns beyond `radius + 2` of the centre's leave and the nearest
-missing ones within `radius + 1` are submitted to `hive-jobs`, one job a column
-and at most 32 in flight. *What* a column holds depends only on the request;
-*when* it arrives depends on the machine. `World::is_loaded` says whether a
-position's column is there: reading elsewhere gives air and writing there is
-refused. Chunks the game wrote to are kept when their column leaves and put
-back when it returns. A different definition or different layers regenerates
-everything from the centre outwards, the old columns staying until replaced, and
-discards every edit. A request is refused, leaving the previous one, when it
-names an unknown block or holds more than 16 384 chunks (`StreamError`). A
+the terrain's settings, blocks included, and the area a centre and a radius in
+chunks, at most 16. The unit is the **chunk**, and the shape a sphere. The call
+only records the request (`streaming.rs`), and `Simulation::step` does the rest
+around `Game::tick`: before it, the chunks whose jobs are done come into the
+world (`World::replace_chunk`), until 64 of them are stored as an array of
+blocks (a single-block one, air included, costs almost nothing and does not
+count); after it, the chunks beyond `radius + 2` of the centre's, in a straight
+line in all three axes, leave and the nearest missing ones within `radius + 1`
+are submitted to `hive-jobs`, one job a chunk and at most 256 in flight. So
+every chunk within `radius` gets its six neighbours; one past the edge of the
+world counts as loaded. *What* a chunk holds depends only on the request; *when*
+it arrives depends on the machine. `World::is_loaded` says whether a position's
+chunk is there, which says nothing of the chunks above or below it: reading
+elsewhere gives air and writing there is refused. Chunks the game wrote to are
+kept when they leave and put back when they return. A different definition
+regenerates everything from the centre outwards, the old chunks staying until
+replaced, and discards every edit. A request is refused, leaving the previous
+one, when it names an unknown block or its radius is above 16 (`StreamError`). A
 world that never calls `stream` is loaded everywhere. `Runner::run_jobs` runs
 the jobs where there are no threads (the window calls it each frame) and
 `Runner::finish_loading` waits for all of them (screenshots, tests). The client
@@ -261,7 +263,7 @@ for callers that need a tick count regardless of the tick rate (screenshots).
 opens the window (`hive-platform`), starts the renderer (`hive-render`) and
 runs a `Runner` frame by frame, for desktop and web alike. Without it `hive`
 depends on glam (ADR 0010), `hive-jobs` (ADR 0020), `hive-physics` (ADR 0022),
-`hive-world` (ADR 0013) and `hive-worldgen` (ADR 0021) and no other crate, so a
+`hive-world` (ADR 0013) and `hive-worldgen` (ADR 0025) and no other crate, so a
 dedicated server can use the simulation and `Runner`. The gate `headless` in `scripts/check.sh` builds `hive` that way and
 fails if winit or wgpu show up in its dependency tree, or if its direct normal
 dependencies are anything but those five.
@@ -327,9 +329,9 @@ All of that is the *in place* way, on the frame's thread, for a world that does
 not stream. A streamed one (`client/chunks/streamed.rs`) is always drawn as
 culling meshes, and `remesh every frame` does not apply to it (the panel says
 so). Its chunks are meshed by jobs of the simulation's pool (except those a
-game's write put out of date, below), from a `ChunkSnapshot`, once their column and the four beside it are loaded (a column
+game's write put out of date, below), from a `ChunkSnapshot`, once they and their six neighbours are loaded (one
 past the world's edge counts as loaded). When the world's version or the set of
-loaded columns changes, and only then, the cache drops the chunks the world no
+loaded chunks changes, and only then, the cache drops the chunks the world no
 longer has and lists the out-of-date ones again, nearest first; at most 64 jobs
 are in flight, one a chunk, and a chunk that changed meanwhile is submitted
 again after its result, the older mesh being drawn until then. A late result
@@ -528,9 +530,10 @@ line: the budget of the metric `frame`, 16.7 ms by default, in the settings
 group `frame` (`FrameSettings`). A bar more than 1 ms over it is red, since
 vsync at 60 Hz varies around the budget itself. The panel scrolls when it is
 taller than the window. For a streamed world a second window, in the top-right
-corner and shown and hidden with the panel, maps the columns within
-`radius + 2` of the centre (`client/map.rs`, `ColumnMap`): waiting, generating,
-loaded and not meshed, or drawn, with a dot on those that hold edits. The loop
+corner and shown and hidden with the panel, maps the chunks at the
+centre's height within `radius + 2` of it (`client/map.rs`, `ColumnMap`):
+waiting, generating, loaded and not meshed, or drawn (air included), with a dot
+on those that hold edits. The loop
 records its own metrics (`frame`,
 `frame.work`, `sim`, `sim.ticks`, `worldgen.chunks`, `worldgen`, `chunks`,
 `jobs`, `jobs.in_flight`, `present`, `ui`, `render`)
@@ -635,7 +638,7 @@ run their tests under Miri.
   is `crates/hive-mesh/tests/meshers.rs`.
 - `hive_worldgen::Generator` (`crates/hive-worldgen/src/generator.rs`): runs
   named `Stage`s over one chunk, each with seeds of its own (ADR 0019).
-  `Generator::new` takes a `WorldGenDef` (ADR 0021) and runs the terrain stage
+  `Generator::new` takes a `WorldGenDef` (ADR 0025) and runs the terrain stage
   (`src/terrain.rs`, noise in `src/noise.rs`); `cargo bench -p hive-worldgen`
   times it. `hive` drives it from `crates/hive/src/streaming.rs`
   (`World::stream`). That native and web generate the same

@@ -1,6 +1,6 @@
 # 0021. The world streams around a centre the game gives
 
-Status: Accepted
+Status: Superseded by 0025
 Date: 2026-12-22
 
 Supersedes 0018.

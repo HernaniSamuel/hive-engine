@@ -290,7 +290,7 @@ Dependencies: none.
     84.5 µs.
 
 ## 4. feat(hive): stream chunks in a sphere
-- Status: todo
+- Status: done
 - Changes: `hive` (`streaming.rs`, `world.rs`, `client/chunks/streamed.rs`; the
   map shows the slice at the centre's height for now), `hive-world` (`ColumnPos`
   removed), sandbox (`LAYERS` removed); ADR 0021 to `Superseded by 0025`;
@@ -300,6 +300,36 @@ Dependencies: none.
   reloads nothing within the margin; edits kept at y = ±5000; the 64 and 256
   limits; the radius limit; the 1100 mixed chunks, after a regeneration too; a
   centre at the last chunk of an axis.
+- Decisions:
+  - A result counts towards the 64 when the chunk the world holds after it is an
+    array (`Chunk::uniform` is `None`): the only public way to tell. Air is no
+    chunk of the world, so it is free too, as is a dropped result. A kept chunk
+    put back counts by the same test.
+  - The constants are `MIXED_CHUNKS_PER_TICK`, `MAX_GENERATING` and
+    `MAX_RADIUS` in `streaming.rs`.
+  - A loaded chunk keeps `edited` as a flag (it was a set of heights), and the
+    kept edits are one `Arc<Chunk>` per position.
+  - `Streaming::statuses` became `slice_statuses` (`ChunkStatus`): the disk of
+    `radius + 2` in x and z at the centre's height. The names `ColumnMap` and
+    `client/map.rs` stay for step 6; the window's title is now "Chunks". The
+    `World` methods are `receive_chunks` and `is_chunk_loaded`.
+  - `surrounded` in `streamed.rs` asks for the chunk and its six neighbours,
+    with a `neighbour` helper it shares with `written_since_arrival`; the list
+    sorts by the distance in three axes. It still scans every chunk, and a
+    buried one still takes a job: step 5.
+  - The scene `streaming` cannot show "loaded, not meshed" until step 6: the
+    slice at the camera's height (y 128..159) is all air. Its test asks for the
+    other three states; `STREAMING_JOBS_PER_TICK` stays 40.
+  - Tests that changed for the sphere: the streamed screenshot test runs 30
+    jobs a tick (from 8, with which no meshing job ran before its 12 ticks were
+    over, behind the chunks queued for generation); the sandbox's grass test
+    uses view distance 8, since the sphere at 4 does not reach the ground that
+    far to the sides from 4 chunks up; the budget test of the cache uses flat
+    ground at the top of a chunk and counts the meshes that are not empty, since
+    a solid world is now all buried chunks.
+  - The 1100-chunk test centres at (0, 64, 200), the x and z of the sandbox's
+    start, and changes the amplitude to 0 and back. It measured 845 mixed chunks
+    with the default terrain and 1046 flat.
 
 ## 5. perf(hive): recheck only the chunks that changed
 - Status: todo

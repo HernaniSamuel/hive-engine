@@ -1,11 +1,11 @@
-//! The map of a streamed world's columns: a square per column around the
-//! centre, colored by how far it has got, in a window of its own in the
-//! top-right corner.
+//! The map of a streamed world: a square per chunk of the slice at the centre's
+//! height (ADR 0025), colored by how far it has got, in a window of its own in
+//! the top-right corner. Chunks above and below are not shown yet.
 //!
 //! [`ColumnMap::new`] reads the world and the chunk cache into plain data and
 //! [`show`] draws it, so that both are tested with no window. It is shown and
 //! hidden with the debug panel, which runs it ([`debug`](super::debug)). It is
-//! seen from above and not in the 3D view, where a column that is not loaded
+//! seen from above and not in the 3D view, where a chunk that is not loaded
 //! has nothing to color; and it is not inside the panel, which would have to
 //! be scrolled to it.
 
@@ -15,15 +15,15 @@ use hive_render::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, 
 
 use super::chunks::ChunkCache;
 
-/// A column's square, in points.
+/// A chunk's square, in points.
 const SQUARE: f32 = 6.0;
 
 /// From one square to the next, in points: a gap of one point keeps two
-/// columns of a color apart. At the sandbox's largest view distance, 16, the
+/// chunks of a color apart. At the sandbox's largest view distance, 16, the
 /// map is then 259 points wide.
 const PITCH: f32 = SQUARE + 1.0;
 
-/// The radius of the dot on a column that holds edits, in points: it leaves the
+/// The radius of the dot on a chunk that holds edits, in points: it leaves the
 /// square's color around it.
 const DOT_RADIUS: f32 = 1.5;
 
@@ -35,10 +35,10 @@ const GENERATING: Color32 = Color32::from_rgb(232, 120, 24);
 const NOT_MESHED: Color32 = Color32::from_rgb(232, 216, 48);
 /// Loaded, with every chunk drawn.
 const DRAWN: Color32 = Color32::from_rgb(48, 176, 72);
-/// The dot of a column with edits, and the outline of the centre's.
+/// The dot of a chunk with edits, and the outline of the centre's.
 const MARK: Color32 = Color32::WHITE;
 
-/// How far a column has got.
+/// How far a chunk has got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Waiting,
@@ -48,7 +48,7 @@ enum State {
 }
 
 impl State {
-    /// In the order a column goes through them, which is the legend's.
+    /// In the order a chunk goes through them, which is the legend's.
     const ALL: [Self; 4] = [
         Self::Waiting,
         Self::Generating,
@@ -75,17 +75,17 @@ impl State {
     }
 }
 
-/// One column of the map.
+/// One chunk of the map.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Cell {
-    /// In chunks from the centre's column: x, then z.
+    /// In chunks from the centre's chunk: x, then z.
     offset: [i32; 2],
     state: State,
     edited: bool,
 }
 
-/// What the map shows: the columns within `radius + 2` of the centre of a
-/// streamed world.
+/// What the map shows: the chunks of the centre's height within `radius + 2`
+/// of the centre of a streamed world.
 #[derive(Debug)]
 pub(super) struct ColumnMap {
     /// The largest offset on either axis: `radius + 2`.
@@ -97,24 +97,24 @@ impl ColumnMap {
     /// The map of `world` as `cache` draws it, or `None` if the world does not
     /// stream.
     ///
-    /// A loaded column is drawn when every chunk it has in the world has
-    /// geometry in the cache, even one that is out of date: a stale column, or
-    /// one of the outer ring that was meshed when it was nearer, is on the
-    /// screen. A column of air alone has nothing to wait for.
+    /// A loaded chunk is drawn when the cache has geometry for it, even one
+    /// that is out of date: a stale chunk, or one of the outer shell that was
+    /// meshed when it was nearer, is on the screen. A chunk of air, which the
+    /// world does not hold, has nothing to wait for.
     pub(super) fn new(world: &crate::World, cache: &ChunkCache) -> Option<Self> {
-        let (reach, statuses) = world.column_statuses()?;
+        let (reach, statuses) = world.slice_statuses()?;
         let unmeshed: BTreeSet<_> = world
             .inner()
             .chunks()
-            .filter(|&(pos, _)| !cache.holds(pos))
-            .map(|(pos, _)| pos.column())
+            .map(|(pos, _)| pos)
+            .filter(|&pos| !cache.holds(pos))
             .collect();
         let cells = statuses
             .into_iter()
             .map(|status| Cell {
                 offset: status.offset,
                 state: match (status.loaded, status.generating) {
-                    (true, _) if unmeshed.contains(&status.column) => State::NotMeshed,
+                    (true, _) if unmeshed.contains(&status.chunk) => State::NotMeshed,
                     (true, _) => State::Drawn,
                     (false, true) => State::Generating,
                     (false, false) => State::Waiting,
@@ -127,9 +127,9 @@ impl ColumnMap {
 }
 
 /// Draws the map and its legend into `ctx`, in the top-right corner: north
-/// (−Z) up and east (+X) to the right, the centre's column outlined.
+/// (−Z) up and east (+X) to the right, the centre's chunk outlined.
 pub(super) fn show(ctx: &egui::Context, map: &ColumnMap) {
-    egui::Window::new("Columns")
+    egui::Window::new("Chunks")
         .anchor(Align2::RIGHT_TOP, [-8.0, 8.0])
         .resizable(false)
         .collapsible(false)
@@ -147,7 +147,7 @@ pub(super) fn show(ctx: &egui::Context, map: &ColumnMap) {
         });
 }
 
-/// The squares of the columns.
+/// The squares of the chunks.
 fn grid(ui: &mut egui::Ui, map: &ColumnMap) {
     let reach = map.reach as f32;
     let side = (2.0 * reach + 1.0) * PITCH;
@@ -193,9 +193,9 @@ mod tests {
     /// The view distance of the tests: the map reaches 4 chunks.
     const RADIUS: u32 = 2;
 
-    /// A streamed world of solid chunks, one layer, and its cache, on two
-    /// inline pools, so that a test decides when a column is generated and when
-    /// a chunk is meshed.
+    /// A streamed world of solid chunks and its cache, on two
+    /// inline pools, so that a test decides when a chunk is generated and when
+    /// it is meshed.
     struct Fixture {
         world_jobs: Jobs,
         mesh_jobs: Jobs,
@@ -228,7 +228,7 @@ mod tests {
             }
         }
 
-        /// A tick that asks for the area around the column of chunks `(x, 0)`.
+        /// A tick that asks for the area around the chunk `(x, 0, 0)`.
         fn tick(&mut self, x: i32) {
             self.tick_seeded(x, 1);
         }
@@ -237,7 +237,7 @@ mod tests {
         /// what is loaded stale.
         fn tick_seeded(&mut self, x: i32, seed: u64) {
             let rock = self.rock;
-            // Flat terrain far above the layer: every chunk is full.
+            // Flat terrain far above the centre: every chunk is full.
             let def = WorldGenDef {
                 seed,
                 terrain: TerrainDef {
@@ -255,14 +255,13 @@ mod tests {
             let area = StreamArea {
                 center: WorldPos::new(i64::from(x) * 32 + 1, 0, 1),
                 radius: RADIUS,
-                layers: [0, 0],
             };
-            self.world.receive_columns();
+            self.world.receive_chunks();
             self.world.stream(&def, &area).expect("valid");
             self.world.update_stream();
         }
 
-        /// Loads and meshes everything around the column `(x, 0)`.
+        /// Loads and meshes everything around the chunk `(x, 0, 0)`.
         fn load(&mut self, x: i32) {
             self.tick(x);
             self.world.finish_loading();
@@ -279,7 +278,7 @@ mod tests {
         *map.cells
             .iter()
             .find(|cell| cell.offset == [x, z])
-            .unwrap_or_else(|| panic!("no column ({x}, {z})"))
+            .unwrap_or_else(|| panic!("no chunk ({x}, {z})"))
     }
 
     fn squared(cell: &Cell) -> i32 {
@@ -297,12 +296,12 @@ mod tests {
     }
 
     #[test]
-    fn a_column_is_generating_while_it_has_a_job_and_waiting_without_one() {
+    fn a_chunk_is_generating_while_it_has_a_job_and_waiting_without_one() {
         let mut f = Fixture::new();
         f.tick(0);
         let map = f.map();
         assert_eq!(map.reach, 4);
-        // The 49 columns within 4 chunks; jobs for the 29 within 3.
+        // The slice has 49 chunks within 4; jobs for the 29 of them within 3.
         assert_eq!(map.cells.len(), 49);
         for c in &map.cells {
             let expected = if squared(c) <= 9 {
@@ -315,7 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn a_loaded_column_is_not_meshed_until_the_cache_has_its_chunks() {
+    fn a_loaded_chunk_is_not_meshed_until_the_cache_has_its_chunks() {
         let mut f = Fixture::new();
         f.tick(0);
         // The nearest job is the centre's.
@@ -341,7 +340,7 @@ mod tests {
     }
 
     #[test]
-    fn a_drawn_column_stays_drawn_while_its_new_mesh_is_made() {
+    fn a_drawn_chunk_stays_drawn_while_its_new_mesh_is_made() {
         let mut f = Fixture::new();
         f.load(0);
         f.world
@@ -354,12 +353,12 @@ mod tests {
     }
 
     #[test]
-    fn a_column_being_regenerated_keeps_the_color_of_what_is_loaded() {
+    fn a_chunk_being_regenerated_keeps_the_color_of_what_is_loaded() {
         let mut f = Fixture::new();
         f.load(0);
         // Its job is not run: the old chunks stay loaded and drawn.
         f.tick_seeded(0, 2);
-        let (_, statuses) = f.world.column_statuses().expect("streaming");
+        let (_, statuses) = f.world.slice_statuses().expect("streaming");
         let centre = statuses
             .iter()
             .find(|status| status.offset == [0, 0])
@@ -369,7 +368,7 @@ mod tests {
     }
 
     #[test]
-    fn a_column_with_edits_has_a_dot_loaded_or_kept() {
+    fn a_chunk_with_edits_has_a_dot_loaded_or_kept() {
         let mut f = Fixture::new();
         f.load(0);
         assert!(f.map().cells.iter().all(|c| !c.edited));
@@ -380,7 +379,7 @@ mod tests {
         assert!(cell(&map, 0, 0).edited);
         assert_eq!(map.cells.iter().filter(|c| c.edited).count(), 1);
 
-        // Left far behind, then back to the edge of the map, where the column
+        // Left far behind, then back to the edge of the map, where the chunk
         // is not asked for: its edit is kept.
         f.load(20);
         assert!(f.map().cells.iter().all(|c| !c.edited));
@@ -435,7 +434,7 @@ mod tests {
                 })
                 .to_vec(),
         };
-        // The column's square is the first of its color; the legend's follow.
+        // The chunk's square is the first of its color; the legend's follow.
         let square = |color| drawn(&map, color).0[0];
         let centre = square(WAITING);
         assert_eq!(centre.size(), Vec2::splat(SQUARE));
@@ -443,7 +442,7 @@ mod tests {
         assert_eq!(square(NOT_MESHED).min - centre.min, vec2(PITCH, 0.0));
         let south = square(DRAWN);
         assert_eq!(south.min - centre.min, vec2(0.0, PITCH));
-        // A dot on the edited column, and the legend's.
+        // A dot on the edited chunk, and the legend's.
         let dots = drawn(&map, DRAWN).1;
         assert_eq!(dots.len(), 2);
         assert_eq!(dots[0], south.center());

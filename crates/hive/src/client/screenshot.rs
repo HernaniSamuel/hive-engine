@@ -216,7 +216,7 @@ impl From<RenderError> for ScreenshotError {
 /// is drawn over it, listing the timings of the ticks and of the first two of
 /// its three renders (the last render's own are not yet recorded when the panel
 /// is built), and the game's parameters at their defaults; a world that streams
-/// also has the map of its columns, in the top-right corner.
+/// also has the map of its chunks, in the top-right corner.
 ///
 /// Native only: it blocks until the GPU is done.
 ///
@@ -477,7 +477,6 @@ mod tests {
             let area = crate::StreamArea {
                 center: crate::WorldPos::new(0, 0, 0),
                 radius: 4,
-                layers: [0, 0],
             };
             world.stream(&def, &area).expect("valid");
         }
@@ -497,8 +496,9 @@ mod tests {
             ..spec(12, 30)
         };
         let whole = shoot(Streaming, &partly(None)).unwrap();
-        let some = shoot(Streaming, &partly(Some(8))).unwrap();
-        assert_eq!(some, shoot(Streaming, &partly(Some(8))).unwrap());
+        // Meshing jobs queue behind the chunks being generated, up to 256.
+        let some = shoot(Streaming, &partly(Some(30))).unwrap();
+        assert_eq!(some, shoot(Streaming, &partly(Some(30))).unwrap());
         let (drawn, all) = (drawn_pixels(&some), drawn_pixels(&whole));
         assert!(drawn > 0 && drawn < all, "{drawn} of {all} pixels");
         // With no job run, nothing arrives.

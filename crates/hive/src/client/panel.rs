@@ -34,7 +34,7 @@ pub(super) const SIM: Metric = Metric::new("sim");
 /// not part of `sim`.
 pub(super) const WORLDGEN_CHUNKS: Metric = Metric::new("worldgen.chunks");
 
-/// A timing: the time the jobs took for the columns that came into the world in
+/// A timing: the time the jobs took for the chunks that came into the world in
 /// the frame, which is not time of the frame.
 pub(super) const WORLDGEN: Metric = Metric::new("worldgen");
 

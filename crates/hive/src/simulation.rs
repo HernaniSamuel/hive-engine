@@ -71,7 +71,7 @@ impl<G: Game> Simulation<G> {
 
     /// Runs one tick with `input` and the world, then advances
     /// [`tick`](Self::tick). Around the game's tick, for a world that streams
-    /// ([`World::stream`]): before it, the columns whose jobs are done come
+    /// ([`World::stream`]): before it, the chunks whose jobs are done come
     /// into the world; after it, far ones leave and jobs are submitted.
     ///
     /// `input` is handed to the game as it is: unlike
@@ -79,7 +79,7 @@ impl<G: Game> Simulation<G> {
     /// collector, nothing here decides what it carries. `input.tick` is not
     /// checked: the caller numbers its inputs with [`tick`](Self::tick).
     pub fn step(&mut self, input: &TickInput) {
-        self.world.receive_columns();
+        self.world.receive_chunks();
         self.game.tick(input, &mut self.world);
         self.world.update_stream();
         self.tick = Tick(self.tick.0 + 1);

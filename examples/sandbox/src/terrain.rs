@@ -1,6 +1,6 @@
 //! The sandbox's terrain world: the area it asks the engine to stream around
 //! the camera, the sliders that shape it and say how far it reaches, and where
-//! its camera starts. The engine does the generating (ADR 0021); the game only
+//! its camera starts. The engine does the generating (ADR 0025); the game only
 //! says what and where, on every tick.
 
 use hive::math::Vec3;
@@ -10,10 +10,8 @@ use hive::{
 
 use super::{Blocks, Start};
 
-/// The chunk heights generated, both included: 128 m of height.
-const LAYERS: [i64; 2] = [0, 3];
-
-/// The height the noise swings around: the middle of the layers' 128 blocks.
+/// The height the noise swings around, in blocks: with at most 63 blocks of
+/// amplitude the ground is between y = 1 and 127.
 const BASE_HEIGHT: f32 = 64.0;
 
 /// Blocks of dirt under the grass.
@@ -21,9 +19,8 @@ const SOIL_DEPTH: u8 = 3;
 
 /// Ranges and defaults of `sandbox:seed`, `sandbox:amplitude` (blocks),
 /// `sandbox:wavelength` (blocks, of the first octave), `sandbox:octaves` and
-/// `sandbox:roughness`, set by the M6 plan. With `BASE_HEIGHT` and at most 63
-/// blocks of amplitude every height is in 1..=127, inside the layers. Seed and
-/// octaves are integers behind a slider of `f32`, rounded by `def`.
+/// `sandbox:roughness`, set by the M6 plan. Seed and octaves are integers behind
+/// a slider of `f32`, rounded by `def`.
 const SEED: (f32, f32, f32) = (0.0, 999.0, 7.0);
 const AMPLITUDE: (f32, f32, f32) = (0.0, 63.0, 56.0);
 const WAVELENGTH: (f32, f32, f32) = (32.0, 512.0, 160.0);
@@ -127,18 +124,17 @@ impl TerrainWorld {
                 }
             }
         }
-        // The blocks are declared and the largest view distance holds 5476
-        // chunks, so neither of the two refusals can happen.
+        // The blocks are declared and the slider stops at 16, the largest
+        // radius the engine takes, so neither of the two refusals can happen.
         let asked = world.stream(&self.def(blocks), &self.area(camera));
         debug_assert!(asked.is_ok(), "{asked:?}");
     }
 
-    /// The columns around the block `camera` is in.
+    /// The chunks around the block `camera` is in.
     fn area(&self, camera: Vec3) -> StreamArea {
         StreamArea {
             center: WorldPos::from(camera.floor().as_i64vec3()),
             radius: self.view_distance.round() as u32,
-            layers: LAYERS,
         }
     }
 
@@ -176,7 +172,7 @@ mod tests {
         Runner::new(Sandbox::new(WorldKind::Terrain), TickRate::DEFAULT).unwrap()
     }
 
-    /// The highest block of the column at `(x, z)` in the layers' height, if any.
+    /// The highest block of the column at `(x, z)` below y = 128, if any.
     fn height(r: &Runner<Sandbox>, x: i64, z: i64) -> Option<i64> {
         (0..128)
             .rev()
@@ -259,7 +255,7 @@ mod tests {
         }
     }
 
-    /// The loaded columns have grass on top, then 3 of dirt, then stone, and
+    /// The loaded ground has grass on top, then 3 of dirt, then stone, and
     /// solid ground at y = 0.
     #[test]
     fn the_terrain_around_the_camera_has_grass_on_top() {
@@ -267,8 +263,12 @@ mod tests {
         let Blocks {
             grass, dirt, stone, ..
         } = r.simulation().game().blocks.unwrap();
-        load(&mut r);
-        // The camera's chunk is (0, 6); 4 chunks either way is well inside.
+        // 8 chunks: the camera is 4 chunks above y = 0, where the sphere of
+        // chunks within 9 is still 8 wide.
+        r.input_param(id_of(&r, "sandbox:view_distance"), 8.0);
+        r.step();
+        r.finish_loading();
+        // The camera's chunk is (0, 4, 6); 3 chunks either way is well inside.
         for x in -96..96 {
             for z in 96..288 {
                 let top = height(&r, x, z).unwrap_or_else(|| panic!("nothing at {x}, {z}"));
@@ -289,11 +289,15 @@ mod tests {
         let mut r = runner();
         r.step();
         r.finish_loading();
-        // The default, 12 chunks from the camera's column, (0, 6): the columns
+        // The default, 12 chunks from the camera's chunk, (0, 4, 6): the chunks
         // within 13 are loaded.
-        let column = |x: i64, z: i64| WorldPos::new(x * 32, 0, z * 32);
+        let column = |x: i64, z: i64| WorldPos::new(x * 32, 4 * 32, z * 32);
         assert!(r.world().is_loaded(column(13, 6)));
         assert!(!r.world().is_loaded(column(14, 6)));
+        // In y too: 13 chunks up and down, and no further.
+        let at_height = |y: i64| WorldPos::new(0, y * 32, 6 * 32);
+        assert!(r.world().is_loaded(at_height(17)) && r.world().is_loaded(at_height(-9)));
+        assert!(!r.world().is_loaded(at_height(18)) && !r.world().is_loaded(at_height(-10)));
         load(&mut r);
         // 4 chunks, and what is beyond 6 has left.
         assert!(r.world().is_loaded(column(5, 6)));
@@ -311,7 +315,7 @@ mod tests {
     }
 
     /// Blocks the player broke and placed are still there after flying until
-    /// their column has unloaded, and back.
+    /// their chunk has unloaded, and back.
     #[test]
     fn an_edit_in_the_terrain_survives_a_round_trip() {
         let mut game = Sandbox::new(WorldKind::Terrain);

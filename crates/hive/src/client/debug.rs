@@ -65,7 +65,7 @@ pub(super) fn record_chunks_generated(metrics: &mut Metrics, before: u64, total:
     }
 }
 
-/// Records `worldgen` for the open frame: the time the jobs took for the columns
+/// Records `worldgen` for the open frame: the time the jobs took for the chunks
 /// taken in it, from the world's running total before its ticks (`before`) and
 /// after them (`total`). A frame that took none records nothing.
 pub(super) fn record_worldgen_time(metrics: &mut Metrics, before: Duration, total: Duration) {
@@ -152,7 +152,7 @@ pub(super) struct Shown<'a> {
     pub(super) history: &'a FrameHistory,
     /// The reloads listed in red.
     pub(super) failed: Failed<'a>,
-    /// The state of the columns, in its own window; `None` in a world that
+    /// The state of the chunks, in its own window; `None` in a world that
     /// does not stream.
     pub(super) map: Option<&'a ColumnMap>,
 }
@@ -452,7 +452,6 @@ mod tests {
             let area = StreamArea {
                 center: WorldPos::new(0, 0, 0),
                 radius: 3,
-                layers: [0, 0],
             };
             world.stream(&def, &area).expect("valid");
         }
@@ -486,14 +485,15 @@ mod tests {
         // Three ticks of 33 ms in one frame: the jobs run after them.
         assert_eq!(frame(&mut metrics, 101), 3);
         assert_eq!(gauge(&metrics), None);
-        // 32 columns were being generated; the next ticks take 16 each.
+        // 256 chunks were being generated; the ticks of one frame take them
+        // all, 64 mixed ones at most each.
         assert_eq!(frame(&mut metrics, 101), 3);
-        assert_eq!(gauge(&metrics), Some((32, 32)));
-        // The rest of the 49 columns within 4 chunks, and then none.
+        assert_eq!(gauge(&metrics), Some((256, 256)));
+        // The last of the 257 chunks within 4 of the centre's, and then none.
         assert_eq!(frame(&mut metrics, 101), 3);
-        assert_eq!(gauge(&metrics), Some((17, 32)));
+        assert_eq!(gauge(&metrics), Some((1, 256)));
         assert_eq!(frame(&mut metrics, 101), 3);
-        assert_eq!(gauge(&metrics), Some((0, 32)));
+        assert_eq!(gauge(&metrics), Some((0, 256)));
     }
 
     /// Whether some text of `shape` contains `wanted`.
@@ -568,7 +568,7 @@ mod tests {
         let mut panel = DebugPanel::new(TickRate::DEFAULT);
         let line = "streamed world";
         assert!(!panel_says(&mut panel, &mut runner, line), "no request yet");
-        // Said as soon as the game asks, before any column arrives.
+        // Said as soon as the game asks, before any chunk arrives.
         runner.step();
         assert!(panel_says(&mut panel, &mut runner, line));
         assert!(!panel_says(&mut panel, &mut runner, "drawn as culling"));
@@ -591,7 +591,7 @@ mod tests {
     }
 
     #[test]
-    fn worldgen_is_timed_only_in_a_frame_that_took_columns() {
+    fn worldgen_is_timed_only_in_a_frame_that_took_chunks() {
         let mut metrics = Metrics::new();
         record_worldgen_time(
             &mut metrics,
