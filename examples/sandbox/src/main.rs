@@ -1113,6 +1113,16 @@ impl Scene {
 const BENCHMARK_SIZE: (u32, u32) = (1920, 1080);
 const BENCHMARK_BUDGET: Duration = Duration::from_micros(16_700);
 
+/// The flight of `--benchmark` or, if `vertical`, of `--benchmark vertical`,
+/// and the name its report starts with, so that saved reports are told apart.
+fn benchmark_flight(vertical: bool) -> (&'static str, Flight) {
+    if vertical {
+        ("vertical", Flight::vertical())
+    } else {
+        ("recorded", Flight::embedded())
+    }
+}
+
 /// What `--benchmark` runs: its flight once, at its own tick rate, after the
 /// ticks the game holds its start.
 fn benchmark_of(flight: &Flight) -> Benchmark {
@@ -1234,15 +1244,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             hive::run(Sandbox::in_window(world), window(tick_rate))?;
         }
         Command::Benchmark { vertical } => {
-            let flight = if vertical {
-                Flight::vertical()
-            } else {
-                Flight::embedded()
-            };
+            let (name, flight) = benchmark_flight(vertical);
             let benchmark = benchmark_of(&flight);
             let game = Sandbox::new(WorldKind::Terrain).benchmarking(flight);
             let report = hive::benchmark(game, &benchmark)?;
-            writeln!(std::io::stdout(), "{report}")?;
+            writeln!(std::io::stdout(), "flight: {name}\n{report}")?;
         }
         Command::Record(path) => record(&path)?,
         Command::Screenshot(scene) => {
@@ -1631,7 +1637,9 @@ mod tests {
 
     #[test]
     fn each_benchmark_flies_its_whole_flight_once_in_1080p() {
-        for flight in [Flight::embedded(), Flight::vertical()] {
+        for (vertical, name) in [(false, "recorded"), (true, "vertical")] {
+            let (named, flight) = benchmark_flight(vertical);
+            assert_eq!(named, name);
             let benchmark = benchmark_of(&flight);
             assert_eq!(benchmark.size, (1920, 1080));
             assert_eq!(benchmark.tick_rate, flight.rate());
