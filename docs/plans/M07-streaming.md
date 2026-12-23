@@ -410,7 +410,7 @@ the workspace.
     itself and printed its report.
 
 ## 5. feat(sandbox): record a flight and play it back
-- Status: todo
+- Status: done
 - Changes: `sandbox` (`flight.rs`, command line, asset); README,
   ARCHITECTURE.md.
 - Tests: the format round-trips and refuses bad files; the committed flight
@@ -418,6 +418,50 @@ the workspace.
   through every pose, turns the short way and cuts when it repeats; F gives
   control back where the flight stopped; when F and R do nothing; the command
   line.
+- Decisions:
+  - `flight.rs` holds the format (`Flight`), the recording shared with `main`
+    and `Pilot`, which decides on each tick who flies the camera. `Pilot` has
+    no camera: `main.rs` applies its poses and hands it the player's, so every
+    rule about F and R is in one place and testable alone.
+  - F and R are actions, `sandbox:flight` and `sandbox:record`, declared in both
+    worlds; the shapes world's `Pilot` has no flight.
+  - Parsing refuses a wrong magic or version, a rate outside `TickRate`, no pose
+    or over 90 s of them, a length that does not match the count, numbers that
+    are not finite and a pitch beyond `MAX_PITCH`: every accepted pose is a
+    view the player could have.
+  - Playback counts in whole numbers (`phase / game rate` poses), so at the
+    file's rate every tick is exactly a recorded pose. The position and pitch
+    are interpolated in a line, the yaw the short way.
+  - The last pose is held for its own tick and not interpolated towards the
+    first. A repeat and the press of F are cuts: the previous position is set to
+    the new one, so `present` does not sweep there.
+  - Orientation is not interpolated between ticks in `present`, playback
+    included, as ADR 0009 says; only the position is.
+  - The benchmark flies the flight once and then holds its last pose, so a last
+    frame that ran several ticks does not jump to the start and load it again.
+    Tick `150 + k` shows pose `k`, so the run's `150 + count` ticks show every
+    pose once. The game starts at the first pose, so the skipped ticks load the
+    view measured.
+  - A recording keeps the pose after each tick from the one R starts it on to
+    the one before R stops it. F and R pressed on one tick: F wins.
+  - The file is written even if `hive::run` failed, then that error is
+    returned. A written file is named on stdout with its number of ticks.
+  - `--benchmark` and `--record` take no other argument at all, `--screenshot`
+    included, and `--record` refuses a file name starting with `--`, so a
+    forgotten one does not create a file named after a flag.
+  - The recording background is pure red, (1, 0, 0) linear. The turning hue
+    passes through a softer red at the default saturation.
+  - The committed flight was written by a throwaway script, not kept: the file
+    is data, which the owner may replace with a recording. 1800 poses (36 KB),
+    from the terrain's start: north at 20 rising to 49.5 m/s, right 90 degrees,
+    a climb from 140 to 200 m, a U-turn and 600 m back 192 m beside the way
+    out, a descent to 145 m, left 90 degrees, slowing to 30 m/s. It stays
+    above the 128 m of terrain and looks down 17 to 32 degrees.
+  - `.gitattributes` marks `*.flight` binary, so no line ending is converted.
+  - The test of the committed flight does not check its speed or duration of
+    60 s, only what the plan lists, so that a recording can replace it.
+  - The rules of F and R are tested through the game on the shapes world with a
+    three-pose flight put in, which streams nothing and is quick.
 
 ## 6. perf(hive): mesh streamed chunks in jobs
 - Status: todo

@@ -45,6 +45,15 @@
 //! `sandbox:speed`, `sandbox:sensitivity`, ADR 0007): the debug panel shows a
 //! slider for each, and a change reaches the game on the next tick.
 //!
+//! F plays the recorded flight of the terrain (`flight.rs`,
+//! `assets/flights/default.flight`) and stops it, leaving the camera there; it
+//! repeats from the start, and while it plays the movement keys and the mouse
+//! do nothing. `--record <file>` lets R start and stop a recording, at most
+//! 90 s, on a red background; the file is written when the window closes.
+//! `--benchmark` flies the recorded flight once with `hive::benchmark` in a
+//! 1920×1080 window and prints the report: run it in release. Both are desktop
+//! only and use the terrain at the default tick rate.
+//!
 //! `cargo run -p sandbox -- --screenshot chunk` renders the scene `chunk` (the
 //! shapes from the start view after a fixed number of ticks, the culling mesh,
 //! chunk borders on) to `target/screenshots/chunk.png` without opening a
@@ -56,8 +65,10 @@
 //! off. `--screenshot` is desktop only and takes no other argument.
 //!
 //! It depends only on `hive` (layer 5 of `docs/ARCHITECTURE.md`) and has no
-//! `cfg` for the platform: `hive::run` and `hive::screenshot` do that work.
+//! `cfg` for the platform: `hive::run`, `hive::screenshot` and
+//! `hive::benchmark` do that work.
 
+mod flight;
 mod shapes;
 mod terrain;
 
@@ -66,15 +77,18 @@ use std::f32::consts::TAU;
 use std::fmt;
 use std::fs;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use hive::math::{Quat, Vec3};
 use hive::{
-    ActionId, BlockDef, BlockId, BlockTextures, Button, Camera, ChunkDrawing, Color, Config, Frame,
-    Game, Look, ParamId, PresentInput, Screenshot, Setup, SetupError, TickInput, TickRate,
-    Wireframe, World,
+    ActionId, Benchmark, BlockDef, BlockId, BlockTextures, Button, Camera, ChunkDrawing, Color,
+    Config, Frame, Game, Look, ParamId, PresentInput, Screenshot, Setup, SetupError, TickInput,
+    TickRate, Wireframe, World,
 };
 
+use flight::{Flight, HOLD_TICKS, Pilot, Pose, Recording};
 use shapes::shapes;
 use terrain::TerrainWorld;
 
@@ -117,6 +131,14 @@ const FAST_FACTOR: f32 = 4.0;
 const DEFAULT_SATURATION: f32 = 0.6;
 const DEFAULT_VALUE: f32 = 0.8;
 
+/// The background while a flight is being recorded: pure red, which the turning
+/// hue is not at its default saturation.
+const RECORDING_COLOR: Color = Color {
+    r: 1.0,
+    g: 0.0,
+    b: 0.0,
+};
+
 /// The actions the game declares in `init`.
 #[derive(Clone, Copy, Debug)]
 struct Actions {
@@ -129,6 +151,10 @@ struct Actions {
     up: ActionId,
     down: ActionId,
     fast: ActionId,
+    /// Plays and stops the flight.
+    flight: ActionId,
+    /// Starts and stops a recording.
+    record: ActionId,
 }
 
 /// The parameters the game declares in `init`.
@@ -256,6 +282,8 @@ struct Sandbox {
     /// Declared by `init`; `None` before it.
     blocks: Option<Blocks>,
     scenery: Scenery,
+    /// Who flies the camera: the player or a recorded flight.
+    pilot: Pilot,
 }
 
 impl Sandbox {
@@ -292,7 +320,32 @@ impl Sandbox {
                 WorldKind::Terrain => Scenery::Terrain(TerrainWorld::new()),
                 WorldKind::Shapes => Scenery::Shapes { filled: false },
             },
+            pilot: Pilot::new(match world {
+                WorldKind::Terrain => Some(Flight::embedded()),
+                WorldKind::Shapes => None,
+            }),
         }
+    }
+
+    /// The game with R recording into `recording`.
+    fn recording_into(mut self, recording: Recording) -> Self {
+        self.pilot.record_into(recording);
+        self
+    }
+
+    /// The game as `--benchmark` runs it: at the start of the flight, which it
+    /// then flies by itself. Without a flight it is unchanged.
+    fn benchmarking(mut self) -> Self {
+        if let Some(start) = self.pilot.benchmark() {
+            self.fly_to(start);
+            self.previous_position = start.position;
+        }
+        self
+    }
+
+    /// Puts the camera where a flight has it.
+    fn fly_to(&mut self, pose: Pose) {
+        (self.position, self.yaw, self.pitch) = (pose.position, pose.yaw, pose.pitch);
     }
 }
 
@@ -300,6 +353,7 @@ impl Game for Sandbox {
     fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
         self.tick_hz = setup.tick_rate().hz();
         self.turn = TURN_SECONDS * self.tick_hz;
+        self.pilot.set_rate(self.tick_hz);
         self.actions = Some(Actions {
             pause: setup.action("sandbox:pause", Button::P)?,
             interpolate: setup.action("sandbox:interpolate", Button::I)?,
@@ -310,6 +364,8 @@ impl Game for Sandbox {
             up: setup.action("sandbox:up", Button::Space)?,
             down: setup.action("sandbox:down", Button::LeftShift)?,
             fast: setup.action("sandbox:fast", Button::LeftControl)?,
+            flight: setup.action("sandbox:flight", Button::F)?,
+            record: setup.action("sandbox:record", Button::R)?,
         });
         self.params = Some(Params {
             saturation: setup.param("sandbox:saturation", 0.0..=1.0, DEFAULT_SATURATION)?,
@@ -411,19 +467,24 @@ impl Game for Sandbox {
         if !self.paused {
             self.hue = (self.hue + 1) % self.turn;
         }
-        // Turn before moving: the keys act on the view the mouse has just
-        // produced, as the player sees it.
-        (self.yaw, self.pitch) = turned(self.yaw, self.pitch, input.look, self.sensitivity);
-        if let Some(actions) = self.actions {
-            let wish = wish_direction(input, actions, orientation(self.yaw, self.pitch));
-            let fast = if input.down(actions.fast) {
-                FAST_FACTOR
-            } else {
-                1.0
-            };
-            self.position += wish * (self.speed * fast / self.tick_hz as f32);
+        let flown = self.actions.and_then(|actions| {
+            self.pilot
+                .tick(input.pressed(actions.flight), input.pressed(actions.record))
+        });
+        if let Some(flown) = flown {
+            self.fly_to(flown.pose);
+            if flown.cut {
+                self.previous_position = self.position;
+            }
+        } else {
+            self.steer(input);
+            self.pilot.record(Pose {
+                position: self.position,
+                yaw: self.yaw,
+                pitch: self.pitch,
+            });
         }
-        // After the flight, so the terrain is streamed around where the camera
+        // After the camera has moved, so the terrain is streamed around where the camera
         // now is.
         if let Some(blocks) = self.blocks
             && let Scenery::Terrain(terrain) = &mut self.scenery
@@ -436,8 +497,13 @@ impl Game for Sandbox {
         let alpha = input.alpha;
         // The view is the latest orientation plus the motion not yet ticked,
         // not interpolated: the mouse must not lag a tick. The position is
-        // interpolated like the hue.
-        let (yaw, pitch) = turned(self.yaw, self.pitch, input.look, self.sensitivity);
+        // interpolated like the hue. A flight ignores the mouse.
+        let look = if self.pilot.flying() {
+            Look::ZERO
+        } else {
+            input.look
+        };
+        let (yaw, pitch) = turned(self.yaw, self.pitch, look, self.sensitivity);
         frame.camera = Camera {
             position: if self.interpolate {
                 self.previous_position.lerp(self.position, alpha)
@@ -456,7 +522,29 @@ impl Game for Sandbox {
         } else {
             self.hue as f32
         };
-        frame.clear_color = hue_color(ticks / self.turn as f32, self.saturation, self.value);
+        frame.clear_color = if self.pilot.recording() {
+            RECORDING_COLOR
+        } else {
+            hue_color(ticks / self.turn as f32, self.saturation, self.value)
+        };
+    }
+}
+
+impl Sandbox {
+    /// The player's tick of flying: turns by the mouse, then moves by the keys.
+    fn steer(&mut self, input: &TickInput) {
+        // Turn before moving: the keys act on the view the mouse has just
+        // produced, as the player sees it.
+        (self.yaw, self.pitch) = turned(self.yaw, self.pitch, input.look, self.sensitivity);
+        if let Some(actions) = self.actions {
+            let wish = wish_direction(input, actions, orientation(self.yaw, self.pitch));
+            let fast = if input.down(actions.fast) {
+                FAST_FACTOR
+            } else {
+                1.0
+            };
+            self.position += wish * (self.speed * fast / self.tick_hz as f32);
+        }
     }
 }
 
@@ -688,6 +776,25 @@ impl Scene {
     }
 }
 
+/// The window of `--benchmark`, in physical pixels, and the longest a frame may
+/// take, a frame at 60 Hz: both from the M7 plan's "Done when".
+const BENCHMARK_SIZE: (u32, u32) = (1920, 1080);
+const BENCHMARK_BUDGET: Duration = Duration::from_micros(16_700);
+
+/// What `--benchmark` runs: the flight once, at its own tick rate, after the
+/// ticks the game holds its start.
+fn benchmark_of(flight: &Flight) -> Benchmark {
+    Benchmark {
+        title: "HIVE sandbox benchmark".to_owned(),
+        tick_rate: flight.rate(),
+        size: BENCHMARK_SIZE,
+        skip_ticks: HOLD_TICKS,
+        // A flight is at most 90 s of at most 240 ticks.
+        ticks: flight.len() as u32,
+        budget: BENCHMARK_BUDGET,
+    }
+}
+
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
@@ -695,13 +802,37 @@ enum Command {
     Run(TickRate, WorldKind),
     /// Render a scene to a file and exit.
     Screenshot(Scene),
+    /// Fly the recorded flight and print how long the frames took.
+    Benchmark,
+    /// Open the window on the terrain, with R recording to this file.
+    Record(PathBuf),
 }
 
 /// Reads the command line: `--tick-rate <hz>` and `--world <name>` for the
-/// window, or `--screenshot <scene>` alone.
+/// window, or one of `--screenshot <scene>`, `--benchmark` and
+/// `--record <file>` alone.
 fn parse_command(args: impl IntoIterator<Item = String>) -> Result<Command, UsageError> {
     let args: Vec<String> = args.into_iter().collect();
     if !args.iter().any(|arg| arg == "--screenshot") {
+        if args.iter().any(|arg| arg == "--benchmark") {
+            return match args.as_slice() {
+                [_] => Ok(Command::Benchmark),
+                _ => Err(UsageError("--benchmark takes no other argument".to_owned())),
+            };
+        }
+        if args.iter().any(|arg| arg == "--record") {
+            return match args.as_slice() {
+                [flag, file] if flag == "--record" && !file.starts_with("--") => {
+                    Ok(Command::Record(PathBuf::from(file)))
+                }
+                [flag] if flag == "--record" => {
+                    Err(UsageError("--record expects a file".to_owned()))
+                }
+                _ => Err(UsageError(
+                    "--record takes only a file and no other argument".to_owned(),
+                )),
+            };
+        }
         return parse_window(args).map(|(rate, world)| Command::Run(rate, world));
     }
     match args.as_slice() {
@@ -735,16 +866,39 @@ fn take_screenshot(scene: Scene) -> Result<PathBuf, Box<dyn Error>> {
     Ok(path)
 }
 
+/// The window of the sandbox at `tick_rate`.
+fn window(tick_rate: TickRate) -> Config {
+    Config {
+        title: "HIVE sandbox".to_owned(),
+        tick_rate,
+        ..Config::default()
+    }
+}
+
+/// Runs the window with R recording, and writes what was recorded to `path`
+/// once it has closed.
+fn record(path: &Path) -> Result<(), Box<dyn Error>> {
+    let recording = Recording::default();
+    let game = Sandbox::new(WorldKind::Terrain).recording_into(Arc::clone(&recording));
+    let ran = hive::run(game, window(TickRate::DEFAULT));
+    // Written even if the window failed: the flight is the user's work.
+    let message = match flight::save(&recording, TickRate::DEFAULT, path)? {
+        Some(poses) => format!("{}: {poses} ticks recorded", path.display()),
+        None => "nothing was recorded, so no file was written".to_owned(),
+    };
+    writeln!(std::io::stdout(), "{message}")?;
+    Ok(ran?)
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     match parse_command(std::env::args().skip(1))? {
-        Command::Run(tick_rate, world) => hive::run(
-            Sandbox::new(world),
-            Config {
-                title: "HIVE sandbox".to_owned(),
-                tick_rate,
-                ..Config::default()
-            },
-        )?,
+        Command::Run(tick_rate, world) => hive::run(Sandbox::new(world), window(tick_rate))?,
+        Command::Benchmark => {
+            let game = Sandbox::new(WorldKind::Terrain).benchmarking();
+            let report = hive::benchmark(game, &benchmark_of(&Flight::embedded()))?;
+            writeln!(std::io::stdout(), "{report}")?;
+        }
+        Command::Record(path) => record(&path)?,
         Command::Screenshot(scene) => {
             let path = take_screenshot(scene)?;
             // The result of the command, on stdout for whoever runs it (an
@@ -1048,6 +1202,64 @@ mod tests {
     }
 
     #[test]
+    fn the_benchmark_and_record_arguments() {
+        assert_eq!(
+            parse_command(args(&["--benchmark"])).unwrap(),
+            Command::Benchmark
+        );
+        assert_eq!(
+            parse_command(args(&["--record", "a.flight"])).unwrap(),
+            Command::Record(PathBuf::from("a.flight"))
+        );
+        for (line, want) in [
+            (&["--record"][..], "expects a file"),
+            (&["--record", "--benchmark"], "--benchmark takes no other"),
+            (&["--record", "--tick-rate"], "no other argument"),
+            (&["--record", "a", "--tick-rate", "30"], "no other argument"),
+            (
+                &["--record", "a", "--world", "terrain"],
+                "no other argument",
+            ),
+            (&["--world", "shapes", "--record", "a"], "no other argument"),
+            (&["--benchmark", "--tick-rate", "30"], "no other argument"),
+            (&["--world", "terrain", "--benchmark"], "no other argument"),
+            (&["--benchmark", "--record", "a"], "no other argument"),
+            (&["--benchmark", "--benchmark"], "no other argument"),
+            (
+                &["--benchmark", "--screenshot", "chunk"],
+                "no other argument",
+            ),
+            (
+                &["--record", "a", "--screenshot", "chunk"],
+                "no other argument",
+            ),
+        ] {
+            let message = parse_command(args(line)).unwrap_err().to_string();
+            assert!(message.contains(want), "{line:?}: {message}");
+        }
+    }
+
+    #[test]
+    fn the_benchmark_flies_the_whole_flight_once_in_1080p() {
+        let flight = Flight::embedded();
+        let benchmark = benchmark_of(&flight);
+        assert_eq!(benchmark.size, (1920, 1080));
+        assert_eq!(benchmark.tick_rate, flight.rate());
+        assert_eq!(benchmark.skip_ticks, 150);
+        assert_eq!(benchmark.ticks as usize, flight.len());
+        assert_eq!(benchmark.budget, Duration::from_micros(16_700));
+        // The game starts where the flight does, at rest.
+        let r = Runner::new(
+            Sandbox::new(WorldKind::Terrain).benchmarking(),
+            flight.rate(),
+        )
+        .unwrap();
+        let start = flight.first().position;
+        assert_eq!(camera_of(&r, 0.0, Vec2::ZERO).position, start);
+        assert_eq!(camera_of(&r, 1.0, Vec2::ZERO).position, start);
+    }
+
+    #[test]
     fn scene_names_round_trip() {
         for scene in Scene::ALL {
             assert_eq!(Scene::from_name(scene.name()), Some(scene));
@@ -1278,7 +1490,7 @@ mod tests {
                 texture.name
             );
             let path = texture.path.as_deref().unwrap();
-            assert!(std::path::Path::new(path).is_file(), "{path}");
+            assert!(Path::new(path).is_file(), "{path}");
         }
     }
 

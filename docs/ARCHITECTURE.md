@@ -556,6 +556,8 @@ run their tests under Miri.
   textures (`examples/sandbox/assets/textures/`) and has two worlds. The default, `terrain.rs`, asks the engine to stream hills around the camera,
   shaped by five sliders (`--screenshot terrain`); `--world shapes` writes one chunk
   of test shapes itself, `shapes.rs` (`--screenshot chunk`, `panel`,
-  `wireframe`, `xray`).
+  `wireframe`, `xray`). `flight.rs` plays, records and reads camera flights;
+  the one in `assets/flights/default.flight` is what F plays and `--benchmark`
+  flies, the engine's frame-time benchmark.
 
 This section lists more entry points as code appears.

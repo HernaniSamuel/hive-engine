@@ -38,6 +38,23 @@ cargo run -p sandbox -- --world shapes  # the chunk of test shapes
 cargo run -p sandbox -- --tick-rate 2   # 2 ticks/s: the steps show
 ```
 
+In the terrain, on desktop and in the browser, F plays a recorded flight, a
+minute long and repeating, and stops it, leaving the camera where it is. While
+it plays, the movement keys and the mouse do nothing. Two things are desktop
+only, each alone on the command line:
+
+```sh
+cargo run --release -p sandbox -- --benchmark             # fly it, print the frame times
+cargo run -p sandbox -- --record my.flight                # R records a flight of your own
+```
+
+`--benchmark` needs a screen of at least 1920×1080 and closes by itself after
+about a minute; do not touch its window. With `--record`, R starts and stops
+recording (the background is red meanwhile, and it stops by itself at 90 s),
+and the file is written when the window closes. To make it the flight that F
+and `--benchmark` fly, copy it over
+`examples/sandbox/assets/flights/default.flight` and rebuild.
+
 The web build always opens the terrain.
 
 Web, in a browser with WebGPU (a current Chrome or Edge; Firefox and Safari
