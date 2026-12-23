@@ -33,7 +33,8 @@
 //!   version of its last change and, per [`Face`], of the last change to the
 //!   border of blocks touching it ([`Chunk::border_version`], ADR 0023).
 //! - [`ChunkBlocks`]: the blocks of a chunk without a version, which other
-//!   crates may write and reuse.
+//!   crates may write and reuse. A chunk of a single block is stored as that
+//!   one id ([`ChunkBlocks::compact`], [`Chunk::uniform`]).
 //! - [`World`]: the chunks of a game, made by the first non-air write into
 //!   them, read and written by position (one block or a batch), or replaced a
 //!   whole chunk at a time. One counter

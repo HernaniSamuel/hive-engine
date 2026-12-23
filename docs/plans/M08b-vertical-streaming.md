@@ -187,13 +187,59 @@ Dependencies: none.
     `mesh/naive/empty` 14.4, 14.4 µs → 14.5, 14.4 µs.
 
 ## 2. perf(world): store chunks of a single block compactly
-- Status: todo
+- Status: done
 - Changes: `hive-world` (`chunk.rs`), `hive-worldgen` (`generate` compacts);
   ARCHITECTURE.md contract 1. Mesh and generation benchmarks before and after.
 - Tests: the two forms of the same blocks are equal; replacing a mixed chunk
   with a single-block one leaves it compact; `set` expands and keeps the
   other blocks; a shared compact chunk does not change under a write; a deep and
   a sky chunk come out compact.
+- Decisions:
+  - The two forms are a private enum, `Storage::Uniform(BlockId)` and
+    `Flat(Box<[BlockId]>)`. `Chunk::uniform` answers by form, not by content:
+    a flat array of equal ids gives `None`.
+  - `set`'s expansion is a `#[cold]`, never inlined `expand`, so that a write
+    to an array stays small in the terrain's loop.
+  - `blocks()` is one iterator type for both forms: a slice chained with a
+    `repeat_n`, one of them empty, numbered once. Also tried, on an array of
+    air: numbering each half made `mesh/naive/empty` 36 µs (from 14.4), a
+    range with `get().unwrap_or` made `mesh/culling/empty` 27 µs, and a range
+    with a masked index 31 µs (from 13). The chosen form costs
+    `mesh/culling/empty` 4 µs.
+  - `copy_from` keeps the target's array when both are arrays, and otherwise
+    clones the source's form.
+  - `replace_chunk` with equal blocks in the other form is still no change, so
+    the chunk keeps its own form: one written by position back to a single
+    block stays at 64 KiB until a replacement differs. Changing the form there
+    would mean copying a shared chunk for no visible change.
+  - `ChunkBlocks` gets no public method to tell its form (the plan lists only
+    `compact` and `Chunk::uniform`): its `Debug` shows `compact: true`, which
+    is how the `hive-worldgen` tests see a sky chunk, that no world holds.
+    A test there also writes a single block one position at a time, the only
+    case where `generate`'s call to `compact` changes the form.
+  - `compact` scans with a short-circuit `all`. A branchless scan by runs was
+    tried: `generate/surface` 119.7 µs → 118.3 µs, not worth the code.
+  - Benchmarks, two runs each, before (462d771) then after (criterion's middle
+    estimate, development machine):
+    `generate/surface` 110.3, 110.0 µs → 119.6, 119.9 µs;
+    `generate/sky` 502, 503 ns → 12.1, 12.1 ns;
+    `generate/deep` 1.394, 1.396 µs → 14.2, 14.2 ns;
+    `mesh/culling/terrain` 269.0, 268.7 µs → 258.1, 259.2 µs;
+    `mesh/culling/solid` 375, 375 µs → 360, 363 µs;
+    `mesh/culling/checker` 997, 992 µs → 975, 970 µs;
+    `mesh/culling/noise` 999, 996 µs → 1001, 981 µs;
+    `mesh/culling/empty` 13.1, 12.9 µs → 17.0, 17.3 µs;
+    `mesh/naive/terrain` 845, 871 µs → 839, 898 µs;
+    `mesh/naive/solid` 2.67, 2.67 ms → 2.67, 2.68 ms;
+    `mesh/naive/checker` 839, 840 µs → 848, 869 µs;
+    `mesh/naive/noise` 923, 932 µs → 899, 1125 µs;
+    `mesh/naive/empty` 14.4, 14.4 µs → 14.5, 14.7 µs.
+    The mesh cases are all flat arrays (written by position). Later runs on the
+    same day read up to 20% higher on some of them for the old code as well
+    (`mesh/naive/terrain` 1.02 ms), so that is the machine.
+    `generate/surface` is 9% slower: the reused buffer no longer keeps its
+    array, so each call allocates one (the likely cause, not measured apart).
+    A generation job already made a new `ChunkBlocks` each time.
 
 ## 3. perf(mesh): skip the hidden inside of single-block chunks
 - Status: todo

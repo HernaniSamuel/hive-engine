@@ -80,9 +80,13 @@ Each is defined (in code, with docs) by the milestone listed.
    (`World::share_chunk`, M7): what was given never changes, since a write to a
    shared chunk goes to a new one. A whole chunk can be taken out and put back
    (`remove_chunk`, `restore_chunk`), each a change with a version of its own,
-   and `World::version` tells whether anything changed at all. No system reads
-   chunk storage directly,
-   so the storage format can change (flat array → palette → octree) freely.
+   and `World::version` tells whether anything changed at all. A chunk of a
+   single block is stored as that one id (M8b): `Chunk::uniform` tells which,
+   and `ChunkBlocks::compact` makes blocks written one by one take that form, as
+   generation does; a write by position of another block expands it and never
+   compacts, and equality compares blocks, not forms. No system reads chunk
+   storage directly, so the storage format can change (one id or a flat array →
+   palette → octree) freely.
 2. **Jobs** (`hive-jobs`, M7). Heavy work (generation, meshing, light
    propagation) is submitted as jobs. Systems never spawn threads, so the same
    code runs on native (thread pool) and web (time-sliced). `Jobs` is a

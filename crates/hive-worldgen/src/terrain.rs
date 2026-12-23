@@ -229,6 +229,41 @@ mod tests {
     }
 
     #[test]
+    fn a_deep_and_a_sky_chunk_come_out_compact() {
+        let terrain = def(0.0, 20.0);
+        let generator = generator(terrain);
+        let [surface, ..] = blocks();
+        let mut registry = RegistryBuilder::new();
+        for name in ["test:grass", "test:dirt", "test:stone"] {
+            let properties = BlockProperties {
+                color: [0.5; 3],
+                opaque: true,
+                textures: None,
+            };
+            registry.register(name, properties).expect("a new name");
+        }
+        let mut world = hive_world::World::new(registry.build());
+        let compact = |out: &ChunkBlocks| format!("{out:?}").contains("compact: true");
+
+        // One buffer, as a caller that reuses it: a mixed chunk before each.
+        let mut out = generate(&generator, pos(0, -1, 0));
+        assert!(!compact(&out), "{out:?}");
+        assert!(out.blocks().any(|(_, id)| id == surface));
+
+        let deep = pos(0, -3, 0);
+        generator.generate(deep, &mut out);
+        assert!(compact(&out), "{out:?}");
+        world.replace_chunk(deep, &out).expect("known ids");
+        let rock = world.chunk(deep).expect("not air").uniform();
+        assert_eq!(rock, Some(terrain.rock));
+
+        generator.generate(pos(0, -1, 0), &mut out);
+        generator.generate(pos(0, 3, 0), &mut out);
+        assert!(compact(&out), "{out:?}");
+        assert!(out.blocks().all(|(_, id)| id == BlockId::AIR));
+    }
+
+    #[test]
     fn a_column_is_surface_over_soil_over_rock_under_air() {
         for soil_depth in [0, 1, 3, 32] {
             let def = TerrainDef {

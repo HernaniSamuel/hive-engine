@@ -19,73 +19,167 @@ const VOLUME: usize = (CHUNK_SIZE as usize).pow(3);
 ///
 /// For code that makes a whole chunk and hands it to a world with
 /// [`World::replace_chunk`](crate::World::replace_chunk), such as a generator.
-/// It can be written over and reused, which keeps its allocation.
+/// It can be written over and reused.
 ///
 /// Any [`BlockId`] can be written here: a world checks the ids against its
 /// registry when the blocks are handed to it.
 ///
-/// Storage is a flat array indexed `x + 32·z + 1024·y` (64 KiB), private so
-/// that it can change to a palette or a tree without touching its users
-/// (contract 1).
-#[derive(Clone, PartialEq, Eq)]
+/// Storage is private so that it can change to a palette or a tree without
+/// touching its users (contract 1). Today it has two forms: one id for a chunk
+/// of a single block, with no allocation, or a flat array indexed
+/// `x + 32·z + 1024·y` (64 KiB). [`new`](Self::new) and [`fill`](Self::fill)
+/// give the first; [`set`](Self::set) of a different id expands it, and only
+/// [`compact`](Self::compact) goes back. Equality compares blocks, not forms.
+#[derive(Clone)]
 pub struct ChunkBlocks {
-    /// Exactly [`VOLUME`] ids, a slice rather than an array so that making one
-    /// never puts 64 KiB on the stack (small on the web).
-    ids: Box<[BlockId]>,
+    storage: Storage,
+}
+
+/// How the blocks of a [`ChunkBlocks`] are held.
+#[derive(Clone)]
+enum Storage {
+    /// Every block is this id.
+    Uniform(BlockId),
+    /// Exactly [`VOLUME`] ids, which may all be equal. A slice rather than an
+    /// array so that making one never puts 64 KiB on the stack (small on the
+    /// web).
+    Flat(Box<[BlockId]>),
 }
 
 impl ChunkBlocks {
     /// A chunk of air.
     pub fn new() -> Self {
         Self {
-            ids: vec![BlockId::AIR; VOLUME].into_boxed_slice(),
+            storage: Storage::Uniform(BlockId::AIR),
         }
     }
 
     /// The block at `local`.
     pub fn get(&self, local: LocalPos) -> BlockId {
-        self.ids[local.index()]
+        match &self.storage {
+            Storage::Uniform(id) => *id,
+            Storage::Flat(ids) => ids[local.index()],
+        }
     }
 
-    /// Writes `id` at `local`.
+    /// Writes `id` at `local`. It never compacts: see
+    /// [`compact`](Self::compact).
     pub fn set(&mut self, local: LocalPos, id: BlockId) {
-        self.ids[local.index()] = id;
+        match &mut self.storage {
+            Storage::Flat(ids) => ids[local.index()] = id,
+            Storage::Uniform(all) => {
+                let all = *all;
+                if all != id {
+                    self.expand(all, local, id);
+                }
+            }
+        }
     }
 
-    /// Writes `id` at every position.
+    /// Turns a chunk of `all` into an array, with `id` at `local`. Out of line,
+    /// so that [`set`](Self::set) on an array stays small in a generator's loop.
+    #[cold]
+    #[inline(never)]
+    fn expand(&mut self, all: BlockId, local: LocalPos, id: BlockId) {
+        let mut ids = vec![all; VOLUME].into_boxed_slice();
+        ids[local.index()] = id;
+        self.storage = Storage::Flat(ids);
+    }
+
+    /// Writes `id` at every position, and frees the array, if there is one.
     pub fn fill(&mut self, id: BlockId) {
-        self.ids.fill(id);
+        self.storage = Storage::Uniform(id);
+    }
+
+    /// Stores the blocks as one id, freeing the array, if they are all equal;
+    /// does nothing otherwise. The blocks read the same either way.
+    ///
+    /// For code that has just written a whole chunk block by block: writes do
+    /// not do it themselves.
+    pub fn compact(&mut self) {
+        if let Storage::Flat(ids) = &self.storage {
+            // `VOLUME` is not zero, so there is a first.
+            let first = ids[0];
+            if ids.iter().all(|&id| id == first) {
+                self.storage = Storage::Uniform(first);
+            }
+        }
     }
 
     /// Every block, air included: all 32 768 positions in storage order (`x`
     /// fastest, then `z`, then `y`).
     pub fn blocks(&self) -> impl Iterator<Item = (LocalPos, BlockId)> + '_ {
-        self.ids
-            .iter()
+        // One of the two halves is empty, so that both forms are one iterator
+        // type, of a length the standard library trusts. The other forms tried
+        // were 2 to 2.5 times slower on an array of air in one of the meshers.
+        let (ids, one, ones): (&[BlockId], _, _) = match &self.storage {
+            Storage::Uniform(id) => (&[], *id, VOLUME),
+            Storage::Flat(ids) => (ids, BlockId::AIR, 0),
+        };
+        ids.iter()
+            .copied()
+            .chain(std::iter::repeat_n(one, ones))
             .enumerate()
-            .map(|(i, &id)| (LocalPos::from_index(i), id))
+            .map(|(i, id)| (LocalPos::from_index(i), id))
+    }
+
+    /// The id of every block, if the blocks are stored as one: `None` for an
+    /// array, even of equal ids.
+    fn uniform(&self) -> Option<BlockId> {
+        match self.storage {
+            Storage::Uniform(id) => Some(id),
+            Storage::Flat(_) => None,
+        }
     }
 
     /// Whether every block is air.
     pub(crate) fn is_air(&self) -> bool {
-        self.ids.iter().all(|&id| id == BlockId::AIR)
+        match &self.storage {
+            Storage::Uniform(id) => *id == BlockId::AIR,
+            Storage::Flat(ids) => ids.iter().all(|&id| id == BlockId::AIR),
+        }
     }
 
     /// The first id, in storage order, whose index is not below `len`: one
     /// that a registry of `len` blocks did not give.
     pub(crate) fn first_id_from(&self, len: usize) -> Option<BlockId> {
-        self.ids.iter().copied().find(|id| id.index() >= len)
+        let unknown = |id: &BlockId| id.index() >= len;
+        match &self.storage {
+            Storage::Uniform(id) => Some(*id).filter(unknown),
+            Storage::Flat(ids) => ids.iter().copied().find(unknown),
+        }
     }
 
-    /// Makes these blocks equal to `other`'s, in the same allocation.
+    /// Makes these blocks equal to `other`'s and takes its form, keeping the
+    /// allocation when both are arrays.
     pub(crate) fn copy_from(&mut self, other: &Self) {
-        self.ids.copy_from_slice(&other.ids);
+        match (&mut self.storage, &other.storage) {
+            (Storage::Flat(ids), Storage::Flat(new)) => ids.copy_from_slice(new),
+            (storage, new) => *storage = new.clone(),
+        }
     }
 
     fn non_air(&self) -> usize {
-        self.ids.iter().filter(|&&id| id != BlockId::AIR).count()
+        match &self.storage {
+            Storage::Uniform(BlockId::AIR) => 0,
+            Storage::Uniform(_) => VOLUME,
+            Storage::Flat(ids) => ids.iter().filter(|&&id| id != BlockId::AIR).count(),
+        }
     }
 }
+
+impl PartialEq for ChunkBlocks {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.storage, &other.storage) {
+            (Storage::Uniform(a), Storage::Uniform(b)) => a == b,
+            (Storage::Flat(a), Storage::Flat(b)) => a == b,
+            (Storage::Uniform(one), Storage::Flat(ids))
+            | (Storage::Flat(ids), Storage::Uniform(one)) => ids.iter().all(|id| id == one),
+        }
+    }
+}
+
+impl Eq for ChunkBlocks {}
 
 impl Default for ChunkBlocks {
     /// A chunk of air, as [`ChunkBlocks::new`].
@@ -99,6 +193,7 @@ impl fmt::Debug for ChunkBlocks {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ChunkBlocks")
             .field("non_air_blocks", &self.non_air())
+            .field("compact", &self.uniform().is_some())
             .finish_non_exhaustive()
     }
 }
@@ -110,7 +205,8 @@ impl fmt::Debug for ChunkBlocks {
 /// [`border_version`]. The
 /// storage is private (contract 1), as [`ChunkBlocks`]'s is.
 ///
-/// A clone copies the 64 KiB and keeps the versions: it is the same content.
+/// A clone copies the blocks (64 KiB, or one id for a chunk stored compactly)
+/// and keeps the versions: it is the same content.
 /// [`World::share_chunk`](crate::World::share_chunk) shares one without
 /// copying.
 ///
@@ -156,6 +252,15 @@ impl Chunk {
     /// order (`x` fastest, then `z`, then `y`).
     pub fn blocks(&self) -> impl Iterator<Item = (LocalPos, BlockId)> + '_ {
         self.blocks.blocks()
+    }
+
+    /// The id of every block, if the chunk is stored compactly, as one:
+    /// `Some` for a chunk written whole from compact blocks
+    /// ([`ChunkBlocks::compact`]). A write of a different block ends that, and
+    /// writing it back does not restore it, so `None` does not mean that the
+    /// blocks differ.
+    pub fn uniform(&self) -> Option<BlockId> {
+        self.blocks.uniform()
     }
 
     /// The version of the last change to this chunk, taken from the world's
@@ -321,6 +426,104 @@ mod tests {
         assert!(format!("{blocks:?}").contains("non_air_blocks: 32768"));
         blocks.fill(BlockId::AIR);
         assert!(blocks.is_air());
+    }
+
+    fn at(x: u8, y: u8, z: u8) -> LocalPos {
+        LocalPos::new(x, y, z).unwrap()
+    }
+
+    /// `id` everywhere, in the array form.
+    fn flat(id: BlockId) -> ChunkBlocks {
+        let mut blocks = ChunkBlocks::new();
+        blocks.fill(id);
+        let other = if id == BlockId::AIR {
+            self::id(1)
+        } else {
+            BlockId::AIR
+        };
+        blocks.set(at(0, 0, 0), other);
+        blocks.set(at(0, 0, 0), id);
+        assert_eq!(blocks.uniform(), None);
+        blocks
+    }
+
+    #[test]
+    fn the_two_forms_of_the_same_blocks_are_equal() {
+        let stone = id(1);
+        for one in [BlockId::AIR, stone] {
+            let mut compact = ChunkBlocks::new();
+            compact.fill(one);
+            let flat = flat(one);
+            assert_eq!(compact.uniform(), Some(one));
+            assert_eq!(compact, flat);
+            assert_eq!(flat, compact);
+            assert!(flat == flat.clone() && compact == compact.clone());
+            assert!(compact.blocks().eq(flat.blocks()));
+            assert_eq!(compact.is_air(), flat.is_air());
+            assert_eq!(compact.non_air(), flat.non_air());
+            assert_eq!(compact.first_id_from(1), flat.first_id_from(1));
+        }
+
+        // Differing in the last block only, in either order.
+        let mut mixed = flat(stone);
+        mixed.set(at(31, 31, 31), BlockId::AIR);
+        let mut compact = ChunkBlocks::new();
+        compact.fill(stone);
+        assert_ne!(compact, mixed);
+        assert_ne!(mixed, compact);
+        assert!(compact != ChunkBlocks::new());
+    }
+
+    #[test]
+    fn set_expands_and_keeps_the_other_blocks() {
+        let (stone, dirt) = (id(1), id(2));
+        let mut blocks = ChunkBlocks::new();
+        blocks.fill(stone);
+        blocks.set(at(3, 2, 1), stone);
+        assert_eq!(blocks.uniform(), Some(stone), "nothing changed");
+
+        blocks.set(at(3, 2, 1), dirt);
+        assert_eq!(blocks.uniform(), None);
+        assert_eq!(blocks.blocks().count(), VOLUME);
+        for (local, found) in blocks.blocks() {
+            let wanted = if local == at(3, 2, 1) { dirt } else { stone };
+            assert_eq!(found, wanted, "{local:?}");
+            assert_eq!(blocks.get(local), wanted, "{local:?}");
+        }
+    }
+
+    #[test]
+    fn only_compact_goes_back_to_one_id() {
+        let stone = id(1);
+        let mut blocks = flat(stone);
+        blocks.compact();
+        assert_eq!(blocks.uniform(), Some(stone));
+        blocks.compact();
+        assert_eq!(blocks.uniform(), Some(stone));
+
+        // Mixed blocks stay as they are, wherever the odd one is.
+        for odd in [at(0, 0, 0), at(31, 31, 31)] {
+            let mut mixed = flat(stone);
+            mixed.set(odd, BlockId::AIR);
+            let before = mixed.clone();
+            mixed.compact();
+            assert_eq!(mixed.uniform(), None);
+            assert!(mixed == before);
+        }
+    }
+
+    #[test]
+    fn copying_over_takes_the_sources_form() {
+        let (stone, dirt) = (id(1), id(2));
+        let mut compact = ChunkBlocks::new();
+        compact.fill(dirt);
+        for source in [compact, flat(dirt)] {
+            for mut target in [ChunkBlocks::new(), flat(stone)] {
+                target.copy_from(&source);
+                assert_eq!(target.uniform(), source.uniform());
+                assert!(target == source);
+            }
+        }
     }
 
     #[test]
