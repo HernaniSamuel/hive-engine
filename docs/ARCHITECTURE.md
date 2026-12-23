@@ -299,18 +299,27 @@ under the group `chunks`, and the setting keeps the choice for a smaller world.
 All of that is the *in place* way, on the frame's thread, for a world that does
 not stream. A streamed one (`client/chunks/streamed.rs`) is always drawn as
 culling meshes, and `remesh every frame` does not apply to it (the panel says
-so). Its chunks are meshed by jobs of the simulation's pool, from a
-`ChunkSnapshot`, once their column and the four beside it are loaded (a column
+so). Its chunks are meshed by jobs of the simulation's pool (except those a
+game's write put out of date, below), from a `ChunkSnapshot`, once their column and the four beside it are loaded (a column
 past the world's edge counts as loaded). When the world's version or the set of
 loaded columns changes, and only then, the cache drops the chunks the world no
 longer has and lists the out-of-date ones again, nearest first; at most 64 jobs
 are in flight, one a chunk, and a chunk that changed meanwhile is submitted
 again after its result, the older mesh being drawn until then. A late result
 is dropped when the mesh drawn already shows the world as it is, which a
-neighbour that came and went can leave. A frame takes
+neighbour that came and went can leave. Before submitting, the frame meshes on
+its own thread the listed chunks a game's write put out of date, nearest first,
+at most 8 (ADR 0023), so that an edit is drawn by the first frame after its
+tick: a chunk with a mesh, if some version differs from the one it shows and is
+above the world's version when the chunk it comes from arrived
+(`World::arrived`, inside `hive`); one without, only if its own is. A job in
+flight for such a chunk does not hold it back, and its result is dropped. The
+others go to the jobs, what streaming brought included. A frame takes
 results until their vertices and indices reach 3 MB (always at least one), so
-uploading does not make a frame late. In this way `mesh.chunks` is the meshes
-taken in the frame and `mesh` the time their jobs ran. In both ways `chunks` is
+uploading does not make a frame late; the meshes it made itself do not count.
+In this way `mesh.chunks` is the meshes that came in the frame, `mesh` the time
+the jobs of those taken ran and `mesh.edits` the time the frame spent meshing,
+in the frames that did. In both ways `chunks` is
 the time the cache's update took, and in the streamed one the gauge
 `jobs.in_flight` counts the generation and meshing jobs not yet taken. The
 window then runs `Runner::run_jobs` for 4 ms, the timing `jobs`, which does

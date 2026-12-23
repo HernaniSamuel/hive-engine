@@ -6,7 +6,7 @@ use std::fmt;
 use std::time::Duration;
 
 use hive_jobs::Jobs;
-use hive_world::{BlockId, BlockRegistry, ColumnPos, WorldError, WorldPos};
+use hive_world::{BlockId, BlockRegistry, ChunkPos, ColumnPos, WorldError, WorldPos};
 use hive_worldgen::WorldGenDef;
 
 use crate::streaming::{ColumnStatus, StreamArea, StreamError, Streaming};
@@ -122,6 +122,13 @@ impl World {
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn is_column_loaded(&self, column: ColumnPos) -> bool {
         self.streaming.is_loaded(column)
+    }
+
+    /// The world's version once streaming had stored the chunk at `pos`, as
+    /// [`Streaming::arrived`]: a later version there is the game's write.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn arrived(&self, pos: ChunkPos) -> Option<u64> {
+        self.streaming.arrived(pos)
     }
 
     /// A number that grows each time the set of loaded columns changes.

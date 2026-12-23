@@ -60,7 +60,9 @@
 //!   ([`ChunkDrawing`], which a [`Screenshot`] states too, as it does the
 //!   [`Wireframe`] of the renderer's debug view). A world that streams is
 //!   instead always drawn as culling meshes, made by jobs a few frames after
-//!   a chunk changes, nearest first. Both decode the game's
+//!   streaming changes a chunk, nearest first; the chunks a write of the
+//!   game's put out of date are meshed in the next frame instead, at most 8 a
+//!   frame. Both decode the game's
 //!   textures right after `init` and fail with the name of one that cannot be
 //!   used ([`TextureError`]). [`benchmark`](benchmark()) (desktop only) is
 //!   `run` measured: it closes by itself and returns the frame times in a

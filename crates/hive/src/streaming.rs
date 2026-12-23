@@ -125,6 +125,9 @@ struct Column {
     layers: [i32; 2],
     /// The heights of the chunks the game has written to.
     edited: BTreeSet<i32>,
+    /// The world's version once this column was stored, kept edits included:
+    /// a chunk of it with a later version was written by the game (ADR 0023).
+    arrived: u64,
 }
 
 impl Column {
@@ -278,6 +281,18 @@ impl Streaming {
     /// Whether `column` is in the world: every column is without a request.
     pub(crate) fn is_loaded(&self, column: ColumnPos) -> bool {
         self.request.is_none() || self.loaded.contains_key(&column)
+    }
+
+    /// The world's version once the column of `pos` was stored, whatever its
+    /// height, so that a later version of a chunk or of its border is a write
+    /// of the game's; `None` if the column is not loaded. 0 without a request,
+    /// where nothing arrives and every write is the game's.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn arrived(&self, pos: ChunkPos) -> Option<u64> {
+        if self.request.is_none() {
+            return Some(0);
+        }
+        self.loaded.get(&pos.column()).map(|column| column.arrived)
     }
 
     /// The column the request is centred on; `None` without a request.
@@ -458,6 +473,7 @@ impl Streaming {
                 revision: generated.revision,
                 layers: generated.layers,
                 edited,
+                arrived: world.version(),
             },
         );
         true
@@ -712,6 +728,33 @@ mod tests {
         for c in disk(2, 0, 4) {
             assert!(f.loaded().contains(&c), "{c:?}");
         }
+    }
+
+    #[test]
+    fn only_a_write_of_the_games_is_above_when_its_column_arrived() {
+        let mut f = Fixture::new();
+        let rock = f.ids[2];
+        let chunk = block_of(0, 0, 0).chunk();
+        // Without a stream, everything is there from the start.
+        assert_eq!(f.world.arrived(chunk), Some(0));
+        let area = around(0, 0, 1, [0, 0]);
+        f.stream(rock, area);
+        assert_eq!(f.world.arrived(chunk), None);
+        f.world.finish_loading();
+        let version = |world: &World| world.inner().chunk(chunk).expect("full").version();
+        assert!(version(&f.world) <= f.world.arrived(chunk).expect("loaded"));
+
+        f.world
+            .set_block(block_of(0, 0, 0), BlockId::AIR)
+            .expect("loaded");
+        assert!(version(&f.world) > f.world.arrived(chunk).expect("loaded"));
+
+        // Out and back: the kept edit comes back as part of what arrived.
+        f.load(rock, around(20, 0, 1, [0, 0]));
+        assert_eq!(f.world.arrived(chunk), None);
+        f.load(rock, area);
+        assert_eq!(f.world.block(block_of(0, 0, 0)), BlockId::AIR);
+        assert!(version(&f.world) <= f.world.arrived(chunk).expect("loaded"));
     }
 
     #[test]

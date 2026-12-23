@@ -10,8 +10,9 @@
 //! ([`only_culling`]) it builds culling meshes whatever the settings ask.
 //!
 //! A world that streams ([`World::stream`](crate::World::stream)) is meshed
-//! another way, by jobs ([`streamed`]); everything else is built in place, on
-//! the frame's thread.
+//! another way, by jobs ([`streamed`]), except that the chunks a write of the
+//! game's put out of date are meshed on the frame's thread, a few a frame (ADR
+//! 0023). Everything else is built in place, on the frame's thread.
 
 mod streamed;
 

@@ -187,7 +187,7 @@ other by `path`, so the root `Cargo.toml` does not change.
     Streamed meshing shares `seen_versions`; step 2 tests it.
 
 ## 2. feat(hive): mesh edited chunks in the frame that shows them
-- Status: todo
+- Status: done
 - Changes: `hive` (`streaming.rs`, `world.rs`, `chunks/streamed.rs`,
   `panel.rs`); ARCHITECTURE.md.
 - Tests: the first item of "Done when", for a block on a border and one in a
@@ -196,6 +196,36 @@ other by `path`, so the root `Cargo.toml` does not change.
   edited chunk that stayed; one frame meshes 8 chunks of a large edit and submits
   the rest, and all are right in the end; two ticks of edits in one frame both
   show.
+- Decisions:
+  - `arrived` without a stream request is `Some(0)`, not `None`: every column
+    is loaded then (`is_loaded`) and every write is the game's.
+  - `Column::arrived` is taken at the end of `Streaming::store`, after the
+    replaced and the restored chunks.
+  - `pending` carries a flag per chunk, set when listing: some version is above
+    its source's `arrived`. Only flagged chunks are asked again each frame, so
+    that the hundreds pending while a view loads cost no lookups. The full rule
+    (differs from the entry's and is above) is applied each frame, since a job
+    result can give a chunk its entry between two listings.
+  - `Streamed::overtaken`: a chunk meshed in the frame with a job in flight,
+    whose result `accept` then drops. The plan says `accept` already drops it,
+    which holds only while the chunk is current: if streaming changes a
+    neighbour again (unloaded and back) before the result is taken, the older
+    mesh replaced the newer one and undid the edit on screen.
+  - The source of a neighbour's version is found with `Face::normal` in
+    `streamed.rs`: `hive-mesh`'s `neighbour_pos` is private.
+  - `EDIT_MESHES_PER_FRAME` limits one pass, which is one a frame in the
+    window; `finish_streamed` (screenshots) passes until done. The in-frame
+    meshes reuse the entry's allocations and add no bytes to the upload budget.
+  - `mesh.edits` covers the whole in-frame part, the check of the flagged
+    chunks included, and is recorded only when a mesh was made.
+  - `MESH_EDITS` is in `panel.rs`, as the plan says, not beside `MESH` in
+    `hive-mesh`: only the client measures it.
+  - Tests that had an edit leave a job's result late now use streaming for it
+    (`a_late_mesh_of_an_edited_chunk_...` became
+    `a_late_mesh_is_followed_by_a_newer_one`; the chunk that leaves the world
+    has its job from new neighbours), as an edit is now meshed at once. The
+    frame tests compare the entries' versions, to show which chunks were
+    rebuilt.
 
 ## 3. feat(physics): add a voxel raycast
 - Status: todo
