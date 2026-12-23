@@ -274,6 +274,22 @@ fn a_chunk_not_loaded_stops_a_box_and_holds_one_that_starts_in_it() {
     }
 }
 
+/// The layer that stops the box is half in a chunk not loaded and half in a
+/// loaded one, whichever of the two is read first.
+#[test]
+fn blocks_beside_a_chunk_not_loaded_are_still_contacts() {
+    for (missing_z, block_z) in [(1, 31), (0, 32)] {
+        let world = world_with(&[([32, 0, block_z], [32, 0, block_z])]);
+        let missing = ChunkPos::new(1, 0, missing_z).unwrap();
+        let mut contacts = Vec::new();
+        let across = request([30.0, 0.0, 32.0], PLAYER, [5.0, 0.0, 0.0]);
+        let moved = move_box(&world, |pos| pos != missing, &across, &mut contacts);
+        assert_eq!(moved.start, MoveStart::Free);
+        assert_eq!(stopped(&moved), [true, false, false]);
+        assert_eq!(contacts, [WorldPos::new(32, 0, block_z)]);
+    }
+}
+
 #[test]
 fn a_box_inside_a_block_does_not_move() {
     let world = world_with(&[([0, 0, 0], [0, 0, 0])]);
