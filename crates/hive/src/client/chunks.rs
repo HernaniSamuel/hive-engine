@@ -85,6 +85,14 @@ impl Geometry {
         *self = Self::Cubes(cubes);
     }
 
+    /// Whether there is nothing to draw.
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Cubes(cubes) => cubes.is_empty(),
+            Self::Mesh(mesh) => mesh.is_empty(),
+        }
+    }
+
     /// Replaces the mesh with what `mesher` makes of `view`, in the allocations
     /// of the mesh already here; cubes here are dropped.
     fn fill_mesh(&mut self, mesher: &dyn Mesher, view: &ChunkView<'_>) {
@@ -147,10 +155,12 @@ impl ChunkCache {
         }
     }
 
-    /// Whether the chunk at `pos` has geometry here, up to date or not: what
-    /// the renderer is given for it.
-    pub(super) fn holds(&self, pos: ChunkPos) -> bool {
-        self.entries.contains_key(&pos)
+    /// Whether the geometry held for the chunk at `pos`, up to date or not,
+    /// has anything to draw; `None` if none is held.
+    pub(super) fn has_something_to_draw(&self, pos: ChunkPos) -> Option<bool> {
+        self.entries
+            .get(&pos)
+            .map(|entry| !entry.geometry.is_empty())
     }
 
     /// The frame's share of bringing the cache up to `world`, and how many
@@ -288,9 +298,7 @@ impl ChunkCache {
         let streaming = self.is_streaming();
         self.entries
             .iter()
-            .filter(|(_, entry)| {
-                !(streaming && matches!(&entry.geometry, Geometry::Mesh(mesh) if mesh.is_empty()))
-            })
+            .filter(|(_, entry)| !(streaming && entry.geometry.is_empty()))
             .map(|(pos, entry)| {
                 let origin = pos.origin();
                 SceneChunk {

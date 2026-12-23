@@ -40,8 +40,9 @@ discards them.
 
 The key left of `1` hides and shows the debug panel, which scrolls when it is
 taller than the window. In the terrain it comes with a map of the chunks around
-the camera at its height, in the top-right corner, colored by how far each has
-got: waiting, generating, loaded or drawn.
+the camera in the top-right corner, seen from above (at its height) and under
+that from the side (from the south, up is up), colored by how far each chunk has
+got: waiting, generating, loaded and not meshed, drawn, or nothing to draw.
 
 Desktop:
 

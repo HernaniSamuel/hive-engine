@@ -539,10 +539,13 @@ line: the budget of the metric `frame`, 16.7 ms by default, in the settings
 group `frame` (`FrameSettings`). A bar more than 1 ms over it is red, since
 vsync at 60 Hz varies around the budget itself. The panel scrolls when it is
 taller than the window. For a streamed world a second window, in the top-right
-corner and shown and hidden with the panel, maps the chunks at the
-centre's height within `radius + 2` of it (`client/map.rs`, `ColumnMap`):
-waiting, generating, loaded and not meshed, or drawn (air included), with a dot
-on those that hold edits. The loop
+corner and shown and hidden with the panel, maps the chunks within `radius + 2`
+of the centre on two planes through it, one above the other: seen from above (x
+and z) and from the side (x and y, from the south, up is up) (`client/map.rs`,
+`ChunkMap`). Each chunk is waiting, generating, loaded and not meshed, drawn,
+or has nothing to draw (air, which the world does not hold, or an empty mesh),
+with a dot on those that hold edits and an outline on the centre's. The panel
+reads it while it runs, so its cost counts in `ui`. The loop
 records its own metrics (`frame`,
 `frame.work`, `sim`, `sim.ticks`, `worldgen.chunks`, `worldgen`, `chunks`,
 `jobs`, `jobs.in_flight`, `present`, `ui`, `render`)

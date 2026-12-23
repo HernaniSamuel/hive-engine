@@ -66,7 +66,7 @@ uses them does not apply.
   over the faces), `xray` (the naive mesh with the edges of the hidden faces
   too), `terrain` (the generated hills from their start view, borders off),
   `streaming` (that view with the terrain partly loaded, under the panel and
-  the map of the columns) and `editing` (the shapes from close by, with blocks
+  the two views of the map of the chunks) and `editing` (the shapes from close by, with blocks
   broken and placed and the targeted one outlined). Every scene has the
   crosshair and the cube of the chosen block.
   Agents use it whenever a step changes what is drawn, and open the image

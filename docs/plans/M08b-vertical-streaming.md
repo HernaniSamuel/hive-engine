@@ -384,13 +384,41 @@ Dependencies: none.
     swapchain paces a frame the GPU bounds (inferred, not proven).
 
 ## 6. feat(hive): show the chunks above and below on the debug map
-- Status: todo
+- Status: done
 - Changes: `hive` (`client/map.rs`, `client/debug.rs`, `app.rs`,
   `screenshot.rs`), sandbox (`STREAMING_JOBS_PER_TICK` measured again, now that
   a job is one chunk, so that `streaming` shows every state); ARCHITECTURE.md
   debug UI; the scene `streaming` in CLAUDE.md. Closes issue 21.
 - Tests: each state in each view, with a chunk above and one below the centre;
   the outline of the centre and the dot of edits in both; the scene `streaming`.
+- Decisions:
+  - `ColumnMap` is now `ChunkMap`, with one list of cells per view; the module
+    stays `client/map.rs`. `slice_statuses` takes a `Slice` (`Above` or `Side`)
+    in `streaming.rs`, and `ChunkStatus::offset` is on the slice's two axes.
+  - `ChunkCache::holds`, whose only reader was the map, became
+    `has_something_to_draw`, `None` without an entry, on a `Geometry::is_empty`
+    that `scene_chunks` uses too. Only the chunks shown are looked up, so the
+    scan of every chunk is gone.
+  - Issue 21, the metric: the panel builds the map inside `DebugPanel::run`'s
+    stopwatch, so `Shown` carries the cache (`chunks`) instead of a map, and
+    neither the window nor the screenshot can leave it outside `ui`.
+  - Issue 21, the width: `Window::auto_sized`, which also covers `resizable`.
+  - *Nothing to draw* is blue, sRGB (56, 104, 184), apart from the other four.
+    The legend lists it last, after *drawn*: the two ways of ending.
+  - The views are one point-pitch (5) apart on top of egui's item spacing:
+    without it the two discs touch at their poles. They have no captions.
+  - A view is `(2 * reach + 1) * 5 - 1` points wide, without the trailing gap
+    (184 at view distance 16). It is not centred when the legend is wider,
+    which only happens at view distances of a few chunks.
+  - The map's test fixture is flat ground ending inside the chunks of height 0
+    (it was solid rock, which is now all buried): one world then has drawn,
+    air and buried chunks, above and below the centre.
+  - The window's width is read in the test as its widest rectangle, the frame.
+  - `STREAMING_JOBS_PER_TICK` stays 40. Measured with the two views, the scene
+    shows the five states; pixels of each in the map's two views: waiting
+    15232, generating 848, not meshed 240, drawn 176, nothing to draw 3120. The
+    test asks for more than 32 (two squares) of each, in the rows above the
+    legend.
 
 ## 7. feat(sandbox): add tall mountains and a vertical flight
 - Status: todo

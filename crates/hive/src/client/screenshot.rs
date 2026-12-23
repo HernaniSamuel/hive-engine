@@ -27,7 +27,6 @@ use super::debug::{
 };
 use super::drawing::{ChunkDrawing, ChunkSettings};
 use super::history::FrameSettings;
-use super::map::ColumnMap;
 use super::panel::{PRESENT, RENDER, SIM};
 use super::scene::scene_of;
 use super::target::target_box;
@@ -308,11 +307,10 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
             // A screenshot has no hot reload, so nothing has failed to.
             let mut groups: [&mut dyn Settings; 3] =
                 [&mut settings, &mut chunk_settings, &mut frame_settings];
-            let map = ColumnMap::new(runner.world(), &chunk_cache);
             let shown = Shown {
                 history: timer.history(),
                 failed: Failed::default(),
-                map: map.as_ref(),
+                chunks: &chunk_cache,
             };
             panel.run(input, &mut runner, &mut metrics, &mut groups, shown)
         });

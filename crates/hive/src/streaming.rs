@@ -108,13 +108,35 @@ impl fmt::Display for StreamError {
 
 impl std::error::Error for StreamError {}
 
-/// What is known of one chunk of the slice at the centre's height, for the
-/// client's map.
+/// A plane of chunks through the centre's, as the client's map shows it.
+// Only the client (feature `client`) reads it outside the tests.
+#[cfg_attr(not(feature = "client"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Slice {
+    /// Seen from above: the chunks of the centre's height, in x and z.
+    Above,
+    /// Seen from the side: the chunks of the centre's z, in x and y.
+    Side,
+}
+
+impl Slice {
+    /// The offset in chunks, in all three axes, of the chunk that is `[a, b]`
+    /// from the centre in the plane.
+    fn offset(self, [a, b]: [i32; 2]) -> [i32; 3] {
+        match self {
+            Self::Above => [a, 0, b],
+            Self::Side => [a, b, 0],
+        }
+    }
+}
+
+/// What is known of one chunk of a [`Slice`], for the client's map.
 // Only the client (feature `client`) reads it outside the tests.
 #[cfg_attr(not(feature = "client"), allow(dead_code))]
 pub(crate) struct ChunkStatus {
     pub(crate) chunk: ChunkPos,
-    /// In chunks from the centre's chunk: x, then z.
+    /// In chunks from the centre's chunk, on the slice's two axes: x then z
+    /// from above, x then y from the side.
     pub(crate) offset: [i32; 2],
     pub(crate) loaded: bool,
     /// A job was submitted for it and its result not taken.
@@ -347,20 +369,19 @@ impl Streaming {
         self.generating.len()
     }
 
-    /// How far, in chunks, the slice of [`slice_statuses`](Self::slice_statuses)
+    /// How far, in chunks, a slice of [`slice_statuses`](Self::slice_statuses)
     /// reaches, which is `radius + 2`, and the status of each of its chunks
-    /// inside the world: those of the centre's height within that distance.
+    /// inside the world: those of `slice` within that distance of the centre's.
     /// `None` without a request.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub(crate) fn slice_statuses(&self) -> Option<(u32, Vec<ChunkStatus>)> {
+    pub(crate) fn slice_statuses(&self, slice: Slice) -> Option<(u32, Vec<ChunkStatus>)> {
         let request = self.request.as_ref()?;
         let reach = request.radius as i32 + 2;
         let statuses = (-reach..=reach)
-            .flat_map(|x| (-reach..=reach).map(move |z| [x, z]))
-            .filter(|&[x, z]| x * x + z * z <= reach * reach)
+            .flat_map(|a| (-reach..=reach).map(move |b| [a, b]))
+            .filter(|&[a, b]| a * a + b * b <= reach * reach)
             .filter_map(|offset| {
-                let [x, z] = offset;
-                let pos = offset_from(request.center, [x, 0, z])?;
+                let pos = offset_from(request.center, slice.offset(offset))?;
                 let loaded = self.loaded.get(&pos);
                 Some(ChunkStatus {
                     chunk: pos,

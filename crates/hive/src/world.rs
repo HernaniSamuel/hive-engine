@@ -10,7 +10,7 @@ use hive_physics::{Ray, RayHit};
 use hive_world::{BlockId, BlockRegistry, ChunkPos, WorldError, WorldPos};
 use hive_worldgen::WorldGenDef;
 
-use crate::streaming::{ChunkStatus, StreamArea, StreamError, Streaming};
+use crate::streaming::{ChunkStatus, Slice, StreamArea, StreamError, Streaming};
 
 /// Why [`World::set_block`] or [`World::set_blocks`] refused a write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,12 +152,11 @@ impl World {
         self.streaming.generating()
     }
 
-    /// How far the map reaches, and the status of each chunk of the slice it
-    /// shows, as [`Streaming::slice_statuses`]. `None` in a world that does not
-    /// stream.
+    /// How far the map reaches, and the status of each chunk of `slice`, as
+    /// [`Streaming::slice_statuses`]. `None` in a world that does not stream.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub(crate) fn slice_statuses(&self) -> Option<(u32, Vec<ChunkStatus>)> {
-        self.streaming.slice_statuses()
+    pub(crate) fn slice_statuses(&self, slice: Slice) -> Option<(u32, Vec<ChunkStatus>)> {
+        self.streaming.slice_statuses(slice)
     }
 
     /// The streaming state, for the tests of this crate.

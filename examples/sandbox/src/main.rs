@@ -780,8 +780,8 @@ enum Scene {
 const SCENE_TICKS: u32 = 26;
 
 /// The jobs run after each tick of the scene `streaming`. Measured with it:
-/// after `SCENE_TICKS` ticks the map then has chunks waiting, generating and
-/// drawn.
+/// after `SCENE_TICKS` ticks the map then has chunks waiting, generating,
+/// loaded and not meshed, drawn and with nothing to draw.
 const STREAMING_JOBS_PER_TICK: u32 = 40;
 
 /// Tick rate of the scenes: the default, written out so that a scene does not
@@ -1589,23 +1589,28 @@ mod tests {
         }
     }
 
-    /// The `streaming` scene has chunks waiting, generating and drawn on its
-    /// map, which is in the top-right corner. The map shows the chunks at the
-    /// camera's height, above the ground, which are air: none of them is ever
-    /// loaded and not meshed. A GPU test.
+    /// The `streaming` scene has chunks in every state on its map, which is in
+    /// the top-right corner: the view from the side has the ground, so chunks
+    /// drawn and loaded and not meshed, besides the air. A GPU test.
     #[test]
-    fn the_streaming_scene_maps_chunks_in_three_states() {
+    fn the_streaming_scene_maps_chunks_in_every_state() {
         let image = shoot(Scene::Streaming);
         // The map's colors (`hive`'s `client/map.rs`): waiting, generating,
-        // drawn.
-        for color in [[96, 96, 96], [232, 120, 24], [48, 176, 72]] {
-            let pixels = (960..1280)
-                .flat_map(|x| (0..360).map(move |y| (x, y)))
+        // loaded and not meshed, drawn, nothing to draw. The two views end
+        // above row 350 and the legend's squares are under it.
+        for color in [
+            [96, 96, 96],
+            [232, 120, 24],
+            [232, 216, 48],
+            [48, 176, 72],
+            [56, 104, 184],
+        ] {
+            let pixels = (1100..1280)
+                .flat_map(|x| (0..350).map(move |y| (x, y)))
                 .filter(|&(x, y)| image.pixel(x, y)[..3] == color)
                 .count();
-            // More than five squares of 6x6 pixels: the legend has two squares
-            // of a color at most.
-            assert!(pixels > 5 * 36, "{color:?}: {pixels} pixels");
+            // More than two squares of 4x4 pixels.
+            assert!(pixels > 2 * 16, "{color:?}: {pixels} pixels");
         }
     }
 
