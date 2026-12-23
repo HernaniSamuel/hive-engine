@@ -80,8 +80,10 @@ pub struct Config {
     /// A shader that does not compile, or a picture that cannot be read or
     /// used (not a texture, or of another size), is refused: the last good one
     /// keeps drawing and the error shows on the debug panel and in the log.
-    /// Shader files are found at their source path at compile time, so this
-    /// works only on the machine that built the program. A file that does not
+    /// Files are found at their source path at compile time, so this works only
+    /// on the machine that built the program, and only in a debug build: one
+    /// without `debug_assertions` does not carry the paths of the shaders nor
+    /// those of [`texture!`](crate::texture). A file that does not
     /// exist at the start is logged once and not watched. No effect on the
     /// web, which has no files. Defaults to `cfg!(debug_assertions)`: on in
     /// debug builds, off in release.

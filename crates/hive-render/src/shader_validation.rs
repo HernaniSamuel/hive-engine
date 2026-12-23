@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use naga::valid::{Capabilities, ValidationFlags, Validator};
 
+#[cfg(debug_assertions)]
 use crate::SHADER_FILES;
 
 /// What naga lets a shader use on a device created with no optional wgpu
@@ -80,6 +81,8 @@ fn every_wgsl_file_under_crates_validates() {
     );
 }
 
+// A build without `debug_assertions` lists no paths to compare.
+#[cfg(debug_assertions)]
 #[test]
 fn shader_files_lists_every_wgsl_file_of_this_crate() {
     // The reload and the watcher only know the shaders in `SHADER_FILES`: one
@@ -93,7 +96,7 @@ fn shader_files_lists_every_wgsl_file_of_this_crate() {
     let mut on_disk: Vec<PathBuf> = on_disk.iter().map(|p| canonical(p)).collect();
     let mut listed: Vec<PathBuf> = SHADER_FILES
         .iter()
-        .map(|file| canonical(Path::new(file.path)))
+        .map(|file| canonical(Path::new(file.path.expect("a debug build"))))
         .collect();
     on_disk.sort();
     listed.sort();

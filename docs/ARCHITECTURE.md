@@ -499,8 +499,11 @@ before the end, or hidden or resized while frames are measured, is
 **Hot reload** (desktop, debug builds by default). The engine's shaders are
 embedded in the binary with `include_str!`, so a build needs no file at run time
 and the web has the same sources. `hive_render::SHADER_FILES` also lists each
-shader's name (`cube`, `mesh`, `lines`, `ui`) and its source path at compile
-time (`CARGO_MANIFEST_DIR`). With `hive::Config::hot_reload` (default
+shader's name (`cube`, `mesh`, `lines`, `ui`) and, in a build with
+`debug_assertions`, its source path at compile time (`CARGO_MANIFEST_DIR`).
+`hive::texture!` does the same with a texture's path. A release build carries
+neither, so it does not show the directories of the machine that built it, and
+has nothing to reload: asking for it is logged. With `hive::Config::hot_reload` (default
 `cfg!(debug_assertions)`; never on the web) the app watches those files with
 `hive_platform::watch::FileWatcher`, which polls `std::fs::metadata` at most
 every 250 ms and reports a file once, after its modification time and size

@@ -12,6 +12,8 @@
 
 use hive_platform::window::winit::event::{ElementState, WindowEvent};
 
+use crate::math::Vec2;
+
 /// What the app does after [`CursorCapture::on_left_press`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Grab {
@@ -41,10 +43,16 @@ impl CursorCapture {
         Self::default()
     }
 
-    /// Whether the cursor is captured. Mouse motion counts for the game only
-    /// then: the web sends it for every pointer move, locked or not.
+    /// Whether the cursor is captured.
     pub(super) fn is_captured(self) -> bool {
         self.captured
+    }
+
+    /// The mouse moved by `delta`. Returns the motion the game gets: all of it
+    /// while captured, none otherwise, since the web reports every pointer
+    /// move, locked or not.
+    pub(super) fn motion(self, delta: Vec2) -> Option<Vec2> {
+        self.captured.then_some(delta)
     }
 
     /// The left button went down. `egui_took` says whether the debug panel
@@ -203,26 +211,25 @@ mod tests {
     }
 
     #[test]
-    fn motion_counts_only_while_captured() {
-        // The app reads `is_captured` for every motion event: it is false in
-        // every state where the cursor is not held.
+    fn motion_reaches_the_game_only_while_captured() {
+        let delta = Vec2::new(3.0, -2.0);
         let mut capture = CursorCapture::new();
-        assert!(!capture.is_captured(), "at the start");
+        assert_eq!(capture.motion(delta), None, "at the start");
         assert_eq!(capture.on_left_press(true), Grab::None);
-        assert!(!capture.is_captured(), "after a click on the panel");
+        assert_eq!(capture.motion(delta), None, "after a click on the panel");
         capture.on_left_press(false);
         let _ = capture.on_grab_failed();
-        assert!(!capture.is_captured(), "after a refused grab");
+        assert_eq!(capture.motion(delta), None, "after a refused grab");
         capture.on_left_press(false);
-        assert!(capture.is_captured());
+        assert_eq!(capture.motion(delta), Some(delta), "while captured");
         capture.on_escape();
-        assert!(!capture.is_captured(), "after Escape");
+        assert_eq!(capture.motion(delta), None, "after Escape");
         capture.on_left_press(false);
         capture.on_focus_lost();
-        assert!(!capture.is_captured(), "after losing the focus");
+        assert_eq!(capture.motion(delta), None, "after losing the focus");
         capture.on_left_press(false);
         capture.on_lock_lost();
-        assert!(!capture.is_captured(), "after the lock was lost");
+        assert_eq!(capture.motion(delta), None, "after the lock was lost");
     }
 
     #[test]

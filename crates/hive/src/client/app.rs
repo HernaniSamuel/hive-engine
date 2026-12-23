@@ -35,9 +35,7 @@ use hive_platform::window::{
     block_on, pointer_lock_lost, show_fatal_error, spawn, window_attributes,
 };
 use hive_render::egui::{self, ViewportId};
-use hive_render::{
-    CubeInstance, Presented, RenderError, RenderSettings, Renderer, SHADER_FILES, ShaderFile,
-};
+use hive_render::{CubeInstance, Presented, RenderError, RenderSettings, Renderer, SHADER_FILES};
 
 use super::benchmark::BenchmarkRun;
 use super::buttons::{button_from_key, button_from_mouse};
@@ -89,22 +87,36 @@ fn watchable(kind: &str, name: &str, path: &str) -> bool {
     exists
 }
 
+/// A shader whose file is watched.
+#[derive(Clone, Copy)]
+struct WatchedShader {
+    name: &'static str,
+    path: &'static str,
+}
+
 /// The shader files being watched for hot reload.
 struct ShaderWatch {
     watcher: FileWatcher,
     /// The shader behind each index of `watcher`: the files of
     /// `SHADER_FILES` that existed at startup, in that order.
-    files: Vec<ShaderFile>,
+    files: Vec<WatchedShader>,
 }
 
 impl ShaderWatch {
     /// Watches the shader files that exist ([`watchable`]); with no file left
-    /// there is nothing to watch.
+    /// there is nothing to watch. A build that names no file (a release one)
+    /// is logged, since hot reload was asked for.
     fn new() -> Option<Self> {
-        let files: Vec<ShaderFile> = SHADER_FILES
+        if SHADER_FILES.iter().all(|file| file.path.is_none()) {
+            log::warn!("this build names no shader files, so none is reloaded when saved");
+            return None;
+        }
+        let files: Vec<WatchedShader> = SHADER_FILES
             .iter()
-            .filter(|file| watchable("shader", file.name, file.path))
-            .copied()
+            .filter_map(|file| {
+                let (name, path) = (file.name, file.path?);
+                watchable("shader", name, path).then_some(WatchedShader { name, path })
+            })
             .collect();
         if files.is_empty() {
             return None;
@@ -904,9 +916,8 @@ impl<G: Game> ApplicationHandler<UserEvent> for App<G> {
     ) {
         if let DeviceEvent::MouseMotion { delta: (x, y) } = event {
             self.poll_pointer_lock();
-            // The web sends this for every pointer move, locked or not.
-            if self.capture.is_captured() {
-                self.runner.input_look(Vec2::new(x as f32, y as f32));
+            if let Some(delta) = self.capture.motion(Vec2::new(x as f32, y as f32)) {
+                self.runner.input_look(delta);
             }
         }
     }
