@@ -441,7 +441,11 @@ and the naive mesh. A world that streams
 is loaded whole (`Runner::finish_loading`) and then every chunk the window would
 mesh is meshed, with no per-frame budget. The cache meshes
 in the first of a panel scene's three renders and not in the later two, so the
-panel lists `mesh.chunks` with a maximum of 1.
+panel lists `mesh.chunks` with a maximum of 1. With
+`Screenshot::jobs_per_tick` at `Some(n)` a streamed world is instead left
+partly loaded: the game gets a pool with no threads, each tick is followed by
+`n` jobs and one update of the cache, and nothing more is done after the last
+tick, so the picture is the same on every machine.
 
 **Debug UI.** The debug panel is egui (ADR 0006). `hive-render` does not run
 egui; it only paints what egui produced: `hive_render::UiFrame` (meshes,
@@ -469,7 +473,12 @@ reaches the game. A changed parameter reaches the game through
 (`client/history.rs`, `FrameHistory`), a bar each, with the frame budget as a
 line: the budget of the metric `frame`, 16.7 ms by default, in the settings
 group `frame` (`FrameSettings`). A bar more than 1 ms over it is red, since
-vsync at 60 Hz varies around the budget itself. The loop records its own metrics (`frame`,
+vsync at 60 Hz varies around the budget itself. The panel scrolls when it is
+taller than the window. For a streamed world a second window, in the top-right
+corner and shown and hidden with the panel, maps the columns within
+`radius + 2` of the centre (`client/map.rs`, `ColumnMap`): waiting, generating,
+loaded and not meshed, or drawn, with a dot on those that hold edits. The loop
+records its own metrics (`frame`,
 `frame.work`, `sim`, `sim.ticks`, `worldgen.chunks`, `worldgen`, `chunks`,
 `jobs`, `jobs.in_flight`, `present`, `ui`, `render`)
 with `hive_diagnostics::Metrics`, and a screenshot records its ticks the same

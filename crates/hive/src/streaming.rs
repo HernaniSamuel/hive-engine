@@ -73,6 +73,20 @@ impl fmt::Display for StreamError {
 
 impl std::error::Error for StreamError {}
 
+/// What is known of one column near the centre, for the client's map.
+// Only the client (feature `client`) reads it outside the tests.
+#[cfg_attr(not(feature = "client"), allow(dead_code))]
+pub(crate) struct ColumnStatus {
+    pub(crate) column: ColumnPos,
+    /// In chunks from the centre's column: x, then z.
+    pub(crate) offset: [i32; 2],
+    pub(crate) loaded: bool,
+    /// A job was submitted for it and its result not taken.
+    pub(crate) generating: bool,
+    /// The game wrote to it: it has edited chunks, in the world or kept.
+    pub(crate) edited: bool,
+}
+
 /// The request in force and where the walk over its columns is.
 struct Request {
     /// Clamped, so that a repeated request compares equal.
@@ -283,6 +297,32 @@ impl Streaming {
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn generating(&self) -> usize {
         self.generating.len()
+    }
+
+    /// How far, in chunks, the columns of [`statuses`](Self::statuses) reach,
+    /// which is `radius + 2`, and the status of each of those inside the
+    /// world. `None` without a request.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn statuses(&self) -> Option<(u32, Vec<ColumnStatus>)> {
+        let request = self.request.as_ref()?;
+        let center = request.center;
+        let statuses = offsets(request.radius + 1)
+            .into_iter()
+            .filter_map(|offset| {
+                // Cannot overflow: a coordinate is within 2^26.
+                let column = ColumnPos::new(center.x() + offset[0], center.z() + offset[1])?;
+                let loaded = self.loaded.get(&column);
+                Some(ColumnStatus {
+                    column,
+                    offset,
+                    loaded: loaded.is_some(),
+                    generating: self.generating.contains(&column),
+                    edited: loaded.is_some_and(|loaded| !loaded.edited.is_empty())
+                        || self.kept.contains_key(&column),
+                })
+            })
+            .collect();
+        Some((request.radius + 2, statuses))
     }
 
     /// Records that the game wrote to the chunk at `pos`, which is loaded.

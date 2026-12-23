@@ -44,11 +44,12 @@ use super::buttons::{button_from_key, button_from_mouse};
 use super::capture::{CursorCapture, Grab, hidden_from_egui};
 use super::chunks::ChunkCache;
 use super::debug::{
-    DebugPanel, Failed, FrameTimer, PanelFrame, is_toggle_key, key_to_egui, key_to_game,
+    DebugPanel, Failed, FrameTimer, PanelFrame, Shown, is_toggle_key, key_to_egui, key_to_game,
     mouse_to_game, record_chunks_generated, record_worldgen_time,
 };
 use super::drawing::ChunkSettings;
 use super::history::FrameSettings;
+use super::map::ColumnMap;
 use super::panel::{JOBS, PRESENT, RENDER, ReloadFailures, SIM};
 use super::scene::scene_of;
 use super::stats::FrameStats;
@@ -560,15 +561,21 @@ impl<G: Game> App<G> {
             &mut self.chunk_settings,
             &mut self.frame_settings,
         ];
+        // The cache is as the last frame left it: this frame's update of it
+        // comes after the panel.
+        let map = ColumnMap::new(self.runner.world(), &self.chunk_cache);
         let mut frame = self.panel.run(
             input,
             &mut self.runner,
             &mut self.metrics,
-            self.timer.history(),
             &mut settings,
-            Failed {
-                shaders: self.shader_errors.as_slice(),
-                textures: self.texture_errors.as_slice(),
+            Shown {
+                history: self.timer.history(),
+                failed: Failed {
+                    shaders: self.shader_errors.as_slice(),
+                    textures: self.texture_errors.as_slice(),
+                },
+                map: map.as_ref(),
             },
         );
         state.handle_platform_output(window, std::mem::take(&mut frame.platform_output));

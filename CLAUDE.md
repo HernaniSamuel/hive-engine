@@ -64,7 +64,9 @@ uses them does not apply.
   borders on, no panel), `panel` (the same with the debug panel and its
   timings), `wireframe` (the same with the edges of every visible triangle drawn
   over the faces), `xray` (the naive mesh with the edges of the hidden faces
-  too) and `terrain` (the generated hills from their start view, borders off).
+  too), `terrain` (the generated hills from their start view, borders off) and
+  `streaming` (that view with the terrain partly loaded, under the panel and
+  the map of the columns).
   Agents use it whenever a step changes what is drawn, and open the image
   to look at it.
   Screenshots go to `target/screenshots/`: never committed.

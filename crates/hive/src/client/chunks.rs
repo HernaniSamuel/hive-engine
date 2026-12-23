@@ -143,6 +143,12 @@ impl ChunkCache {
         }
     }
 
+    /// Whether the chunk at `pos` has geometry here, up to date or not: what
+    /// the renderer is given for it.
+    pub(super) fn holds(&self, pos: ChunkPos) -> bool {
+        self.entries.contains_key(&pos)
+    }
+
     /// The frame's share of bringing the cache up to `world`, and how many
     /// chunks it built: [`update_in_place`](Self::update_in_place) for a world
     /// that does not stream, and for one that does, a pass over the meshing

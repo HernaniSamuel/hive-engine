@@ -9,7 +9,7 @@ use hive_jobs::Jobs;
 use hive_world::{BlockId, BlockRegistry, ColumnPos, WorldError, WorldPos};
 use hive_worldgen::WorldGenDef;
 
-use crate::streaming::{StreamArea, StreamError, Streaming};
+use crate::streaming::{ColumnStatus, StreamArea, StreamError, Streaming};
 
 /// Why [`World::set_block`] or [`World::set_blocks`] refused a write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +134,14 @@ impl World {
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn generating(&self) -> usize {
         self.streaming.generating()
+    }
+
+    /// How far the map of the columns reaches, and the status of each column
+    /// in it, as [`Streaming::statuses`]. `None` in a world that does not
+    /// stream.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn column_statuses(&self) -> Option<(u32, Vec<ColumnStatus>)> {
+        self.streaming.statuses()
     }
 
     /// The streaming state, for the tests of this crate.

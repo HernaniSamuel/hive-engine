@@ -30,6 +30,11 @@ hue; I turns interpolation between ticks off and on. A left click captures the
 mouse: move it to look, W/A/S/D to fly, Space and Left Shift to go up and down,
 Left Control to fly four times faster, Escape to release the mouse.
 
+The key left of `1` hides and shows the debug panel, which scrolls when it is
+taller than the window. In the terrain it comes with a map of the columns of
+chunks around the camera, in the top-right corner, colored by how far each has
+got: waiting, generating, loaded or drawn.
+
 Desktop:
 
 ```sh

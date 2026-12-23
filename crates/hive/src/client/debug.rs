@@ -15,6 +15,7 @@ use hive_render::egui::{self, ClippedPrimitive, TexturesDelta};
 
 use super::drawing::only_culling;
 use super::history::FrameHistory;
+use super::map::{self, ColumnMap};
 use super::panel::{
     self, FRAME, FRAME_WORK, PanelData, ReloadFailure, SIM_TICKS, UI, WORLDGEN, WORLDGEN_CHUNKS,
 };
@@ -144,6 +145,18 @@ pub(super) struct Failed<'a> {
     pub(super) textures: &'a [ReloadFailure],
 }
 
+/// What the loop knows and the panel shows, besides the metrics and the game.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Shown<'a> {
+    /// The last frame times, for the graph.
+    pub(super) history: &'a FrameHistory,
+    /// The reloads listed in red.
+    pub(super) failed: Failed<'a>,
+    /// The state of the columns, in its own window; `None` in a world that
+    /// does not stream.
+    pub(super) map: Option<&'a ColumnMap>,
+}
+
 /// What the panel drew in one frame, ready for `render` to paint.
 ///
 /// `render` applies its texture changes on every call, drawn or skipped, so
@@ -228,12 +241,10 @@ impl DebugPanel {
         self.ctx.memory_mut(egui::Memory::stop_text_input);
     }
 
-    /// Runs the panel for one frame on `input`: shows `metrics`, the frame
-    /// times of `history`, `settings`
-    /// and the game's parameters, delivers a changed parameter to the game
-    /// through `runner` (it reaches the next tick), and tessellates.
-    ///
-    /// `failed` are the reloads listed in red.
+    /// Runs the panel for one frame on `input`: shows `metrics`, `settings`,
+    /// the game's parameters and what is in `shown` (with the map's window, if
+    /// there is one), delivers a changed parameter to the game through
+    /// `runner` (it reaches the next tick), and tessellates.
     ///
     /// Records `ui`, the time of all that, in `metrics`; the panel itself
     /// reads the frames closed before this one.
@@ -242,12 +253,11 @@ impl DebugPanel {
         input: egui::RawInput,
         runner: &mut Runner<G>,
         metrics: &mut Metrics,
-        history: &FrameHistory,
         settings: &mut [&mut dyn Settings],
-        failed: Failed<'_>,
+        shown: Shown<'_>,
     ) -> PanelFrame {
         let stopwatch = Stopwatch::start();
-        let mut output = self.show(input, runner, metrics, history, settings, failed);
+        let mut output = self.show(input, runner, metrics, settings, shown);
 
         let primitives = self
             .ctx
@@ -269,9 +279,8 @@ impl DebugPanel {
         input: egui::RawInput,
         runner: &mut Runner<G>,
         metrics: &Metrics,
-        history: &FrameHistory,
         settings: &mut [&mut dyn Settings],
-        failed: Failed<'_>,
+        shown: Shown<'_>,
     ) -> egui::FullOutput {
         let count = runner.simulation().params().len();
         self.before.clear();
@@ -281,7 +290,7 @@ impl DebugPanel {
 
         let mut data = PanelData {
             metrics,
-            history,
+            history: shown.history,
             settings,
             only_culling: only_culling(runner.world().inner()),
             streamed: runner.world().stream_center().is_some(),
@@ -289,12 +298,15 @@ impl DebugPanel {
             values: &mut self.after,
             tick_rate: self.tick_rate,
             tick: runner.tick(),
-            shader_errors: failed.shaders,
-            texture_errors: failed.textures,
+            shader_errors: shown.failed.shaders,
+            texture_errors: shown.failed.textures,
         };
-        let output = self
-            .ctx
-            .run_ui(input, |ui| panel::show(ui.ctx(), &mut data));
+        let output = self.ctx.run_ui(input, |ui| {
+            panel::show(ui.ctx(), &mut data);
+            if let Some(map) = shown.map {
+                map::show(ui.ctx(), map);
+            }
+        });
         for (index, value) in changed(&self.before, &self.after) {
             runner.input_param(param_id(index), value);
         }
@@ -326,6 +338,7 @@ mod tests {
 
     use hive_jobs::Jobs;
 
+    use super::super::chunks::ChunkCache;
     use super::super::drawing::ChunkSettings;
     use super::*;
     use crate::{
@@ -515,15 +528,20 @@ mod tests {
     /// Whether the panel of `runner`'s game says `wanted`.
     fn panel_says<G: Game>(panel: &mut DebugPanel, runner: &mut Runner<G>, wanted: &str) -> bool {
         let mut chunks = ChunkSettings::default();
+        let cache = ChunkCache::new(runner.world().inner().registry(), runner.jobs());
+        let map = ColumnMap::new(runner.world(), &cache);
         // egui only lays a new window out in its first frame.
         let [_, mut output] = [(); 2].map(|()| {
             let mut output = panel.show(
                 egui::RawInput::default(),
                 runner,
                 &Metrics::new(),
-                &FrameHistory::default(),
                 &mut [&mut chunks],
-                Failed::default(),
+                Shown {
+                    history: &FrameHistory::default(),
+                    failed: Failed::default(),
+                    map: map.as_ref(),
+                },
             );
             // Nothing paints it; clearing is what egui's debug check asks.
             output.textures_delta.clear();
@@ -554,6 +572,22 @@ mod tests {
         runner.step();
         assert!(panel_says(&mut panel, &mut runner, line));
         assert!(!panel_says(&mut panel, &mut runner, "drawn as culling"));
+    }
+
+    #[test]
+    fn the_map_is_drawn_beside_the_panel_only_for_a_streamed_world() {
+        let mut runner = Runner::with_jobs(Large, TickRate::DEFAULT, Jobs::inline()).unwrap();
+        let mut panel = DebugPanel::new(TickRate::DEFAULT);
+        runner.step();
+        for text in ["waiting", "generating"] {
+            assert!(!panel_says(&mut panel, &mut runner, text), "no stream");
+        }
+        let mut runner = Runner::with_jobs(Terrain, TickRate::DEFAULT, Jobs::inline()).unwrap();
+        let mut panel = DebugPanel::new(TickRate::DEFAULT);
+        runner.step();
+        for text in ["waiting", "generating", "not meshed", "drawn", "edited"] {
+            assert!(panel_says(&mut panel, &mut runner, text), "{text}");
+        }
     }
 
     #[test]

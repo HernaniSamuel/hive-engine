@@ -5,7 +5,8 @@
 //! last frame times, drawn as a graph with the frame budget as a line, the
 //! settings, the parameter definitions and their values, the tick rate, the
 //! tick and the shaders and textures that failed to reload) and draws one
-//! window in the top-left corner. It owns nothing and reads no clock, so a test
+//! window in the top-left corner, which scrolls when it is taller than the
+//! screen. It owns nothing and reads no clock, so a test
 //! runs it on a fixed `RawInput` and reads back what it drew, and the window
 //! and [`screenshot`](super::screenshot) share it (ADR 0006). The loop's own
 //! metric names are here too, because the panel is their reader.
@@ -62,6 +63,10 @@ pub(super) const OVER_BUDGET: Color32 = Color32::from_rgb(255, 96, 96);
 
 /// The color of a failed reload's message: the same red, for the same reason.
 const RELOAD_ERROR: Color32 = OVER_BUDGET;
+
+/// The space between the panel and the screen's top, left and bottom edges, in
+/// points.
+const MARGIN: f32 = 8.0;
 
 /// The panel's width in points at least, so that numbers changing from frame
 /// to frame do not make the window jitter.
@@ -168,7 +173,8 @@ impl ReloadFailures {
     }
 }
 
-/// Draws the panel into `ctx`, in the top-left corner.
+/// Draws the panel into `ctx`, in the top-left corner. It is as tall as what is
+/// in it, up to the height of the screen, and then scrolls.
 ///
 /// With no frame in the metrics' window it says "no frames yet" instead of the
 /// frame rate and the timings.
@@ -181,60 +187,78 @@ pub(super) fn show(ctx: &egui::Context, data: &mut PanelData<'_, '_>) {
     }
 
     egui::Window::new("HIVE debug")
-        .anchor(Align2::LEFT_TOP, [8.0, 8.0])
+        .anchor(Align2::LEFT_TOP, [MARGIN, MARGIN])
         .resizable(false)
         .collapsible(false)
         .show(ctx, |ui| {
-            ui.set_min_width(MIN_WIDTH);
-            if data.metrics.frames() == 0 {
-                ui.label("no frames yet");
-            } else {
-                frame_summary(ui, data.metrics);
-                frame_graph(ui, data.history, budgets.of(FRAME));
-                ui.separator();
-                metrics_table(ui, data.metrics, &budgets);
-            }
-            ui.label(format!(
-                "tick {} at {} Hz",
-                data.tick.0,
-                data.tick_rate.hz()
-            ));
-
-            if !data.settings.is_empty() {
-                egui::CollapsingHeader::new("Settings")
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        for group in data.settings.iter_mut() {
-                            ui.label(RichText::new(group.name()).strong());
-                            // Widgets are keyed by label (a combo box by its
-                            // label alone), so the group's name keeps two
-                            // groups' same label apart.
-                            ui.push_id(group.name(), |ui| group.visit(&mut PanelVisitor { ui }));
-                            if group.name() != ChunkSettings::NAME {
-                                continue;
-                            }
-                            if data.streamed {
-                                ui.label("streamed world: culling, no remesh every frame");
-                            } else if data.only_culling {
-                                ui.label(format!(
-                                    "over {MAX_DEBUG_DRAWING_CHUNKS} chunks: drawn as culling"
-                                ));
-                            }
-                        }
-                    });
-            }
-            if !data.params.is_empty() {
-                egui::CollapsingHeader::new("Game")
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        for (def, value) in data.params.iter().zip(data.values.iter_mut()) {
-                            ui.add(egui::Slider::new(value, def.min..=def.max).text(&def.name));
-                        }
-                    });
-            }
-            failures(ui, "Shaders", data.shader_errors);
-            failures(ui, "Textures", data.texture_errors);
+            // What is left of the screen under the title bar, less what the
+            // window draws under its content and the margin. The window's own
+            // scrolling would keep it at egui's default height, so the scroll
+            // area is inside it.
+            let style = ui.style();
+            let below = f32::from(style.spacing.window_margin.bottom)
+                + style.visuals.window_stroke.width
+                + MARGIN;
+            let height = (ui.ctx().content_rect().bottom() - ui.cursor().top() - below).max(0.0);
+            egui::ScrollArea::vertical()
+                .max_height(height)
+                // Or the area would not grow past the window's height so far.
+                .min_scrolled_height(height)
+                .show(ui, |ui| contents(ui, data, &budgets));
         });
+}
+
+/// What is in the panel's window.
+fn contents(ui: &mut egui::Ui, data: &mut PanelData<'_, '_>, budgets: &Budgets) {
+    ui.set_min_width(MIN_WIDTH);
+    if data.metrics.frames() == 0 {
+        ui.label("no frames yet");
+    } else {
+        frame_summary(ui, data.metrics);
+        frame_graph(ui, data.history, budgets.of(FRAME));
+        ui.separator();
+        metrics_table(ui, data.metrics, budgets);
+    }
+    ui.label(format!(
+        "tick {} at {} Hz",
+        data.tick.0,
+        data.tick_rate.hz()
+    ));
+
+    if !data.settings.is_empty() {
+        egui::CollapsingHeader::new("Settings")
+            .default_open(true)
+            .show(ui, |ui| {
+                for group in data.settings.iter_mut() {
+                    ui.label(RichText::new(group.name()).strong());
+                    // Widgets are keyed by label (a combo box by its
+                    // label alone), so the group's name keeps two
+                    // groups' same label apart.
+                    ui.push_id(group.name(), |ui| group.visit(&mut PanelVisitor { ui }));
+                    if group.name() != ChunkSettings::NAME {
+                        continue;
+                    }
+                    if data.streamed {
+                        ui.label("streamed world: culling, no remesh every frame");
+                    } else if data.only_culling {
+                        ui.label(format!(
+                            "over {MAX_DEBUG_DRAWING_CHUNKS} chunks: drawn as culling"
+                        ));
+                    }
+                }
+            });
+    }
+    if !data.params.is_empty() {
+        egui::CollapsingHeader::new("Game")
+            .default_open(true)
+            .show(ui, |ui| {
+                for (def, value) in data.params.iter().zip(data.values.iter_mut()) {
+                    ui.add(egui::Slider::new(value, def.min..=def.max).text(&def.name));
+                }
+            });
+    }
+    failures(ui, "Shaders", data.shader_errors);
+    failures(ui, "Textures", data.texture_errors);
 }
 
 /// The section `title` with the failed reloads of one kind of asset, shown only
@@ -1143,6 +1167,83 @@ mod tests {
         fn visit(&mut self, visitor: &mut dyn SettingsVisitor) {
             visitor.budget(self.0, &mut self.1);
         }
+    }
+
+    /// Runs the panel on a 1280x720 screen with `count` parameters, after the
+    /// pointer scrolled by `scroll` points over it. Says where the window is
+    /// and what it drew.
+    fn tall(count: usize, scroll: f32) -> (Rect, Vec<(String, Pos2, Color32)>) {
+        let metrics = metrics();
+        let params: Vec<ParamDef> = (0..count).map(|i| def(&format!("test:p{i}"))).collect();
+        let mut values = vec![0.5; count];
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let mut run = |events: Vec<Event>| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                events,
+                ..RawInput::default()
+            };
+            let history = FrameHistory::default();
+            let mut data = PanelData {
+                metrics: &metrics,
+                history: &history,
+                settings: &mut [],
+                params: &params,
+                values: &mut values,
+                tick_rate: TickRate::DEFAULT,
+                only_culling: false,
+                streamed: false,
+                shader_errors: &[],
+                texture_errors: &[],
+                tick: Tick(0),
+            };
+            let mut output = ctx.run_ui(input, |ui| show(ui.ctx(), &mut data));
+            output.textures_delta.clear();
+            output
+        };
+        run(vec![]);
+        run(vec![Event::PointerMoved(Pos2::new(100.0, 300.0))]);
+        run(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -scroll),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        // egui spreads a scroll over several frames.
+        for _ in 0..60 {
+            run(vec![]);
+        }
+        let output = run(vec![]);
+        let window = ctx
+            .memory(|memory| memory.area_rect(egui::Id::unique(Some("HIVE debug"))))
+            .expect("the panel's window");
+        (window, drawn(&output))
+    }
+
+    #[test]
+    fn a_panel_taller_than_the_screen_fits_it_and_scrolls_to_its_end() {
+        let (window, texts) = tall(30, 0.0);
+        assert!(window.bottom() <= 720.0, "{window:?}");
+        assert!(
+            window.height() > 690.0,
+            "all the height there is: {window:?}"
+        );
+        assert!(has(&texts, "test:p0"), "{texts:?}");
+        assert!(!has(&texts, "test:p29"), "below the window");
+
+        let (scrolled, texts) = tall(30, 5000.0);
+        assert_eq!(scrolled, window);
+        assert!(has(&texts, "test:p29"), "{texts:?}");
+        assert!(!has(&texts, "test:p0"), "above the window");
+    }
+
+    #[test]
+    fn a_panel_that_fits_is_only_as_tall_as_its_content() {
+        let (window, texts) = tall(2, 0.0);
+        assert!(window.height() < 500.0, "{window:?}");
+        assert!(has(&texts, "test:p1"), "{texts:?}");
     }
 
     #[test]

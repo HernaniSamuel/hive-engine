@@ -62,7 +62,10 @@
 //! of every visible triangle drawn over the faces, and `xray` is the naive mesh
 //! with the edges of the hidden faces too (the panel's `wireframe` choice, `on`
 //! and `x-ray`). The scene `terrain` is the terrain from its start view, borders
-//! off. `--screenshot` is desktop only and takes no other argument.
+//! off. The scene `streaming` is that view with only part of the terrain
+//! loaded and meshed, the same part on every machine, under the debug panel
+//! and the map of the columns. `--screenshot` is desktop only and takes no
+//! other argument.
 //!
 //! It depends only on `hive` (layer 5 of `docs/ARCHITECTURE.md`) and has no
 //! `cfg` for the platform: `hive::run`, `hive::screenshot` and
@@ -679,6 +682,9 @@ enum Scene {
     /// The terrain from its start view after `SCENE_TICKS` ticks, loaded
     /// whole, borders off.
     Terrain,
+    /// The same view partly loaded (`STREAMING_JOBS_PER_TICK`), with the debug
+    /// panel and the map of the columns.
+    Streaming,
 }
 
 /// Ticks of every scene, at `SCREENSHOT_HZ`; the first one fills the chunk of
@@ -689,6 +695,10 @@ enum Scene {
 /// keeps one ulp of float error from flipping the color into the next sector.
 /// Nothing moves the camera, so it is at the start view.
 const SCENE_TICKS: u32 = 26;
+
+/// The jobs run after each tick of the scene `streaming`. Measured with it:
+/// after `SCENE_TICKS` ticks the map then has columns in all four states.
+const STREAMING_JOBS_PER_TICK: u32 = 40;
 
 /// Tick rate of the scenes: the default, written out so that a scene does not
 /// change if the default does.
@@ -707,12 +717,13 @@ fn screenshot_dir() -> PathBuf {
 }
 
 impl Scene {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Chunk,
         Self::Panel,
         Self::Wireframe,
         Self::XRay,
         Self::Terrain,
+        Self::Streaming,
     ];
 
     /// The name on the command line and in the file name.
@@ -723,6 +734,7 @@ impl Scene {
             Self::Wireframe => "wireframe",
             Self::XRay => "xray",
             Self::Terrain => "terrain",
+            Self::Streaming => "streaming",
         }
     }
 
@@ -738,7 +750,7 @@ impl Scene {
     /// The world the scene shows.
     fn world(self) -> WorldKind {
         match self {
-            Self::Terrain => WorldKind::Terrain,
+            Self::Terrain | Self::Streaming => WorldKind::Terrain,
             Self::Chunk | Self::Panel | Self::Wireframe | Self::XRay => WorldKind::Shapes,
         }
     }
@@ -753,11 +765,11 @@ impl Scene {
             height,
             tick_rate,
             ticks: SCENE_TICKS,
-            debug_panel: self == Self::Panel,
+            debug_panel: matches!(self, Self::Panel | Self::Streaming),
             // Stated in every scene, so that a picture does not depend on the
             // build (`RenderSettings::chunk_borders` is on in debug only). The
             // terrain's thousand chunks would bury it in edges.
-            chunk_borders: self != Self::Terrain,
+            chunk_borders: self.world() == WorldKind::Shapes,
             // What the window starts with, stated so that a change of the
             // default does not change the scenes. `xray` is the naive mesh,
             // whose faces between blocks the x-ray shows.
@@ -772,6 +784,7 @@ impl Scene {
                 Self::XRay => Wireframe::XRay,
                 _ => Wireframe::Off,
             },
+            jobs_per_tick: (self == Self::Streaming).then_some(STREAMING_JOBS_PER_TICK),
         }
     }
 }
@@ -1120,12 +1133,17 @@ mod tests {
             parse_command(args(&["--screenshot", "terrain"])).unwrap(),
             Command::Screenshot(Scene::Terrain)
         );
+        assert_eq!(
+            parse_command(args(&["--screenshot", "streaming"])).unwrap(),
+            Command::Screenshot(Scene::Streaming)
+        );
     }
 
     /// Every scene states its world, drawing, wireframe and borders, so none
     /// depends on a default: `wireframe` is the culling mesh with `on`, `xray`
     /// the naive mesh with `x-ray`, and the others have it `off`; only
-    /// `terrain` shows the terrain, without borders.
+    /// `terrain` and `streaming` show the terrain, without borders, and only
+    /// `streaming` shows it partly loaded.
     #[test]
     fn the_scenes_carry_their_drawing_and_wireframe() {
         use WorldKind::{Shapes, Terrain};
@@ -1160,12 +1178,24 @@ mod tests {
                 ChunkDrawing::CullingMesh,
                 Wireframe::Off,
             ),
+            (
+                Scene::Streaming,
+                Terrain,
+                ChunkDrawing::CullingMesh,
+                Wireframe::Off,
+            ),
         ] {
             assert_eq!(scene.world(), world, "{}", scene.name());
             let spec = scene.spec();
             assert_eq!(spec.chunk_drawing, drawing, "{}", scene.name());
             assert_eq!(spec.wireframe, wireframe, "{}", scene.name());
             assert_eq!(spec.chunk_borders, world == Shapes, "{}", scene.name());
+            assert_eq!(
+                spec.jobs_per_tick.is_some(),
+                scene == Scene::Streaming,
+                "{}",
+                scene.name()
+            );
         }
     }
 
@@ -1459,6 +1489,25 @@ mod tests {
         assert!(is_background(0, 0) && is_background(1279, 0));
         for (x, y) in [(640, 360), (640, 600), (640, 719)] {
             assert!(!is_background(x, y), "({x}, {y}) is the background");
+        }
+    }
+
+    /// The `streaming` scene has columns in all four states on its map, which
+    /// is in the top-right corner, and only part of the ground of `terrain`. A
+    /// GPU test.
+    #[test]
+    fn the_streaming_scene_maps_columns_in_all_four_states() {
+        let image = shoot(Scene::Streaming);
+        // The map's colors (`hive`'s `client/map.rs`): waiting, generating,
+        // loaded and not meshed, drawn.
+        for color in [[96, 96, 96], [232, 120, 24], [232, 216, 48], [48, 176, 72]] {
+            let pixels = (960..1280)
+                .flat_map(|x| (0..360).map(move |y| (x, y)))
+                .filter(|&(x, y)| image.pixel(x, y)[..3] == color)
+                .count();
+            // More than five columns of 6x6 pixels: the legend has two squares
+            // of a color at most.
+            assert!(pixels > 5 * 36, "{color:?}: {pixels} pixels");
         }
     }
 
