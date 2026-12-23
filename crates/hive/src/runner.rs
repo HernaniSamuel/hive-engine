@@ -148,6 +148,13 @@ impl<G: Game> Runner<G> {
         self.simulation.present(&input, frame);
     }
 
+    /// The clock's interpolation factor, which [`present`](Self::present)
+    /// gives the game: the client draws its collision boxes with it.
+    #[cfg(feature = "client")]
+    pub(crate) fn alpha(&self) -> f32 {
+        self.clock.alpha()
+    }
+
     /// The textures the game declared, for the client to decode.
     #[cfg(feature = "client")]
     pub(crate) fn textures(&self) -> &[crate::TextureDef] {

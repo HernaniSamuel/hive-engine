@@ -7,9 +7,9 @@ use crate::Frame;
 
 /// The renderer's [`Scene`] for `frame`: its clear color, camera, cubes and
 /// crosshair, the world's `chunks` (from [`ChunkCache::scene_chunks`]) and the
-/// `boxes` to outline (the frame's target, from [`target_box`]).
+/// `boxes` to outline (from [`outline_boxes`]).
 ///
-/// [`target_box`]: super::target::target_box
+/// [`outline_boxes`]: super::bodies::outline_boxes
 ///
 /// [`ChunkCache::scene_chunks`]: super::chunks::ChunkCache::scene_chunks
 ///

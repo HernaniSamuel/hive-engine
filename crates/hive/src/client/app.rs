@@ -35,9 +35,12 @@ use hive_platform::window::{
     block_on, pointer_lock_lost, show_fatal_error, spawn, window_attributes,
 };
 use hive_render::egui::{self, ViewportId};
-use hive_render::{CubeInstance, Presented, RenderError, RenderSettings, Renderer, SHADER_FILES};
+use hive_render::{
+    CubeInstance, Presented, RenderError, RenderSettings, Renderer, SHADER_FILES, SceneBox,
+};
 
 use super::benchmark::BenchmarkRun;
+use super::bodies::{PhysicsSettings, outline_boxes};
 use super::buttons::{button_from_key, button_from_mouse};
 use super::capture::{CursorCapture, Grab, hidden_from_egui};
 use super::chunks::ChunkCache;
@@ -50,7 +53,6 @@ use super::history::FrameSettings;
 use super::panel::{JOBS, PRESENT, RENDER, ReloadFailures, SIM};
 use super::scene::scene_of;
 use super::stats::FrameStats;
-use super::target::target_box;
 use super::textures;
 use super::{RunError, UserEvent};
 use crate::math::Vec2;
@@ -249,6 +251,10 @@ pub(super) struct App<G: Game> {
     render_settings: RenderSettings,
     /// How the chunks are drawn, which the panel edits and the cache reads.
     chunk_settings: ChunkSettings,
+    /// Whether collision boxes are drawn, which the panel edits.
+    physics_settings: PhysicsSettings,
+    /// The boxes outlined in the frame, kept for their allocation.
+    boxes: Vec<SceneBox>,
     /// The frame budget, which the panel edits and its graph is held against.
     frame_settings: FrameSettings,
     /// Whether the mouse is captured for mouse look (see [`super::capture`]).
@@ -307,6 +313,8 @@ impl<G: Game> App<G> {
             egui_state: None,
             render_settings: RenderSettings::default(),
             chunk_settings: ChunkSettings::default(),
+            physics_settings: PhysicsSettings::default(),
+            boxes: Vec::new(),
             frame_settings: FrameSettings::default(),
             capture: CursorCapture::new(),
             shader_watch: watching.then(ShaderWatch::new).flatten(),
@@ -508,6 +516,8 @@ impl<G: Game> App<G> {
         } else {
             None
         };
+        // After the panel too, for the same reason.
+        self.outline_boxes();
         if let Some(renderer) = &mut self.renderer {
             if self.render_settings != settings_before {
                 renderer.apply_settings(&self.render_settings);
@@ -518,8 +528,7 @@ impl<G: Game> App<G> {
             self.chunk_cache
                 .update(self.runner.world(), self.chunk_settings, &mut self.metrics);
             let chunks = self.chunk_cache.scene_chunks();
-            let target = target_box(self.runner.world(), &self.frame);
-            let scene = scene_of(&self.frame, &mut self.instances, &chunks, target.as_slice());
+            let scene = scene_of(&self.frame, &mut self.instances, &chunks, &self.boxes);
             let stopwatch = Stopwatch::start();
             let result = renderer.render(
                 &scene,
@@ -557,6 +566,17 @@ impl<G: Game> App<G> {
         }
     }
 
+    /// Fills `boxes` with what the frame outlines ([`outline_boxes`]).
+    fn outline_boxes(&mut self) {
+        outline_boxes(
+            self.runner.world(),
+            &self.frame,
+            self.physics_settings,
+            self.runner.alpha(),
+            &mut self.boxes,
+        );
+    }
+
     /// Runs the debug panel for one frame: egui's input from the window, the
     /// panel on the loop's metrics, the settings and the game's parameters,
     /// and what egui wants of the window (the cursor). `None` without a
@@ -569,10 +589,11 @@ impl<G: Game> App<G> {
         let window = self.window.as_ref()?;
         let state = self.egui_state.as_mut()?;
         let input = state.take_egui_input(window);
-        let mut settings: [&mut dyn Settings; 3] = [
+        let mut settings: [&mut dyn Settings; 4] = [
             &mut self.render_settings,
             &mut self.chunk_settings,
             &mut self.frame_settings,
+            &mut self.physics_settings,
         ];
         let mut frame = self.panel.run(
             input,

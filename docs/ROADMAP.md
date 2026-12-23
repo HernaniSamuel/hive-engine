@@ -66,7 +66,7 @@ possible.
   - Memory. At view distance 12 a sphere holds about 9,200 chunks, against about 2,100 in today's 4 layers; with half of them rock, near 300 MB at 64 KiB a chunk (estimates, not measured). Ways out: a shorter vertical reach, or chunks of a single block stored compactly, which would bring part of phase 2's palette compression forward.
   - Sunlight. With no top of the world, whether a block sees the sky cannot be read from its column. Phase 3 solves it; the ADR says what M8b leaves for it.
   - Size. Vertical streaming and `i64` may be too much for one milestone; if the plan grows long, split it, as M4 was.
-- [ ] **M9 Player.** AABB collision, gravity, walking; movement as a pure function of state and input (ADR 0004).
+- [x] **M9 Player.** AABB collision, gravity, walking; movement as a pure function of state and input (ADR 0004).
   *You see:* walk and jump on the terrain without falling through; collision boxes in a debug view.
 - [ ] **M10 Sound.** `hive-audio`: footsteps, block break; reverb from the surroundings (how enclosed the listener is, from raycasts); microphone capture, off by default, played back as the echo only, with its loudness given to the game per tick like any other input.
   *You hear:* positional sound that follows the camera, desktop and web; your own voice echoing in a closed room or cave.

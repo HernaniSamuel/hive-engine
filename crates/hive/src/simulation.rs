@@ -72,7 +72,9 @@ impl<G: Game> Simulation<G> {
     /// Runs one tick with `input` and the world, then advances
     /// [`tick`](Self::tick). Around the game's tick, for a world that streams
     /// ([`World::stream`]): before it, the chunks whose jobs are done come
-    /// into the world; after it, far ones leave and jobs are submitted.
+    /// into the world; after it, far ones leave and jobs are submitted. The
+    /// world remembers the boxes moved ([`World::move_box`]) from this tick
+    /// alone.
     ///
     /// `input` is handed to the game as it is: unlike
     /// [`Runner::step`](crate::Runner::step), which takes it from its
@@ -80,6 +82,7 @@ impl<G: Game> Simulation<G> {
     /// checked: the caller numbers its inputs with [`tick`](Self::tick).
     pub fn step(&mut self, input: &TickInput) {
         self.world.receive_chunks();
+        self.world.clear_moves();
         self.game.tick(input, &mut self.world);
         self.world.update_stream();
         self.tick = Tick(self.tick.0 + 1);
@@ -148,7 +151,8 @@ impl<G: Game> Simulation<G> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ActionId, Button};
+    use crate::math::Vec3;
+    use crate::{ActionId, BlockDef, BlockId, BoxMove, Button, WorldPos};
 
     #[derive(Debug, Default)]
     struct Recorder {
@@ -233,6 +237,61 @@ mod tests {
         sim.step(&second);
         assert_eq!(sim.tick(), Tick(2));
         assert_eq!(sim.game().seen, [(Tick(0), true), (Tick(1), false)]);
+    }
+
+    /// Lays a block in its first tick and drops a box on it, moves one box in
+    /// the second and none afterwards.
+    #[derive(Debug, Default)]
+    struct Mover {
+        stone: Option<BlockId>,
+    }
+
+    impl Game for Mover {
+        fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
+            self.stone = Some(setup.block(&BlockDef::new("test:stone"))?);
+            Ok(())
+        }
+
+        fn tick(&mut self, input: &TickInput, world: &mut World) {
+            let body = |height, motion| BoxMove {
+                position: Vec3::new(0.5, height, 0.5),
+                size: Vec3::ONE,
+                motion,
+            };
+            match input.tick {
+                Tick(0) => {
+                    world
+                        .set_block(WorldPos::new(0, 0, 0), self.stone.expect("init ran"))
+                        .unwrap();
+                    world.move_box(&body(3.0, Vec3::Y * -5.0));
+                    world.move_box(&body(8.0, Vec3::X));
+                }
+                Tick(1) => {
+                    world.move_box(&body(5.0, Vec3::Z));
+                }
+                _ => {}
+            }
+        }
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+    }
+
+    #[test]
+    fn the_world_remembers_the_moves_of_the_latest_tick_only() {
+        let mut sim = Simulation::new(Mover::default(), TickRate::DEFAULT).unwrap();
+        let heights =
+            |sim: &Simulation<Mover>| sim.world().moves().iter().map(|m| m.from.y).collect();
+        let mut step = |tick| {
+            sim.step(&TickInput {
+                tick: Tick(tick),
+                ..TickInput::default()
+            });
+            let moved: Vec<f32> = heights(&sim);
+            (moved, sim.world().contacts().to_vec())
+        };
+        assert_eq!(step(0), (vec![3.0, 8.0], vec![WorldPos::new(0, 0, 0)]));
+        assert_eq!(step(1), (vec![5.0], vec![]));
+        assert_eq!(step(2), (vec![], vec![]));
     }
 
     #[test]

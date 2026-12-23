@@ -1,12 +1,13 @@
-//! The world as a game sees it: blocks read and written by position, and
-//! terrain streamed around a centre, in [`Game::tick`](crate::Game::tick) only
-//! (ADR 0013, 0025).
+//! The world as a game sees it: blocks read and written by position, rays
+//! cast and boxes moved through them, and terrain streamed around a centre, in
+//! [`Game::tick`](crate::Game::tick) only (ADR 0013, 0022, 0025, 0026).
 
 use std::fmt;
 use std::time::Duration;
 
+use glam::Vec3;
 use hive_jobs::Jobs;
-use hive_physics::{Ray, RayHit};
+use hive_physics::{BoxMove, MoveStart, Moved, Ray, RayHit};
 use hive_world::{BlockId, BlockRegistry, ChunkPos, WorldError, WorldPos};
 use hive_worldgen::WorldGenDef;
 
@@ -38,6 +39,19 @@ impl fmt::Display for EditError {
 
 impl std::error::Error for EditError {}
 
+/// A box [`World::move_box`] moved in the latest tick, for the debug view of
+/// collision boxes (ADR 0026).
+#[cfg_attr(not(feature = "client"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MoveRecord {
+    /// The middle of the base of the box before the move.
+    pub(crate) from: Vec3,
+    /// The same after it; `from` for a box that did not start free.
+    pub(crate) to: Vec3,
+    /// The full extents of the box.
+    pub(crate) size: Vec3,
+}
+
 /// The blocks of the game's world, which the engine owns.
 ///
 /// A game gets it as `&mut World` in [`Game::tick`](crate::Game::tick) and
@@ -59,6 +73,11 @@ pub struct World {
     inner: hive_world::World,
     /// What is streamed, if anything, and how much of it is there.
     streaming: Streaming,
+    /// The boxes moved in the latest tick, in the order of the calls.
+    moves: Vec<MoveRecord>,
+    /// The blocks that stopped them, in the same order; one that stopped
+    /// several is there as many times.
+    contacts: Vec<WorldPos>,
 }
 
 impl World {
@@ -69,6 +88,8 @@ impl World {
         Self {
             inner: hive_world::World::new(registry),
             streaming: Streaming::new(jobs),
+            moves: Vec::new(),
+            contacts: Vec::new(),
         }
     }
 
@@ -85,6 +106,27 @@ impl World {
     /// it before each [`Game::tick`](crate::Game::tick).
     pub(crate) fn receive_chunks(&mut self) {
         self.streaming.receive(&mut self.inner);
+    }
+
+    /// Forgets the boxes moved and what stopped them, keeping the
+    /// allocations. The simulation calls it before each
+    /// [`Game::tick`](crate::Game::tick).
+    pub(crate) fn clear_moves(&mut self) {
+        self.moves.clear();
+        self.contacts.clear();
+    }
+
+    /// The boxes moved since [`clear_moves`](Self::clear_moves), that is, in
+    /// the latest tick. A move that was [`MoveStart::Invalid`] is not one.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn moves(&self) -> &[MoveRecord] {
+        &self.moves
+    }
+
+    /// The blocks that stopped the boxes of [`moves`](Self::moves).
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn contacts(&self) -> &[WorldPos] {
+        &self.contacts
     }
 
     /// Unloads what is too far and submits what is wanted. The simulation
@@ -219,6 +261,36 @@ impl World {
         hive_physics::raycast(&self.inner, loaded, ray)
     }
 
+    /// Moves an upright box as far as the blocks let it: what a game moves
+    /// its players and other bodies with, in
+    /// [`Game::tick`](crate::Game::tick) (ADR 0026). It goes along y, then x,
+    /// then z, so that it slides along walls. Gravity, speeds and the body's
+    /// state are the game's.
+    ///
+    /// Every block that is not air stops the box, and so does every chunk
+    /// that is not loaded ([`is_loaded`](Self::is_loaded)); the latter is not
+    /// ground. A box that does not start free does not move, and
+    /// [`Moved::start`] says why: it overlaps a block, or a chunk that is not
+    /// loaded, or the request is not finite or out of the limits of
+    /// [`BoxMove`].
+    ///
+    /// No block changes. It takes `&mut self` because the world remembers the
+    /// move until the next tick, for the engine's debug view of collision
+    /// boxes.
+    pub fn move_box(&mut self, request: &BoxMove) -> Moved {
+        let loaded = |pos: ChunkPos| self.streaming.is_loaded(pos);
+        let moved = hive_physics::move_box(&self.inner, loaded, request, &mut self.contacts);
+        // An invalid request has no box to draw.
+        if moved.start != MoveStart::Invalid {
+            self.moves.push(MoveRecord {
+                from: request.position,
+                to: moved.position,
+                size: request.size,
+            });
+        }
+        moved
+    }
+
     /// Writes one block.
     ///
     /// # Errors
@@ -269,7 +341,6 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glam::Vec3;
     use hive_world::{BlockProperties, RegistryBuilder};
     use hive_worldgen::TerrainDef;
 
@@ -300,10 +371,9 @@ mod tests {
         assert_eq!(world.inner().block(at), stone);
     }
 
-    #[test]
-    fn a_ray_stops_at_a_chunk_that_is_not_loaded() {
-        let (mut world, stone) = world();
-        let def = WorldGenDef {
+    /// Flat ground up to height 16, all of one block.
+    fn flat(stone: BlockId) -> WorldGenDef {
+        WorldGenDef {
             seed: 1,
             terrain: TerrainDef {
                 base_height: 16.0,
@@ -316,7 +386,85 @@ mod tests {
                 soil: stone,
                 rock: stone,
             },
+        }
+    }
+
+    /// A box the size of a player's.
+    fn body(position: Vec3, motion: Vec3) -> BoxMove {
+        BoxMove {
+            position,
+            size: Vec3::new(0.6, 1.8, 0.6),
+            motion,
+        }
+    }
+
+    #[test]
+    fn a_box_stops_at_a_chunk_that_is_not_loaded() {
+        let (mut world, stone) = world();
+        // As in the ray test below: along x from the centre, x below 64 is
+        // loaded.
+        let area = StreamArea {
+            center: WorldPos::new(0, 0, 0),
+            radius: 0,
         };
+        world.stream(&flat(stone), &area).unwrap();
+        world.finish_loading();
+
+        // Above the ground, towards the chunk that is not there.
+        let moved = world.move_box(&body(Vec3::new(62.0, 20.0, 0.5), Vec3::X * 5.0));
+        assert_eq!(moved.start, MoveStart::Free);
+        assert!(moved.stopped_x);
+        assert!(!moved.on_ground);
+        // Its far side is on the boundary, to the spacing of `f32` there.
+        assert!((moved.position.x + 0.3 - 64.0).abs() < 1e-5);
+        assert!(moved.position.x + 0.3 <= 64.0);
+        // No block stopped it.
+        assert_eq!(world.contacts(), []);
+
+        let at = Vec3::new(70.0, 20.0, 0.5);
+        let held = world.move_box(&body(at, Vec3::X));
+        assert_eq!(held.start, MoveStart::NotLoaded);
+        assert_eq!(held.position, at);
+    }
+
+    #[test]
+    fn valid_moves_are_remembered_with_what_stopped_them() {
+        let (mut world, stone) = world();
+        let floor = WorldPos::new(0, 0, 0);
+        world.set_block(floor, stone).unwrap();
+
+        let fall = body(Vec3::new(0.5, 3.0, 0.5), Vec3::Y * -5.0);
+        let landed = world.move_box(&fall);
+        assert_eq!(landed.position, Vec3::new(0.5, 1.0, 0.5));
+        // A box in a block does not move, and is still one to show.
+        let inside = body(Vec3::new(0.5, 0.5, 0.5), Vec3::X);
+        assert_eq!(world.move_box(&inside).start, MoveStart::InsideBlock);
+        let invalid = body(Vec3::NAN, Vec3::X);
+        assert_eq!(world.move_box(&invalid).start, MoveStart::Invalid);
+
+        let record = |request: &BoxMove, to| MoveRecord {
+            from: request.position,
+            to,
+            size: request.size,
+        };
+        assert_eq!(
+            world.moves(),
+            [
+                record(&fall, landed.position),
+                record(&inside, inside.position)
+            ]
+        );
+        assert_eq!(world.contacts(), [floor]);
+
+        world.clear_moves();
+        assert_eq!(world.moves(), []);
+        assert_eq!(world.contacts(), []);
+    }
+
+    #[test]
+    fn a_ray_stops_at_a_chunk_that_is_not_loaded() {
+        let (mut world, stone) = world();
+        let def = flat(stone);
         // Radius 0 loads the chunks within 1 of the centre's: along x from the
         // centre, x below 64.
         let area = StreamArea {

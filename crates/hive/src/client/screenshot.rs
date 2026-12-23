@@ -18,8 +18,9 @@ use hive_diagnostics::{Instant, Metrics, Settings, Stopwatch};
 use hive_platform::IS_WEB;
 use hive_platform::window::block_on;
 use hive_render::egui::{Pos2, RawInput, Rect, Vec2};
-use hive_render::{CubeInstance, Offscreen, RenderError, RenderSettings, Wireframe};
+use hive_render::{CubeInstance, Offscreen, RenderError, RenderSettings, SceneBox, Wireframe};
 
+use super::bodies::{PhysicsSettings, outline_boxes};
 use super::chunks::ChunkCache;
 use super::debug::{
     DebugPanel, Failed, FrameTimer, PanelFrame, Shown, record_chunks_generated,
@@ -29,7 +30,6 @@ use super::drawing::{ChunkDrawing, ChunkSettings};
 use super::history::FrameSettings;
 use super::panel::{PRESENT, RENDER, SIM};
 use super::scene::scene_of;
-use super::target::target_box;
 use super::textures;
 use crate::{Frame, Game, Runner, SetupError, TickRate};
 use hive_jobs::Jobs;
@@ -79,6 +79,11 @@ pub struct Screenshot {
     /// the last tick: a world partly loaded, the same on every machine. A
     /// world that does not stream is drawn whole either way.
     pub jobs_per_tick: Option<u32>,
+    /// Outline the boxes [`World::move_box`](crate::World::move_box) moved in
+    /// the last tick and the blocks that stopped them (the `collision boxes`
+    /// setting of the panel's `physics` group in the window). With `alpha` 0,
+    /// each box is where its move started.
+    pub collision_boxes: bool,
 }
 
 /// A rendered picture: `width * height` pixels, RGBA, 8 bits per channel,
@@ -208,8 +213,9 @@ impl From<RenderError> for ScreenshotError {
 /// loaded whole ([`Runner::finish_loading`]) and its chunks meshed, all of
 /// those the window would mesh, with no per-frame budget, unless
 /// [`Screenshot::jobs_per_tick`] asks for it partly loaded. The game's clear color, camera,
-/// cubes, crosshair, the outline of its target and the world's chunks (drawn as
-/// `spec.chunk_drawing`, their blocks with the textures the game declared) are
+/// cubes, crosshair, the outline of its target, with `spec.collision_boxes` the
+/// collision boxes, and the world's chunks (drawn as `spec.chunk_drawing`,
+/// their blocks with the textures the game declared) are
 /// what the picture shows, drawn by
 /// the same code as the window's frame. With `spec.debug_panel` the debug panel
 /// is drawn over it, listing the timings of the ticks and of the first two of
@@ -248,6 +254,9 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
     let mut metrics = Metrics::new();
     let mut timer = FrameTimer::new();
     let mut chunk_settings = ChunkSettings::drawing(spec.chunk_drawing);
+    let mut physics_settings = PhysicsSettings {
+        collision_boxes: spec.collision_boxes,
+    };
     // The cache of a picture of everything meshes in the first render and not
     // in the later ones of a panel scene, so the panel's `mesh.chunks` has a
     // maximum of 1.
@@ -281,13 +290,7 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
     }
 
     let mut panel = spec.debug_panel.then(|| DebugPanel::new(spec.tick_rate));
-    // Every other setting is the default; the borders and the wireframe are
-    // the spec's, so the picture is the same in a debug and a release build.
-    let mut settings = RenderSettings {
-        chunk_borders: spec.chunk_borders,
-        wireframe: spec.wireframe,
-        ..RenderSettings::default()
-    };
+    let mut settings = render_settings(spec);
     offscreen.apply_settings(&settings);
     offscreen.set_block_textures(&textures);
     let (width, height) = offscreen.size();
@@ -296,6 +299,7 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
     let mut frame = Frame::default();
     let mut frame_settings = FrameSettings::default();
     let mut instances: Vec<CubeInstance> = Vec::new();
+    let mut boxes: Vec<SceneBox> = Vec::new();
     for render in 0..renders {
         timer.begin(&mut metrics, Instant::now());
         let stopwatch = Stopwatch::start();
@@ -305,8 +309,12 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
             // A second between runs, as a clock would give egui.
             let input = raw_input(width, height, max_texture_side, f64::from(render));
             // A screenshot has no hot reload, so nothing has failed to.
-            let mut groups: [&mut dyn Settings; 3] =
-                [&mut settings, &mut chunk_settings, &mut frame_settings];
+            let mut groups: [&mut dyn Settings; 4] = [
+                &mut settings,
+                &mut chunk_settings,
+                &mut frame_settings,
+                &mut physics_settings,
+            ];
             let shown = Shown {
                 history: timer.history(),
                 failed: Failed::default(),
@@ -318,8 +326,14 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
             chunk_cache.finish(runner.world(), chunk_settings, &mut metrics);
         }
         let chunks = chunk_cache.scene_chunks();
-        let target = target_box(runner.world(), &frame);
-        let scene = scene_of(&frame, &mut instances, &chunks, target.as_slice());
+        outline_boxes(
+            runner.world(),
+            &frame,
+            physics_settings,
+            runner.alpha(),
+            &mut boxes,
+        );
+        let scene = scene_of(&frame, &mut instances, &chunks, &boxes);
         let stopwatch = Stopwatch::start();
         offscreen.render(&scene, ui.as_ref().map(PanelFrame::ui), &mut metrics)?;
         metrics.record(RENDER, stopwatch.elapsed());
@@ -331,6 +345,17 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
         height: spec.height,
         rgba,
     })
+}
+
+/// The renderer's settings for a screenshot: the defaults, with the borders
+/// and the wireframe the spec's, so the picture is the same in a debug and a
+/// release build.
+fn render_settings(spec: &Screenshot) -> RenderSettings {
+    RenderSettings {
+        chunk_borders: spec.chunk_borders,
+        wireframe: spec.wireframe,
+        ..RenderSettings::default()
+    }
 }
 
 /// How many times a screenshot with the panel renders, keeping the last. egui
@@ -443,6 +468,7 @@ mod tests {
             chunk_drawing: ChunkDrawing::default(),
             wireframe: Wireframe::Off,
             jobs_per_tick: None,
+            collision_boxes: false,
         }
     }
 
@@ -1238,5 +1264,71 @@ mod tests {
         assert_eq!(info.color_type, png::ColorType::Rgba);
         assert_eq!(info.bit_depth, png::BitDepth::Eight);
         assert_eq!(&decoded[..info.buffer_size()], &image.rgba[..]);
+    }
+
+    /// Lays a floor of a color that is neither of the debug view's and, with
+    /// `moving`, drops a box onto it every tick from the same place.
+    struct Dropper {
+        moving: bool,
+    }
+
+    impl Game for Dropper {
+        fn init(&mut self, setup: &mut crate::Setup) -> Result<(), SetupError> {
+            let mut block = crate::BlockDef::new("test:floor");
+            block.color = Color::from_srgb(0.0, 0.0, 1.0);
+            setup.block(&block)?;
+            Ok(())
+        }
+
+        fn tick(&mut self, _input: &TickInput, world: &mut crate::World) {
+            // The one block declared has the id after air's.
+            let floor = world.inner().registry().id("test:floor").expect("declared");
+            let edits: Vec<_> = (0..5)
+                .flat_map(|x| (0..5).map(move |z| (crate::WorldPos::new(x, 0, z), floor)))
+                .collect();
+            world.set_blocks(&edits).expect("loaded everywhere");
+            if self.moving {
+                world.move_box(&crate::BoxMove {
+                    position: crate::math::Vec3::new(2.5, 1.5, 2.5),
+                    size: crate::math::Vec3::new(0.6, 1.8, 0.6),
+                    motion: crate::math::Vec3::new(0.0, -1.0, 0.0),
+                });
+            }
+        }
+
+        fn present(&self, _: &crate::PresentInput, frame: &mut Frame) {
+            frame.camera = crate::Camera::look_at(
+                crate::math::Vec3::new(2.5, 4.0, 7.0),
+                crate::math::Vec3::new(2.5, 1.5, 2.5),
+            );
+        }
+    }
+
+    #[test]
+    fn the_collision_boxes_are_in_the_picture_only_when_asked_for() {
+        let spec = |collision_boxes| Screenshot {
+            width: 128,
+            height: 128,
+            collision_boxes,
+            ..spec(2, 30)
+        };
+        // Lines are one pixel of the exact color, with no blending: yellow is
+        // linear (1, 0.8, 0), sRGB (255, 231, 0).
+        let count = |image: &Image, color: [u8; 3]| {
+            image
+                .rgba
+                .chunks_exact(4)
+                .filter(|p| p[..3].iter().zip(color).all(|(a, b)| a.abs_diff(b) <= 2))
+                .count()
+        };
+        let (yellow, red) = ([255, 231, 0], [255, 0, 0]);
+
+        let on = shoot(Dropper { moving: true }, &spec(true)).unwrap();
+        let off = shoot(Dropper { moving: true }, &spec(false)).unwrap();
+        let without = shoot(Dropper { moving: false }, &spec(false)).unwrap();
+        assert!(count(&on, yellow) > 20, "{} yellow", count(&on, yellow));
+        assert!(count(&on, red) > 10, "{} red", count(&on, red));
+        assert_eq!(count(&off, yellow) + count(&off, red), 0);
+        assert_eq!(off, without);
     }
 }
