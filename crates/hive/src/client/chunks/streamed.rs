@@ -1,15 +1,21 @@
-//! The geometry of a streamed world, meshed by jobs (ADR 0020, 0021), so that
+//! The geometry of a streamed world, meshed by jobs (ADR 0020, 0025), so that
 //! no frame waits for a mesher, except for the chunks a write of the game's put
 //! out of date: up to [`EDIT_MESHES_PER_FRAME`] of them are meshed on the
 //! frame's thread, so that an edit is drawn by the next frame (ADR 0023).
 //! Those are told from what streaming brought by version
 //! ([`World::arrived`](crate::World::arrived)).
 //!
-//! A chunk is meshed once its column and the four beside it are loaded, stale
-//! or not, so that the faces at a border are decided once and not drawn and
-//! then removed. Until its new mesh arrives a chunk keeps the one it has, and
+//! A chunk is meshed once it and its six neighbours are loaded, stale or not,
+//! so that the faces at a border are decided once and not drawn and then
+//! removed. A buried one ([`ChunkView::is_buried`]) gets its empty mesh with no
+//! job. Until its new mesh arrives a chunk keeps the one it has, and
 //! the frame takes meshes up to [`UPLOAD_BYTES_PER_FRAME`], since each is an
 //! upload to the GPU. The meshes are always culling ones.
+//!
+//! Only the chunks that changed are looked at, and their six neighbours: the
+//! world keeps a log of them, and the cache the number it has read
+//! up to, so any number of ticks a frame is fine. Every chunk is looked at only
+//! the first time and when the log no longer reaches back to that number.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -21,7 +27,7 @@ use hive_jobs::{Finished, JobGroup, Jobs};
 use hive_mesh::{
     ChunkMesh, ChunkSnapshot, ChunkView, CullingMesher, MESH, MESH_CHUNKS, MeshVertex, Mesher,
 };
-use hive_world::{ChunkPos, ColumnPos, Face};
+use hive_world::{ChunkPos, Face};
 
 use super::{ChunkCache, Entry, Geometry, SeenVersions, seen_versions};
 use crate::client::drawing::ChunkDrawing;
@@ -56,16 +62,21 @@ pub(super) struct Streamed {
     group: JobGroup<Meshed>,
     /// The chunks with a job whose result has not been taken.
     in_flight: BTreeSet<ChunkPos>,
-    /// The chunks to mesh, nearest first. One in flight stays listed, so that
-    /// it is submitted again if its result is out of date. The flag says that
-    /// a write of the game's is among its versions, so that it may be meshed
-    /// in the frame: only those are asked again every frame.
+    /// The chunks to mesh, nearest first, none buried. One submitted leaves
+    /// the list; if it changes while in flight, it is listed again and stays
+    /// until its job's result is taken. The flag says that a write of the
+    /// game's is among its versions, so that it may be meshed in the frame:
+    /// only those are asked again every frame.
     pending: Vec<(ChunkPos, bool)>,
     /// The chunks with a job in flight that was submitted before the mesh the
     /// frame made of them: its result is dropped.
     overtaken: BTreeSet<ChunkPos>,
-    /// The world's version and count of column changes when `pending` was made.
-    listed: Option<(u64, u64)>,
+    /// The number of the world's changes the entries and `pending` answer to
+    /// ([`World::change_count`](crate::World::change_count)); `None` before
+    /// the first pass.
+    read: Option<u64>,
+    /// The centre `pending` is sorted around.
+    center: Option<ChunkPos>,
     /// How many times every chunk of the world was looked at.
     #[cfg(test)]
     scans: u32,
@@ -78,7 +89,8 @@ impl Streamed {
             in_flight: BTreeSet::new(),
             pending: Vec::new(),
             overtaken: BTreeSet::new(),
-            listed: None,
+            read: None,
+            center: None,
             #[cfg(test)]
             scans: 0,
         }
@@ -92,7 +104,7 @@ impl fmt::Debug for Streamed {
             .field("in_flight", &self.in_flight)
             .field("pending", &self.pending)
             .field("overtaken", &self.overtaken)
-            .field("listed", &self.listed)
+            .field("read", &self.read)
             .finish_non_exhaustive()
     }
 }
@@ -117,16 +129,23 @@ fn upload_bytes(mesh: &ChunkMesh) -> usize {
     mesh.vertices.len() * size_of::<MeshVertex>() + mesh.indices.len() * size_of::<u32>()
 }
 
-/// Whether the column of `pos` and the four beside it are loaded. A column past
-/// the edge of the world has nothing to wait for, so counts as loaded.
+/// The chunk beside `pos` across `face`, or `None` past the edge of the world.
+fn neighbour(pos: ChunkPos, face: Face) -> Option<ChunkPos> {
+    let [dx, dy, dz] = face.normal();
+    // Cannot overflow: a chunk's coordinates are within 2^58.
+    ChunkPos::new(
+        pos.x() + i64::from(dx),
+        pos.y() + i64::from(dy),
+        pos.z() + i64::from(dz),
+    )
+}
+
+/// Whether the chunk at `pos` and its six neighbours are loaded. A neighbour
+/// past the edge of the world has nothing to wait for, so counts as loaded.
 fn surrounded(world: &crate::World, pos: ChunkPos) -> bool {
-    let column = pos.column();
-    [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]]
-        .into_iter()
-        .all(|[dx, dz]| {
-            // Cannot overflow: a column's coordinates are within 2^26.
-            ColumnPos::new(column.x() + dx, column.z() + dz)
-                .is_none_or(|column| world.is_column_loaded(column))
+    world.is_chunk_loaded(pos)
+        && Face::ALL.into_iter().all(|face| {
+            neighbour(pos, face).is_none_or(|neighbour| world.is_chunk_loaded(neighbour))
         })
 }
 
@@ -136,9 +155,7 @@ fn surrounded(world: &crate::World, pos: ChunkPos) -> bool {
 fn written_since_arrival(world: &crate::World, pos: ChunkPos, seen: SeenVersions) -> [bool; 7] {
     let mut sources = [Some(pos); 7];
     for (source, face) in sources[1..].iter_mut().zip(Face::ALL) {
-        let [dx, dy, dz] = face.normal();
-        // Cannot overflow: a chunk's coordinates are within 2^26.
-        *source = ChunkPos::new(pos.x() + dx, pos.y() + dy, pos.z() + dz);
+        *source = neighbour(pos, face);
     }
     std::array::from_fn(|slot| {
         sources[slot]
@@ -161,7 +178,7 @@ impl ChunkCache {
     pub(super) fn update_streamed(
         &mut self,
         world: &crate::World,
-        center: ColumnPos,
+        center: ChunkPos,
         budget: usize,
         metrics: &mut Metrics,
     ) -> usize {
@@ -177,7 +194,7 @@ impl ChunkCache {
     pub(super) fn finish_streamed(
         &mut self,
         world: &crate::World,
-        center: ColumnPos,
+        center: ChunkPos,
         metrics: &mut Metrics,
     ) -> usize {
         let mut taken = Taken::default();
@@ -205,28 +222,20 @@ impl ChunkCache {
         metrics.gauge(JOBS_IN_FLIGHT, in_flight as u64);
     }
 
-    fn pass(&mut self, world: &crate::World, center: ColumnPos, budget: usize, taken: &mut Taken) {
-        let inner = world.inner();
-        let key = (inner.version(), world.loaded_changes());
-        let changed = self.streamed.listed != Some(key);
-        // A chunk leaves the world only with a new version.
-        if self
-            .streamed
-            .listed
-            .is_none_or(|(version, _)| version != key.0)
-        {
-            self.entries.retain(|pos, _| inner.chunk(*pos).is_some());
-        }
+    /// Whether the cache looks for chunks to mesh by itself, as it has from
+    /// the first pass over a streamed world on. A world never stops streaming.
+    pub(super) fn is_streaming(&self) -> bool {
+        self.streamed.read.is_some()
+    }
+
+    fn pass(&mut self, world: &crate::World, center: ChunkPos, budget: usize, taken: &mut Taken) {
         while taken.bytes < budget {
             let Some(finished) = self.streamed.group.try_next() else {
                 break;
             };
             self.accept(world, finished, taken);
         }
-        if changed {
-            self.list(world, center);
-            self.streamed.listed = Some(key);
-        }
+        self.refresh(world, center);
         self.mesh_edits(world, taken);
         self.submit(world);
     }
@@ -275,37 +284,114 @@ impl ChunkCache {
             .is_some_and(|entry| entry.drawing == ChunkDrawing::CullingMesh && entry.seen == seen)
     }
 
-    /// Lists again, nearest first, the chunks that are out of date and can be
-    /// meshed. The others keep what they have.
-    fn list(&mut self, world: &crate::World, center: ColumnPos) {
+    /// Brings `pending` and the entries up to what changed in the world since
+    /// the last call, and sorts `pending` if that rechecked a chunk or the
+    /// centre moved.
+    fn refresh(&mut self, world: &crate::World, center: ChunkPos) {
+        let read = world.change_count();
+        let changes = self
+            .streamed
+            .read
+            .and_then(|from| world.changes_since(from));
+        let rechecked = match changes {
+            None => {
+                self.scan(world);
+                true
+            }
+            Some(changes) => self.recheck(world, changes),
+        };
+        self.streamed.read = Some(read);
+        if rechecked || self.streamed.center != Some(center) {
+            self.streamed.center = Some(center);
+            self.streamed.pending.sort_unstable_by_key(|&(pos, _)| {
+                // In `i128`: the world may still hold chunks far from a centre
+                // that has just jumped, and the squares pass `i64`.
+                let dx = i128::from(pos.x() - center.x());
+                let dy = i128::from(pos.y() - center.y());
+                let dz = i128::from(pos.z() - center.z());
+                (dx * dx + dy * dy + dz * dz, pos)
+            });
+        }
+    }
+
+    /// Looks at every chunk of the world, and drops the entry of every one it
+    /// does not hold.
+    fn scan(&mut self, world: &crate::World) {
         #[cfg(test)]
         {
             self.streamed.scans += 1;
         }
         let inner = world.inner();
-        let mut found: Vec<(i64, ChunkPos, bool)> = inner
-            .chunks()
-            .filter_map(|(pos, chunk)| {
-                if !surrounded(world, pos) {
-                    return None;
-                }
-                let view = ChunkView::new(inner, &self.table, pos);
-                let seen = seen_versions(chunk, view.as_ref());
-                if self.is_current(pos, seen) {
-                    return None;
-                }
-                let written = written_since_arrival(world, pos, seen).contains(&true);
-                // In `i64`: two columns are less than 2^27 apart on each axis.
-                let dx = i64::from(pos.x()) - i64::from(center.x());
-                let dz = i64::from(pos.z()) - i64::from(center.z());
-                Some((dx * dx + dz * dz, pos, written))
-            })
-            .collect();
-        found.sort_unstable();
+        self.entries.retain(|pos, _| inner.chunk(*pos).is_some());
         self.streamed.pending.clear();
+        for (pos, _) in inner.chunks() {
+            self.check(world, pos);
+        }
+    }
+
+    /// Looks again at each of `changes` and its six neighbours, which are all
+    /// a change to a chunk can put out of date, or make ready or not. Says
+    /// whether there was any.
+    fn recheck(&mut self, world: &crate::World, changes: impl Iterator<Item = ChunkPos>) -> bool {
+        let mut positions = Vec::new();
+        for pos in changes {
+            positions.push(pos);
+            positions.extend(
+                Face::ALL
+                    .into_iter()
+                    .filter_map(|face| neighbour(pos, face)),
+            );
+        }
+        if positions.is_empty() {
+            return false;
+        }
+        positions.sort_unstable();
+        positions.dedup();
         self.streamed
             .pending
-            .extend(found.into_iter().map(|(_, pos, written)| (pos, written)));
+            .retain(|(pos, _)| positions.binary_search(pos).is_err());
+        for pos in positions {
+            self.check(world, pos);
+        }
+        true
+    }
+
+    /// Looks at the chunk at `pos`, which is not in `pending`: drops its entry
+    /// if the world holds none, and if it is surrounded and out of date, gives
+    /// it its empty mesh when buried or lists it otherwise. One not surrounded
+    /// keeps what it has.
+    fn check(&mut self, world: &crate::World, pos: ChunkPos) {
+        let inner = world.inner();
+        let Some(chunk) = inner.chunk(pos) else {
+            self.entries.remove(&pos);
+            return;
+        };
+        if !surrounded(world, pos) {
+            return;
+        }
+        let view = ChunkView::new(inner, &self.table, pos);
+        let seen = seen_versions(chunk, view.as_ref());
+        if self.is_current(pos, seen) {
+            return;
+        }
+        if view.is_some_and(|view| view.is_buried()) {
+            // A new version, with nothing to mesh: what the entry held goes.
+            self.last_version += 1;
+            let entry = Entry {
+                drawing: ChunkDrawing::CullingMesh,
+                seen,
+                version: self.last_version,
+                geometry: Geometry::Mesh(ChunkMesh::new()),
+            };
+            self.entries.insert(pos, entry);
+            // A job from before would bring back what is hidden now.
+            if self.streamed.in_flight.contains(&pos) {
+                self.streamed.overtaken.insert(pos);
+            }
+            return;
+        }
+        let written = written_since_arrival(world, pos, seen).contains(&true);
+        self.streamed.pending.push((pos, written));
     }
 
     /// Meshes on this thread the pending chunks a write of the game's put out
@@ -407,7 +493,7 @@ mod tests {
     use crate::client::panel::CHUNKS;
 
     /// A streamed world and its cache, on two inline pools, so that a test
-    /// decides when a column is generated and when a chunk is meshed.
+    /// decides when a chunk is generated and when it is meshed.
     struct Fixture {
         world_jobs: Jobs,
         mesh_jobs: Jobs,
@@ -434,41 +520,60 @@ mod tests {
         }
     }
 
-    /// Flat terrain far above the layers, so that every chunk is full.
+    /// Flat terrain far above the centre, so that every chunk is full, and so
+    /// buried: none needs a job.
     fn solid(rock: BlockId) -> WorldGenDef {
         terrain(rock, 1000.0, 0.0)
     }
 
-    /// An area around the column of chunks `(x, z)`.
-    fn around(x: i32, z: i32, radius: u32, layers: [i32; 2]) -> StreamArea {
+    /// Flat ground through the middle of the chunks of height 0: those have a
+    /// surface to draw, the ones below are rock and the ones above air.
+    fn ground(rock: BlockId) -> WorldGenDef {
+        terrain(rock, 15.0, 0.0)
+    }
+
+    /// Hills through the chunks of height 0, so that there are borders to get
+    /// wrong.
+    fn hills(rock: BlockId) -> WorldGenDef {
+        terrain(rock, 24.0, 16.0)
+    }
+
+    /// An area around the chunk `(x, y, z)`.
+    fn around(x: i64, y: i64, z: i64, radius: u32) -> StreamArea {
         StreamArea {
-            center: WorldPos::new(x * 32 + 1, 0, z * 32 + 1),
+            center: WorldPos::new(x * 32 + 1, y * 32, z * 32 + 1),
             radius,
-            layers,
         }
     }
 
-    fn chunk(x: i32, y: i32, z: i32) -> ChunkPos {
+    fn chunk(x: i64, y: i64, z: i64) -> ChunkPos {
         ChunkPos::new(x, y, z).expect("in range")
     }
 
-    /// The columns within `reach` of the origin's.
-    fn disk(reach: i32) -> Vec<(i32, i32)> {
-        (-reach..=reach)
-            .flat_map(|x| (-reach..=reach).map(move |z| (x, z)))
-            .filter(|(x, z)| x * x + z * z <= reach * reach)
-            .collect()
+    /// The chunks within `reach` of the origin's, in `ChunkPos` order.
+    fn ball(reach: i64) -> Vec<ChunkPos> {
+        let mut chunks = Vec::new();
+        for x in -reach..=reach {
+            for y in -reach..=reach {
+                for z in -reach..=reach {
+                    if x * x + y * y + z * z <= reach * reach {
+                        chunks.push(chunk(x, y, z));
+                    }
+                }
+            }
+        }
+        chunks
     }
 
-    /// The columns of `disk(reach)` whose four neighbours are in it too.
-    fn inside(reach: i32) -> Vec<(i32, i32)> {
-        let all = disk(reach);
+    /// The chunks of `ball(reach)` whose six neighbours are in it too.
+    fn inside(reach: i64) -> Vec<ChunkPos> {
+        let all = ball(reach);
         all.iter()
             .copied()
-            .filter(|&(x, z)| {
-                [(-1, 0), (1, 0), (0, -1), (0, 1)]
-                    .iter()
-                    .all(|&(dx, dz)| all.contains(&(x + dx, z + dz)))
+            .filter(|&pos| {
+                Face::ALL
+                    .into_iter()
+                    .all(|face| all.contains(&neighbour(pos, face).expect("in range")))
             })
             .collect()
     }
@@ -499,7 +604,7 @@ mod tests {
 
         /// What a tick does around `Game::tick`, which here streams `def`.
         fn tick(&mut self, def: &WorldGenDef, area: StreamArea) {
-            self.world.receive_columns();
+            self.world.receive_chunks();
             self.world.stream(def, &area).expect("valid");
             self.world.update_stream();
         }
@@ -540,6 +645,28 @@ mod tests {
             self.cache.entries.keys().copied().collect()
         }
 
+        /// The chunks with an entry whose mesh has something to draw.
+        fn drawn(&self) -> Vec<ChunkPos> {
+            let mut chunks = self.cached();
+            chunks.retain(|&pos| !self.mesh_of(pos).is_empty());
+            chunks
+        }
+
+        fn buried(&self, pos: ChunkPos) -> bool {
+            ChunkView::new(self.world.inner(), &self.cache.table, pos)
+                .expect("the chunk")
+                .is_buried()
+        }
+
+        /// The chunks of `ball(reach)` that the world holds.
+        fn held(&self, chunks: Vec<ChunkPos>) -> Vec<ChunkPos> {
+            let world = self.world.inner();
+            chunks
+                .into_iter()
+                .filter(|&pos| world.chunk(pos).is_some())
+                .collect()
+        }
+
         fn version_of(&self, pos: ChunkPos) -> Option<u64> {
             self.cache.entries.get(&pos).map(|entry| entry.version)
         }
@@ -561,64 +688,73 @@ mod tests {
         }
     }
 
-    /// The chunks of `inside(reach)` at the heights of `layers`, in
-    /// `ChunkPos` order.
-    fn chunks_inside(reach: i32, layers: [i32; 2]) -> Vec<ChunkPos> {
-        let mut chunks: Vec<ChunkPos> = inside(reach)
-            .into_iter()
-            .flat_map(|(x, z)| (layers[0]..=layers[1]).map(move |y| chunk(x, y, z)))
-            .collect();
-        chunks.sort_unstable();
-        chunks
-    }
-
     #[test]
     fn each_chunk_of_a_view_is_meshed_once_while_it_loads() {
         let mut f = Fixture::new();
-        let def = solid(f.rocks[0]);
-        let area = around(0, 0, 3, [0, 1]);
+        let def = hills(f.rocks[0]);
+        let area = around(0, 0, 0, 2);
         f.tick(&def, area);
         let mut built = 0;
-        // A column a frame, and its meshes at once.
+        // A chunk a frame, and its meshes at once.
         while f.world_jobs.run_one() {
             f.tick(&def, area);
             built += f.update();
             f.mesh_jobs.run_pending(Duration::MAX);
         }
         built += f.mesh_all();
-        assert_eq!(f.cached(), chunks_inside(4, [0, 1]));
-        assert_eq!(built, f.cached().len());
+        assert_eq!(f.cached(), f.held(inside(3)));
+        // Every one by a job but the buried ones, which take none.
+        let meshed = f.cached().into_iter().filter(|&pos| !f.buried(pos));
+        assert_eq!(built, meshed.count());
     }
 
     #[test]
-    fn a_chunk_waits_for_its_column_and_the_four_beside_it() {
+    fn a_chunk_waits_for_its_six_neighbours() {
         let mut f = Fixture::new();
         let def = solid(f.rocks[0]);
-        let area = around(0, 0, 2, [0, 0]);
+        let area = around(0, 0, 0, 1);
         f.tick(&def, area);
-        // The centre, then its four neighbours, then the rest.
-        for columns in 1..=5 {
+        // The centre, then its six neighbours, then the rest.
+        for chunks in 1..=7 {
             assert!(f.world_jobs.run_one());
             f.tick(&def, area);
             f.mesh_all();
-            let expected: &[ChunkPos] = if columns < 5 { &[] } else { &[chunk(0, 0, 0)] };
-            assert_eq!(f.cached(), expected, "after {columns} columns");
+            let expected: &[ChunkPos] = if chunks < 7 { &[] } else { &[chunk(0, 0, 0)] };
+            assert_eq!(f.cached(), expected, "after {chunks} chunks");
         }
     }
 
     #[test]
-    fn a_column_past_the_edge_of_the_world_is_not_waited_for() {
+    fn a_chunk_past_the_edge_of_the_world_is_not_waited_for() {
         let mut f = Fixture::new();
         let def = solid(f.rocks[0]);
-        f.load(&def, around(ChunkPos::MAX, 0, 1, [0, 0]));
+        // The lowest y, where the terrain is full.
+        let (max, min) = (ChunkPos::MAX, ChunkPos::MIN);
+        f.load(&def, around(max, min, max, 1));
         f.mesh_all();
-        assert!(f.cached().contains(&chunk(ChunkPos::MAX, 0, 0)));
+        assert!(f.cached().contains(&chunk(max, min, max)));
+    }
+
+    /// Between a request and the tick's unload, the world still holds the
+    /// chunks around the old centre, however far the new one is.
+    #[test]
+    fn chunks_far_from_a_new_centre_are_still_listed() {
+        let mut f = Fixture::new();
+        let def = solid(f.rocks[0]);
+        f.load(&def, around(0, 0, 0, 1));
+        let far = StreamArea {
+            center: WorldPos::new(i64::MAX, i64::MIN, 0),
+            radius: 1,
+        };
+        f.world.stream(&def, &far).expect("valid");
+        f.mesh_all();
+        assert!(f.cached().contains(&chunk(0, 0, 0)));
     }
 
     #[test]
     fn a_definition_that_changes_on_every_tick_still_remeshes_the_centre() {
         let mut f = Fixture::new();
-        let area = around(0, 0, 3, [0, 0]);
+        let area = around(0, 0, 0, 1);
         let rocks = f.rocks;
         f.load(&solid(rocks[0]), area);
         f.mesh_all();
@@ -643,16 +779,16 @@ mod tests {
     #[test]
     fn a_late_mesh_is_followed_by_a_newer_one() {
         let mut f = Fixture::new();
-        // As below: the chunk above the centre is absent in one and full in
-        // the other.
+        // As below: the chunk above the centre is absent in one and holds
+        // ground in the other.
         let low = terrain(f.rocks[0], 31.0, 0.0);
-        let area = around(0, 0, 2, [0, 1]);
+        let area = around(0, 0, 0, 2);
         let centre = chunk(0, 0, 0);
         f.load(&low, area);
         f.update();
         let before = f.mesh_in_place(centre);
         // The job has the neighbours as they were.
-        f.load(&solid(f.rocks[0]), area);
+        f.load(&terrain(f.rocks[0], 47.0, 0.0), area);
         f.mesh_jobs.run_pending(Duration::MAX);
         f.update();
         assert_eq!(
@@ -671,12 +807,12 @@ mod tests {
     #[test]
     fn a_late_mesh_does_not_replace_one_that_shows_the_world_as_it_is() {
         let mut f = Fixture::new();
-        // Full to the top of layer 0 with air above, and full in both layers:
-        // the chunk in layer 0 is the same in both, and only its neighbour
-        // above comes and goes.
+        // Full to the top of the centre's chunk with air above, and ground in
+        // the chunk above too: the centre is the same in both, and only its
+        // neighbour above comes and goes.
         let low = terrain(f.rocks[0], 31.0, 0.0);
-        let high = solid(f.rocks[0]);
-        let area = around(0, 0, 2, [0, 1]);
+        let high = terrain(f.rocks[0], 47.0, 0.0);
+        let area = around(0, 0, 0, 2);
         let (centre, above) = (chunk(0, 0, 0), chunk(0, 1, 0));
         f.load(&low, area);
         f.mesh_all();
@@ -714,11 +850,11 @@ mod tests {
     }
 
     #[test]
-    fn a_column_that_arrives_all_air_is_waited_for_no_longer() {
+    fn a_chunk_that_arrives_all_air_is_waited_for_no_longer() {
         let mut f = Fixture::new();
-        // Far below the layers: no column brings a chunk.
+        // Far below: no chunk of this terrain holds a block.
         let air = terrain(f.rocks[0], -1000.0, 0.0);
-        let area = around(0, 0, 2, [0, 0]);
+        let area = around(0, 0, 0, 1);
         let centre = chunk(0, 0, 0);
         f.tick(&air, area);
         assert!(f.world_jobs.run_one());
@@ -730,7 +866,7 @@ mod tests {
         assert!(f.cached().is_empty(), "the neighbours are missing");
 
         let version = f.world.inner().version();
-        for _ in 0..4 {
+        for _ in 0..6 {
             assert!(f.world_jobs.run_one());
         }
         f.tick(&air, area);
@@ -742,20 +878,31 @@ mod tests {
     #[test]
     fn a_frame_takes_meshes_up_to_the_budget_and_at_least_one() {
         let mut f = Fixture::new();
-        f.load(&solid(f.rocks[0]), around(0, 0, 5, [0, 0]));
-        assert!(chunks_inside(6, [0, 0]).len() > MAX_MESHING);
+        // Flat ground at the top of the centre's chunk: a chunk of that height
+        // has its top face to draw, one below it nothing, and every mesh with
+        // something in it is the same.
+        f.load(&terrain(f.rocks[0], 31.0, 0.0), around(0, 0, 0, 5));
+        assert!(inside(6).len() > MAX_MESHING);
         f.update();
         assert_eq!(f.cache.streamed.in_flight.len(), MAX_MESHING);
         f.mesh_jobs.run_pending(Duration::MAX);
         while f.mesh_jobs.run_one() {}
 
-        // Every chunk is full with all four neighbours: the same mesh.
         let size = upload_bytes(&f.mesh_in_place(chunk(0, 0, 0)));
         assert!(size > 0);
-        assert_eq!(f.update_within(1), 1);
-        assert_eq!(f.update_within(size), 1);
-        assert_eq!(f.update_within(size + 1), 2);
-        assert_eq!(f.update_within(3 * size), 3);
+        // How many meshes with something in them came in within `budget`.
+        let drawn = |f: &mut Fixture, budget| {
+            let before = f.cached();
+            f.update_within(budget);
+            f.cached()
+                .into_iter()
+                .filter(|pos| !before.contains(pos) && upload_bytes(f.mesh_of(*pos)) > 0)
+                .count()
+        };
+        assert_eq!(drawn(&mut f, 1), 1);
+        assert_eq!(drawn(&mut f, size), 1);
+        assert_eq!(drawn(&mut f, size + 1), 2);
+        assert_eq!(drawn(&mut f, 3 * size), 3);
         // What was taken made room for more.
         assert_eq!(f.cache.streamed.in_flight.len(), MAX_MESHING);
     }
@@ -763,7 +910,7 @@ mod tests {
     #[test]
     fn nothing_is_scanned_when_nothing_changed() {
         let mut f = Fixture::new();
-        f.load(&solid(f.rocks[0]), around(0, 0, 2, [0, 0]));
+        f.load(&solid(f.rocks[0]), around(0, 0, 0, 2));
         f.mesh_all();
         let scans = f.cache.streamed.scans;
         let versions: Vec<u64> = f.cache.scene_chunks().iter().map(|c| c.version).collect();
@@ -773,33 +920,31 @@ mod tests {
         assert_eq!(f.cache.streamed.scans, scans);
         let after: Vec<u64> = f.cache.scene_chunks().iter().map(|c| c.version).collect();
         assert_eq!(after, versions);
-        // A write is a change.
+        // A write is looked at alone, with no scan either.
         f.world
             .set_block(WorldPos::new(5, 31, 5), BlockId::AIR)
             .expect("loaded");
-        f.update();
-        assert_eq!(f.cache.streamed.scans, scans + 1);
+        assert!(f.update() > 0);
+        assert_eq!(f.cache.streamed.scans, scans);
     }
 
     #[test]
     fn a_finished_cache_holds_the_meshes_made_in_place() {
         let mut f = Fixture::new();
-        // Hills inside the layers, so that there are borders to get wrong.
-        let def = terrain(f.rocks[0], 24.0, 16.0);
-        f.load(&def, around(0, 0, 3, [0, 1]));
+        let def = hills(f.rocks[0]);
+        f.load(&def, around(0, 0, 0, 3));
         let settings = ChunkSettings::drawing(ChunkDrawing::Cubes);
         let mut metrics = Metrics::new();
         let built = f.cache.finish(&f.world, settings, &mut metrics);
         metrics.end_frame(Instant::now());
         assert!(metrics.timing(CHUNKS).is_some());
-        let in_world: Vec<ChunkPos> = f.world.inner().chunks().map(|(pos, _)| pos).collect();
-        let expected: Vec<ChunkPos> = chunks_inside(4, [0, 1])
-            .into_iter()
-            .filter(|pos| in_world.contains(pos))
-            .collect();
-        assert!(expected.len() > inside(4).len(), "both layers have chunks");
+        let expected = f.held(inside(4));
+        assert!(expected.iter().any(|pos| pos.y() < 0));
+        assert!(expected.iter().any(|pos| pos.y() >= 0));
         assert_eq!(f.cached(), expected);
-        assert_eq!(built, expected.len());
+        let jobs = expected.iter().filter(|&&pos| !f.buried(pos)).count();
+        assert!(jobs < expected.len(), "some are buried");
+        assert_eq!(built, jobs);
         for pos in expected {
             assert_eq!(f.mesh_of(pos), &f.mesh_in_place(pos), "{pos:?}");
         }
@@ -811,15 +956,15 @@ mod tests {
     #[test]
     fn a_chunk_that_left_the_world_is_dropped_with_its_late_mesh() {
         let mut f = Fixture::new();
-        let def = solid(f.rocks[0]);
-        f.load(&def, around(0, 0, 2, [0, 0]));
+        let rocks = f.rocks;
+        f.load(&ground(rocks[0]), around(0, 0, 0, 2));
         f.mesh_all();
         assert!(f.cached().contains(&chunk(0, 0, 0)));
         // A job for the centre, then the world moves away before it is taken.
-        f.load(&def, around(0, 0, 2, [0, 1]));
+        f.load(&ground(rocks[1]), around(0, 0, 0, 2));
         f.update();
         assert!(f.cache.streamed.in_flight.contains(&chunk(0, 0, 0)));
-        f.load(&def, around(20, 0, 2, [0, 0]));
+        f.load(&ground(rocks[1]), around(20, 0, 0, 2));
         f.mesh_jobs.run_pending(Duration::MAX);
         f.mesh_all();
         let cached = f.cached();
@@ -831,7 +976,7 @@ mod tests {
     fn a_frame_records_the_jobs_time_and_how_many_are_in_flight() {
         let mut f = Fixture::new();
         // Few enough chunks that one frame's budget takes them all.
-        f.load(&solid(f.rocks[0]), around(0, 0, 1, [0, 0]));
+        f.load(&ground(f.rocks[0]), around(0, 0, 0, 1));
         let mut metrics = Metrics::new();
         let settings = ChunkSettings::default();
         let gauge = |metrics: &Metrics, wanted| {
@@ -900,7 +1045,7 @@ mod tests {
         }
     }
 
-    fn edit(f: &mut Fixture, x: i32, y: i32, z: i32, id: BlockId) {
+    fn edit(f: &mut Fixture, x: i64, y: i64, z: i64, id: BlockId) {
         f.world
             .set_block(WorldPos::new(x, y, z), id)
             .expect("loaded");
@@ -909,7 +1054,7 @@ mod tests {
     #[test]
     fn an_edit_on_a_border_shows_in_the_next_update_with_every_chunk_it_touched() {
         let mut f = Fixture::new();
-        f.load(&solid(f.rocks[0]), around(0, 0, 2, [0, 1]));
+        f.load(&solid(f.rocks[0]), around(0, 0, 0, 2));
         f.mesh_all();
         let before = versions(&f);
         // A corner of the centre: its chunk and three neighbours.
@@ -933,8 +1078,8 @@ mod tests {
     #[test]
     fn a_chunk_the_game_creates_shows_in_the_next_update() {
         let mut f = Fixture::new();
-        // Full up to the top of layer 0: layer 1 has no chunk.
-        f.load(&terrain(f.rocks[0], 31.0, 0.0), around(0, 0, 2, [0, 1]));
+        // Full up to the top of the centre's chunk: there is none above.
+        f.load(&terrain(f.rocks[0], 31.0, 0.0), around(0, 0, 0, 2));
         f.mesh_all();
         let new = chunk(0, 1, 0);
         assert!(f.world.inner().chunk(new).is_none());
@@ -949,11 +1094,11 @@ mod tests {
     #[test]
     fn a_chunk_not_drawn_yet_waits_for_its_job_beside_an_edited_one() {
         let mut f = Fixture::new();
-        f.load(&solid(f.rocks[0]), around(0, 0, 2, [0, 0]));
+        f.load(&ground(f.rocks[0]), around(0, 0, 0, 2));
         // No entry yet, and the edit is on the border of two chunks.
-        edit(&mut f, 0, 31, 5, BlockId::AIR);
+        edit(&mut f, 0, 14, 5, BlockId::AIR);
         assert_eq!(edit_frame(&mut f), (1, true));
-        assert_eq!(f.cached(), [chunk(0, 0, 0)]);
+        assert_eq!(f.drawn(), [chunk(0, 0, 0)]);
         assert!(f.cache.streamed.in_flight.contains(&chunk(-1, 0, 0)));
         f.mesh_all();
         assert_fresh(&f);
@@ -962,20 +1107,20 @@ mod tests {
     #[test]
     fn a_job_from_before_an_edit_does_not_replace_the_newer_mesh() {
         let mut f = Fixture::new();
-        let def = solid(f.rocks[0]);
-        let area = around(0, 0, 2, [0, 0]);
+        let def = ground(f.rocks[0]);
+        let area = around(0, 0, 0, 2);
         f.load(&def, area);
         f.update();
         // The one whose neighbour along x can leave while it stays loaded.
         let edge = chunk(2, 0, 0);
         assert!(f.cache.streamed.in_flight.contains(&edge));
         let before = f.mesh_in_place(edge);
-        edit(&mut f, 2 * 32 + 5, 31, 5, BlockId::AIR);
+        edit(&mut f, 2 * 32 + 5, 14, 5, BlockId::AIR);
         assert_eq!(edit_frame(&mut f), (1, true));
         let version = f.version_of(edge);
         // The neighbour is unloaded and comes back, so that the mesh made here
         // is out of date again when the job's result is taken.
-        f.load(&def, around(-2, 0, 2, [0, 0]));
+        f.load(&def, around(-2, 0, 0, 2));
         f.load(&def, area);
         assert_eq!(edit_frame(&mut f), (0, false));
         assert!(!f.cache.is_current(edge, {
@@ -995,10 +1140,10 @@ mod tests {
     }
 
     #[test]
-    fn columns_that_arrive_are_meshed_by_jobs_kept_edits_included() {
+    fn chunks_that_arrive_are_meshed_by_jobs_kept_edits_included() {
         let mut f = Fixture::new();
         let def = solid(f.rocks[0]);
-        let area = around(0, 0, 2, [0, 0]);
+        let area = around(0, 0, 0, 2);
         f.load(&def, area);
         // `stays` remains loaded while `leaves`, beside it, does not.
         let (stays, leaves) = (chunk(1, 0, 0), chunk(2, 0, 0));
@@ -1006,7 +1151,7 @@ mod tests {
         edit(&mut f, 2 * 32 + 5, 31, 5, BlockId::AIR);
         f.mesh_all();
         assert!(f.version_of(leaves).is_some());
-        f.load(&def, around(-3, 0, 2, [0, 0]));
+        f.load(&def, around(-3, 0, 0, 2));
         assert!(f.world.inner().chunk(leaves).is_none());
         assert!(f.world.inner().chunk(stays).is_some());
         f.mesh_all();
@@ -1026,7 +1171,7 @@ mod tests {
             "the edit was kept"
         );
         // Those further out, not surrounded any more, keep what they had.
-        for pos in chunks_inside(3, [0, 0]) {
+        for pos in inside(3) {
             assert_eq!(f.mesh_of(pos), &f.mesh_in_place(pos), "{pos:?}");
         }
     }
@@ -1034,10 +1179,13 @@ mod tests {
     #[test]
     fn a_frame_meshes_the_nearest_8_chunks_of_a_large_edit_and_submits_the_rest() {
         let mut f = Fixture::new();
-        f.load(&solid(f.rocks[0]), around(0, 0, 3, [0, 0]));
+        f.load(&solid(f.rocks[0]), around(0, 0, 0, 3));
         f.mesh_all();
-        let mut chunks = chunks_inside(3, [0, 0]);
-        chunks.sort_by_key(|pos| (pos.x() * pos.x() + pos.z() * pos.z(), *pos));
+        let mut chunks = inside(4);
+        chunks.sort_by_key(|pos| {
+            let squared = pos.x() * pos.x() + pos.y() * pos.y() + pos.z() * pos.z();
+            (squared, *pos)
+        });
         chunks.truncate(12);
         assert_eq!(chunks.len(), 12);
         // In the middle of each chunk, where one block is one chunk out of date.
@@ -1065,7 +1213,7 @@ mod tests {
     fn edits_of_two_ticks_show_in_one_frame() {
         let mut f = Fixture::new();
         let def = solid(f.rocks[0]);
-        let area = around(0, 0, 2, [0, 0]);
+        let area = around(0, 0, 0, 2);
         f.load(&def, area);
         f.mesh_all();
         let before = versions(&f);
@@ -1076,5 +1224,296 @@ mod tests {
         assert_eq!(edit_frame(&mut f), (2, true));
         assert_eq!(rebuilt(&f, &before), [chunk(0, 0, 0), chunk(1, 0, 0)]);
         assert_fresh(&f);
+    }
+
+    /// What the cache holds: each entry and its version, and the listed chunks.
+    type Held = (Vec<(ChunkPos, u64)>, Vec<(ChunkPos, bool)>);
+
+    /// What [`ChunkCache`] holds once it has rechecked what changed, and what
+    /// it would hold had it looked at every chunk instead.
+    fn rechecked_and_scanned(f: &mut Fixture) -> [Held; 2] {
+        // No job is left to take, so that both list from the same entries.
+        f.mesh_jobs.run_pending(Duration::MAX);
+        while f.mesh_jobs.run_one() {}
+        let mut taken = Taken::default();
+        while let Some(finished) = f.cache.streamed.group.try_next() {
+            f.cache.accept(&f.world, finished, &mut taken);
+        }
+        let center = f.world.stream_center().expect("streaming");
+        let held = |f: &Fixture| {
+            let mut pending = f.cache.streamed.pending.clone();
+            // One listed while in flight that its result brought up to date:
+            // the next submission drops it.
+            pending.retain(|&(pos, _)| {
+                let view = ChunkView::new(f.world.inner(), &f.cache.table, pos).expect("listed");
+                !f.cache
+                    .is_current(pos, seen_versions(view.chunk(), Some(&view)))
+            });
+            (versions(f), pending)
+        };
+        f.cache.refresh(&f.world, center);
+        let rechecked = held(f);
+        f.cache.streamed.read = None;
+        f.cache.refresh(&f.world, center);
+        [rechecked, held(f)]
+    }
+
+    #[test]
+    fn what_is_rechecked_is_what_a_scan_of_every_chunk_finds() {
+        let mut f = Fixture::new();
+        let rocks = f.rocks;
+        let defs = [
+            hills(rocks[0]),
+            ground(rocks[1]),
+            terrain(rocks[0], -100.0, 0.0),
+            solid(rocks[1]),
+        ];
+        // A xorshift: the same run every time, with no dependency.
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut random = move |below: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % below
+        };
+        let (mut def, mut centre) = (0, [0_i64; 3]);
+        let mut listed = 0;
+        for round in 0..150 {
+            for _ in 0..=random(3) {
+                if random(12) == 0 {
+                    def = random(defs.len() as u64) as usize;
+                }
+                if random(4) == 0 {
+                    let axis = random(3) as usize;
+                    centre[axis] = (centre[axis] + random(3) as i64 - 1).clamp(-2, 2);
+                }
+                let [x, y, z] = centre;
+                f.tick(&defs[def], around(x, y, z, 2));
+                for _ in 0..random(60) {
+                    f.world_jobs.run_one();
+                }
+                for _ in 0..random(4) {
+                    let mut at = |c: i64| c * 32 + random(64) as i64 - 16;
+                    let pos = WorldPos::new(at(x), at(y), at(z));
+                    let id = [BlockId::AIR, rocks[0]][random(2) as usize];
+                    // Refused where nothing is loaded.
+                    let _ = f.world.set_block(pos, id);
+                }
+            }
+            // Frames that submit and take jobs, so that entries are stale and
+            // in flight across the changes.
+            if random(2) == 0 {
+                f.update();
+                for _ in 0..random(40) {
+                    f.mesh_jobs.run_one();
+                }
+            }
+            if random(3) == 0 {
+                let [rechecked, scanned] = rechecked_and_scanned(&mut f);
+                listed += scanned.1.len();
+                assert_eq!(rechecked, scanned, "round {round}");
+            }
+        }
+        assert!(listed > 0);
+        f.world.finish_loading();
+        let mut metrics = Metrics::new();
+        let center = f.world.stream_center().expect("streaming");
+        f.cache.finish_streamed(&f.world, center, &mut metrics);
+        for pos in f.held(ball_around(centre, 3)) {
+            let surrounded = surrounded(&f.world, pos);
+            if surrounded {
+                assert_eq!(f.mesh_of(pos), &f.mesh_in_place(pos), "{pos:?}");
+            }
+        }
+    }
+
+    /// The chunks of `ball(reach)`, around `centre`.
+    fn ball_around(centre: [i64; 3], reach: i64) -> Vec<ChunkPos> {
+        let [x, y, z] = centre;
+        ball(reach)
+            .into_iter()
+            .map(|c| chunk(c.x() + x, c.y() + y, c.z() + z))
+            .collect()
+    }
+
+    #[test]
+    fn a_hill_regenerated_as_air_leaves_the_screen() {
+        let mut f = Fixture::new();
+        let area = around(0, 0, 0, 2);
+        f.load(&hills(f.rocks[0]), area);
+        f.mesh_all();
+        assert!(!f.cache.scene_chunks().is_empty());
+        f.load(&terrain(f.rocks[0], -1000.0, 0.0), area);
+        f.update();
+        assert!(f.cache.scene_chunks().is_empty());
+        assert!(f.cached().is_empty());
+    }
+
+    #[test]
+    fn a_cache_too_far_behind_looks_at_every_chunk() {
+        let mut f = Fixture::new();
+        f.load(&ground(f.rocks[0]), around(0, 0, 0, 2));
+        f.mesh_all();
+        let scans = f.cache.streamed.scans;
+        // More writes than the log keeps (8192), the first in a chunk that no
+        // later one touches.
+        let rock = f.rocks[0];
+        edit(&mut f, 37, 14, 5, BlockId::AIR);
+        for i in 0..8192 {
+            edit(&mut f, 5, 14, 5, [BlockId::AIR, rock][i % 2]);
+        }
+        f.mesh_all();
+        assert_eq!(f.cache.streamed.scans, scans + 1);
+        assert_fresh(&f);
+    }
+
+    #[test]
+    fn several_ticks_between_two_frames_lose_nothing() {
+        let mut f = Fixture::new();
+        let def = ground(f.rocks[0]);
+        f.load(&def, around(0, 0, 0, 2));
+        f.mesh_all();
+        let scans = f.cache.streamed.scans;
+        // An edit, then the world moves on over several ticks: chunks arrive
+        // and leave, and more are edited.
+        edit(&mut f, 5, 14, 5, BlockId::AIR);
+        for x in 1..=3 {
+            f.load(&def, around(x, 0, 0, 2));
+            edit(&mut f, x * 32 + 5, 14, 5, BlockId::AIR);
+        }
+        f.mesh_all();
+        assert_eq!(f.cache.streamed.scans, scans);
+        for pos in f.held(ball_around([3, 0, 0], 2)) {
+            assert_eq!(f.mesh_of(pos), &f.mesh_in_place(pos), "{pos:?}");
+        }
+    }
+
+    #[test]
+    fn a_world_written_before_its_first_stream_leaves_no_chunk_on_screen() {
+        let mut f = Fixture::new();
+        let rock = f.rocks[0];
+        edit(&mut f, 5, 5, 5, rock);
+        let settings = ChunkSettings::default();
+        let mut metrics = Metrics::new();
+        assert_eq!(f.cache.update(&f.world, settings, &mut metrics), 1);
+        assert_eq!(f.cache.scene_chunks().len(), 1);
+        // No job has run: nothing has arrived.
+        f.tick(&ground(rock), around(0, 0, 0, 2));
+        f.cache.update(&f.world, settings, &mut metrics);
+        assert!(f.cached().is_empty());
+        assert!(f.cache.scene_chunks().is_empty());
+    }
+
+    #[test]
+    fn a_chunk_whose_neighbour_left_is_no_longer_pending() {
+        let mut f = Fixture::new();
+        let def = ground(f.rocks[0]);
+        f.load(&def, around(0, 0, 0, 2));
+        f.update();
+        // Listed, and not submitted: the jobs are full.
+        let far = chunk(-2, 0, 0);
+        f.cache.streamed.in_flight = (0..MAX_MESHING as i64)
+            .map(|i| chunk(100 + i, 0, 0))
+            .collect();
+        f.cache.streamed.read = None;
+        f.update();
+        let listed = |f: &Fixture| f.cache.streamed.pending.iter().any(|&(pos, _)| pos == far);
+        assert!(listed(&f));
+        // Its neighbour at x = -3 is 5 from the new centre, past the margin of
+        // 4; it is 4 from it, and stays.
+        f.load(&def, around(2, 0, 0, 2));
+        assert!(f.world.inner().chunk(far).is_some());
+        f.update();
+        assert!(!listed(&f));
+    }
+
+    #[test]
+    fn a_centre_that_moves_alone_sorts_the_pending_chunks_again() {
+        let mut f = Fixture::new();
+        f.load(&ground(f.rocks[0]), around(0, 0, 0, 2));
+        // The jobs are full, so that every chunk listed stays listed.
+        f.cache.streamed.in_flight = (0..MAX_MESHING as i64)
+            .map(|i| chunk(100 + i, 0, 0))
+            .collect();
+        f.update();
+        let listed = |f: &Fixture| -> Vec<ChunkPos> {
+            f.cache.streamed.pending.iter().map(|p| p.0).collect()
+        };
+        let sorted_around = |mut chunks: Vec<ChunkPos>, x: i64| {
+            chunks.sort_by_key(|pos| {
+                let dx = pos.x() - x;
+                (dx * dx + pos.y() * pos.y() + pos.z() * pos.z(), *pos)
+            });
+            chunks
+        };
+        let before = listed(&f);
+        assert_eq!(before, sorted_around(before.clone(), 0));
+        let expected = sorted_around(before.clone(), 2);
+        assert_ne!(before, expected);
+
+        // Another centre, and nothing in the world changed.
+        let changes = f.world.change_count();
+        let mut metrics = Metrics::new();
+        f.cache
+            .update_streamed(&f.world, chunk(2, 0, 0), usize::MAX, &mut metrics);
+        assert_eq!(f.world.change_count(), changes);
+        assert_eq!(listed(&f), expected);
+    }
+
+    #[test]
+    fn a_buried_chunk_takes_no_job_and_no_empty_mesh_reaches_the_scene() {
+        let mut f = Fixture::new();
+        f.load(&solid(f.rocks[0]), around(0, 0, 0, 2));
+        let mut metrics = Metrics::new();
+        let center = f.world.stream_center().expect("streaming");
+        assert_eq!(
+            f.cache.update_streamed(&f.world, center, 1, &mut metrics),
+            0
+        );
+        // All of them at once, with no job and whatever the budget.
+        assert!(f.cache.streamed.in_flight.is_empty());
+        assert!(f.cache.streamed.pending.is_empty());
+        assert_eq!(f.cached(), inside(3));
+        assert!(f.drawn().is_empty());
+        assert!(f.cache.scene_chunks().is_empty());
+
+        // Ground: the chunks under the surface have empty meshes from jobs.
+        f.load(&ground(f.rocks[0]), around(0, 0, 0, 2));
+        f.mesh_all();
+        assert!(f.cached().len() > f.drawn().len());
+        let origins: Vec<[i64; 3]> = f.cache.scene_chunks().iter().map(|c| c.origin).collect();
+        let drawn: Vec<[i64; 3]> = f
+            .drawn()
+            .iter()
+            .map(|pos| {
+                let origin = pos.origin();
+                [origin.x, origin.y, origin.z]
+            })
+            .collect();
+        assert_eq!(origins, drawn);
+        assert!(!origins.is_empty());
+    }
+
+    #[test]
+    fn a_chunk_buried_by_a_change_drops_the_job_it_had() {
+        let mut f = Fixture::new();
+        let area = around(0, 0, 0, 2);
+        f.load(&ground(f.rocks[0]), area);
+        f.update();
+        let centre = chunk(0, 0, 0);
+        assert!(f.cache.streamed.in_flight.contains(&centre));
+        f.load(&solid(f.rocks[0]), area);
+        f.update();
+        let version = f.version_of(centre);
+        // Its neighbour leaves and it is not surrounded any more, so that the
+        // old result could not be told from a newer mesh by the versions.
+        f.load(&solid(f.rocks[0]), around(0, -4, 0, 2));
+        assert!(f.world.inner().chunk(centre).is_some());
+        assert!(f.world.inner().chunk(chunk(0, 1, 0)).is_none());
+        f.mesh_jobs.run_pending(Duration::MAX);
+        while f.mesh_jobs.run_one() {}
+        f.update_within(usize::MAX);
+        assert_eq!(f.version_of(centre), version);
+        assert!(f.mesh_of(centre).is_empty());
     }
 }

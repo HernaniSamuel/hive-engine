@@ -1,50 +1,89 @@
-//! The world streamed around a centre (ADR 0021): the request a game makes
-//! with [`World::stream`](crate::World::stream), which columns are loaded, the
-//! edits kept of those that left, and the jobs that generate the others
-//! (ADR 0020).
+//! The world streamed around a centre (ADR 0025): the request a game makes
+//! with [`World::stream`](crate::World::stream), which chunks are loaded, the
+//! edits kept of those that left, and the jobs that generate the others, one
+//! chunk each (ADR 0020).
 //!
-//! Nothing here reads a clock. *What* a column holds depends only on the
+//! Nothing here reads a clock. *What* a chunk holds depends only on the
 //! request; *when* it arrives depends on the machine, since it arrives when its
 //! job is done.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
 use hive_jobs::{Finished, JobGroup, Jobs};
-use hive_world::{BlockId, Chunk, ChunkBlocks, ChunkPos, ColumnPos, WorldPos};
+use hive_world::{BlockId, Chunk, ChunkBlocks, ChunkPos, WorldPos};
 use hive_worldgen::{Generator, WorldGenDef};
 
-/// The columns a tick takes into the world, at most: the 64 chunks of the four
-/// layers a tick made before the work moved to jobs, about 2.4 ms of storing.
-const COLUMNS_PER_TICK: usize = 16;
+/// The mixed chunks a tick takes into the world, at most: about 21 µs each to
+/// store (the M8b plan's prototype), so 1.3 ms. A chunk of a single block,
+/// air included, is free and does not count.
+const MIXED_CHUNKS_PER_TICK: usize = 64;
 
-/// The columns being generated, at most: twice what a tick takes, so that the
-/// workers have work until the next one. A change of request costs at most
-/// these.
-const MAX_GENERATING: usize = 32;
+/// The chunks being generated, at most, results that wait to be taken included:
+/// the 9200 of view distance 12 then load in at least 36 ticks on native. A
+/// change of request costs at most these.
+const MAX_GENERATING: usize = 256;
 
-/// The most chunks a stream can hold: 1 GiB of blocks, at 64 KiB a chunk.
-const MAX_STREAM_CHUNKS: u128 = 16_384;
+/// The largest radius of a request, the largest measured (ADR 0025): about
+/// 24 000 chunks within one more.
+const MAX_RADIUS: u32 = 16;
+
+/// The entries the log of changed chunks keeps, the newest: a
+/// reader further behind looks at every chunk. A step of the centre at radius
+/// 16 unloads about 1100 chunks, so a reader that keeps up never gets there.
+const LOG_LENGTH: usize = 8192;
+
+/// The chunks that arrived, left or were written, in order, each entry
+/// numbered from the start of the log: what lets the client's meshes look at
+/// what changed only. Nothing clears it; each reader keeps the number it has
+/// read up to.
+#[derive(Default)]
+struct ChangeLog {
+    entries: VecDeque<ChunkPos>,
+    /// The number of the first of `entries`.
+    first: u64,
+}
+
+impl ChangeLog {
+    fn push(&mut self, pos: ChunkPos) {
+        if self.entries.len() == LOG_LENGTH {
+            self.entries.pop_front();
+            self.first += 1;
+        }
+        self.entries.push_back(pos);
+    }
+
+    /// Drops everything, so that every reader is behind, one that had read it
+    /// all included.
+    fn reset(&mut self) {
+        self.first = self.end() + 1;
+        self.entries.clear();
+    }
+
+    /// The number the next entry will take.
+    fn end(&self) -> u64 {
+        self.first + self.entries.len() as u64
+    }
+
+    /// The entries from number `from` on, or `None` if some were dropped.
+    fn since(&self, from: u64) -> Option<impl Iterator<Item = ChunkPos>> {
+        let skip = usize::try_from(from.checked_sub(self.first)?).ok()?;
+        Some(self.entries.iter().skip(skip).copied())
+    }
+}
 
 /// Where to stream the world, for [`World::stream`](crate::World::stream): the
-/// columns of chunks around a centre.
-///
-/// The column of a chunk is its `(x, z)`; a loaded column holds the chunks of
-/// [`layers`](Self::layers).
+/// chunks around a centre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamArea {
-    /// The block whose column is the middle of the area; its height does not
-    /// matter.
+    /// The block whose chunk is the middle of the area.
     pub center: WorldPos,
-    /// How far, in chunks, every chunk has its neighbours: the engine loads
-    /// the columns within `radius + 1` of the centre's and unloads those beyond
-    /// `radius + 2`.
+    /// How far, in chunks and in a straight line in all three axes, every chunk
+    /// has its neighbours: the engine loads the chunks within `radius + 1` of
+    /// the centre's and unloads those beyond `radius + 2`. At most 16.
     pub radius: u32,
-    /// The chunk heights generated, both included, in any order. Heights
-    /// outside [`ChunkPos`]'s range are clamped to it.
-    pub layers: [i32; 2],
 }
 
 /// Why [`World::stream`](crate::World::stream) refused a request.
@@ -52,9 +91,8 @@ pub struct StreamArea {
 pub enum StreamError {
     /// A block of the definition is not one this game declared.
     UnknownBlock(BlockId),
-    /// The area holds more than 16 384 chunks:
-    /// `(2 * (radius + 2) + 1)² * layers`.
-    TooManyChunks,
+    /// The area's radius is above 16 chunks.
+    RadiusTooLarge,
 }
 
 impl fmt::Display for StreamError {
@@ -63,104 +101,117 @@ impl fmt::Display for StreamError {
             Self::UnknownBlock(id) => {
                 write!(f, "block id {} is not one the game declared", id.index())
             }
-            Self::TooManyChunks => write!(
-                f,
-                "the area holds more than {MAX_STREAM_CHUNKS} chunks to generate"
-            ),
+            Self::RadiusTooLarge => write!(f, "the radius is above {MAX_RADIUS} chunks"),
         }
     }
 }
 
 impl std::error::Error for StreamError {}
 
-/// What is known of one column near the centre, for the client's map.
+/// A plane of chunks through the centre's, as the client's map shows it.
 // Only the client (feature `client`) reads it outside the tests.
 #[cfg_attr(not(feature = "client"), allow(dead_code))]
-pub(crate) struct ColumnStatus {
-    pub(crate) column: ColumnPos,
-    /// In chunks from the centre's column: x, then z.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Slice {
+    /// Seen from above: the chunks of the centre's height, in x and z.
+    Above,
+    /// Seen from the side: the chunks of the centre's z, in x and y.
+    Side,
+}
+
+impl Slice {
+    /// The offset in chunks, in all three axes, of the chunk that is `[a, b]`
+    /// from the centre in the plane.
+    fn offset(self, [a, b]: [i32; 2]) -> [i32; 3] {
+        match self {
+            Self::Above => [a, 0, b],
+            Self::Side => [a, b, 0],
+        }
+    }
+}
+
+/// What is known of one chunk of a [`Slice`], for the client's map.
+// Only the client (feature `client`) reads it outside the tests.
+#[cfg_attr(not(feature = "client"), allow(dead_code))]
+pub(crate) struct ChunkStatus {
+    pub(crate) chunk: ChunkPos,
+    /// In chunks from the centre's chunk, on the slice's two axes: x then z
+    /// from above, x then y from the side.
     pub(crate) offset: [i32; 2],
     pub(crate) loaded: bool,
     /// A job was submitted for it and its result not taken.
     pub(crate) generating: bool,
-    /// The game wrote to it: it has edited chunks, in the world or kept.
+    /// The game wrote to it: it is loaded and edited, or kept.
     pub(crate) edited: bool,
 }
 
-/// The request in force and where the walk over its columns is.
+/// The request in force and where the walk over its chunks is.
 struct Request {
     /// Clamped, so that a repeated request compares equal.
     def: WorldGenDef,
-    /// The lowest and the highest chunk height, in range.
-    layers: [i32; 2],
-    /// The number of `def` with `layers`: it grows when either changes.
+    /// The number of `def`: it grows when it changes.
     revision: u64,
     /// The generator of `def`, shared with the jobs in flight.
     generator: Arc<Generator>,
-    center: ColumnPos,
+    center: ChunkPos,
     radius: u32,
-    /// The columns within `radius + 1` of the centre, as offsets from it,
+    /// The chunks within `radius + 1` of the centre's, as offsets from it,
     /// nearest first.
-    offsets: Vec<[i32; 2]>,
+    offsets: Vec<[i32; 3]>,
     /// The first offset not yet looked at since the walk last started over.
     cursor: usize,
 }
 
 impl Request {
-    /// Whether `column` is within `radius + extra` chunks of the centre.
-    fn within(&self, column: ColumnPos, extra: u32) -> bool {
-        // In `i64`: two columns are less than 2^27 apart on each axis.
-        let dx = i64::from(column.x()) - i64::from(self.center.x());
-        let dz = i64::from(column.z()) - i64::from(self.center.z());
+    /// Whether `pos` is within `radius + extra` chunks of the centre.
+    fn within(&self, pos: ChunkPos, extra: u32) -> bool {
+        // Two chunks are less than 2^59 apart on each axis, so the differences
+        // fit, but their squares may not: the axes are compared with the
+        // reach, which a request keeps small, before squaring.
+        let delta = [
+            pos.x() - self.center.x(),
+            pos.y() - self.center.y(),
+            pos.z() - self.center.z(),
+        ];
         let reach = i64::from(self.radius) + i64::from(extra);
-        dx * dx + dz * dz <= reach * reach
+        delta.iter().all(|d| d.abs() <= reach)
+            && delta.iter().map(|d| d * d).sum::<i64>() <= reach * reach
     }
 }
 
-/// A column that is in the world.
-struct Column {
+/// A chunk that is loaded: what the world holds there, air included.
+struct Loaded {
     /// The revision it was generated for.
     revision: u64,
-    /// The layers it was generated in.
-    layers: [i32; 2],
-    /// The heights of the chunks the game has written to.
-    edited: BTreeSet<i32>,
-    /// The world's version once this column was stored, kept edits included:
-    /// a chunk of it with a later version was written by the game (ADR 0023).
+    /// Whether the game has written to it.
+    edited: bool,
+    /// The world's version once this chunk was stored, a kept one included: a
+    /// later version of it was written by the game (ADR 0023).
     arrived: u64,
 }
 
-impl Column {
-    /// The heights at which the column can have chunks: its layers, and those
-    /// the game wrote to outside them.
-    fn heights(&self) -> impl Iterator<Item = i32> + '_ {
-        let [bottom, top] = self.layers;
-        let outside = self.edited.iter().copied();
-        (bottom..=top).chain(outside.filter(move |y| !(bottom..=top).contains(y)))
-    }
-}
-
-/// What a job makes: the chunks of one column.
+/// What a job makes: the blocks of one chunk.
 struct Generated {
-    column: ColumnPos,
+    pos: ChunkPos,
     revision: u64,
-    layers: [i32; 2],
-    /// One per layer, from the bottom up.
-    chunks: Vec<ChunkBlocks>,
+    blocks: ChunkBlocks,
 }
 
-/// The chunk of `column` at height `y`, which is a chunk height in range.
-fn chunk_pos(column: ColumnPos, y: i32) -> ChunkPos {
-    ChunkPos::new(column.x(), y, column.z()).expect("a column and a height in range")
+/// The chunk at `offset` from `center`, or `None` past the edge of the world,
+/// where there are no chunks.
+fn offset_from(center: ChunkPos, offset: [i32; 3]) -> Option<ChunkPos> {
+    let [x, y, z] = offset.map(i64::from);
+    // Cannot overflow: a chunk's coordinates are within 2^58.
+    ChunkPos::new(center.x() + x, center.y() + y, center.z() + z)
 }
 
-/// The offsets of the columns within `radius + 1` of a centre, by distance, x
-/// and z. `radius` is small: a request with a large one is refused.
-fn offsets(radius: u32) -> Vec<[i32; 2]> {
+/// The offsets of the chunks within `radius + 1` of a centre, by distance, x, y
+/// and z. `radius` is at most [`MAX_RADIUS`].
+fn offsets(radius: u32) -> Vec<[i32; 3]> {
     let reach = radius as i32 + 1;
-    let squared = |[x, z]: [i32; 2]| x * x + z * z;
-    let mut offsets: Vec<[i32; 2]> = (-reach..=reach)
-        .flat_map(|x| (-reach..=reach).map(move |z| [x, z]))
+    let squared = |[x, y, z]: [i32; 3]| x * x + y * y + z * z;
+    let mut offsets: Vec<[i32; 3]> = (-reach..=reach)
+        .flat_map(|x| (-reach..=reach).flat_map(move |y| (-reach..=reach).map(move |z| [x, y, z])))
         .filter(|&offset| squared(offset) <= reach * reach)
         .collect();
     offsets.sort_unstable_by_key(|&offset| (squared(offset), offset));
@@ -175,18 +226,17 @@ fn offsets(radius: u32) -> Vec<[i32; 2]> {
 pub(crate) struct Streaming {
     group: JobGroup<Generated>,
     request: Option<Request>,
-    loaded: BTreeMap<ColumnPos, Column>,
-    /// The edited chunks of columns that are not loaded, of the revision in
-    /// force.
-    kept: BTreeMap<ColumnPos, Vec<(i32, Arc<Chunk>)>>,
-    /// The columns with a job whose result has not been taken: at most one job
+    loaded: BTreeMap<ChunkPos, Loaded>,
+    /// The edited chunks that are not loaded, of the revision in force.
+    kept: BTreeMap<ChunkPos, Arc<Chunk>>,
+    /// The chunks with a job whose result has not been taken: at most one job
     /// each.
-    generating: BTreeSet<ColumnPos>,
+    generating: BTreeSet<ChunkPos>,
     /// The centre, the radius or the revision changed since the last unload.
     moved: bool,
-    /// Grows when a column enters or leaves `loaded`: what the client's meshes
-    /// wait for. A column replaced by another revision's does not count.
-    loaded_changes: u64,
+    /// The chunks that entered or left `loaded`, were stored again or were
+    /// written by the game.
+    log: ChangeLog,
     /// The chunks generated since the world was made, stored or not.
     chunks: u64,
     /// The time the jobs of those chunks took.
@@ -202,7 +252,7 @@ impl Streaming {
             kept: BTreeMap::new(),
             generating: BTreeSet::new(),
             moved: false,
-            loaded_changes: 0,
+            log: ChangeLog::default(),
             chunks: 0,
             job_time: Duration::ZERO,
         }
@@ -229,15 +279,10 @@ impl Streaming {
         {
             return Err(StreamError::UnknownBlock(id));
         }
-        let mut layers = area.layers.map(|y| y.clamp(ChunkPos::MIN, ChunkPos::MAX));
-        layers.sort_unstable();
-        // In `u128`: the largest request is near 2^94.
-        let side = 2 * (u128::from(area.radius) + 2) + 1;
-        let height = u128::from(layers[1].abs_diff(layers[0])) + 1;
-        if side * side * height > MAX_STREAM_CHUNKS {
-            return Err(StreamError::TooManyChunks);
+        if area.radius > MAX_RADIUS {
+            return Err(StreamError::RadiusTooLarge);
         }
-        let center = area.center.chunk().column();
+        let center = area.center.chunk();
 
         let Some(request) = &mut self.request else {
             let written: Vec<ChunkPos> = world.chunks().map(|(pos, _)| pos).collect();
@@ -246,7 +291,6 @@ impl Streaming {
             }
             self.request = Some(Request {
                 def,
-                layers,
                 revision: 1,
                 generator: Arc::new(Generator::new(&def)),
                 center,
@@ -255,11 +299,12 @@ impl Streaming {
                 cursor: 0,
             });
             self.moved = true;
+            // The world was just emptied, with no entry to say so.
+            self.log.reset();
             return Ok(());
         };
-        if request.def != def || request.layers != layers {
+        if request.def != def {
             request.def = def;
-            request.layers = layers;
             request.revision += 1;
             request.generator = Arc::new(Generator::new(&def));
             request.cursor = 0;
@@ -278,90 +323,104 @@ impl Streaming {
         Ok(())
     }
 
-    /// Whether `column` is in the world: every column is without a request.
-    pub(crate) fn is_loaded(&self, column: ColumnPos) -> bool {
-        self.request.is_none() || self.loaded.contains_key(&column)
+    /// Whether the chunk at `pos` is loaded: every chunk is without a request.
+    pub(crate) fn is_loaded(&self, pos: ChunkPos) -> bool {
+        self.request.is_none() || self.loaded.contains_key(&pos)
     }
 
-    /// The world's version once the column of `pos` was stored, whatever its
-    /// height, so that a later version of a chunk or of its border is a write
-    /// of the game's; `None` if the column is not loaded. 0 without a request,
-    /// where nothing arrives and every write is the game's.
+    /// The world's version once the chunk at `pos` was stored, so that a later
+    /// version of it or of its border is a write of the game's; `None` if it is
+    /// not loaded. 0 without a request, where nothing arrives and every write
+    /// is the game's.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn arrived(&self, pos: ChunkPos) -> Option<u64> {
         if self.request.is_none() {
             return Some(0);
         }
-        self.loaded.get(&pos.column()).map(|column| column.arrived)
+        self.loaded.get(&pos).map(|loaded| loaded.arrived)
     }
 
-    /// The column the request is centred on; `None` without a request.
+    /// The chunk the request is centred on; `None` without a request.
     // Only the client (feature `client`) reads these outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub(crate) fn center(&self) -> Option<ColumnPos> {
+    pub(crate) fn center(&self) -> Option<ChunkPos> {
         self.request.as_ref().map(|request| request.center)
     }
 
-    /// A number that grows each time the set of loaded columns changes.
+    /// The number the next change in the log will take: a reader that is up to
+    /// date passes it to [`changes_since`](Self::changes_since).
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub(crate) fn loaded_changes(&self) -> u64 {
-        self.loaded_changes
+    pub(crate) fn change_count(&self) -> u64 {
+        self.log.end()
     }
 
-    /// The columns with a job whose result has not been taken.
+    /// The chunks that arrived, left or were written from change number `from`
+    /// on, oldest first, one possibly more than once; `None` if the log no
+    /// longer holds them all, or was reset by the first request. Empty without
+    /// a request.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn changes_since(&self, from: u64) -> Option<impl Iterator<Item = ChunkPos>> {
+        self.log.since(from)
+    }
+
+    /// The chunks with a job whose result has not been taken.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn generating(&self) -> usize {
         self.generating.len()
     }
 
-    /// How far, in chunks, the columns of [`statuses`](Self::statuses) reach,
-    /// which is `radius + 2`, and the status of each of those inside the
-    /// world. `None` without a request.
+    /// How far, in chunks, a slice of [`slice_statuses`](Self::slice_statuses)
+    /// reaches, which is `radius + 2`, and the status of each of its chunks
+    /// inside the world: those of `slice` within that distance of the centre's.
+    /// `None` without a request.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub(crate) fn statuses(&self) -> Option<(u32, Vec<ColumnStatus>)> {
+    pub(crate) fn slice_statuses(&self, slice: Slice) -> Option<(u32, Vec<ChunkStatus>)> {
         let request = self.request.as_ref()?;
-        let center = request.center;
-        let statuses = offsets(request.radius + 1)
-            .into_iter()
+        let reach = request.radius as i32 + 2;
+        let statuses = (-reach..=reach)
+            .flat_map(|a| (-reach..=reach).map(move |b| [a, b]))
+            .filter(|&[a, b]| a * a + b * b <= reach * reach)
             .filter_map(|offset| {
-                // Cannot overflow: a coordinate is within 2^26.
-                let column = ColumnPos::new(center.x() + offset[0], center.z() + offset[1])?;
-                let loaded = self.loaded.get(&column);
-                Some(ColumnStatus {
-                    column,
+                let pos = offset_from(request.center, slice.offset(offset))?;
+                let loaded = self.loaded.get(&pos);
+                Some(ChunkStatus {
+                    chunk: pos,
                     offset,
                     loaded: loaded.is_some(),
-                    generating: self.generating.contains(&column),
-                    edited: loaded.is_some_and(|loaded| !loaded.edited.is_empty())
-                        || self.kept.contains_key(&column),
+                    generating: self.generating.contains(&pos),
+                    edited: loaded.is_some_and(|loaded| loaded.edited)
+                        || self.kept.contains_key(&pos),
                 })
             })
             .collect();
         Some((request.radius + 2, statuses))
     }
 
-    /// Records that the game wrote to the chunk at `pos`, which is loaded.
+    /// Records that the game wrote to the chunk at `pos`, which is loaded:
+    /// once for a batch, however many of its blocks are in the chunk. Without
+    /// a request there is nothing to record.
     pub(crate) fn mark_edited(&mut self, pos: ChunkPos) {
-        if let Some(column) = self.loaded.get_mut(&pos.column()) {
-            column.edited.insert(pos.y());
+        if let Some(loaded) = self.loaded.get_mut(&pos) {
+            loaded.edited = true;
+            self.log.push(pos);
         }
     }
 
-    /// Takes the columns that are ready into `world`, at most
-    /// [`COLUMNS_PER_TICK`]; results that are no longer wanted are dropped and
-    /// do not count.
+    /// Takes the chunks that are ready into `world`, until it has stored
+    /// [`MIXED_CHUNKS_PER_TICK`] that are not of a single block. Nothing else
+    /// limits it, but at most [`MAX_GENERATING`] results can be waiting.
     pub(crate) fn receive(&mut self, world: &mut hive_world::World) {
-        let mut stored = 0;
-        while stored < COLUMNS_PER_TICK {
+        let mut mixed = 0;
+        while mixed < MIXED_CHUNKS_PER_TICK {
             let Some(finished) = self.group.try_next() else {
                 break;
             };
-            stored += usize::from(self.accept(world, finished));
+            mixed += usize::from(self.accept(world, finished));
         }
     }
 
-    /// Unloads the columns that are too far from the centre and submits jobs
-    /// for the nearest wanted ones, up to [`MAX_GENERATING`] in flight.
+    /// Unloads the chunks that are too far from the centre and submits jobs for
+    /// the nearest wanted ones, up to [`MAX_GENERATING`] in flight.
     pub(crate) fn update(&mut self, world: &mut hive_world::World) {
         if std::mem::take(&mut self.moved) {
             self.unload(world);
@@ -369,7 +428,7 @@ impl Streaming {
         self.submit();
     }
 
-    /// Submits and takes until no column is wanted or being generated,
+    /// Submits and takes until no chunk is wanted or being generated,
     /// waiting for the jobs.
     pub(crate) fn finish(&mut self, world: &mut hive_world::World) {
         loop {
@@ -396,165 +455,140 @@ impl Streaming {
         self.job_time
     }
 
-    /// Whether `column` is to be generated: near enough and not loaded in the
-    /// revision in force.
-    fn wanted(&self, column: ColumnPos) -> bool {
+    /// Whether the chunk at `pos` is to be generated: near enough and not
+    /// loaded in the revision in force.
+    fn wanted(&self, pos: ChunkPos) -> bool {
         self.request.as_ref().is_some_and(|request| {
-            request.within(column, 1)
+            request.within(pos, 1)
                 && self
                     .loaded
-                    .get(&column)
+                    .get(&pos)
                     .is_none_or(|loaded| loaded.revision != request.revision)
         })
     }
 
-    /// Takes one result, and says whether it went into the world.
+    /// Takes one result, and says whether it put a mixed chunk into the world.
     fn accept(&mut self, world: &mut hive_world::World, finished: Finished<Generated>) -> bool {
         let generated = finished.value;
-        let column = generated.column;
+        let pos = generated.pos;
         self.job_time += finished.time;
-        self.chunks += generated.chunks.len() as u64;
-        self.generating.remove(&column);
+        self.chunks += 1;
+        self.generating.remove(&pos);
         let stored = self.store(world, &generated);
-        // Still wanted (stale, or made for other layers): the walk has passed
-        // it, so it starts over.
-        if self.wanted(column)
+        // Still wanted (made for an old definition): the walk has passed it, so
+        // it starts over.
+        if self.wanted(pos)
             && let Some(request) = &mut self.request
         {
             request.cursor = 0;
         }
-        stored
+        // Air is no chunk of the world, and a chunk of one block is stored as
+        // that: neither costs a tick anything to speak of.
+        stored && world.chunk(pos).is_some_and(|c| c.uniform().is_none())
     }
 
-    /// Puts a generated column into `world`, if it is wanted and newer than
-    /// what is there, and says whether it did.
+    /// Puts a generated chunk into `world`, if it is wanted and newer than what
+    /// is there, and says whether it did.
     fn store(&mut self, world: &mut hive_world::World, generated: &Generated) -> bool {
-        let column = generated.column;
+        let pos = generated.pos;
         let Some(request) = &self.request else {
             return false;
         };
         let older = self
             .loaded
-            .get(&column)
+            .get(&pos)
             .is_none_or(|loaded| loaded.revision < generated.revision);
-        if generated.layers != request.layers || !self.wanted(column) || !older {
+        if !self.wanted(pos) || !older {
             return false;
         }
-        // Kept chunks are of the revision in force, so they never go into an
-        // older column.
+        // A kept chunk is of the revision in force, so it never goes into an
+        // older one.
         let kept = if generated.revision == request.revision {
-            self.kept.remove(&column).unwrap_or_default()
+            self.kept.remove(&pos)
         } else {
-            Vec::new()
+            None
         };
-        let [bottom, top] = generated.layers;
-        if let Some(old) = self.loaded.remove(&column) {
-            for y in old.heights().filter(|y| !(bottom..=top).contains(y)) {
-                world.remove_chunk(chunk_pos(column, y));
-            }
+        let edited = kept.is_some();
+        if let Some(chunk) = kept {
+            world.restore_chunk(pos, chunk);
         } else {
-            self.loaded_changes += 1;
+            world
+                .replace_chunk(pos, &generated.blocks)
+                .expect("the request's blocks were checked against this registry");
         }
-        for (y, blocks) in (bottom..=top).zip(&generated.chunks) {
-            if kept.iter().all(|&(kept_y, _)| kept_y != y) {
-                world
-                    .replace_chunk(chunk_pos(column, y), blocks)
-                    .expect("the request's blocks were checked against this registry");
-            }
-        }
-        let mut edited = BTreeSet::new();
-        for (y, chunk) in kept {
-            world.restore_chunk(chunk_pos(column, y), chunk);
-            edited.insert(y);
-        }
-        self.loaded.insert(
-            column,
-            Column {
-                revision: generated.revision,
-                layers: generated.layers,
-                edited,
-                arrived: world.version(),
-            },
-        );
+        let loaded = Loaded {
+            revision: generated.revision,
+            edited,
+            arrived: world.version(),
+        };
+        self.loaded.insert(pos, loaded);
+        // Stored again with equal blocks too: the version it arrived at moved.
+        self.log.push(pos);
         true
     }
 
-    /// Removes the columns beyond `radius + 2`, and the stale ones beyond
-    /// `radius + 1`, which nothing would replace. The edited chunks of one that
-    /// is not stale are kept.
+    /// Removes the chunks beyond `radius + 2`, and the stale ones beyond
+    /// `radius + 1`, which nothing would replace. One that is edited and not
+    /// stale is kept.
     fn unload(&mut self, world: &mut hive_world::World) {
         let Some(request) = &self.request else {
             return;
         };
-        let gone: Vec<ColumnPos> = self
+        let gone: Vec<ChunkPos> = self
             .loaded
             .iter()
-            .filter(|&(&pos, column)| {
+            .filter(|&(&pos, loaded)| {
                 !request.within(pos, 2)
-                    || (column.revision != request.revision && !request.within(pos, 1))
+                    || (loaded.revision != request.revision && !request.within(pos, 1))
             })
             .map(|(&pos, _)| pos)
             .collect();
         for pos in gone {
-            let Some(column) = self.loaded.remove(&pos) else {
+            let Some(loaded) = self.loaded.remove(&pos) else {
                 continue;
             };
-            self.loaded_changes += 1;
-            let current = column.revision == request.revision;
-            let mut kept = Vec::new();
-            for y in column.heights() {
-                if let Some(chunk) = world.remove_chunk(chunk_pos(pos, y))
-                    && current
-                    && column.edited.contains(&y)
-                {
-                    kept.push((y, chunk));
-                }
-            }
-            if !kept.is_empty() {
-                self.kept.insert(pos, kept);
+            self.log.push(pos);
+            if let Some(chunk) = world.remove_chunk(pos)
+                && loaded.edited
+                && loaded.revision == request.revision
+            {
+                self.kept.insert(pos, chunk);
             }
         }
     }
 
-    /// Walks the offsets from the cursor and submits the wanted columns that
+    /// Walks the offsets from the cursor and submits the wanted chunks that
     /// have no job, up to [`MAX_GENERATING`] in flight.
     fn submit(&mut self) {
         while self.generating.len() < MAX_GENERATING {
             let Some(request) = &mut self.request else {
                 return;
             };
-            let Some(&[dx, dz]) = request.offsets.get(request.cursor) else {
+            let Some(&offset) = request.offsets.get(request.cursor) else {
                 return;
             };
             request.cursor += 1;
-            // Columns past the edge of the world do not exist, so are never
-            // wanted. The sum cannot overflow: a coordinate is within 2^26.
-            let center = request.center;
-            let Some(column) = ColumnPos::new(center.x() + dx, center.z() + dz) else {
+            // Chunks past the edge of the world do not exist, so are never
+            // wanted.
+            let Some(pos) = offset_from(request.center, offset) else {
                 continue;
             };
-            if self.generating.contains(&column) || !self.wanted(column) {
+            if self.generating.contains(&pos) || !self.wanted(pos) {
                 continue;
             }
             let Some(request) = &self.request else {
                 return;
             };
             let generator = Arc::clone(&request.generator);
-            let (revision, layers) = (request.revision, request.layers);
-            self.generating.insert(column);
+            let revision = request.revision;
+            self.generating.insert(pos);
             self.group.submit(move || {
-                let chunks = (layers[0]..=layers[1])
-                    .map(|y| {
-                        let mut blocks = ChunkBlocks::new();
-                        generator.generate(chunk_pos(column, y), &mut blocks);
-                        blocks
-                    })
-                    .collect();
+                let mut blocks = ChunkBlocks::new();
+                generator.generate(pos, &mut blocks);
                 Generated {
-                    column,
+                    pos,
                     revision,
-                    layers,
-                    chunks,
+                    blocks,
                 }
             });
         }
@@ -578,7 +612,7 @@ impl fmt::Debug for Streaming {
 
 #[cfg(test)]
 mod tests {
-    use hive_world::{BlockProperties, RegistryBuilder};
+    use hive_world::{BlockProperties, CHUNK_SIZE, RegistryBuilder};
     use hive_worldgen::TerrainDef;
 
     use super::*;
@@ -586,22 +620,52 @@ mod tests {
         EditError, Frame, Game, PresentInput, Runner, Setup, SetupError, TickInput, TickRate, World,
     };
 
-    fn column(x: i32, z: i32) -> ColumnPos {
-        ColumnPos::new(x, z).expect("in range")
+    const SIZE: i64 = CHUNK_SIZE as i64;
+
+    fn chunk(x: i64, y: i64, z: i64) -> ChunkPos {
+        ChunkPos::new(x, y, z).expect("in range")
     }
 
-    /// A block of the column of chunks `(x, z)`, in the chunk of height `y`.
-    fn block_of(x: i32, y: i32, z: i32) -> WorldPos {
-        WorldPos::new(x * 32 + 1, y * 32 + 2, z * 32 + 3)
+    /// A block of the chunk `(x, y, z)`.
+    fn block_of(x: i64, y: i64, z: i64) -> WorldPos {
+        WorldPos::new(x * SIZE + 1, y * SIZE + 2, z * SIZE + 3)
     }
 
-    /// An area around the column of chunks `(x, z)`.
-    fn around(x: i32, z: i32, radius: u32, layers: [i32; 2]) -> StreamArea {
+    /// An area around the chunk `(x, y, z)`.
+    fn around(x: i64, y: i64, z: i64, radius: u32) -> StreamArea {
         StreamArea {
-            center: block_of(x, 0, z),
+            center: block_of(x, y, z),
             radius,
-            layers,
         }
+    }
+
+    /// The chunks within `reach` of `center`, in `ChunkPos` order.
+    fn ball(center: [i64; 3], reach: i64) -> Vec<ChunkPos> {
+        let [cx, cy, cz] = center;
+        let mut chunks = Vec::new();
+        for x in -reach..=reach {
+            for y in -reach..=reach {
+                for z in -reach..=reach {
+                    if x * x + y * y + z * z <= reach * reach {
+                        chunks.push(chunk(cx + x, cy + y, cz + z));
+                    }
+                }
+            }
+        }
+        chunks
+    }
+
+    /// The six chunks beside `pos`.
+    fn neighbours(pos: ChunkPos) -> [ChunkPos; 6] {
+        [
+            [-1, 0, 0],
+            [1, 0, 0],
+            [0, -1, 0],
+            [0, 1, 0],
+            [0, 0, -1],
+            [0, 0, 1],
+        ]
+        .map(|offset| offset_from(pos, offset).expect("in range"))
     }
 
     /// Three blocks, and their ids.
@@ -618,7 +682,7 @@ mod tests {
         (builder.build(), ids)
     }
 
-    /// Flat terrain far above the layers of these tests, so that every chunk
+    /// Flat terrain far above the chunks of these tests, so that each one
     /// generated is full of `rock` and so shows in the world.
     fn solid(rock: BlockId) -> WorldGenDef {
         WorldGenDef {
@@ -635,6 +699,15 @@ mod tests {
                 rock,
             },
         }
+    }
+
+    /// Terrain so steep that most chunks near height 0 are of more than one
+    /// block.
+    fn steep(rock: BlockId) -> WorldGenDef {
+        let mut def = solid(rock);
+        def.terrain.base_height = 0.0;
+        def.terrain.amplitude = 4096.0;
+        def
     }
 
     /// A world with inline jobs, so that a test decides when each one runs.
@@ -654,7 +727,7 @@ mod tests {
 
         /// What a tick does around `Game::tick`, which here is `game`.
         fn tick<R>(&mut self, game: impl FnOnce(&mut World) -> R) -> R {
-            self.world.receive_columns();
+            self.world.receive_chunks();
             let result = game(&mut self.world);
             self.world.update_stream();
             result
@@ -671,37 +744,34 @@ mod tests {
             self.world.finish_loading();
         }
 
-        fn loaded(&self) -> Vec<ColumnPos> {
+        fn loaded(&self) -> Vec<ChunkPos> {
             self.world.streaming().loaded.keys().copied().collect()
         }
 
         fn chunk_positions(&self) -> Vec<ChunkPos> {
             self.world.inner().chunks().map(|(pos, _)| pos).collect()
         }
-    }
 
-    /// The columns within `reach` chunks of `(x, z)`, in `ColumnPos` order.
-    fn disk(x: i32, z: i32, reach: i32) -> Vec<ColumnPos> {
-        (-reach..=reach)
-            .flat_map(|dx| (-reach..=reach).map(move |dz| (dx, dz)))
-            .filter(|(dx, dz)| dx * dx + dz * dz <= reach * reach)
-            .map(|(dx, dz)| column(x + dx, z + dz))
-            .collect()
+        /// The loaded chunks that are stored as an array of blocks.
+        fn mixed(&self) -> usize {
+            let chunks = self.world.inner().chunks();
+            chunks.filter(|(_, c)| c.uniform().is_none()).count()
+        }
     }
 
     #[test]
-    fn columns_load_nearest_first_and_unload_past_the_margin() {
+    fn chunks_load_nearest_first_in_three_axes_and_unload_past_the_margin() {
         let mut f = Fixture::new();
         let stone = f.ids[2];
-        f.stream(stone, around(0, 0, 3, [0, 1]));
+        f.stream(stone, around(0, 0, 0, 2));
         assert!(f.loaded().is_empty(), "no job has run");
 
-        // Inline jobs run one at a time, so each tick takes one column.
+        // Inline jobs run one at a time, so each tick takes one chunk.
         let mut order = Vec::new();
         while f.jobs.run_one() {
             let before = f.loaded();
             f.tick(|_| ());
-            let new: Vec<ColumnPos> = f
+            let new: Vec<ChunkPos> = f
                 .loaded()
                 .into_iter()
                 .filter(|c| !before.contains(c))
@@ -709,136 +779,182 @@ mod tests {
             assert_eq!(new.len(), 1);
             order.push(new[0]);
         }
-        let distance = |c: &ColumnPos| (c.x() * c.x() + c.z() * c.z(), c.x(), c.z());
-        assert_eq!(order[0], column(0, 0));
+        let distance = |c: &ChunkPos| {
+            let [x, y, z] = [c.x(), c.y(), c.z()];
+            (x * x + y * y + z * z, x, y, z)
+        };
+        assert_eq!(order[0], chunk(0, 0, 0));
         assert!(order.is_sorted_by_key(distance), "{order:?}");
-        assert_eq!(f.loaded(), disk(0, 0, 4), "the radius and one more");
-        assert_eq!(f.chunk_positions().len(), disk(0, 0, 4).len() * 2);
+        assert_eq!(f.loaded(), ball([0, 0, 0], 3), "the radius and one more");
+        assert_eq!(f.chunk_positions(), ball([0, 0, 0], 3));
 
-        // One column over: what is within radius + 2 = 5 stays.
-        f.load(stone, around(1, 0, 3, [0, 1]));
-        assert!(f.world.is_loaded(block_of(-4, 0, 0)), "5 from the centre");
-        // Two over: (-4, 0) is 6 away, and leaves with its chunks.
-        f.load(stone, around(2, 0, 3, [0, 1]));
-        assert!(!f.world.is_loaded(block_of(-4, 0, 0)));
-        assert!(f.chunk_positions().iter().all(|p| p.x() > -4 || p.z() != 0));
+        // One chunk over in y: what is within radius + 2 = 4 stays.
+        f.load(stone, around(0, 1, 0, 2));
+        assert!(f.world.is_loaded(block_of(0, -3, 0)), "4 from the centre");
+        // Two over: (0, -3, 0) is 5 away, and leaves with its blocks.
+        f.load(stone, around(0, 2, 0, 2));
+        assert!(!f.world.is_loaded(block_of(0, -3, 0)));
+        assert!(!f.chunk_positions().contains(&chunk(0, -3, 0)));
         for c in f.loaded() {
-            assert!(disk(2, 0, 5).contains(&c), "{c:?}");
+            assert!(ball([0, 2, 0], 4).contains(&c), "{c:?}");
         }
-        for c in disk(2, 0, 4) {
+        for c in ball([0, 2, 0], 3) {
             assert!(f.loaded().contains(&c), "{c:?}");
         }
     }
 
     #[test]
-    fn only_a_write_of_the_games_is_above_when_its_column_arrived() {
+    fn each_chunk_within_the_radius_has_its_six_neighbours() {
+        let mut f = Fixture::new();
+        let stone = f.ids[2];
+        for [x, y, z] in [[0, 0, 0], [3, -2, 1], [-1, -7, 4]] {
+            f.load(stone, around(x, y, z, 4));
+            for pos in ball([x, y, z], 4) {
+                for side in neighbours(pos) {
+                    assert!(f.world.is_loaded(side.origin()), "{pos:?} {side:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_write_of_the_games_is_above_when_its_chunk_arrived() {
         let mut f = Fixture::new();
         let rock = f.ids[2];
-        let chunk = block_of(0, 0, 0).chunk();
+        let origin = chunk(0, 0, 0);
         // Without a stream, everything is there from the start.
-        assert_eq!(f.world.arrived(chunk), Some(0));
-        let area = around(0, 0, 1, [0, 0]);
+        assert_eq!(f.world.arrived(origin), Some(0));
+        let area = around(0, 0, 0, 1);
         f.stream(rock, area);
-        assert_eq!(f.world.arrived(chunk), None);
+        assert_eq!(f.world.arrived(origin), None);
         f.world.finish_loading();
-        let version = |world: &World| world.inner().chunk(chunk).expect("full").version();
-        assert!(version(&f.world) <= f.world.arrived(chunk).expect("loaded"));
+        let version = |world: &World| world.inner().chunk(origin).expect("full").version();
+        assert!(version(&f.world) <= f.world.arrived(origin).expect("loaded"));
 
         f.world
             .set_block(block_of(0, 0, 0), BlockId::AIR)
             .expect("loaded");
-        assert!(version(&f.world) > f.world.arrived(chunk).expect("loaded"));
+        assert!(version(&f.world) > f.world.arrived(origin).expect("loaded"));
 
         // Out and back: the kept edit comes back as part of what arrived.
-        f.load(rock, around(20, 0, 1, [0, 0]));
-        assert_eq!(f.world.arrived(chunk), None);
+        f.load(rock, around(20, 0, 0, 1));
+        assert_eq!(f.world.arrived(origin), None);
         f.load(rock, area);
         assert_eq!(f.world.block(block_of(0, 0, 0)), BlockId::AIR);
-        assert!(version(&f.world) <= f.world.arrived(chunk).expect("loaded"));
+        assert!(version(&f.world) <= f.world.arrived(origin).expect("loaded"));
     }
 
     #[test]
-    fn a_tick_takes_at_most_16_columns_and_32_are_generated_at_once() {
+    fn single_block_chunks_are_free_and_256_are_generated_at_once() {
         let mut f = Fixture::new();
         let stone = f.ids[2];
-        f.stream(stone, around(0, 0, 8, [0, 0]));
-        assert_eq!(f.world.streaming().generating.len(), 32);
+        f.stream(stone, around(0, 0, 0, 8));
+        assert_eq!(f.world.streaming().generating.len(), 256);
         f.jobs.run_pending(Duration::MAX);
         f.tick(|_| ());
-        assert_eq!(f.loaded().len(), 16);
-        assert_eq!(f.world.chunks_generated(), 16);
-        // The 16 taken made room for 16 more.
-        assert_eq!(f.world.streaming().generating.len(), 32);
+        assert_eq!(f.loaded().len(), 256, "all rock: none counts");
+        assert_eq!(f.world.chunks_generated(), 256);
+        // Those taken made room for as many.
+        assert_eq!(f.world.streaming().generating.len(), 256);
         assert!(f.world.streaming().job_time() > Duration::ZERO);
     }
 
     #[test]
-    fn dropped_results_do_not_count_towards_the_16() {
+    fn a_tick_takes_at_most_64_mixed_chunks() {
         let mut f = Fixture::new();
         let stone = f.ids[2];
-        f.stream(stone, around(0, 0, 8, [0, 0]));
+        let def = steep(stone);
+        let area = around(0, 0, 0, 8);
+        f.tick(|world| world.stream(&def, &area)).expect("valid");
         f.jobs.run_pending(Duration::MAX);
-        // Far away before the 32 results are taken: none is wanted.
-        f.world
-            .stream(&solid(stone), &around(100, 0, 8, [0, 0]))
-            .unwrap();
         f.tick(|_| ());
-        assert!(f.loaded().is_empty());
-        assert_eq!(f.world.chunks_generated(), 32, "all were taken");
+        assert_eq!(f.mixed(), 64);
+        // The rest of the 256 results wait for the next ticks.
+        assert!(f.world.chunks_generated() < 256);
+        f.tick(|_| ());
+        assert!(f.mixed() > 64, "{}", f.mixed());
     }
 
     #[test]
-    fn going_back_and_forth_over_a_border_reloads_nothing() {
+    fn dropped_results_are_all_taken_at_once() {
         let mut f = Fixture::new();
         let stone = f.ids[2];
-        f.load(stone, around(0, 0, 3, [0, 0]));
-        f.load(stone, around(1, 0, 3, [0, 0]));
+        let def = steep(stone);
+        f.tick(|world| world.stream(&def, &around(0, 0, 0, 8)))
+            .expect("valid");
+        f.jobs.run_pending(Duration::MAX);
+        // Far away before the results are taken: none is wanted.
+        f.world.stream(&def, &around(100, 0, 0, 8)).expect("valid");
+        f.tick(|_| ());
+        assert!(f.loaded().is_empty());
+        assert_eq!(f.world.chunks_generated(), 256, "none counted");
+    }
+
+    #[test]
+    fn going_down_and_back_up_reloads_nothing_within_the_margin() {
+        let mut f = Fixture::new();
+        let stone = f.ids[2];
+        f.load(stone, around(0, 0, 0, 3));
+        f.load(stone, around(0, -1, 0, 3));
         let generated = f.world.chunks_generated();
         let version = f.world.inner().version();
-        for x in [0, 1, 0, 1] {
-            f.load(stone, around(x, 0, 3, [0, 0]));
+        for y in [0, -1, 0, -1] {
+            f.load(stone, around(0, y, 0, 3));
         }
         assert_eq!(f.world.chunks_generated(), generated);
         assert_eq!(f.world.inner().version(), version);
     }
 
     #[test]
-    fn edits_survive_a_round_trip_outside_the_layers_too() {
+    fn edits_far_below_and_above_survive_a_long_flight_away_and_back() {
         let mut f = Fixture::new();
         let [grass, _, stone] = f.ids;
-        let area = around(0, 0, 2, [0, 1]);
-        f.load(stone, area);
-
-        let inside = block_of(0, 1, 0);
-        let outside = block_of(0, 5, 0);
-        let below = block_of(0, -3, 0);
-        f.world
-            .set_blocks(&[(inside, grass), (outside, grass), (below, grass)])
-            .unwrap();
-        // A chunk the game empties comes back empty, not as generated.
-        let emptied = block_of(1, 0, 0).chunk();
-        let all_air: Vec<(WorldPos, BlockId)> =
-            Chunk::blocks(f.world.inner().chunk(emptied).expect("loaded"))
-                .map(|(local, _)| (emptied.block(local), BlockId::AIR))
-                .collect();
-        f.world.set_blocks(&all_air).unwrap();
-
-        for round in 0..2 {
-            f.load(stone, around(50, 0, 2, [0, 1]));
-            assert_eq!(f.world.block(inside), BlockId::AIR, "not loaded");
-            assert!(f.chunk_positions().iter().all(|p| p.x() > 10));
-            f.load(stone, area);
-            for pos in [inside, outside, below] {
-                assert_eq!(f.world.block(pos), grass, "{pos:?}, round {round}");
+        let edits = [WorldPos::new(1, -5000, 1), WorldPos::new(1, 5000, 1)];
+        let area = |center: WorldPos, chunks: i64| StreamArea {
+            center: WorldPos::new(center.x + chunks * SIZE, center.y, center.z),
+            radius: 2,
+        };
+        for edit in edits {
+            f.load(stone, area(edit, 0));
+            f.world.set_block(edit, grass).expect("loaded");
+        }
+        for edit in edits {
+            f.load(stone, area(edit, 0));
+            for chunks in (4..=40).step_by(4) {
+                f.load(stone, area(edit, chunks));
             }
-            assert_eq!(f.world.block(WorldPos::new(2, 34, 3)), stone);
-            assert_eq!(f.world.block(emptied.origin()), BlockId::AIR);
-            assert!(f.world.inner().chunk(emptied).is_some());
+            assert!(!f.world.is_loaded(edit));
+            assert_eq!(f.world.block(edit), BlockId::AIR, "not in memory");
+            for chunks in (0..40).rev().step_by(4) {
+                f.load(stone, area(edit, chunks));
+            }
+            f.load(stone, area(edit, 0));
+            assert_eq!(f.world.block(edit), grass, "{edit:?}");
         }
     }
 
     #[test]
-    fn writes_to_columns_not_loaded_are_refused_whole() {
+    fn a_chunk_the_game_empties_comes_back_empty() {
+        let mut f = Fixture::new();
+        let stone = f.ids[2];
+        let area = around(0, 0, 0, 2);
+        f.load(stone, area);
+        let emptied = chunk(1, 0, 0);
+        let all_air: Vec<(WorldPos, BlockId)> =
+            Chunk::blocks(f.world.inner().chunk(emptied).expect("loaded"))
+                .map(|(local, _)| (emptied.block(local), BlockId::AIR))
+                .collect();
+        f.world.set_blocks(&all_air).expect("loaded");
+
+        f.load(stone, around(50, 0, 0, 2));
+        assert!(f.chunk_positions().iter().all(|p| p.x() > 10));
+        f.load(stone, area);
+        assert_eq!(f.world.block(emptied.origin()), BlockId::AIR);
+        assert!(f.world.inner().chunk(emptied).is_some());
+    }
+
+    #[test]
+    fn writes_to_chunks_not_loaded_are_refused_whole() {
         let mut f = Fixture::new();
         let [grass, _, stone] = f.ids;
         let early = WorldPos::new(1000, 0, 0);
@@ -847,7 +963,7 @@ mod tests {
         f.world.set_block(early, grass).unwrap();
 
         // The first request removes what was written before it.
-        f.stream(stone, around(0, 0, 2, [0, 0]));
+        f.stream(stone, around(0, 0, 0, 2));
         assert_eq!(f.world.inner().chunks().count(), 0);
         let near = block_of(0, 0, 0);
         assert!(!f.world.is_loaded(near), "not arrived yet");
@@ -858,7 +974,7 @@ mod tests {
 
         f.world.finish_loading();
         assert!(f.world.is_loaded(near));
-        let far = block_of(20, 0, 0);
+        let far = block_of(0, 20, 0);
         let version = f.world.inner().version();
         assert_eq!(
             f.world.set_blocks(&[(near, grass), (far, grass)]),
@@ -895,82 +1011,58 @@ mod tests {
     fn a_new_revision_replaces_everything_edits_included() {
         let mut f = Fixture::new();
         let [grass, dirt, stone] = f.ids;
-        // Edits kept of a column that left.
-        f.load(stone, around(20, 0, 3, [0, 1]));
+        // Edits kept of a chunk that left.
+        f.load(stone, around(20, 0, 0, 2));
         let kept = block_of(20, 0, 0);
         f.world.set_block(kept, grass).unwrap();
-        // Half loaded, with columns in flight, and edited.
-        f.stream(stone, around(0, 0, 3, [0, 1]));
-        for _ in 0..10 {
+        // Half loaded, with chunks in flight, and edited.
+        f.stream(stone, around(0, 0, 0, 2));
+        for _ in 0..40 {
             f.jobs.run_one();
         }
         f.tick(|_| ());
         let near = block_of(0, 0, 0);
-        let above = block_of(0, 4, 0);
-        f.world
-            .set_blocks(&[(near, grass), (above, grass)])
-            .unwrap();
+        f.world.set_blocks(&[(near, grass)]).unwrap();
         assert!(!f.world.streaming().generating.is_empty());
 
-        f.load(dirt, around(0, 0, 3, [0, 1]));
-        assert_eq!(f.loaded(), disk(0, 0, 4));
+        f.load(dirt, around(0, 0, 0, 2));
+        assert_eq!(f.loaded(), ball([0, 0, 0], 3));
         for (pos, chunk) in f.world.inner().chunks() {
             assert!(chunk.blocks().all(|(_, id)| id == dirt), "{pos:?}");
         }
-        assert_eq!(f.chunk_positions().len(), disk(0, 0, 4).len() * 2);
-        assert_eq!(f.world.block(above), BlockId::AIR);
-        f.load(dirt, around(20, 0, 3, [0, 1]));
+        assert_eq!(f.chunk_positions(), ball([0, 0, 0], 3));
+        f.load(dirt, around(20, 0, 0, 2));
         assert_eq!(f.world.block(kept), dirt, "the kept edit went too");
-
-        // Other layers are another revision: what is outside them goes.
-        f.load(dirt, around(20, 0, 3, [1, 1]));
-        assert!(f.chunk_positions().iter().all(|p| p.y() == 1));
-        assert_eq!(f.chunk_positions().len(), disk(20, 0, 4).len());
     }
 
     #[test]
-    fn a_stale_column_stays_until_replaced_and_leaves_beyond_the_loaded_ring() {
+    fn a_stale_chunk_stays_until_replaced_and_leaves_beyond_the_loaded_shell() {
         let mut f = Fixture::new();
         let [_, dirt, stone] = f.ids;
-        f.load(stone, around(0, 0, 2, [0, 0]));
-        // New definition, one column over, and no job run.
-        f.stream(dirt, around(1, 0, 2, [0, 0]));
+        f.load(stone, around(0, 0, 0, 2));
+        // New definition, one chunk over, and no job run.
+        f.stream(dirt, around(1, 0, 0, 2));
         assert_eq!(f.world.block(block_of(0, 0, 0)), stone);
-        // (-3, 0) is 4 from the centre: inside radius + 2, but stale, and
+        // (-3, 0, 0) is 4 from the centre: inside radius + 2, but stale, and
         // nothing would replace it.
         assert!(!f.world.is_loaded(block_of(-3, 0, 0)));
         assert!(f.world.is_loaded(block_of(-2, 0, 0)));
     }
 
     #[test]
-    fn edits_of_a_stale_column_leave_with_it() {
+    fn edits_of_a_stale_chunk_leave_with_it() {
         let mut f = Fixture::new();
         let [grass, dirt, stone] = f.ids;
-        let area = around(0, 0, 2, [0, 0]);
+        let area = around(0, 0, 0, 2);
         f.load(stone, area);
         let edge = block_of(-3, 0, 0);
         f.world.set_block(edge, grass).unwrap();
-        // One column over: (-3, 0) is stale and beyond radius + 1.
-        f.stream(dirt, around(1, 0, 2, [0, 0]));
+        // One chunk over: (-3, 0, 0) is stale and beyond radius + 1.
+        f.stream(dirt, around(1, 0, 0, 2));
         assert!(!f.world.is_loaded(edge));
 
         f.load(dirt, area);
         assert_eq!(f.world.block(edge), dirt);
-    }
-
-    #[test]
-    fn a_result_made_for_other_layers_is_dropped() {
-        let mut f = Fixture::new();
-        let [_, _, stone] = f.ids;
-        f.stream(stone, around(0, 0, 2, [0, 1]));
-        while f.jobs.run_one() {}
-        // Not through `tick`, which would take the results before the request.
-        f.world
-            .stream(&solid(stone), &around(0, 0, 2, [1, 1]))
-            .expect("valid");
-        f.tick(|_| ());
-        assert!(f.loaded().is_empty());
-        assert!(f.chunk_positions().is_empty());
     }
 
     #[test]
@@ -980,10 +1072,10 @@ mod tests {
         let centre = block_of(0, 0, 0);
         let mut seen = Vec::new();
         for tick in 0..200 {
-            // Three definitions in turn, so that a job every 32 ticks does not
+            // Three definitions in turn, so that a job every 7 ticks does not
             // always see the same one.
-            f.stream(ids[tick % 3], around(0, 0, 4, [0, 0]));
-            // One job a tick: with 32 in flight, a job takes about 32 ticks.
+            f.stream(ids[tick % 3], around(0, 0, 0, 0));
+            // One job a tick: with 7 in flight, a job takes about 7 ticks.
             f.jobs.run_one();
             let block = f.world.block(centre);
             if seen.last() != Some(&block) {
@@ -995,21 +1087,16 @@ mod tests {
     }
 
     #[test]
-    fn requests_over_the_limits_are_refused_and_the_stream_stays() {
+    fn a_radius_above_16_and_unknown_blocks_are_refused_and_the_stream_stays() {
         let mut f = Fixture::new();
         let stone = f.ids[2];
-        f.load(stone, around(0, 0, 1, [0, 0]));
-        let mut ask =
-            |def: WorldGenDef, radius, layers| f.world.stream(&def, &around(5, 5, radius, layers));
-        for (radius, layers) in [
-            (62, [0, 0]),
-            (0, [0, 655]),
-            (u32::MAX, [i32::MIN, i32::MAX]),
-        ] {
+        f.load(stone, around(0, 0, 0, 1));
+        let mut ask = |def: WorldGenDef, radius| f.world.stream(&def, &around(5, 5, 5, radius));
+        for radius in [17, u32::MAX] {
             assert_eq!(
-                ask(solid(stone), radius, layers),
-                Err(StreamError::TooManyChunks),
-                "{radius} {layers:?}"
+                ask(solid(stone), radius),
+                Err(StreamError::RadiusTooLarge),
+                "{radius}"
             );
         }
         let foreign = foreign_block();
@@ -1017,33 +1104,48 @@ mod tests {
             let mut def = solid(stone);
             let terrain = &mut def.terrain;
             *[&mut terrain.surface, &mut terrain.soil, &mut terrain.rock][field] = foreign;
-            assert_eq!(ask(def, 1, [0, 0]), Err(StreamError::UnknownBlock(foreign)));
+            assert_eq!(ask(def, 1), Err(StreamError::UnknownBlock(foreign)));
         }
         f.tick(|_| ());
-        assert_eq!(f.loaded(), disk(0, 0, 2));
+        assert_eq!(f.loaded(), ball([0, 0, 0], 2));
+        assert_eq!(f.world.stream(&solid(stone), &around(0, 0, 0, 16)), Ok(()));
+    }
 
-        // 127² and 25 × 655 chunks are the most.
-        for (radius, layers) in [(61, [0, 0]), (0, [654, 0])] {
-            let area = around(0, 0, radius, layers);
-            assert_eq!(f.world.stream(&solid(stone), &area), Ok(()));
-        }
+    #[test]
+    fn a_jump_across_the_world_unloads_the_old_chunks() {
+        let mut f = Fixture::new();
+        let stone = f.ids[2];
+        let at = |x| StreamArea {
+            center: WorldPos::new(x, 0, 0),
+            radius: 1,
+        };
+        // Nearly 2^59 chunks apart, so the square of the distance passes `i64`.
+        f.load(stone, at(i64::MIN));
+        f.load(stone, at(i64::MAX));
+        // The half of the ball of radius 2 that exists.
+        let expected: Vec<ChunkPos> = ball([0, 0, 0], 2)
+            .into_iter()
+            .filter(|c| c.x() <= 0)
+            .map(|c| chunk(ChunkPos::MAX + c.x(), c.y(), c.z()))
+            .collect();
+        assert_eq!(f.loaded(), expected);
+        assert!(f.chunk_positions().iter().all(|p| p.x() > 0));
     }
 
     #[test]
     fn repeating_a_request_is_the_same_revision() {
         let mut f = Fixture::new();
         let [_, dirt, stone] = f.ids;
-        // A NaN is clamped to the minimum, so it compares equal to itself; so
-        // are the layers in either order.
+        // A NaN is clamped to the minimum, so it compares equal to itself.
         let mut def = solid(stone);
         def.terrain.amplitude = f32::NAN;
-        f.world.stream(&def, &around(0, 0, 1, [0, 1])).unwrap();
-        f.world.stream(&def, &around(0, 0, 1, [1, 0])).unwrap();
+        f.world.stream(&def, &around(0, 0, 0, 1)).unwrap();
+        f.world.stream(&def, &around(0, 0, 0, 1)).unwrap();
         let revision = |f: &Fixture| f.world.streaming().request.as_ref().unwrap().revision;
         assert_eq!(revision(&f), 1);
         // A, B, A are three.
-        f.stream(dirt, around(0, 0, 1, [0, 1]));
-        f.world.stream(&def, &around(0, 0, 1, [0, 1])).unwrap();
+        f.stream(dirt, around(0, 0, 0, 1));
+        f.world.stream(&def, &around(0, 0, 0, 1)).unwrap();
         assert_eq!(revision(&f), 3);
     }
 
@@ -1052,49 +1154,143 @@ mod tests {
         let mut f = Fixture::new();
         let stone = f.ids[2];
         let area = StreamArea {
-            center: WorldPos::new(i32::MAX, 0, i32::MIN),
+            center: WorldPos::new(i64::MAX, i64::MAX, i64::MIN),
             radius: 2,
-            layers: [i32::MAX, ChunkPos::MAX],
         };
         f.load(stone, area);
         let (min, max) = (ChunkPos::MIN, ChunkPos::MAX);
-        // The quarter of the disk of radius 3 that exists.
-        let expected: Vec<ColumnPos> = disk(0, 0, 3)
+        // The eighth of the ball of radius 3 that exists.
+        let expected: Vec<ChunkPos> = ball([0, 0, 0], 3)
             .into_iter()
-            .filter(|c| c.x() <= 0 && c.z() >= 0)
-            .map(|c| column(max + c.x(), min + c.z()))
+            .filter(|c| c.x() <= 0 && c.y() <= 0 && c.z() >= 0)
+            .map(|c| chunk(max + c.x(), max + c.y(), min + c.z()))
             .collect();
         assert_eq!(f.loaded(), expected);
-        assert!(f.chunk_positions().iter().all(|p| p.y() == max));
         assert!(f.world.is_loaded(area.center));
     }
 
     #[test]
-    fn a_long_flight_holds_the_loaded_columns_and_the_kept_edits() {
+    fn a_long_flight_holds_the_loaded_chunks_and_the_kept_edits() {
         let mut f = Fixture::new();
         let [grass, _, stone] = f.ids;
-        f.load(stone, around(0, 0, 3, [0, 1]));
+        f.load(stone, around(0, 0, 0, 2));
         f.world.set_block(block_of(0, 0, 0), grass).unwrap();
-        for x in 0..60 {
-            f.stream(stone, around(x, x / 3, 3, [0, 1]));
-            for _ in 0..12 {
+        for x in 0..40 {
+            f.stream(stone, around(x, x / 3, 0, 2));
+            for _ in 0..40 {
                 f.jobs.run_one();
             }
         }
         f.world.finish_loading();
         let loaded = f.loaded();
-        assert!(loaded.len() <= disk(0, 0, 5).len());
-        let chunks = f.chunk_positions();
-        assert!(chunks.iter().all(|p| loaded.contains(&p.column())));
-        assert_eq!(chunks.len(), loaded.len() * 2);
+        assert!(loaded.len() <= ball([0, 0, 0], 4).len());
+        assert_eq!(f.chunk_positions(), loaded);
         let streaming = f.world.streaming();
-        let kept: Vec<(ColumnPos, usize)> = streaming
-            .kept
-            .iter()
-            .map(|(&c, chunks)| (c, chunks.len()))
-            .collect();
-        assert_eq!(kept, [(column(0, 0), 1)]);
+        let kept: Vec<ChunkPos> = streaming.kept.keys().copied().collect();
+        assert_eq!(kept, [chunk(0, 0, 0)]);
         assert!(streaming.generating.is_empty());
+    }
+
+    /// The sandbox's terrain at its default sliders, seen from where its camera
+    /// starts, but at y = 64, the middle of the ground's range: what the
+    /// memory of a world is measured with (M8b). Copied, since a game is not a
+    /// dependency of the engine.
+    #[test]
+    fn the_default_terrain_holds_at_most_1100_mixed_chunks() {
+        let mut f = Fixture::new();
+        let [grass, dirt, stone] = f.ids;
+        let def = |amplitude| WorldGenDef {
+            seed: 7,
+            terrain: TerrainDef {
+                base_height: 64.0,
+                amplitude,
+                wavelength: 160.0,
+                octaves: 5,
+                roughness: 0.5,
+                soil_depth: 3,
+                surface: grass,
+                soil: dirt,
+                rock: stone,
+            },
+        };
+        let area = StreamArea {
+            center: WorldPos::new(0, 64, 200),
+            radius: 12,
+        };
+        // The default, another terrain (flat, so that rock replaces what was
+        // mixed and the other way round), and the default again.
+        for amplitude in [56.0, 0.0, 56.0] {
+            f.tick(|world| world.stream(&def(amplitude), &area))
+                .expect("valid");
+            f.world.finish_loading();
+            let mixed = f.mixed();
+            assert!(mixed > 0 && mixed <= 1100, "{amplitude}: {mixed}");
+        }
+    }
+
+    /// The log's entries from `from` on.
+    fn changes(f: &Fixture, from: u64) -> Option<Vec<ChunkPos>> {
+        f.world.changes_since(from).map(Iterator::collect)
+    }
+
+    #[test]
+    fn the_log_says_which_chunks_arrived_left_and_were_written() {
+        let mut f = Fixture::new();
+        let [grass, _, stone] = f.ids;
+        let area = around(0, 0, 0, 1);
+        let start = f.world.change_count();
+        f.stream(stone, area);
+        assert_eq!(changes(&f, start), None, "the first request resets it");
+        let asked = f.world.change_count();
+        assert_eq!(changes(&f, asked), Some(Vec::new()));
+
+        f.world.finish_loading();
+        let mut arrived = changes(&f, asked).expect("kept");
+        arrived.sort_unstable();
+        assert_eq!(arrived, ball([0, 0, 0], 2));
+
+        // A batch is one entry a chunk, however its blocks are ordered.
+        let written = f.world.change_count();
+        let mut batch: Vec<(WorldPos, BlockId)> = (0..10_000)
+            .map(|i: i64| {
+                let (x, y, z) = (i % SIZE, i / (SIZE * SIZE), i / SIZE % SIZE);
+                (WorldPos::new(x, y, z), grass)
+            })
+            .collect();
+        f.world.set_blocks(&batch).expect("loaded");
+        assert_eq!(changes(&f, written), Some(vec![chunk(0, 0, 0)]));
+        batch.truncate(2);
+        batch.insert(1, (block_of(1, 0, 0), grass));
+        let written = f.world.change_count();
+        f.world.set_blocks(&batch).expect("loaded");
+        let both = vec![chunk(0, 0, 0), chunk(1, 0, 0)];
+        assert_eq!(changes(&f, written), Some(both));
+
+        let left = f.world.change_count();
+        f.load(stone, around(100, 0, 0, 1));
+        let entries = changes(&f, left).expect("kept");
+        for pos in ball([0, 0, 0], 2).into_iter().chain(ball([100, 0, 0], 2)) {
+            assert!(entries.contains(&pos), "{pos:?}");
+        }
+    }
+
+    #[test]
+    fn the_log_keeps_its_last_8192_entries() {
+        let mut f = Fixture::new();
+        let stone = f.ids[2];
+        f.load(stone, around(0, 0, 0, 0));
+        let start = f.world.change_count();
+        for i in 0..LOG_LENGTH {
+            let id = [BlockId::AIR, stone][i % 2];
+            f.world.set_block(block_of(0, 0, 0), id).expect("loaded");
+        }
+        assert_eq!(changes(&f, start).expect("all kept").len(), LOG_LENGTH);
+        f.world
+            .set_block(block_of(0, 0, 0), BlockId::AIR)
+            .expect("loaded");
+        assert_eq!(changes(&f, start), None);
+        assert_eq!(changes(&f, start + 1).expect("kept").len(), LOG_LENGTH);
+        assert_eq!(changes(&f, f.world.change_count()), Some(Vec::new()));
     }
 
     /// Streams hills around a point that moves one chunk a tick.
@@ -1118,8 +1314,8 @@ mod tests {
             def.terrain.base_height = 40.0;
             def.terrain.amplitude = 30.0;
             def.terrain.octaves = 3;
-            let x = i32::try_from(input.tick.0.min(3)).expect("small");
-            world.stream(&def, &around(x, 0, 2, [0, 2])).expect("valid");
+            let x = i64::try_from(input.tick.0.min(3)).expect("small");
+            world.stream(&def, &around(x, 1, 0, 2)).expect("valid");
         }
 
         fn present(&self, _: &PresentInput, _: &mut Frame) {}
@@ -1137,26 +1333,23 @@ mod tests {
             }
             runner.finish_loading();
         }
-        // Which columns beyond radius + 1 stayed depends on when each arrived,
+        // Which chunks beyond radius + 1 stayed depends on when each arrived,
         // so the comparison is over the ones every run has.
-        for c in disk(3, 0, 3) {
-            for y in 0..3 {
-                let pos = chunk_pos(c, y);
-                let [a, b] = [&threaded, &inline].map(|r| {
-                    assert!(r.world().is_loaded(pos.origin()), "{pos:?}");
-                    r.world().inner().chunk(pos)
-                });
-                assert_eq!(a.is_some(), b.is_some(), "{pos:?}");
-                if let (Some(a), Some(b)) = (a, b) {
-                    assert!(a.blocks().eq(b.blocks()), "{pos:?}");
-                }
+        for pos in ball([3, 1, 0], 3) {
+            let [a, b] = [&threaded, &inline].map(|r| {
+                assert!(r.world().is_loaded(pos.origin()), "{pos:?}");
+                r.world().inner().chunk(pos)
+            });
+            assert_eq!(a.is_some(), b.is_some(), "{pos:?}");
+            if let (Some(a), Some(b)) = (a, b) {
+                assert!(a.blocks().eq(b.blocks()), "{pos:?}");
             }
         }
     }
 
     #[test]
-    fn a_column_arrives_at_the_start_of_a_tick() {
-        /// Records how many ticks found the origin's column loaded.
+    fn a_chunk_arrives_at_the_start_of_a_tick() {
+        /// Records how many ticks found the origin's chunk loaded.
         #[derive(Debug, Default)]
         struct Watch {
             hills: Hills,
@@ -1169,7 +1362,7 @@ mod tests {
             }
 
             fn tick(&mut self, input: &TickInput, world: &mut World) {
-                self.loaded.push(world.is_loaded(WorldPos::new(0, 0, 0)));
+                self.loaded.push(world.is_loaded(WorldPos::new(0, 32, 0)));
                 self.hills.tick(input, world);
             }
 

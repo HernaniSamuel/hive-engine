@@ -54,7 +54,7 @@ pub(crate) struct ChunkPlan {
     pub(crate) upload: Vec<usize>,
     /// Stored origins the scene no longer has (for this kind of geometry), in
     /// origin order.
-    pub(crate) free: Vec<[i32; 3]>,
+    pub(crate) free: Vec<[i64; 3]>,
 }
 
 /// Compares the scene's chunks whose geometry `wanted` accepts with the stored
@@ -64,7 +64,7 @@ pub(crate) struct ChunkPlan {
 /// the rule is tested without a GPU.
 pub(crate) fn plan_chunks<T>(
     scene: &[SceneChunk<'_>],
-    stored: &BTreeMap<[i32; 3], T>,
+    stored: &BTreeMap<[i64; 3], T>,
     version: impl Fn(&T) -> u64,
     wanted: impl Fn(&ChunkGeometry<'_>) -> bool,
 ) -> ChunkPlan {
@@ -79,7 +79,7 @@ pub(crate) fn plan_chunks<T>(
     // One sorted copy of the wanted origins, searched for each stored one:
     // right whatever the scene holds (a repeated origin included), at the cost
     // of one allocation a frame, small beside the scene's own work.
-    let mut present: Vec<[i32; 3]> = scene
+    let mut present: Vec<[i64; 3]> = scene
         .iter()
         .filter(|chunk| wanted(&chunk.geometry))
         .map(|chunk| chunk.origin)
@@ -231,7 +231,7 @@ pub(crate) struct CubePainter {
     count: u32,
     /// The chunks' buffers by origin: the scene's last, in `ChunkPos` order of
     /// their origins (a fixed draw order, ADR 0004).
-    chunks: BTreeMap<[i32; 3], ChunkBuffer>,
+    chunks: BTreeMap<[i64; 3], ChunkBuffer>,
 }
 
 impl CubePainter {
@@ -936,7 +936,7 @@ mod tests {
 
     // The decision of what to upload and free.
 
-    fn chunk(origin: [i32; 3], version: u64) -> SceneChunk<'static> {
+    fn chunk(origin: [i64; 3], version: u64) -> SceneChunk<'static> {
         SceneChunk {
             origin,
             size: 32,
@@ -945,7 +945,7 @@ mod tests {
         }
     }
 
-    fn mesh_chunk(origin: [i32; 3], version: u64) -> SceneChunk<'static> {
+    fn mesh_chunk(origin: [i64; 3], version: u64) -> SceneChunk<'static> {
         static EMPTY: ChunkMesh = ChunkMesh {
             vertices: Vec::new(),
             indices: Vec::new(),
@@ -958,11 +958,11 @@ mod tests {
         }
     }
 
-    fn stored(chunks: &[([i32; 3], u64)]) -> BTreeMap<[i32; 3], u64> {
+    fn stored(chunks: &[([i64; 3], u64)]) -> BTreeMap<[i64; 3], u64> {
         chunks.iter().copied().collect()
     }
 
-    fn plan(scene: &[SceneChunk<'_>], stored: &BTreeMap<[i32; 3], u64>) -> ChunkPlan {
+    fn plan(scene: &[SceneChunk<'_>], stored: &BTreeMap<[i64; 3], u64>) -> ChunkPlan {
         plan_chunks(
             scene,
             stored,

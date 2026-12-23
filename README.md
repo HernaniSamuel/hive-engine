@@ -39,9 +39,10 @@ terrain unloads and returns, but not saved; moving a slider of the terrain
 discards them.
 
 The key left of `1` hides and shows the debug panel, which scrolls when it is
-taller than the window. In the terrain it comes with a map of the columns of
-chunks around the camera, in the top-right corner, colored by how far each has
-got: waiting, generating, loaded or drawn.
+taller than the window. In the terrain it comes with a map of the chunks around
+the camera in the top-right corner, seen from above (at its height) and under
+that from the side (from the south, up is up), colored by how far each chunk has
+got: waiting, generating, loaded and not meshed, drawn, or nothing to draw.
 
 Desktop:
 
@@ -54,11 +55,12 @@ cargo run -p sandbox -- --tick-rate 2   # 2 ticks/s: the steps show
 In the terrain, on desktop and in the browser, F plays a recorded flight, a
 minute long and repeating, and stops it, leaving the camera where it is. While
 it plays, the movement keys and the mouse do nothing, and there is no editing,
-outline, crosshair or cube. Two things are desktop
+outline, crosshair or cube. These are desktop
 only, each alone on the command line:
 
 ```sh
 cargo run --release -p sandbox -- --benchmark             # fly it, print the frame times
+cargo run --release -p sandbox -- --benchmark vertical    # the same, down underground and up
 cargo run -p sandbox -- --record my.flight                # R records a flight of your own
 ```
 

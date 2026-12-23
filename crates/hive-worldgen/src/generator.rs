@@ -1,5 +1,5 @@
 //! The ordered stages that make a chunk (ADR 0019), and the definition a game
-//! gives to get the engine's own (ADR 0021).
+//! gives to get the engine's own (ADR 0025).
 
 use hive_world::{BlockId, ChunkBlocks, ChunkPos, is_valid_name};
 
@@ -8,7 +8,7 @@ use crate::stage::{Stage, StageContext};
 use crate::terrain::{Terrain, TerrainDef};
 
 /// What a game says about the world to generate: the seed and each engine
-/// stage's settings, as plain data (ADR 0021).
+/// stage's settings, as plain data (ADR 0025).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WorldGenDef {
     /// The world's seed: every stage's seeds come from it.
@@ -74,12 +74,14 @@ impl Generator {
 
     /// Generates the chunk at `pos` into `out`: clears it to air, then runs the
     /// stages in order. What `out` held before does not matter, so one can be
-    /// reused from chunk to chunk.
+    /// reused from chunk to chunk. A chunk that comes out as a single block is
+    /// left compact ([`ChunkBlocks::compact`]).
     pub fn generate(&self, pos: ChunkPos, out: &mut ChunkBlocks) {
         out.fill(BlockId::AIR);
         for (stage_seed, stage) in &self.stages {
             stage.run(&StageContext::new(pos, *stage_seed), out);
         }
+        out.compact();
     }
 }
 
@@ -132,7 +134,7 @@ mod tests {
         LocalPos::new(1, 2, 3).expect("in range")
     }
 
-    fn pos(x: i32, y: i32, z: i32) -> ChunkPos {
+    fn pos(x: i64, y: i64, z: i64) -> ChunkPos {
         ChunkPos::new(x, y, z).expect("in range")
     }
 
@@ -175,6 +177,32 @@ mod tests {
         assert!(seen.iter().all(|s| s.position == pos(4, -5, 6)));
         let written: Vec<_> = out.blocks().filter(|&(_, id)| id != BlockId::AIR).collect();
         assert_eq!(written, [(probed(), dirt)]);
+    }
+
+    /// Writes one block into every position, one by one.
+    struct Paint(BlockId);
+
+    impl Stage for Paint {
+        #[allow(clippy::unnecessary_literal_bound)]
+        fn name(&self) -> &str {
+            "test:paint"
+        }
+
+        fn run(&self, _: &StageContext, blocks: &mut ChunkBlocks) {
+            let all: Vec<LocalPos> = blocks.blocks().map(|(local, _)| local).collect();
+            for local in all {
+                blocks.set(local, self.0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_chunk_written_block_by_block_into_one_block_comes_out_compact() {
+        let [stone, _] = two_blocks();
+        let mut out = ChunkBlocks::new();
+        Generator::with_stages(1, vec![Box::new(Paint(stone))]).generate(pos(0, 0, 0), &mut out);
+        assert!(format!("{out:?}").contains("compact: true"), "{out:?}");
+        assert!(out.blocks().all(|(_, id)| id == stone));
     }
 
     #[test]

@@ -166,13 +166,13 @@ pub(crate) fn gauge(metrics: &Metrics, metric: Metric) -> u64 {
 /// block of linear `color` at each of `cells` (chunk-local, each in `0..32`),
 /// made by the face-culling mesher: six quads for a block that touches no
 /// other, so the cells are meant to be apart.
-pub(crate) fn block_mesh(cells: &[[i32; 3]], color: [f32; 3]) -> ChunkMesh {
+pub(crate) fn block_mesh(cells: &[[i64; 3]], color: [f32; 3]) -> ChunkMesh {
     mesh_of_blocks(&CullingMesher, cells, color, None)
 }
 
 /// [`block_mesh`] made by the naive mesher: six quads for every block, the
 /// faces between touching blocks included.
-pub(crate) fn naive_block_mesh(cells: &[[i32; 3]], color: [f32; 3]) -> ChunkMesh {
+pub(crate) fn naive_block_mesh(cells: &[[i64; 3]], color: [f32; 3]) -> ChunkMesh {
     mesh_of_blocks(&NaiveMesher, cells, color, None)
 }
 
@@ -180,7 +180,7 @@ pub(crate) fn naive_block_mesh(cells: &[[i32; 3]], color: [f32; 3]) -> ChunkMesh
 /// +X, −X, +Y, −Y, +Z, −Z) shows layer `layers[i]`, and `color` where the
 /// renderer has no such layer.
 pub(crate) fn textured_block_mesh(
-    cells: &[[i32; 3]],
+    cells: &[[i64; 3]],
     color: [f32; 3],
     layers: [usize; 6],
 ) -> ChunkMesh {
@@ -191,7 +191,7 @@ pub(crate) fn textured_block_mesh(
 /// [`textured_block_mesh`] says when `layers` is given.
 fn mesh_of_blocks(
     mesher: &dyn Mesher,
-    cells: &[[i32; 3]],
+    cells: &[[i64; 3]],
     color: [f32; 3],
     layers: Option<[usize; 6]>,
 ) -> ChunkMesh {

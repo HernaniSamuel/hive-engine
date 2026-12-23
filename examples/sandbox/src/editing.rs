@@ -200,7 +200,7 @@ impl Editing {
             Act::Place => {
                 // No block in the camera's own cell. With the camera inside a
                 // block there is no cell before it, so nothing is placed.
-                let camera = WorldPos::from(eye.floor().as_ivec3());
+                let camera = WorldPos::from(eye.floor().as_i64vec3());
                 target()
                     .and_then(|hit| hit.before)
                     .filter(|&cell| cell != camera)

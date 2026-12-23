@@ -80,7 +80,7 @@ pub(crate) struct Case {
     pub(crate) kind: Kind,
     seed: u64,
     settings: Settings,
-    chunk: [i32; 3],
+    chunk: [i64; 3],
     pub(crate) expected: u64,
 }
 
@@ -89,7 +89,7 @@ const fn case(
     kind: Kind,
     seed: u64,
     settings: Settings,
-    chunk: [i32; 3],
+    chunk: [i64; 3],
     expected: u64,
 ) -> Case {
     Case {
@@ -102,8 +102,12 @@ const fn case(
     }
 }
 
-const MIN: i32 = ChunkPos::MIN;
-const MAX: i32 = ChunkPos::MAX;
+/// The chunk of the block `i32::MIN` and that of `i32::MAX`, on any axis.
+const I32_MIN: i64 = (i32::MIN / 32) as i64;
+const I32_MAX: i64 = (i32::MAX / 32) as i64;
+/// The first and the last chunk of the world.
+const MIN: i64 = ChunkPos::MIN;
+const MAX: i64 = ChunkPos::MAX;
 
 /// Every case, in the order the WebAssembly check numbers them.
 #[rustfmt::skip] // One case per line.
@@ -117,13 +121,20 @@ pub(crate) const CASES: &[Case] = {
         case("hills of another seed", Surface, 999, HILLS, [0, 1, 0], 0x365c58c2c7631854),
         case("rugged, the highest seed", Surface, u64::MAX, RUGGED, [2, -1, -7], 0x59879940dce63f65),
         case("mountains", Surface, 12_345, MOUNTAINS, [10, -23, -20], 0x2035b1109259d455),
-        case("hills at the highest x and z", Surface, 7, HILLS, [MAX, 2, MAX], 0x8615ec54003ec594),
-        case("hills at the lowest x and z", Surface, 0, HILLS, [MIN, 1, MIN], 0xf51c96342c7ad4ed),
-        case("finest noise far out", Surface, 42, FINEST, [MAX, 0, MIN], 0xb6ec9df656c211d5),
+        case("hills at the highest x and z", Surface, 7, HILLS, [I32_MAX, 2, I32_MAX], 0x8615ec54003ec594),
+        case("hills at the lowest x and z", Surface, 0, HILLS, [I32_MIN, 1, I32_MIN], 0xf51c96342c7ad4ed),
+        case("finest noise far out", Surface, 42, FINEST, [I32_MAX, 0, I32_MIN], 0xb6ec9df656c211d5),
         case("sky", Sky, 7, HILLS, [0, 4, 0], 0xeb05052ea5b62325),
-        case("the highest chunk", Sky, 7, HILLS, [0, MAX, 0], 0xeb05052ea5b62325),
+        case("the highest i32 chunk", Sky, 7, HILLS, [0, I32_MAX, 0], 0xeb05052ea5b62325),
         case("deep", Deep, 7, HILLS, [0, -1, 0], 0x6f2b1c315cc02325),
-        case("the lowest chunk", Deep, 7, HILLS, [MIN, MIN, MAX], 0x6f2b1c315cc02325),
+        case("the lowest i32 chunk", Deep, 7, HILLS, [I32_MIN, I32_MIN, I32_MAX], 0x6f2b1c315cc02325),
+        // Beyond `i32` (ADR 0024). Blocks near 2^35, where `f64` is still
+        // exact, and at the ends of the world, where it is not.
+        case("hills beyond i32", Surface, 7, HILLS, [1 << 30, 2, -(1 << 30)], 0x73fa9fe748a36ebf),
+        case("rugged beyond i32", Surface, 7, RUGGED, [-(1 << 45) - 3, -1, (1 << 40) + 7], 0x1f635c755af05516),
+        case("finest noise at the ends of the world", Surface, 42, FINEST, [MAX, 0, MIN], 0x9274e6d6b4fdd325),
+        case("the last chunk of the world", Sky, 7, HILLS, [MAX, MAX, MAX], 0xeb05052ea5b62325),
+        case("the first chunk of the world", Deep, 7, HILLS, [MIN, MIN, MIN], 0x6f2b1c315cc02325),
     ]
 };
 

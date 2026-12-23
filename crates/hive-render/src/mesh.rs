@@ -91,7 +91,7 @@ pub(crate) struct MeshPainter {
     scratch: Vec<[f32; 3]>,
     /// The chunks' buffers by origin: the scene's last, in origin order (a
     /// fixed draw order, ADR 0004).
-    chunks: BTreeMap<[i32; 3], MeshBuffer>,
+    chunks: BTreeMap<[i64; 3], MeshBuffer>,
 }
 
 impl MeshPainter {
@@ -413,14 +413,14 @@ mod tests {
     /// of cells `[0, 0, 0]` to `[6, 0, 0]` (two apart) are all in view of the
     /// origin camera: their `+Z` faces lie at z = -7, where the view is 9.8
     /// blocks wide.
-    const ORIGIN: [i32; 3] = [-4, -1, -8];
+    const ORIGIN: [i64; 3] = [-4, -1, -8];
 
     fn grey(srgb: f32) -> [f32; 3] {
         [srgb_to_linear(srgb); 3]
     }
 
     /// A chunk carrying `mesh` at `origin`, as `version` says.
-    fn with(origin: [i32; 3], version: u64, mesh: &ChunkMesh) -> SceneChunk<'_> {
+    fn with(origin: [i64; 3], version: u64, mesh: &ChunkMesh) -> SceneChunk<'_> {
         SceneChunk {
             origin,
             size: 32,
@@ -471,7 +471,7 @@ mod tests {
     /// Whether the pixel where the origin camera sees the middle of the `+Z`
     /// face of the block at `cell` of a chunk at `origin` is not the clear
     /// color.
-    fn block_is_drawn(rgba: &[u8], origin: [i32; 3], cell: [i32; 3]) -> bool {
+    fn block_is_drawn(rgba: &[u8], origin: [i64; 3], cell: [i64; 3]) -> bool {
         let middle = [0, 1, 2].map(|a| (origin[a] + cell[a]) as f32 + 0.5);
         let at = pixel_of(
             &origin_camera(),
@@ -731,7 +731,7 @@ mod tests {
     fn a_mesh_that_grows_past_its_buffers_draws_all_its_blocks() {
         let mut target = offscreen(WIDTH, HEIGHT);
         let small = block_mesh(&[[0, 0, 0]], grey(0.8));
-        let cells: Vec<[i32; 3]> = (0..4).map(|i| [i * 2, 0, 0]).collect();
+        let cells: Vec<[i64; 3]> = (0..4).map(|i| [i * 2, 0, 0]).collect();
         let big = block_mesh(&cells, grey(0.8));
 
         draw_on(&mut target, &[with(ORIGIN, 1, &small)]);
@@ -791,8 +791,8 @@ mod tests {
         let mesh = block_mesh(&[[0, 0, 0]], grey(0.8));
         // A grid of 11 by 3 blocks in view at z = -11, where the view is 15
         // blocks wide.
-        let count = INITIAL_CHUNKS as i32 * 2 + 1;
-        let origins: Vec<[i32; 3]> = (0..count).map(|i| [i % 11 - 5, i / 11 - 1, -12]).collect();
+        let count = INITIAL_CHUNKS as i64 * 2 + 1;
+        let origins: Vec<[i64; 3]> = (0..count).map(|i| [i % 11 - 5, i / 11 - 1, -12]).collect();
         let scene: Vec<SceneChunk<'_>> = origins.iter().map(|&o| with(o, 1, &mesh)).collect();
         let (rgba, _) = draw_on(&mut target, &scene);
         // The ends and the middle: with one origin wrong, one of them is

@@ -13,9 +13,10 @@ use hive_platform::window::winit::keyboard::KeyCode;
 use hive_render::UiFrame;
 use hive_render::egui::{self, ClippedPrimitive, TexturesDelta};
 
+use super::chunks::ChunkCache;
 use super::drawing::only_culling;
 use super::history::FrameHistory;
-use super::map::{self, ColumnMap};
+use super::map::{self, ChunkMap};
 use super::panel::{
     self, FRAME, FRAME_WORK, PanelData, ReloadFailure, SIM_TICKS, UI, WORLDGEN, WORLDGEN_CHUNKS,
 };
@@ -65,7 +66,7 @@ pub(super) fn record_chunks_generated(metrics: &mut Metrics, before: u64, total:
     }
 }
 
-/// Records `worldgen` for the open frame: the time the jobs took for the columns
+/// Records `worldgen` for the open frame: the time the jobs took for the chunks
 /// taken in it, from the world's running total before its ticks (`before`) and
 /// after them (`total`). A frame that took none records nothing.
 pub(super) fn record_worldgen_time(metrics: &mut Metrics, before: Duration, total: Duration) {
@@ -152,9 +153,9 @@ pub(super) struct Shown<'a> {
     pub(super) history: &'a FrameHistory,
     /// The reloads listed in red.
     pub(super) failed: Failed<'a>,
-    /// The state of the columns, in its own window; `None` in a world that
-    /// does not stream.
-    pub(super) map: Option<&'a ColumnMap>,
+    /// The geometry of the chunks, which the panel's map of a streamed world
+    /// reads.
+    pub(super) chunks: &'a ChunkCache,
 }
 
 /// What the panel drew in one frame, ready for `render` to paint.
@@ -243,7 +244,7 @@ impl DebugPanel {
 
     /// Runs the panel for one frame on `input`: shows `metrics`, `settings`,
     /// the game's parameters and what is in `shown` (with the map's window, if
-    /// there is one), delivers a changed parameter to the game through
+    /// the world streams), delivers a changed parameter to the game through
     /// `runner` (it reaches the next tick), and tessellates.
     ///
     /// Records `ui`, the time of all that, in `metrics`; the panel itself
@@ -288,6 +289,8 @@ impl DebugPanel {
             .extend((0..count).map(|index| runner.param_value(param_id(index))));
         self.after.clone_from(&self.before);
 
+        // Read here, inside what `ui` times.
+        let map = ChunkMap::new(runner.world(), shown.chunks);
         let mut data = PanelData {
             metrics,
             history: shown.history,
@@ -303,7 +306,7 @@ impl DebugPanel {
         };
         let output = self.ctx.run_ui(input, |ui| {
             panel::show(ui.ctx(), &mut data);
-            if let Some(map) = shown.map {
+            if let Some(map) = &map {
                 map::show(ui.ctx(), map);
             }
         });
@@ -452,7 +455,6 @@ mod tests {
             let area = StreamArea {
                 center: WorldPos::new(0, 0, 0),
                 radius: 3,
-                layers: [0, 0],
             };
             world.stream(&def, &area).expect("valid");
         }
@@ -486,14 +488,15 @@ mod tests {
         // Three ticks of 33 ms in one frame: the jobs run after them.
         assert_eq!(frame(&mut metrics, 101), 3);
         assert_eq!(gauge(&metrics), None);
-        // 32 columns were being generated; the next ticks take 16 each.
+        // 256 chunks were being generated; the ticks of one frame take them
+        // all, 64 mixed ones at most each.
         assert_eq!(frame(&mut metrics, 101), 3);
-        assert_eq!(gauge(&metrics), Some((32, 32)));
-        // The rest of the 49 columns within 4 chunks, and then none.
+        assert_eq!(gauge(&metrics), Some((256, 256)));
+        // The last of the 257 chunks within 4 of the centre's, and then none.
         assert_eq!(frame(&mut metrics, 101), 3);
-        assert_eq!(gauge(&metrics), Some((17, 32)));
+        assert_eq!(gauge(&metrics), Some((1, 256)));
         assert_eq!(frame(&mut metrics, 101), 3);
-        assert_eq!(gauge(&metrics), Some((0, 32)));
+        assert_eq!(gauge(&metrics), Some((0, 256)));
     }
 
     /// Whether some text of `shape` contains `wanted`.
@@ -529,7 +532,6 @@ mod tests {
     fn panel_says<G: Game>(panel: &mut DebugPanel, runner: &mut Runner<G>, wanted: &str) -> bool {
         let mut chunks = ChunkSettings::default();
         let cache = ChunkCache::new(runner.world().inner().registry(), runner.jobs());
-        let map = ColumnMap::new(runner.world(), &cache);
         // egui only lays a new window out in its first frame.
         let [_, mut output] = [(); 2].map(|()| {
             let mut output = panel.show(
@@ -540,7 +542,7 @@ mod tests {
                 Shown {
                     history: &FrameHistory::default(),
                     failed: Failed::default(),
-                    map: map.as_ref(),
+                    chunks: &cache,
                 },
             );
             // Nothing paints it; clearing is what egui's debug check asks.
@@ -568,7 +570,7 @@ mod tests {
         let mut panel = DebugPanel::new(TickRate::DEFAULT);
         let line = "streamed world";
         assert!(!panel_says(&mut panel, &mut runner, line), "no request yet");
-        // Said as soon as the game asks, before any column arrives.
+        // Said as soon as the game asks, before any chunk arrives.
         runner.step();
         assert!(panel_says(&mut panel, &mut runner, line));
         assert!(!panel_says(&mut panel, &mut runner, "drawn as culling"));
@@ -585,13 +587,20 @@ mod tests {
         let mut runner = Runner::with_jobs(Terrain, TickRate::DEFAULT, Jobs::inline()).unwrap();
         let mut panel = DebugPanel::new(TickRate::DEFAULT);
         runner.step();
-        for text in ["waiting", "generating", "not meshed", "drawn", "edited"] {
+        for text in [
+            "waiting",
+            "generating",
+            "not meshed",
+            "drawn",
+            "nothing to draw",
+            "edited",
+        ] {
             assert!(panel_says(&mut panel, &mut runner, text), "{text}");
         }
     }
 
     #[test]
-    fn worldgen_is_timed_only_in_a_frame_that_took_columns() {
+    fn worldgen_is_timed_only_in_a_frame_that_took_chunks() {
         let mut metrics = Metrics::new();
         record_worldgen_time(
             &mut metrics,

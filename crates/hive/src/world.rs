@@ -1,23 +1,23 @@
 //! The world as a game sees it: blocks read and written by position, and
 //! terrain streamed around a centre, in [`Game::tick`](crate::Game::tick) only
-//! (ADR 0013, 0021).
+//! (ADR 0013, 0025).
 
 use std::fmt;
 use std::time::Duration;
 
 use hive_jobs::Jobs;
 use hive_physics::{Ray, RayHit};
-use hive_world::{BlockId, BlockRegistry, ChunkPos, ColumnPos, WorldError, WorldPos};
+use hive_world::{BlockId, BlockRegistry, ChunkPos, WorldError, WorldPos};
 use hive_worldgen::WorldGenDef;
 
-use crate::streaming::{ColumnStatus, StreamArea, StreamError, Streaming};
+use crate::streaming::{ChunkStatus, Slice, StreamArea, StreamError, Streaming};
 
 /// Why [`World::set_block`] or [`World::set_blocks`] refused a write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditError {
     /// The block is not one this game declared.
     UnknownBlock(BlockId),
-    /// The column of this position is not loaded ([`World::is_loaded`]).
+    /// The chunk of this position is not loaded ([`World::is_loaded`]).
     NotLoaded(WorldPos),
 }
 
@@ -51,8 +51,8 @@ impl std::error::Error for EditError {}
 /// stay behind it, for engine systems.
 ///
 /// Reading a position no write has reached gives [`BlockId::AIR`]; the world
-/// has no edge (every `i32` coordinate is valid). A world that streams holds
-/// only the columns of chunks near its centre: ask [`is_loaded`](Self::is_loaded)
+/// has no edge (every `i64` coordinate is valid). A world that streams holds
+/// only the chunks near its centre: ask [`is_loaded`](Self::is_loaded)
 /// before trusting air.
 #[derive(Debug)]
 pub struct World {
@@ -81,9 +81,9 @@ impl World {
         &self.inner
     }
 
-    /// Takes the columns that are ready into the world. The simulation calls
+    /// Takes the chunks that are ready into the world. The simulation calls
     /// it before each [`Game::tick`](crate::Game::tick).
-    pub(crate) fn receive_columns(&mut self) {
+    pub(crate) fn receive_chunks(&mut self) {
         self.streaming.receive(&mut self.inner);
     }
 
@@ -112,17 +112,17 @@ impl World {
         self.streaming.job_time()
     }
 
-    /// The column the stream is centred on, or `None` in a world that does not
+    /// The chunk the stream is centred on, or `None` in a world that does not
     /// stream.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub(crate) fn stream_center(&self) -> Option<ColumnPos> {
+    pub(crate) fn stream_center(&self) -> Option<ChunkPos> {
         self.streaming.center()
     }
 
-    /// Whether `column` is in the world, as [`is_loaded`](Self::is_loaded).
+    /// Whether the chunk at `pos` is loaded, as [`is_loaded`](Self::is_loaded).
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub(crate) fn is_column_loaded(&self, column: ColumnPos) -> bool {
-        self.streaming.is_loaded(column)
+    pub(crate) fn is_chunk_loaded(&self, pos: ChunkPos) -> bool {
+        self.streaming.is_loaded(pos)
     }
 
     /// The world's version once streaming had stored the chunk at `pos`, as
@@ -132,24 +132,31 @@ impl World {
         self.streaming.arrived(pos)
     }
 
-    /// A number that grows each time the set of loaded columns changes.
+    /// The number the next change to the stream's chunks will take, as
+    /// [`Streaming::change_count`].
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub(crate) fn loaded_changes(&self) -> u64 {
-        self.streaming.loaded_changes()
+    pub(crate) fn change_count(&self) -> u64 {
+        self.streaming.change_count()
     }
 
-    /// The columns being generated.
+    /// The chunks that arrived, left or were written from change `from` on, as
+    /// [`Streaming::changes_since`].
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn changes_since(&self, from: u64) -> Option<impl Iterator<Item = ChunkPos>> {
+        self.streaming.changes_since(from)
+    }
+
+    /// The chunks being generated.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn generating(&self) -> usize {
         self.streaming.generating()
     }
 
-    /// How far the map of the columns reaches, and the status of each column
-    /// in it, as [`Streaming::statuses`]. `None` in a world that does not
-    /// stream.
+    /// How far the map reaches, and the status of each chunk of `slice`, as
+    /// [`Streaming::slice_statuses`]. `None` in a world that does not stream.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub(crate) fn column_statuses(&self) -> Option<(u32, Vec<ColumnStatus>)> {
-        self.streaming.statuses()
+    pub(crate) fn slice_statuses(&self, slice: Slice) -> Option<(u32, Vec<ChunkStatus>)> {
+        self.streaming.slice_statuses(slice)
     }
 
     /// The streaming state, for the tests of this crate.
@@ -159,35 +166,35 @@ impl World {
     }
 
     /// Asks the engine to keep the terrain of `def` loaded around the centre
-    /// of `area` (ADR 0021). A game calls it every tick, with the centre it
+    /// of `area` (ADR 0025). A game calls it every tick, with the centre it
     /// wants.
     ///
-    /// The call only records the request. The engine then loads the columns of
-    /// chunks within `radius + 1` of the centre's, nearest first, at most 16 at
-    /// the start of each tick as jobs finish them, and unloads those beyond
-    /// `radius + 2`. A column is the chunks of `layers` at one `(x, z)`.
-    /// Settings out of range are clamped ([`WorldGenDef::clamped`]).
+    /// The call only records the request. The engine then loads the chunks
+    /// within `radius + 1` of the centre's, in a straight line in all three
+    /// axes, nearest first, at the start of each tick as jobs finish them (64 a
+    /// tick of those that are not of a single block, any number of the others),
+    /// and unloads those beyond `radius + 2`. Settings out of range are clamped
+    /// ([`WorldGenDef::clamped`]).
     ///
-    /// A different definition, or different layers, regenerates everything:
-    /// the old terrain stays until its replacement arrives, and every edit is
-    /// discarded. Otherwise the chunks the game wrote to are kept when their
-    /// column unloads and put back when it returns. The first call removes
-    /// everything written before it.
+    /// A different definition regenerates everything: the old terrain stays
+    /// until its replacement arrives, and every edit is discarded. Otherwise
+    /// the chunks the game wrote to are kept when they unload and put back when
+    /// they return. The first call removes everything written before it.
     ///
     /// # Errors
     ///
     /// [`StreamError::UnknownBlock`] if a block of `def` is not one this game
-    /// declared, and [`StreamError::TooManyChunks`] if `area` holds more than
-    /// 16 384 chunks. The previous request stays in force.
+    /// declared, and [`StreamError::RadiusTooLarge`] if the radius of `area`
+    /// is above 16. The previous request stays in force.
     pub fn stream(&mut self, def: &WorldGenDef, area: &StreamArea) -> Result<(), StreamError> {
         self.streaming.request(&mut self.inner, def, area)
     }
 
-    /// Whether the column of `pos` is in the world, so that what it reads is
+    /// Whether the chunk of `pos` is loaded, so that what it reads is
     /// what is there and it can be written. Everywhere is, in a world that
     /// never called [`stream`](Self::stream).
     pub fn is_loaded(&self, pos: WorldPos) -> bool {
-        self.streaming.is_loaded(pos.chunk().column())
+        self.streaming.is_loaded(pos.chunk())
     }
 
     /// The block at `pos`: [`BlockId::AIR`] where nothing was ever written.
@@ -199,16 +206,16 @@ impl World {
     /// looks at, for breaking it or placing against it (ADR 0022). A game
     /// casts it in [`Game::tick`](crate::Game::tick).
     ///
-    /// The ray ends, with no hit, at the first chunk it enters whose column is
+    /// The ray ends, with no hit, at the first chunk it enters that is
     /// not loaded ([`is_loaded`](Self::is_loaded)), since what is behind is
     /// unknown; so both blocks of a hit can be written. A block met at exactly
     /// [`Ray::reach`] counts, and a reach above 1024 blocks is cut to it.
     ///
     /// There is no hit, too, for a direction that is zero or not finite, an
-    /// origin that is not finite or outside the `i32` blocks, or a reach that
+    /// origin that is not finite or outside the `i64` blocks, or a reach that
     /// is NaN or negative.
     pub fn raycast(&self, ray: &Ray) -> Option<RayHit> {
-        let loaded = |pos: ChunkPos| self.streaming.is_loaded(pos.column());
+        let loaded = |pos: ChunkPos| self.streaming.is_loaded(pos);
         hive_physics::raycast(&self.inner, loaded, ray)
     }
 
@@ -217,7 +224,7 @@ impl World {
     /// # Errors
     ///
     /// [`EditError::UnknownBlock`] if `id` is not a block this game declared,
-    /// and [`EditError::NotLoaded`] if the column of `pos` is not loaded;
+    /// and [`EditError::NotLoaded`] if the chunk of `pos` is not loaded;
     /// nothing is written.
     pub fn set_block(&mut self, pos: WorldPos, id: BlockId) -> Result<(), EditError> {
         self.set_blocks(&[(pos, id)])
@@ -245,8 +252,15 @@ impl World {
         self.inner
             .set_blocks(edits)
             .map_err(|WorldError::UnknownBlock(id)| EditError::UnknownBlock(id))?;
-        for &(pos, _) in edits {
-            self.streaming.mark_edited(pos.chunk());
+        // Each chunk once, so that a batch is one change a chunk in the log.
+        // Neighbours in a batch are mostly in one chunk, hence the `dedup`
+        // before the sort.
+        let mut written: Vec<ChunkPos> = edits.iter().map(|&(pos, _)| pos.chunk()).collect();
+        written.dedup();
+        written.sort_unstable();
+        written.dedup();
+        for pos in written {
+            self.streaming.mark_edited(pos);
         }
         Ok(())
     }
@@ -287,7 +301,7 @@ mod tests {
     }
 
     #[test]
-    fn a_ray_stops_at_a_column_that_is_not_loaded() {
+    fn a_ray_stops_at_a_chunk_that_is_not_loaded() {
         let (mut world, stone) = world();
         let def = WorldGenDef {
             seed: 1,
@@ -303,29 +317,32 @@ mod tests {
                 rock: stone,
             },
         };
-        // Radius 0 loads the columns within 1 of the centre's: x below 64.
+        // Radius 0 loads the chunks within 1 of the centre's: along x from the
+        // centre, x below 64.
         let area = StreamArea {
             center: WorldPos::new(0, 0, 0),
             radius: 0,
-            layers: [0, 0],
         };
         world.stream(&def, &area).unwrap();
         world.finish_loading();
-        assert!(!world.is_loaded(WorldPos::new(64, 40, 0)));
+        assert!(!world.is_loaded(WorldPos::new(64, 20, 0)));
+        // Above the centre's chunk too: one chunk up, none to the side.
+        assert!(world.is_loaded(WorldPos::new(0, 40, 0)));
+        assert!(!world.is_loaded(WorldPos::new(32, 40, 0)));
 
         // Solid ground past the boundary, which only the engine can write. The
         // ray runs above the terrain, so it meets nothing else.
-        let behind = WorldPos::new(70, 40, 0);
+        let behind = WorldPos::new(70, 20, 0);
         world.inner.set_blocks(&[(behind, stone)]).unwrap();
         let ray = Ray {
-            origin: Vec3::new(0.5, 40.5, 0.5),
+            origin: Vec3::new(0.5, 20.5, 0.5),
             direction: Vec3::X,
             reach: 100.0,
         };
         assert_eq!(world.raycast(&ray), None);
 
         // The last loaded block before it is still met.
-        let last = WorldPos::new(63, 40, 0);
+        let last = WorldPos::new(63, 20, 0);
         world.set_block(last, stone).unwrap();
         assert_eq!(world.raycast(&ray).map(|hit| hit.block), Some(last));
     }

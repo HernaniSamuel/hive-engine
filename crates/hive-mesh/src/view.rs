@@ -20,6 +20,9 @@ use crate::table::BlockTable;
 /// layer's [`Chunk::border_version`] changes and at no other edit of the
 /// neighbour (ADR 0023). A mesher that needs to read deeper changes that rule
 /// with it, or its meshes go stale.
+/// [`is_buried`](Self::is_buried) also asks how a neighbour is stored, which
+/// keeps the rule: it only spares the work of finding no face, so the mesh is
+/// still that of the facing layer.
 #[derive(Clone, Copy, Debug)]
 pub struct ChunkView<'a> {
     chunk: &'a Chunk,
@@ -57,6 +60,18 @@ impl<'a> ChunkView<'a> {
     /// The table of what each block is.
     pub fn table(&self) -> &'a BlockTable {
         self.table
+    }
+
+    /// Whether no face of the chunk can show, known without reading a block:
+    /// it and its six neighbours are each stored as one block
+    /// ([`Chunk::uniform`]) that is opaque, as rock underground is. A mesh
+    /// that drops hidden faces is then empty.
+    ///
+    /// `false` does not mean that a face shows: a chunk of equal blocks held
+    /// as an array counts as mixed, and a missing neighbour as air.
+    pub fn is_buried(&self) -> bool {
+        let opaque = |chunk: &Chunk| chunk.uniform().is_some_and(|id| self.table.is_opaque(id));
+        opaque(self.chunk) && self.neighbours.iter().all(|&n| n.is_some_and(opaque))
     }
 }
 
@@ -99,13 +114,13 @@ impl ChunkSnapshot {
 }
 
 /// The chunk position across `face` from `pos`, or `None` past the edge of the
-/// world: `checked_add` and `ChunkPos::new` leave it with no neighbour, instead
-/// of wrapping.
+/// world: `ChunkPos::new` leaves it with no neighbour. The sum itself cannot
+/// overflow, a chunk coordinate being within 2^58.
 fn neighbour_pos(pos: ChunkPos, face: Face) -> Option<ChunkPos> {
     let [dx, dy, dz] = face.normal();
     ChunkPos::new(
-        pos.x().checked_add(dx)?,
-        pos.y().checked_add(dy)?,
-        pos.z().checked_add(dz)?,
+        pos.x() + i64::from(dx),
+        pos.y() + i64::from(dy),
+        pos.z() + i64::from(dz),
     )
 }

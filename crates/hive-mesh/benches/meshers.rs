@@ -1,4 +1,4 @@
-//! Benchmark of every [`Mesher`] on five chunks (ADR 0015): run it with
+//! Benchmark of every [`Mesher`] on six chunks (ADR 0015): run it with
 //! `cargo bench -p hive-mesh`.
 //!
 //! One group, `mesh`, with one measurement per mesher and chunk, named
@@ -6,7 +6,7 @@
 //! The chunks and the [`BlockTable`] are built once, outside the timing; one
 //! [`ChunkMesh`] is reused per measurement, so what is timed is a mesher's
 //! work and not the first growth of its output. Each chunk lives in a world
-//! of its own, so none has neighbours.
+//! of its own, and only `buried` has neighbours.
 //!
 //! The chunks (for a culling mesher `empty` is the best case and `checker` the
 //! worst):
@@ -19,6 +19,9 @@
 //!   the shape real chunks have, and the one the 1 ms target of M4a is for.
 //! - `noise`: half the blocks at random, from a fixed-seed xorshift (no
 //!   `rand`), so every run meshes the same chunk.
+//! - `buried`: stone between six chunks of stone, all seven stored as one
+//!   block, as the rock underground is; no face can show (target of M8b for
+//!   culling: at most 1 µs).
 
 // The criterion macros generate undocumented public items.
 #![allow(missing_docs)]
@@ -31,7 +34,8 @@ use std::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
 use hive_mesh::{BlockTable, ChunkMesh, ChunkView, CullingMesher, Mesher, NaiveMesher};
 use hive_world::{
-    BlockId, BlockProperties, BlockTextures, CHUNK_SIZE, ChunkPos, RegistryBuilder, World, WorldPos,
+    BlockId, BlockProperties, BlockTextures, CHUNK_SIZE, ChunkBlocks, ChunkPos, Face,
+    RegistryBuilder, World, WorldPos,
 };
 
 /// Every mesher measured.
@@ -39,8 +43,8 @@ fn meshers() -> Vec<Box<dyn Mesher>> {
     vec![Box::new(NaiveMesher), Box::new(CullingMesher)]
 }
 
-/// The side of a chunk, an `i32` as a [`WorldPos`] coordinate is.
-const SIDE: i32 = CHUNK_SIZE;
+/// The side of a chunk, an `i64` as a [`WorldPos`] coordinate is.
+const SIDE: i64 = CHUNK_SIZE as i64;
 
 /// Seed of the `noise` chunk. Any non-zero value works for xorshift; this one
 /// is arbitrary and fixed, so every run and every machine meshes the same
@@ -49,7 +53,7 @@ const NOISE_SEED: u64 = 0x2545_F491_4F6C_DD1D;
 
 /// A world with one chunk at the origin, filled by `solid(x, y, z)` (local
 /// coordinates), and the table of its registry.
-fn world_with(mut solid: impl FnMut(i32, i32, i32) -> bool) -> (World, BlockTable) {
+fn world_with(mut solid: impl FnMut(i64, i64, i64) -> bool) -> (World, BlockTable) {
     let mut builder = RegistryBuilder::new();
     // Six different textures, so the table lookup per face reads real layers.
     let [pos_x, neg_x, pos_y, neg_y, pos_z, neg_z] = ["px", "nx", "py", "ny", "pz", "nz"]
@@ -96,7 +100,23 @@ fn world_with(mut solid: impl FnMut(i32, i32, i32) -> bool) -> (World, BlockTabl
     (world, table)
 }
 
-/// The five chunks, by name (see the module docs).
+/// A world of seven chunks of stone, each stored as one block: the one at the
+/// origin and its six neighbours.
+fn buried() -> (World, BlockTable) {
+    // For its registry and table; the chunk of air it holds is replaced.
+    let (mut world, table) = world_with(|_, _, _| false);
+    let mut stone = ChunkBlocks::new();
+    stone.fill(world.registry().id("bench:stone").unwrap());
+    let neighbours = Face::ALL.map(Face::normal);
+    for [x, y, z] in std::iter::once([0; 3]).chain(neighbours) {
+        let pos = ChunkPos::new(x.into(), y.into(), z.into()).unwrap();
+        world.replace_chunk(pos, &stone).unwrap();
+        assert!(world.chunk(pos).unwrap().uniform().is_some());
+    }
+    (world, table)
+}
+
+/// The six chunks, by name (see the module docs).
 fn chunks() -> Vec<(&'static str, World, BlockTable)> {
     let mut state = NOISE_SEED;
     let mut xorshift = move || {
@@ -117,6 +137,7 @@ fn chunks() -> Vec<(&'static str, World, BlockTable)> {
         ),
         // The top bit of the 64-bit state is the best mixed.
         ("noise", world_with(|_, _, _| xorshift() >> 63 == 1)),
+        ("buried", buried()),
     ];
     cases
         .into_iter()

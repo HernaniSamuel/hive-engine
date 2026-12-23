@@ -85,6 +85,14 @@ impl Geometry {
         *self = Self::Cubes(cubes);
     }
 
+    /// Whether there is nothing to draw.
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Cubes(cubes) => cubes.is_empty(),
+            Self::Mesh(mesh) => mesh.is_empty(),
+        }
+    }
+
     /// Replaces the mesh with what `mesher` makes of `view`, in the allocations
     /// of the mesh already here; cubes here are dropped.
     fn fill_mesh(&mut self, mesher: &dyn Mesher, view: &ChunkView<'_>) {
@@ -147,10 +155,12 @@ impl ChunkCache {
         }
     }
 
-    /// Whether the chunk at `pos` has geometry here, up to date or not: what
-    /// the renderer is given for it.
-    pub(super) fn holds(&self, pos: ChunkPos) -> bool {
-        self.entries.contains_key(&pos)
+    /// Whether the geometry held for the chunk at `pos`, up to date or not,
+    /// has anything to draw; `None` if none is held.
+    pub(super) fn has_something_to_draw(&self, pos: ChunkPos) -> Option<bool> {
+        self.entries
+            .get(&pos)
+            .map(|entry| !entry.geometry.is_empty())
     }
 
     /// The frame's share of bringing the cache up to `world`, and how many
@@ -279,12 +289,16 @@ impl ChunkCache {
     }
 
     /// The cached chunks as the renderer takes them, in [`ChunkPos`] order.
+    /// In a streamed world those with an empty mesh are left out: thousands of
+    /// chunks, with nothing to draw or to upload, nor borders to show.
     ///
     /// One small allocation per call: the slice borrows the geometry, so it
     /// cannot outlive the frame to be reused.
     pub(super) fn scene_chunks(&self) -> Vec<SceneChunk<'_>> {
+        let streaming = self.is_streaming();
         self.entries
             .iter()
+            .filter(|(_, entry)| !(streaming && entry.geometry.is_empty()))
             .map(|(pos, entry)| {
                 let origin = pos.origin();
                 SceneChunk {
@@ -363,7 +377,7 @@ mod tests {
         (World::new(registry), red, blue)
     }
 
-    fn at(x: i32, y: i32, z: i32) -> WorldPos {
+    fn at(x: i64, y: i64, z: i64) -> WorldPos {
         WorldPos::new(x, y, z)
     }
 
@@ -653,7 +667,7 @@ mod tests {
         world.replace_chunk(centre, &full).unwrap();
         for face in Face::ALL {
             let [x, y, z] = face.normal();
-            let pos = ChunkPos::new(x, y, z).unwrap();
+            let pos = ChunkPos::new(x.into(), y.into(), z.into()).unwrap();
             world.replace_chunk(pos, &full).unwrap();
         }
         let mut cache = new_cache(&world);
@@ -797,7 +811,7 @@ mod tests {
         let (mut world, red, _) = world();
         // Two touching blocks in each chunk, none of the chunks neighbours: 12
         // quads in `naive`, 10 in `culling`.
-        let pair = |i: i32| [(at(i * 64, 0, 0), red), (at(i * 64 + 1, 0, 0), red)];
+        let pair = |i: i64| [(at(i * 64, 0, 0), red), (at(i * 64 + 1, 0, 0), red)];
         for i in 0..8 {
             world.set_blocks(&pair(i)).unwrap();
         }
@@ -999,7 +1013,7 @@ mod tests {
             .unwrap();
         let mut cache = new_cache(&world);
         update(&mut cache, &world, ChunkDrawing::CullingMesh);
-        let origins: Vec<[i32; 3]> = cache.scene_chunks().iter().map(|c| c.origin).collect();
+        let origins: Vec<[i64; 3]> = cache.scene_chunks().iter().map(|c| c.origin).collect();
         assert_eq!(origins, [[-32, 0, 0], [0, 0, 0], [0, 0, 64]]);
     }
 }

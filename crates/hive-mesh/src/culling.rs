@@ -41,6 +41,12 @@ const STRIDE: [usize; 3] = [1, SIDE * SIDE, SIDE];
 /// (the stack is small on the web), allocated once per call: the trait takes
 /// `&self` and is `Send + Sync`, so there is nowhere to keep it, and the
 /// benchmark counts it.
+///
+/// A chunk stored as one block ([`hive_world::Chunk::uniform`]) needs no such
+/// array. Air and a buried chunk ([`ChunkView::is_buried`]) give an empty mesh
+/// at once. Of another opaque one only the blocks on the borders are visited,
+/// every block inside being hidden, in the same order, so the mesh is the one
+/// the array would give.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CullingMesher;
 
@@ -52,6 +58,17 @@ impl Mesher for CullingMesher {
     fn mesh(&self, view: &ChunkView<'_>, out: &mut ChunkMesh) {
         out.clear();
         let table = view.table();
+        if let Some(id) = view.chunk().uniform() {
+            if id == BlockId::AIR || view.is_buried() {
+                return;
+            }
+            // A block that is not opaque hides nothing, inside the chunk
+            // either: it takes the loop over every block.
+            if table.is_opaque(id) {
+                mesh_borders(view, id, out);
+                return;
+            }
+        }
         let mut ids: Vec<BlockId> = Vec::with_capacity(VOLUME);
         ids.extend(view.chunk().blocks().map(|(_, id)| id));
         // `blocks` gives every position; the loop below indexes by position.
@@ -73,6 +90,32 @@ impl Mesher for CullingMesher {
                         }
                     }
                     index += 1;
+                }
+            }
+        }
+    }
+}
+
+/// The mesh of a chunk whose every block is the opaque `id`: the faces on the
+/// chunk's borders that no neighbour hides, block by block in the order of
+/// [`hive_world::Chunk::blocks`] and face by face in that of [`Face::ALL`].
+fn mesh_borders(view: &ChunkView<'_>, id: BlockId, out: &mut ChunkMesh) {
+    let table = view.table();
+    let color = table.color(id);
+    let last = SIDE_U8 - 1;
+    for y in 0..SIDE_U8 {
+        for z in 0..SIDE_U8 {
+            // A row on a border of `y` or `z` is visited whole, another only
+            // at its two ends.
+            let whole = y == 0 || y == last || z == 0 || z == last;
+            let step = if whole { 1 } else { usize::from(last) };
+            for x in (0..SIDE_U8).step_by(step) {
+                let cell = [x, y, z];
+                for face in Face::ALL {
+                    let border = if face.is_positive() { last } else { 0 };
+                    if cell[face.axis()] == border && !neighbour_hides(view, cell, face) {
+                        out.push_quad(cell, face, color, table.texture(id, face));
+                    }
                 }
             }
         }

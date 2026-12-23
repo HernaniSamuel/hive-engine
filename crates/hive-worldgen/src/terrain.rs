@@ -87,7 +87,9 @@ impl Terrain {
 
     /// The height of the block column `(x, z)`.
     fn height(&self, noise: &Fractal, x: i64, z: i64) -> i64 {
-        // Exact: a block coordinate is an `i32`.
+        // Exact up to 2^53 blocks; beyond that neighbouring columns round to
+        // one `f64` and the terrain loses detail, the same way on every
+        // platform (ADR 0024).
         self.height_at(noise.sample(x as f64, z as f64))
     }
 }
@@ -101,8 +103,9 @@ impl Stage for Terrain {
 
     fn run(&self, context: &StageContext, blocks: &mut ChunkBlocks) {
         let origin = context.position().origin();
-        let bottom = i64::from(origin.y);
-        let top = bottom + i64::from(CHUNK_SIZE) - 1;
+        let bottom = origin.y;
+        // Not `bottom + 32 - 1`, which overflows in the last chunk of the world.
+        let top = bottom + i64::from(CHUNK_SIZE - 1);
         let depth = i64::from(self.def.soil_depth);
         // A chunk wholly above or below every column needs no noise.
         if bottom > self.height_at(1.0) {
@@ -116,11 +119,7 @@ impl Stage for Terrain {
         let side = CHUNK_SIZE as u8;
         for z in 0..side {
             for x in 0..side {
-                let height = self.height(
-                    &noise,
-                    i64::from(origin.x) + i64::from(x),
-                    i64::from(origin.z) + i64::from(z),
-                );
+                let height = self.height(&noise, origin.x + i64::from(x), origin.z + i64::from(z));
                 for y in 0..side {
                     let block_y = bottom + i64::from(y);
                     if block_y > height {
@@ -187,7 +186,7 @@ mod tests {
         })
     }
 
-    fn pos(x: i32, y: i32, z: i32) -> ChunkPos {
+    fn pos(x: i64, y: i64, z: i64) -> ChunkPos {
         ChunkPos::new(x, y, z).expect("in range")
     }
 
@@ -204,8 +203,9 @@ mod tests {
         let mut out = ChunkBlocks::new();
         for (local, _) in ChunkBlocks::new().blocks() {
             let block: WorldPos = at.block(local);
-            let height = terrain.height(&noise, block.x.into(), block.z.into());
-            let below = height - i64::from(block.y);
+            let height = terrain.height(&noise, block.x, block.z);
+            // Saturating: the difference passes `i64` at the ends of the world.
+            let below = height.saturating_sub(block.y);
             let id = match below {
                 ..0 => BlockId::AIR,
                 0 => def.surface,
@@ -219,13 +219,48 @@ mod tests {
 
     /// The column at local `(x, z)` of four chunks stacked at `(cx, cz)`,
     /// bottom up.
-    fn column(generator: &Generator, cx: i32, cz: i32, x: u8, z: u8) -> Vec<BlockId> {
+    fn column(generator: &Generator, cx: i64, cz: i64, x: u8, z: u8) -> Vec<BlockId> {
         (-2..=1)
             .flat_map(|cy| {
                 let chunk = generate(generator, pos(cx, cy, cz));
                 (0..32).map(move |y| chunk.get(LocalPos::new(x, y, z).expect("local")))
             })
             .collect()
+    }
+
+    #[test]
+    fn a_deep_and_a_sky_chunk_come_out_compact() {
+        let terrain = def(0.0, 20.0);
+        let generator = generator(terrain);
+        let [surface, ..] = blocks();
+        let mut registry = RegistryBuilder::new();
+        for name in ["test:grass", "test:dirt", "test:stone"] {
+            let properties = BlockProperties {
+                color: [0.5; 3],
+                opaque: true,
+                textures: None,
+            };
+            registry.register(name, properties).expect("a new name");
+        }
+        let mut world = hive_world::World::new(registry.build());
+        let compact = |out: &ChunkBlocks| format!("{out:?}").contains("compact: true");
+
+        // One buffer, as a caller that reuses it: a mixed chunk before each.
+        let mut out = generate(&generator, pos(0, -1, 0));
+        assert!(!compact(&out), "{out:?}");
+        assert!(out.blocks().any(|(_, id)| id == surface));
+
+        let deep = pos(0, -3, 0);
+        generator.generate(deep, &mut out);
+        assert!(compact(&out), "{out:?}");
+        world.replace_chunk(deep, &out).expect("known ids");
+        let rock = world.chunk(deep).expect("not air").uniform();
+        assert_eq!(rock, Some(terrain.rock));
+
+        generator.generate(pos(0, -1, 0), &mut out);
+        generator.generate(pos(0, 3, 0), &mut out);
+        assert!(compact(&out), "{out:?}");
+        assert!(out.blocks().all(|(_, id)| id == BlockId::AIR));
     }
 
     #[test]
@@ -276,7 +311,7 @@ mod tests {
                         // One surface in the whole stack: the layers go on
                         // across the borders above and below.
                         assert_eq!(tops.len(), 1, "{cx} {cz} {x} {z}");
-                        let at = |c: i32, l: u8| ((c + 2) * 32) as usize + usize::from(l);
+                        let at = |c: i64, l: u8| ((c + 2) * 32) as usize + usize::from(l);
                         heights[at(cx, x)][at(cz, z)] = tops[0];
                     }
                 }
@@ -398,17 +433,24 @@ mod tests {
 
     #[test]
     fn the_extreme_chunk_positions_do_not_overflow() {
-        let def = def(0.0, 20.0);
-        let generator = generator(def);
-        let (min, max) = (ChunkPos::MIN, ChunkPos::MAX);
-        for x in [min, max] {
-            for z in [min, max] {
-                for y in [min, 0, max] {
-                    let at = pos(x, y, z);
-                    assert!(
-                        generate(&generator, at) == block_by_block(def, at),
-                        "{at:?}"
-                    );
+        // The second takes the noise's cells past `i64`, where they saturate.
+        let finest = TerrainDef {
+            wavelength: 1.0,
+            octaves: 8,
+            ..def(0.0, 20.0)
+        };
+        for def in [def(0.0, 20.0), finest] {
+            let generator = generator(def);
+            let (min, max) = (ChunkPos::MIN, ChunkPos::MAX);
+            for x in [min, max] {
+                for z in [min, max] {
+                    for y in [min, 0, max] {
+                        let at = pos(x, y, z);
+                        assert!(
+                            generate(&generator, at) == block_by_block(def, at),
+                            "{at:?}"
+                        );
+                    }
                 }
             }
         }

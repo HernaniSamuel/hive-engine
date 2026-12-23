@@ -31,7 +31,7 @@ impl fmt::Display for WorldError {
 
 impl std::error::Error for WorldError {}
 
-/// The blocks of a game, in chunks, unbounded on every axis within `i32`
+/// The blocks of a game, in chunks, unbounded on every axis within `i64`
 /// block coordinates.
 ///
 /// A chunk exists once a non-air block was written into it; reading anywhere
@@ -60,7 +60,7 @@ impl std::error::Error for WorldError {}
 /// # Sharing
 ///
 /// Chunks are held in [`Arc`]s, so [`World::share_chunk`] gives one away
-/// without copying its 64 KiB, to a job on another thread for instance. What
+/// without copying its blocks, to a job on another thread for instance. What
 /// was given never changes: the first write to a chunk someone else holds goes
 /// to a new one, which takes its place in the world.
 pub struct World {
@@ -274,7 +274,7 @@ impl World {
 }
 
 impl fmt::Debug for World {
-    // Not the chunks: each is 64 KiB.
+    // Not the chunks: each is up to 64 KiB.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("World")
             .field("chunks", &self.chunks.len())
@@ -302,11 +302,11 @@ mod tests {
         (World::new(builder.build()), stone, dirt)
     }
 
-    fn at(x: i32, y: i32, z: i32) -> WorldPos {
+    fn at(x: i64, y: i64, z: i64) -> WorldPos {
         WorldPos::new(x, y, z)
     }
 
-    fn chunk_at(x: i32, y: i32, z: i32) -> ChunkPos {
+    fn chunk_at(x: i64, y: i64, z: i64) -> ChunkPos {
         ChunkPos::new(x, y, z).unwrap()
     }
 
@@ -314,7 +314,7 @@ mod tests {
     fn a_world_reads_air_where_it_has_no_chunk() {
         let (world, _, _) = world();
         assert_eq!(world.block(at(5, 5, 5)), BlockId::AIR);
-        assert_eq!(world.block(at(i32::MIN, i32::MAX, -1)), BlockId::AIR);
+        assert_eq!(world.block(at(i64::MIN, i64::MAX, -1)), BlockId::AIR);
         assert!(world.chunk(chunk_at(0, 0, 0)).is_none());
         assert_eq!(world.chunks().count(), 0);
     }
@@ -366,12 +366,12 @@ mod tests {
         let (mut world, stone, _) = world();
         world
             .set_blocks(&[
-                (at(i32::MIN, i32::MIN, i32::MIN), stone),
-                (at(i32::MAX, i32::MAX, i32::MAX), stone),
+                (at(i64::MIN, i64::MIN, i64::MIN), stone),
+                (at(i64::MAX, i64::MAX, i64::MAX), stone),
             ])
             .unwrap();
-        assert_eq!(world.block(at(i32::MIN, i32::MIN, i32::MIN)), stone);
-        assert_eq!(world.block(at(i32::MAX, i32::MAX, i32::MAX)), stone);
+        assert_eq!(world.block(at(i64::MIN, i64::MIN, i64::MIN)), stone);
+        assert_eq!(world.block(at(i64::MAX, i64::MAX, i64::MAX)), stone);
         assert_eq!(world.chunks().count(), 2);
     }
 
@@ -521,6 +521,61 @@ mod tests {
     }
 
     #[test]
+    fn replacing_a_mixed_chunk_with_a_single_block_one_leaves_it_compact() {
+        let (mut world, stone, dirt) = world();
+        let pos = chunk_at(0, 0, 0);
+        let mut rock = ChunkBlocks::new();
+        rock.fill(stone);
+
+        // In place, and in place of one someone else holds.
+        for shared in [false, true] {
+            world.replace_chunk(pos, &corners(dirt)).unwrap();
+            assert_eq!(world.chunk(pos).unwrap().uniform(), None);
+            let held = shared.then(|| world.share_chunk(pos).unwrap());
+
+            assert_eq!(world.replace_chunk(pos, &rock), Ok(true));
+            let chunk = world.chunk(pos).unwrap();
+            assert_eq!(chunk.uniform(), Some(stone));
+            assert!(chunk.blocks().all(|(_, id)| id == stone));
+            if let Some(held) = held {
+                assert_eq!(held.uniform(), None);
+                assert!(held.blocks().eq(corners(dirt).blocks()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_shared_compact_chunk_does_not_change_when_the_world_is_written() {
+        let (mut world, stone, dirt) = world();
+        let pos = chunk_at(0, 0, 0);
+        let mut rock = ChunkBlocks::new();
+        rock.fill(stone);
+        world.replace_chunk(pos, &rock).unwrap();
+        let held = world.share_chunk(pos).unwrap();
+
+        // The same block again neither copies nor expands.
+        world.set_block(at(1, 0, 0), stone).unwrap();
+        assert_eq!(address(&world, pos), Arc::as_ptr(&held));
+        assert_eq!(held.uniform(), Some(stone));
+
+        world.set_block(at(1, 0, 0), dirt).unwrap();
+        assert_eq!(held.uniform(), Some(stone));
+        assert!(held.blocks().all(|(_, id)| id == stone));
+        let chunk = world.chunk(pos).unwrap();
+        assert_eq!(chunk.uniform(), None);
+        assert_eq!(
+            chunk.blocks().filter(|&(_, id)| id == stone).count(),
+            32_767
+        );
+        assert_eq!(world.block(at(1, 0, 0)), dirt);
+
+        // Writing the old block back does not compact.
+        world.set_block(at(1, 0, 0), stone).unwrap();
+        assert_eq!(world.chunk(pos).unwrap().uniform(), None);
+        assert_eq!(world.replace_chunk(pos, &rock), Ok(false));
+    }
+
+    #[test]
     fn replacing_with_equal_blocks_keeps_the_version_and_the_counter() {
         let (mut world, stone, _) = world();
         let pos = chunk_at(0, 0, 0);
@@ -627,7 +682,7 @@ mod tests {
     #[test]
     fn a_block_stamps_the_borders_that_hold_it() {
         use Face::{NegX, NegY, NegZ, PosX, PosY, PosZ};
-        let cases: [([i32; 3], &[Face]); 8] = [
+        let cases: [([i64; 3], &[Face]); 8] = [
             // Inside, on a face, an edge and a corner, at both ends.
             ([5, 6, 7], &[]),
             ([0, 6, 7], &[NegX]),

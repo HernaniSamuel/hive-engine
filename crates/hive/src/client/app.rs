@@ -47,7 +47,6 @@ use super::debug::{
 };
 use super::drawing::ChunkSettings;
 use super::history::FrameSettings;
-use super::map::ColumnMap;
 use super::panel::{JOBS, PRESENT, RENDER, ReloadFailures, SIM};
 use super::scene::scene_of;
 use super::stats::FrameStats;
@@ -575,9 +574,6 @@ impl<G: Game> App<G> {
             &mut self.chunk_settings,
             &mut self.frame_settings,
         ];
-        // The cache is as the last frame left it: this frame's update of it
-        // comes after the panel.
-        let map = ColumnMap::new(self.runner.world(), &self.chunk_cache);
         let mut frame = self.panel.run(
             input,
             &mut self.runner,
@@ -589,7 +585,9 @@ impl<G: Game> App<G> {
                     shaders: self.shader_errors.as_slice(),
                     textures: self.texture_errors.as_slice(),
                 },
-                map: map.as_ref(),
+                // As the last frame left it: this frame's update of it comes
+                // after the panel.
+                chunks: &self.chunk_cache,
             },
         );
         state.handle_platform_output(window, std::mem::take(&mut frame.platform_output));

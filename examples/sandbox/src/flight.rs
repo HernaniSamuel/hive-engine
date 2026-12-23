@@ -1,5 +1,6 @@
 //! Camera flights: a recorded path played back with F, recorded with R and
-//! flown as the benchmark, with the file format that holds one.
+//! flown as the benchmark, with the file format that holds one, and the
+//! vertical flight, computed in code, that only the benchmark flies.
 //!
 //! A flight is a pose (position, yaw, pitch) per tick at the rate it was
 //! recorded at. The file is little-endian: `HVFL`, `u16` version 1, `u16` tick
@@ -45,6 +46,28 @@ pub(super) const HOLD_TICKS: u32 = 150;
 
 /// The flight F plays and the benchmark flies.
 const DEFAULT_FLIGHT: &[u8] = include_bytes!("../assets/flights/default.flight");
+
+// The vertical flight, set by the M8b plan: down through the ground and then
+// up into the sky, which the recorded flight never does. 1540 m of climbing at
+// 40 m/s are 38.5 s.
+
+/// Its poses a second.
+const VERTICAL_HZ: u32 = 30;
+
+/// Where it starts: the terrain's camera start, written out so that the flight
+/// does not change with it.
+const VERTICAL_START: Vec3 = Vec3::new(0.0, 140.0, 200.0);
+
+/// The height it descends to, and the one it then climbs to.
+const VERTICAL_BOTTOM: f32 = -400.0;
+const VERTICAL_TOP: f32 = 600.0;
+
+/// Metres a second, up or down, and eastwards (+X).
+const VERTICAL_SPEED: f32 = 40.0;
+const VERTICAL_DRIFT: f32 = 5.0;
+
+/// The elevation it looks at throughout, a little down, with yaw 0.
+const VERTICAL_PITCH: f32 = -0.3;
 
 /// Where the camera is and where it looks, on one tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -105,6 +128,41 @@ impl Flight {
     /// If the embedded file is not a flight, which a test rules out.
     pub(super) fn embedded() -> Self {
         Self::parse(DEFAULT_FLIGHT).expect("the committed flight is valid")
+    }
+
+    /// The vertical flight: from (0, 140, 200) down to y = -400 and up to 600
+    /// at 40 m/s, drifting east at 5 m/s, looking the same way throughout.
+    ///
+    /// # Panics
+    ///
+    /// Never: its rate is one the engine has.
+    pub(super) fn vertical() -> Self {
+        let rate = TickRate::new(VERTICAL_HZ).expect("VERTICAL_HZ is a valid tick rate");
+        let hz = VERTICAL_HZ as f32;
+        let descent = VERTICAL_START.y - VERTICAL_BOTTOM;
+        // Both are whole: 405 ticks down and 750 up.
+        let down = (descent * hz / VERTICAL_SPEED) as u16;
+        let up = ((VERTICAL_TOP - VERTICAL_BOTTOM) * hz / VERTICAL_SPEED) as u16;
+        // Each pose from its tick, not from the one before, so that no error
+        // adds up.
+        let poses = (0..=down + up)
+            .map(|tick| {
+                let after = f32::from(tick);
+                let travelled = after * VERTICAL_SPEED / hz;
+                let y = if tick <= down {
+                    VERTICAL_START.y - travelled
+                } else {
+                    VERTICAL_BOTTOM + (travelled - descent)
+                };
+                let x = VERTICAL_START.x + after * VERTICAL_DRIFT / hz;
+                Pose {
+                    position: Vec3::new(x, y, VERTICAL_START.z),
+                    yaw: 0.0,
+                    pitch: VERTICAL_PITCH,
+                }
+            })
+            .collect();
+        Self { rate, poses }
     }
 
     /// Reads a flight file.
@@ -490,6 +548,27 @@ mod tests {
         for pose in &flight.poses {
             assert!(pose.position.is_finite() && pose.yaw.is_finite());
             assert!(pose.pitch.abs() <= MAX_PITCH);
+        }
+    }
+
+    #[test]
+    fn the_vertical_flight_goes_down_and_then_up_at_a_steady_speed() {
+        let flight = Flight::vertical();
+        assert_eq!(flight.rate().hz(), 30);
+        // 38.5 s of ticks, and the pose it starts at.
+        assert_eq!(flight.len(), 1155 + 1);
+        assert_eq!(flight.first().position, Vec3::new(0.0, 140.0, 200.0));
+        // 540 m down at 40 m/s are 405 ticks.
+        assert_eq!(flight.poses[405].position, Vec3::new(67.5, -400.0, 200.0));
+        assert_eq!(flight.poses[1155].position, Vec3::new(192.5, 600.0, 200.0));
+        for (tick, pair) in flight.poses.windows(2).enumerate() {
+            let step = pair[1].position - pair[0].position;
+            let climb = if tick < 405 { -40.0 } else { 40.0 };
+            let want = Vec3::new(5.0, climb, 0.0) / 30.0;
+            assert!((step - want).length() < 1e-4, "tick {tick}: {step}");
+        }
+        for pose in &flight.poses {
+            assert_eq!((pose.yaw, pose.pitch), (0.0, -0.3));
         }
     }
 

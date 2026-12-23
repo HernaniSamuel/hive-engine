@@ -10,10 +10,10 @@ use super::Blocks;
 /// The sphere's centre, doubled: the block corner (20, 12, 20). Everything is
 /// doubled so that a block's middle (`2x + 1`), the centre and the radius are
 /// all integers.
-const SPHERE_CENTRE_X2: (i32, i32, i32) = (40, 24, 40);
+const SPHERE_CENTRE_X2: (i64, i64, i64) = (40, 24, 40);
 
 /// The sphere's radius, doubled: 8 blocks.
-const SPHERE_RADIUS_X2: i32 = 16;
+const SPHERE_RADIUS_X2: i64 = 16;
 
 /// Every block of the test shapes, in the order of the fill, each with the
 /// block it is. All in integer math, every range half-open:

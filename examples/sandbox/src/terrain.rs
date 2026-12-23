@@ -1,6 +1,6 @@
 //! The sandbox's terrain world: the area it asks the engine to stream around
 //! the camera, the sliders that shape it and say how far it reaches, and where
-//! its camera starts. The engine does the generating (ADR 0021); the game only
+//! its camera starts. The engine does the generating (ADR 0025); the game only
 //! says what and where, on every tick.
 
 use hive::math::Vec3;
@@ -10,10 +10,8 @@ use hive::{
 
 use super::{Blocks, Start};
 
-/// The chunk heights generated, both included: 128 m of height.
-const LAYERS: [i32; 2] = [0, 3];
-
-/// The height the noise swings around: the middle of the layers' 128 blocks.
+/// The height the noise swings around, in blocks: with the default 56 blocks of
+/// amplitude the ground is between y = 8 and 120.
 const BASE_HEIGHT: f32 = 64.0;
 
 /// Blocks of dirt under the grass.
@@ -21,12 +19,12 @@ const SOIL_DEPTH: u8 = 3;
 
 /// Ranges and defaults of `sandbox:seed`, `sandbox:amplitude` (blocks),
 /// `sandbox:wavelength` (blocks, of the first octave), `sandbox:octaves` and
-/// `sandbox:roughness`, set by the M6 plan. With `BASE_HEIGHT` and at most 63
-/// blocks of amplitude every height is in 1..=127, inside the layers. Seed and
+/// `sandbox:roughness`, set by the M6 plan; the M8b plan raised the largest
+/// amplitude and wavelength, for mountains, and kept the defaults. Seed and
 /// octaves are integers behind a slider of `f32`, rounded by `def`.
 const SEED: (f32, f32, f32) = (0.0, 999.0, 7.0);
-const AMPLITUDE: (f32, f32, f32) = (0.0, 63.0, 56.0);
-const WAVELENGTH: (f32, f32, f32) = (32.0, 512.0, 160.0);
+const AMPLITUDE: (f32, f32, f32) = (0.0, 512.0, 56.0);
+const WAVELENGTH: (f32, f32, f32) = (32.0, 2048.0, 160.0);
 const OCTAVES: (f32, f32, f32) = (1.0, 8.0, 5.0);
 const ROUGHNESS: (f32, f32, f32) = (0.0, 1.0, 0.5);
 
@@ -34,12 +32,22 @@ const ROUGHNESS: (f32, f32, f32) = (0.0, 1.0, 0.5);
 /// 12 chunks are 384 m. An integer behind a slider of `f32`, rounded.
 const VIEW_DISTANCE: (f32, f32, f32) = (4.0, 16.0, 12.0);
 
-/// Where the camera starts: above every height the sliders allow (127), south
-/// of the origin, looking down at it. It flies 25 m/s, which crosses a chunk in
+/// Where the camera starts: above every height of the default sliders (120),
+/// south of the origin, looking down at it. It flies 25 m/s, which crosses a chunk in
 /// a little over a second.
 pub(super) const START: Start = Start {
     position: Vec3::new(0.0, 140.0, 200.0),
     target: Vec3::new(0.0, 60.0, 0.0),
+    speed: 25.0,
+};
+
+/// The view of the scene `mountains`, set by the M8b plan: with its sliders
+/// ([`TerrainWorld::mountains`]) and the default seed, the ground under the
+/// camera is near y = -100 and the heights in view run from about -100 to 130
+/// (measured).
+pub(super) const MOUNTAINS: Start = Start {
+    position: Vec3::new(0.0, 60.0, 128.0),
+    target: Vec3::new(-160.0, 40.0, -160.0),
     speed: 25.0,
 };
 
@@ -81,22 +89,33 @@ impl TerrainWorld {
         }
     }
 
-    /// Declares the six sliders.
+    /// The sliders of the scene `mountains`: amplitude 400 and wavelength
+    /// 1024 (the M8b plan), the others at their defaults.
+    pub(super) fn mountains() -> Self {
+        Self {
+            amplitude: 400.0,
+            wavelength: 1024.0,
+            ..Self::new()
+        }
+    }
+
+    /// Declares the six sliders, each with the value the world holds as its
+    /// default, which the first tick hands back.
     ///
     /// # Errors
     ///
     /// Those of [`Setup::param`].
     pub(super) fn declare(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
-        let mut param = |name: &str, (min, max, default): (f32, f32, f32)| {
+        let mut param = |name: &str, (min, max, _): (f32, f32, f32), default: f32| {
             setup.param(name, min..=max, default)
         };
         self.params = Some(Params {
-            seed: param("sandbox:seed", SEED)?,
-            amplitude: param("sandbox:amplitude", AMPLITUDE)?,
-            wavelength: param("sandbox:wavelength", WAVELENGTH)?,
-            octaves: param("sandbox:octaves", OCTAVES)?,
-            roughness: param("sandbox:roughness", ROUGHNESS)?,
-            view_distance: param("sandbox:view_distance", VIEW_DISTANCE)?,
+            seed: param("sandbox:seed", SEED, self.seed)?,
+            amplitude: param("sandbox:amplitude", AMPLITUDE, self.amplitude)?,
+            wavelength: param("sandbox:wavelength", WAVELENGTH, self.wavelength)?,
+            octaves: param("sandbox:octaves", OCTAVES, self.octaves)?,
+            roughness: param("sandbox:roughness", ROUGHNESS, self.roughness)?,
+            view_distance: param("sandbox:view_distance", VIEW_DISTANCE, self.view_distance)?,
         });
         Ok(())
     }
@@ -127,18 +146,17 @@ impl TerrainWorld {
                 }
             }
         }
-        // The blocks are declared and the largest view distance holds 5476
-        // chunks, so neither of the two refusals can happen.
+        // The blocks are declared and the slider stops at 16, the largest
+        // radius the engine takes, so neither of the two refusals can happen.
         let asked = world.stream(&self.def(blocks), &self.area(camera));
         debug_assert!(asked.is_ok(), "{asked:?}");
     }
 
-    /// The columns around the block `camera` is in.
+    /// The chunks around the block `camera` is in.
     fn area(&self, camera: Vec3) -> StreamArea {
         StreamArea {
-            center: WorldPos::from(camera.floor().as_ivec3()),
+            center: WorldPos::from(camera.floor().as_i64vec3()),
             radius: self.view_distance.round() as u32,
-            layers: LAYERS,
         }
     }
 
@@ -176,8 +194,8 @@ mod tests {
         Runner::new(Sandbox::new(WorldKind::Terrain), TickRate::DEFAULT).unwrap()
     }
 
-    /// The highest block of the column at `(x, z)` in the layers' height, if any.
-    fn height(r: &Runner<Sandbox>, x: i32, z: i32) -> Option<i32> {
+    /// The highest block of the column at `(x, z)` below y = 128, if any.
+    fn height(r: &Runner<Sandbox>, x: i64, z: i64) -> Option<i64> {
         (0..128)
             .rev()
             .find(|&y| r.world().block(WorldPos::new(x, y, z)) != BlockId::AIR)
@@ -185,8 +203,8 @@ mod tests {
 
     /// The heights on a grid around the camera's start, within the smallest
     /// view distance.
-    fn centre_heights(r: &Runner<Sandbox>) -> Vec<Option<i32>> {
-        let camera = START.position.floor().as_ivec3();
+    fn centre_heights(r: &Runner<Sandbox>) -> Vec<Option<i64>> {
+        let camera = START.position.floor().as_i64vec3();
         (-64..64)
             .step_by(7)
             .flat_map(|x| (-64..64).step_by(7).map(move |z| (x, z)))
@@ -230,7 +248,7 @@ mod tests {
     }
 
     /// The centre's heights with `name` set to `value` before the first tick.
-    fn heights_with(name: &str, value: f32) -> Vec<Option<i32>> {
+    fn heights_with(name: &str, value: f32) -> Vec<Option<i64>> {
         let mut r = runner();
         r.input_param(id_of(&r, name), value);
         load(&mut r);
@@ -248,8 +266,8 @@ mod tests {
             ("sandbox:speed", 1.0, 50.0, 25.0),
             ("sandbox:sensitivity", 0.0001, 0.01, 0.002),
             ("sandbox:seed", 0.0, 999.0, 7.0),
-            ("sandbox:amplitude", 0.0, 63.0, 56.0),
-            ("sandbox:wavelength", 32.0, 512.0, 160.0),
+            ("sandbox:amplitude", 0.0, 512.0, 56.0),
+            ("sandbox:wavelength", 32.0, 2048.0, 160.0),
             ("sandbox:octaves", 1.0, 8.0, 5.0),
             ("sandbox:roughness", 0.0, 1.0, 0.5),
             ("sandbox:view_distance", 4.0, 16.0, 12.0),
@@ -259,7 +277,7 @@ mod tests {
         }
     }
 
-    /// The loaded columns have grass on top, then 3 of dirt, then stone, and
+    /// The loaded ground has grass on top, then 3 of dirt, then stone, and
     /// solid ground at y = 0.
     #[test]
     fn the_terrain_around_the_camera_has_grass_on_top() {
@@ -267,15 +285,19 @@ mod tests {
         let Blocks {
             grass, dirt, stone, ..
         } = r.simulation().game().blocks.unwrap();
-        load(&mut r);
-        // The camera's chunk is (0, 6); 4 chunks either way is well inside.
+        // 8 chunks: the camera is 4 chunks above y = 0, where the sphere of
+        // chunks within 9 is still 8 wide.
+        r.input_param(id_of(&r, "sandbox:view_distance"), 8.0);
+        r.step();
+        r.finish_loading();
+        // The camera's chunk is (0, 4, 6); 3 chunks either way is well inside.
         for x in -96..96 {
             for z in 96..288 {
                 let top = height(&r, x, z).unwrap_or_else(|| panic!("nothing at {x}, {z}"));
                 // The lowest top is at 64 - 56 = 8, so all five are at
                 // y >= 0.
                 for (depth, want) in [grass, dirt, dirt, dirt, stone].into_iter().enumerate() {
-                    let y = top - depth as i32;
+                    let y = top - depth as i64;
                     let got = r.world().block(WorldPos::new(x, y, z));
                     assert_eq!(got, want, "{x}, {y}, {z}");
                 }
@@ -289,11 +311,15 @@ mod tests {
         let mut r = runner();
         r.step();
         r.finish_loading();
-        // The default, 12 chunks from the camera's column, (0, 6): the columns
+        // The default, 12 chunks from the camera's chunk, (0, 4, 6): the chunks
         // within 13 are loaded.
-        let column = |x: i32, z: i32| WorldPos::new(x * 32, 0, z * 32);
+        let column = |x: i64, z: i64| WorldPos::new(x * 32, 4 * 32, z * 32);
         assert!(r.world().is_loaded(column(13, 6)));
         assert!(!r.world().is_loaded(column(14, 6)));
+        // In y too: 13 chunks up and down, and no further.
+        let at_height = |y: i64| WorldPos::new(0, y * 32, 6 * 32);
+        assert!(r.world().is_loaded(at_height(17)) && r.world().is_loaded(at_height(-9)));
+        assert!(!r.world().is_loaded(at_height(18)) && !r.world().is_loaded(at_height(-10)));
         load(&mut r);
         // 4 chunks, and what is beyond 6 has left.
         assert!(r.world().is_loaded(column(5, 6)));
@@ -305,13 +331,13 @@ mod tests {
         }
         r.finish_loading();
         let camera = camera_of(&r, 1.0, Vec2::ZERO).position;
-        let under = WorldPos::from(camera.floor().as_ivec3());
+        let under = WorldPos::from(camera.floor().as_i64vec3());
         assert!(r.world().is_loaded(under), "{camera}");
         assert!(!r.world().is_loaded(column(0, 9)), "{camera}");
     }
 
     /// Blocks the player broke and placed are still there after flying until
-    /// their column has unloaded, and back.
+    /// their chunk has unloaded, and back.
     #[test]
     fn an_edit_in_the_terrain_survives_a_round_trip() {
         let mut game = Sandbox::new(WorldKind::Terrain);
@@ -397,6 +423,24 @@ mod tests {
         }
     }
 
+    /// The sliders of the scene are still its own after the first tick, which
+    /// hands every parameter's value to the game.
+    #[test]
+    fn the_mountains_keep_their_sliders_through_the_first_tick() {
+        let mut r = Runner::new(
+            Sandbox::new(WorldKind::Terrain).overlooking_mountains(),
+            TickRate::DEFAULT,
+        )
+        .unwrap();
+        r.step();
+        let def = def_of(&r);
+        assert_eq!(
+            (def.seed, def.terrain.amplitude, def.terrain.wavelength),
+            (7, 400.0, 1024.0)
+        );
+        assert_eq!(camera_of(&r, 1.0, Vec2::ZERO).position, MOUNTAINS.position);
+    }
+
     #[test]
     fn the_integer_sliders_are_rounded() {
         for (name, fraction, whole, other) in [
@@ -416,7 +460,7 @@ mod tests {
         let mut r = runner();
         let camera: Camera = camera_of(&r, 0.0, Vec2::ZERO);
         assert_eq!(camera.position, START.position);
-        let highest = BASE_HEIGHT + AMPLITUDE.1;
+        let highest = BASE_HEIGHT + AMPLITUDE.2;
         assert!(camera.position.y > highest + 1.0);
         assert!(
             camera

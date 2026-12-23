@@ -10,7 +10,7 @@
 //! between the panel and the game, and [`app`] connects them to the window.
 //! The panel graphs the last frame times against a budget ([`history`]), and
 //! scrolls when it is taller than the window. For a streamed world a second
-//! window beside it maps the state of the columns around the camera ([`map`]).
+//! window beside it maps the state of the chunks around the camera ([`map`]).
 //! The key left of `1` hides and shows both.
 //!
 //! A left click outside the panel captures the mouse for mouse look and Escape

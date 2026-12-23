@@ -39,10 +39,10 @@ const INITIAL_BOXES: u64 = 16;
 /// minimum corner is `origin`, two a line (`LineList`).
 ///
 /// The corners are computed in `f32` from the integers, so they are exact to
-/// 2^24 (an `i32` block beyond that is rounded: ADR 0010 leaves rendering that
+/// 2^24 (a block beyond that is rounded: ADR 0010 leaves rendering that
 /// far from the origin to a later ADR). The edges come grouped by axis: first
 /// the four along x, then y, then z.
-pub(crate) fn box_edges(origin: [i32; 3], size: u32) -> [[f32; 3]; VERTICES_PER_BOX] {
+pub(crate) fn box_edges(origin: [i64; 3], size: u32) -> [[f32; 3]; VERTICES_PER_BOX] {
     let min = origin.map(|c| c as f32);
     let max = [
         min[0] + size as f32,
@@ -382,7 +382,7 @@ mod tests {
         [r, g, b, 255]
     }
 
-    fn chunk(origin: [i32; 3], size: u32) -> SceneChunk<'static> {
+    fn chunk(origin: [i64; 3], size: u32) -> SceneChunk<'static> {
         SceneChunk {
             origin,
             size,
@@ -444,7 +444,7 @@ mod tests {
 
     /// The midpoints of the twelve edges of a box, for the tests that look for
     /// them.
-    fn edge_midpoints(origin: [i32; 3], size: u32) -> Vec<[f32; 3]> {
+    fn edge_midpoints(origin: [i64; 3], size: u32) -> Vec<[f32; 3]> {
         box_edges(origin, size)
             .chunks_exact(2)
             .map(|edge| {
@@ -580,7 +580,7 @@ mod tests {
         // apart on the screen and an edge found is that box's.
         let (width, height) = (256, 64);
         let mut target = with_borders(width, height);
-        let count = INITIAL_BOXES as i32 + 1;
+        let count = INITIAL_BOXES as i64 + 1;
         let chunks: Vec<SceneChunk<'_>> =
             (0..count).map(|i| chunk([2 * i - 16, 0, -12], 1)).collect();
         let rgba = draw(&mut target, &[], &chunks);
@@ -635,7 +635,7 @@ mod tests {
         let mut target = with_borders(GOLDEN_WIDTH, GOLDEN_HEIGHT);
         // A checkerboard floor over the chunk, a red column and a blue one, and
         // two green blocks: sRGB colors, as a game writes them.
-        let mut blocks: Vec<([i32; 3], [f32; 3])> = Vec::new();
+        let mut blocks: Vec<([i64; 3], [f32; 3])> = Vec::new();
         for x in 0..8 {
             for z in 0..8 {
                 let grey = if (x + z) % 2 == 0 { 0.8 } else { 0.45 };

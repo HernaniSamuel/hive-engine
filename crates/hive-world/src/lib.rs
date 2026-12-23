@@ -12,11 +12,10 @@
 //!
 //! # What it does
 //!
-//! - [`WorldPos`], [`ChunkPos`], [`ColumnPos`] and [`LocalPos`]: one type per
-//!   coordinate space, with the conversions between them ([`WorldPos::chunk`],
-//!   [`WorldPos::local`], [`ChunkPos::column`], [`ChunkPos::origin`],
-//!   [`ChunkPos::block`]). Chunks are cubes of [`CHUNK_SIZE`] blocks; a column
-//!   is the chunks that share an `x` and a `z`.
+//! - [`WorldPos`], [`ChunkPos`] and [`LocalPos`]: one type per coordinate
+//!   space, with the conversions between them ([`WorldPos::chunk`],
+//!   [`WorldPos::local`], [`ChunkPos::origin`], [`ChunkPos::block`]). Chunks
+//!   are cubes of [`CHUNK_SIZE`] blocks.
 //! - [`Face`]: the six faces of a block or a chunk, which meshes and border
 //!   versions are named by.
 //! - [`is_valid_name`]: the one rule for `namespace:name` identifiers (blocks,
@@ -33,7 +32,8 @@
 //!   version of its last change and, per [`Face`], of the last change to the
 //!   border of blocks touching it ([`Chunk::border_version`], ADR 0023).
 //! - [`ChunkBlocks`]: the blocks of a chunk without a version, which other
-//!   crates may write and reuse.
+//!   crates may write and reuse. A chunk of a single block is stored as that
+//!   one id ([`ChunkBlocks::compact`], [`Chunk::uniform`]).
 //! - [`World`]: the chunks of a game, made by the first non-air write into
 //!   them, read and written by position (one block or a batch), or replaced a
 //!   whole chunk at a time. One counter
@@ -55,10 +55,10 @@
 //!
 //! # Invariants
 //!
-//! - Every `i32` is a valid [`WorldPos`] coordinate; the world is unbounded on
+//! - Every `i64` is a valid [`WorldPos`] coordinate; the world is unbounded on
 //!   every axis within them.
 //! - A [`ChunkPos`] only holds coordinates in `ChunkPos::MIN..=ChunkPos::MAX`,
-//!   the chunks that contain an `i32` block, so no conversion between spaces
+//!   the chunks that contain an `i64` block, so no conversion between spaces
 //!   can overflow.
 //! - A [`LocalPos`] only holds coordinates in `0..32`.
 //! - Chunk storage is private to [`ChunkBlocks`], which a [`Chunk`] holds:
@@ -85,7 +85,7 @@ mod registry;
 mod world;
 
 pub use chunk::{Chunk, ChunkBlocks};
-pub use coords::{CHUNK_SIZE, ChunkPos, ColumnPos, LocalPos, WorldPos};
+pub use coords::{CHUNK_SIZE, ChunkPos, LocalPos, WorldPos};
 pub use face::Face;
 pub use name::is_valid_name;
 pub use registry::{

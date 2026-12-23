@@ -35,8 +35,8 @@ pub(crate) const fn stage_seed(world_seed: u64, name: &str) -> u64 {
 /// The seed of one chunk for a stage: the axes are mixed in one after
 /// another, so that positions with the same coordinates on other axes differ.
 pub(crate) fn chunk_seed(stage_seed: u64, pos: ChunkPos) -> u64 {
-    // Sign-extended: -1 is all ones.
-    let bits = |axis: i32| i64::from(axis).cast_unsigned();
+    // Two's complement: -1 is all ones.
+    let bits = |axis: i64| axis.cast_unsigned();
     let x = mix(stage_seed ^ bits(pos.x()));
     let y = mix(x ^ bits(pos.y()));
     mix(y ^ bits(pos.z()))
@@ -46,7 +46,7 @@ pub(crate) fn chunk_seed(stage_seed: u64, pos: ChunkPos) -> u64 {
 mod tests {
     use super::*;
 
-    fn pos(x: i32, y: i32, z: i32) -> ChunkPos {
+    fn pos(x: i64, y: i64, z: i64) -> ChunkPos {
         ChunkPos::new(x, y, z).expect("in range")
     }
 

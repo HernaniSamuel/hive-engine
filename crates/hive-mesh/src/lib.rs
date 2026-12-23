@@ -5,7 +5,8 @@
 //! `hive-diagnostics` (layer 0) for the metric names and on `bytemuck`. It
 //! implements the "swappable implementations" rule of `docs/ARCHITECTURE.md`
 //! with ADR 0014, and reads the world only through contract 1 (`Chunk::get`,
-//! `Chunk::blocks` and `World::share_chunk`, never its storage).
+//! `Chunk::blocks`, `Chunk::uniform` and `World::share_chunk`, never its
+//! storage).
 //!
 //! # What it does
 //!
@@ -15,7 +16,8 @@
 //! - [`NaiveMesher`]: six faces for every block that is not air, as the
 //!   instanced cubes of M3 are drawn.
 //! - [`CullingMesher`]: the same, minus the faces an opaque block across them
-//!   hides, neighbour chunks included.
+//!   hides, neighbour chunks included. It skips the inside of a chunk stored
+//!   as one opaque block, and all of one that is buried.
 //! - [`ChunkMesh`] and [`MeshVertex`]: the output, which `hive-render` uploads
 //!   as it is. A [`ChunkMesh`] is quads (4 vertices and 6 `u32` indices
 //!   each, in a fixed pattern its docs state); [`ChunkMesh::push_quad`]
@@ -26,6 +28,8 @@
 //!   of each face ([`NO_TEXTURE`] for none), built once from the frozen
 //!   registry so the meshing loop touches no `String`.
 //! - [`ChunkView`]: the chunk, its six face neighbours and the table.
+//!   [`ChunkView::is_buried`] says, without reading a block, that no face can
+//!   show.
 //! - [`ChunkSnapshot`]: the same, held rather than borrowed, to be meshed on
 //!   another thread while the world changes.
 //! - [`MESH`] and [`MESH_CHUNKS`]: the names of the metrics the caller
