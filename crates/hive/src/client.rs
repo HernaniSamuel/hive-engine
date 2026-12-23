@@ -25,6 +25,10 @@
 //! game's put out of date: a frame meshes a few of those itself, so that an
 //! edit is drawn at once (ADR 0023).
 //!
+//! A [`Frame`](crate::Frame) that names a target has the block in the middle
+//! of its view outlined: [`target`] casts that ray in the world, each frame,
+//! for the window and for screenshots alike (ADR 0022).
+//!
 //! The game's textures are decoded into one texture array right after `init`,
 //! before any window or device ([`textures`]); [`app`] keeps it and hands it to
 //! the renderer when that arrives.
@@ -50,6 +54,7 @@ mod panel;
 mod scene;
 mod screenshot;
 mod stats;
+mod target;
 mod textures;
 
 use std::cell::RefCell;

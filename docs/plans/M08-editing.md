@@ -319,12 +319,27 @@ other by `path`, so the root `Cargo.toml` does not change.
     three hidden edges' middles are at least 3.6 px from any edge in sight.
 
 ## 6. feat(hive): outline the block a game targets
-- Status: todo
+- Status: done
 - Changes: `hive` client (`target.rs`, `scene.rs`, `app.rs`, `screenshot.rs`),
   `frame.rs`; ARCHITECTURE.md.
 - Tests: the box is the block in the middle of the picture; none beyond the
   reach or without a target; `Frame::reset` clears both; a screenshot shows
   them.
+- Decisions:
+  - `client::target::target_box` returns an `Option<SceneBox>`, and `scene_of`
+    takes the boxes as a slice (the caller passes `Option::as_slice`), so
+    `scene_of` needs no world and nothing is allocated per frame.
+  - `Target` is in `frame.rs` beside the other types of a `Frame`, re-exported
+    by `hive`.
+  - The ray is `World::raycast`, so the outline has the game's own rules: none
+    at or past a column that is not loaded, and the camera's own block when it
+    is inside one.
+  - The 0.002 margin is added in `f32` to the block's coordinates, which is
+    enough within the positions this milestone supports (see Out of scope).
+  - The screenshot test counts pixels of a green outline and reads the blue
+    crosshair in the middle, colors that nothing else in that picture has. No
+    reference image: `block_target.png` already covers how both are drawn, and
+    no sandbox scene sets them before step 7.
 
 ## 7. feat(sandbox): break and place blocks
 - Status: todo

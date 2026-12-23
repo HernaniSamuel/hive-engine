@@ -1,12 +1,15 @@
 //! A game's [`Frame`] turned into what the renderer draws.
 
 use hive_mesh::NO_TEXTURE;
-use hive_render::{CubeInstance, Scene, SceneCamera, SceneChunk};
+use hive_render::{CubeInstance, Scene, SceneBox, SceneCamera, SceneChunk};
 
 use crate::Frame;
 
-/// The renderer's [`Scene`] for `frame`: its clear color, camera and cubes,
-/// and the world's `chunks` (from [`ChunkCache::scene_chunks`]).
+/// The renderer's [`Scene`] for `frame`: its clear color, camera, cubes and
+/// crosshair, the world's `chunks` (from [`ChunkCache::scene_chunks`]) and the
+/// `boxes` to outline (the frame's target, from [`target_box`]).
+///
+/// [`target_box`]: super::target::target_box
 ///
 /// [`ChunkCache::scene_chunks`]: super::chunks::ChunkCache::scene_chunks
 ///
@@ -17,6 +20,7 @@ pub(super) fn scene_of<'a>(
     frame: &Frame,
     instances: &'a mut Vec<CubeInstance>,
     chunks: &'a [SceneChunk<'a>],
+    boxes: &'a [SceneBox],
 ) -> Scene<'a> {
     instances.clear();
     instances.extend(frame.cubes.iter().map(|cube| CubeInstance {
@@ -39,9 +43,8 @@ pub(super) fn scene_of<'a>(
         },
         cubes: instances,
         chunks,
-        // A `Frame` names no target and no crosshair yet.
-        boxes: &[],
-        crosshair: None,
+        boxes,
+        crosshair: frame.crosshair.map(|color| [color.r, color.g, color.b]),
     }
 }
 
@@ -72,6 +75,12 @@ mod tests {
                     b: 0.7,
                 },
             }],
+            target: None,
+            crosshair: Some(Color {
+                r: 0.8,
+                g: 0.9,
+                b: 1.0,
+            }),
         }
     }
 
@@ -79,7 +88,17 @@ mod tests {
     fn every_field_of_the_frame_reaches_the_scene() {
         let frame = frame();
         let mut instances = Vec::new();
-        let scene = scene_of(&frame, &mut instances, &[]);
+        let boxes = [SceneBox {
+            min: [0.0; 3],
+            max: [1.0; 3],
+            color: [0.25; 3],
+        }];
+        let scene = scene_of(&frame, &mut instances, &[], &boxes);
+        assert_eq!(scene.boxes, boxes);
+        assert_eq!(
+            scene.crosshair.map(|c| c.map(f32::to_bits)),
+            Some([0.8, 0.9, 1.0].map(f32::to_bits))
+        );
         assert_eq!(
             scene.clear.map(f32::to_bits),
             [0.1, 0.2, 0.3].map(f32::to_bits)
@@ -107,12 +126,12 @@ mod tests {
     fn the_instances_are_replaced_not_appended_and_keep_their_capacity() {
         let frame = frame();
         let mut instances = Vec::new();
-        scene_of(&frame, &mut instances, &[]);
-        scene_of(&frame, &mut instances, &[]);
+        scene_of(&frame, &mut instances, &[], &[]);
+        scene_of(&frame, &mut instances, &[], &[]);
         assert_eq!(instances.len(), 1);
         let capacity = instances.capacity();
         assert!(
-            scene_of(&Frame::default(), &mut instances, &[])
+            scene_of(&Frame::default(), &mut instances, &[], &[])
                 .cubes
                 .is_empty()
         );

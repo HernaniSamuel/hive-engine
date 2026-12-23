@@ -30,6 +30,7 @@ use super::history::FrameSettings;
 use super::map::ColumnMap;
 use super::panel::{PRESENT, RENDER, SIM};
 use super::scene::scene_of;
+use super::target::target_box;
 use super::textures;
 use crate::{Frame, Game, Runner, SetupError, TickRate};
 use hive_jobs::Jobs;
@@ -208,8 +209,9 @@ impl From<RenderError> for ScreenshotError {
 /// loaded whole ([`Runner::finish_loading`]) and its chunks meshed, all of
 /// those the window would mesh, with no per-frame budget, unless
 /// [`Screenshot::jobs_per_tick`] asks for it partly loaded. The game's clear color, camera,
-/// cubes and the world's chunks (drawn as `spec.chunk_drawing`, their blocks
-/// with the textures the game declared) are what the picture shows, drawn by
+/// cubes, crosshair, the outline of its target and the world's chunks (drawn as
+/// `spec.chunk_drawing`, their blocks with the textures the game declared) are
+/// what the picture shows, drawn by
 /// the same code as the window's frame. With `spec.debug_panel` the debug panel
 /// is drawn over it, listing the timings of the ticks and of the first two of
 /// its three renders (the last render's own are not yet recorded when the panel
@@ -318,7 +320,8 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
             chunk_cache.finish(runner.world(), chunk_settings, &mut metrics);
         }
         let chunks = chunk_cache.scene_chunks();
-        let scene = scene_of(&frame, &mut instances, &chunks);
+        let target = target_box(runner.world(), &frame);
+        let scene = scene_of(&frame, &mut instances, &chunks, target.as_slice());
         let stopwatch = Stopwatch::start();
         offscreen.render(&scene, ui.as_ref().map(PanelFrame::ui), &mut metrics)?;
         metrics.record(RENDER, stopwatch.elapsed());
@@ -738,6 +741,61 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// [`Block`]'s red block seen from 2 m in front of its +Z face, with a
+    /// green outline and a blue crosshair when `aim` is set.
+    struct Aiming {
+        block: Block,
+        aim: bool,
+    }
+
+    impl Game for Aiming {
+        fn init(&mut self, setup: &mut crate::Setup) -> Result<(), SetupError> {
+            self.block.init(setup)
+        }
+
+        fn tick(&mut self, input: &TickInput, world: &mut crate::World) {
+            self.block.tick(input, world);
+        }
+
+        fn present(&self, _: &crate::PresentInput, frame: &mut Frame) {
+            frame.camera.position = crate::math::Vec3::new(16.5, 16.5, 19.0);
+            if self.aim {
+                frame.target = Some(crate::Target {
+                    reach: 8.0,
+                    color: Color::from_srgb(0.0, 1.0, 0.0),
+                });
+                frame.crosshair = Some(Color::from_srgb(0.0, 0.0, 1.0));
+            }
+        }
+    }
+
+    #[test]
+    fn a_screenshot_shows_the_outline_of_the_target_and_the_crosshair() {
+        const OUTLINE: [u8; 4] = [0, 255, 0, 255];
+        const CROSS: [u8; 4] = [0, 0, 255, 255];
+        let shot = |aim| {
+            let game = Aiming {
+                block: Block::default(),
+                aim,
+            };
+            let spec = Screenshot {
+                width: 128,
+                height: 128,
+                ..spec(1, 30)
+            };
+            shoot(game, &spec).unwrap()
+        };
+        let count = |image: &Image, color: [u8; 4]| {
+            image.rgba.chunks_exact(4).filter(|p| *p == color).count()
+        };
+        let plain = shot(false);
+        let aimed = shot(true);
+        assert_eq!((count(&plain, OUTLINE), count(&plain, CROSS)), (0, 0));
+        // The four edges of the front face, each over 40 px long.
+        assert!(count(&aimed, OUTLINE) > 150, "{}", count(&aimed, OUTLINE));
+        assert_eq!(aimed.pixel(64, 64), CROSS);
     }
 
     /// A game whose second texture is `png`, with no block that uses either.

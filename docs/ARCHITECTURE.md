@@ -203,6 +203,12 @@ A game finds the block a player looks at with `World::raycast(&Ray) ->
 Option<RayHit>` (ADR 0022): the first block that is not air, its distance and
 the block crossed just before it, where a new block goes. The ray ends, with no
 hit, at the first chunk that is not loaded. The walk is `hive-physics`'s.
+The outline of that block is not the game's to draw: it sets `Frame::target` (a
+reach and a color) and the client casts the same ray from the frame's camera
+each frame (`client/target.rs`), in the window and in screenshots, so it does
+not trail the view by a tick; the box is the block grown by 0.002 on every
+side. `Frame::crosshair` (a color) asks for the cross in the middle. Both are
+`None` by default.
 
 A game gets **terrain** by asking for it in `tick` (ADR 0021):
 `World::stream(&WorldGenDef, &StreamArea)`, where the definition is the seed and
@@ -250,7 +256,8 @@ unit is one block, one metre; angles are radians. A camera with the identity
 rotation looks along −Z with +X to its right. The Game API uses glam types
 (`Vec2`, `Vec3`, `Quat`), which `hive` re-exports as `hive::math`. A game
 fills `hive::Frame` each frame with a `Camera` (position, rotation, vertical
-field of view; `Camera::look_at` builds one) and a list of `Cube`s;
+field of view; `Camera::look_at` builds one), a list of `Cube`s, a `Target` and
+a crosshair color (both optional);
 `Runner::present` calls `Frame::reset` first, which restores the defaults and
 keeps the cubes' allocation (it is built from `Frame::default()`, so a new
 field is reset without being listed). `view_projection` sanitises the camera
@@ -258,7 +265,7 @@ it is given (a broken rotation is the identity, a non-finite position the
 origin, the field of view clamped to 1–179 degrees), so a bad camera gives a
 plausible picture rather than a blank frame. The app turns the `Frame` into a
 `hive_render::Scene` (a `SceneCamera`, a slice of `CubeInstance`, the clear
-color), reusing one `Vec<CubeInstance>` between frames; the sandbox's
+color, the target's box and the crosshair), reusing one `Vec<CubeInstance>` between frames; the sandbox's
 screenshot does the same.
 
 **The frame's passes** (`hive-render`, a fixed list until the render graph of

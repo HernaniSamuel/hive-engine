@@ -15,7 +15,8 @@
 //!   motion, ADR 0009), [`Ray`] and [`RayHit`] (the block a ray meets,
 //!   [`World::raycast`], ADR 0022), [`PresentInput`] (what [`Game::present`] receives: the
 //!   interpolation factor and the motion still pending), [`Frame`] with its
-//!   [`Camera`], [`Cube`]s and [`Color`] (what a game hands to presentation),
+//!   [`Camera`], [`Cube`]s, [`Color`], the [`Target`] to outline and the
+//!   crosshair (what a game hands to presentation),
 //!   and [`math`], the glam types the API uses (ADR 0010).
 //! - The **fixed-tick simulation**: [`TickRate`], [`FixedClock`] (turns elapsed
 //!   time into a number of ticks, and the interpolation factor between ticks)
@@ -122,7 +123,7 @@ pub use client::{
 };
 pub use clock::{FixedClock, TickRate};
 pub use collector::InputCollector;
-pub use frame::{Camera, Color, Cube, Frame};
+pub use frame::{Camera, Color, Cube, Frame, Target};
 pub use game::Game;
 pub use glam as math;
 #[cfg(feature = "client")]

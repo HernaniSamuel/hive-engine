@@ -101,6 +101,16 @@ pub struct Cube {
     pub color: Color,
 }
 
+/// The block in the middle of the picture, outlined: see [`Frame::target`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Target {
+    /// How far from the camera a block can be, in blocks (metres) along the
+    /// view: the reach of [`Ray::reach`](crate::Ray::reach).
+    pub reach: f32,
+    /// The color of the outline, linear RGB.
+    pub color: Color,
+}
+
 /// What [`Game::present`](crate::Game::present) fills in for one frame.
 ///
 /// The loop calls [`Frame::reset`] before each call, so a game only sets what
@@ -113,6 +123,18 @@ pub struct Frame {
     pub camera: Camera,
     /// The cubes to draw; none by default.
     pub cubes: Vec<Cube>,
+    /// Outlines the first block that is not air along the middle of the view,
+    /// if one is within [`Target::reach`] of [`camera`](Self::camera); none
+    /// by default (ADR 0022).
+    ///
+    /// The engine casts the ray each frame from this camera, with the rules of
+    /// [`World::raycast`](crate::World::raycast), so the outline follows the
+    /// view with no tick of delay. It is presentation only: what a click
+    /// changes is what the game's own ray finds in `tick`.
+    pub target: Option<Target>,
+    /// The color of a small cross in the middle of the picture; none by
+    /// default.
+    pub crosshair: Option<Color>,
 }
 
 impl Frame {
@@ -210,6 +232,11 @@ mod tests {
             clear_color: Color::from_srgb(0.5, 0.5, 0.5),
             camera: Camera::look_at(Vec3::ONE, Vec3::ZERO),
             cubes: Vec::new(),
+            target: Some(Target {
+                reach: 8.0,
+                color: Color::default(),
+            }),
+            crosshair: Some(Color::default()),
         };
         let cube = Cube {
             center: Vec3::ONE,
@@ -221,6 +248,7 @@ mod tests {
         assert!(capacity >= 100);
 
         frame.reset();
+        assert_eq!((frame.target, frame.crosshair), (None, None));
         assert_eq!(frame, Frame::default());
         assert_eq!(frame.cubes.capacity(), capacity);
     }
