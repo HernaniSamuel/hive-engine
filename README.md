@@ -55,11 +55,12 @@ cargo run -p sandbox -- --tick-rate 2   # 2 ticks/s: the steps show
 In the terrain, on desktop and in the browser, F plays a recorded flight, a
 minute long and repeating, and stops it, leaving the camera where it is. While
 it plays, the movement keys and the mouse do nothing, and there is no editing,
-outline, crosshair or cube. Two things are desktop
+outline, crosshair or cube. These are desktop
 only, each alone on the command line:
 
 ```sh
 cargo run --release -p sandbox -- --benchmark             # fly it, print the frame times
+cargo run --release -p sandbox -- --benchmark vertical    # the same, down underground and up
 cargo run -p sandbox -- --record my.flight                # R records a flight of your own
 ```
 

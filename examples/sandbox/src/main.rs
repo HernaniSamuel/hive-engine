@@ -62,8 +62,10 @@
 //! do nothing. `--record <file>` lets R start and stop a recording, at most
 //! 90 s, on a red background; the file is written when the window closes.
 //! `--benchmark` flies the recorded flight once with `hive::benchmark` in a
-//! 1920×1080 window and prints the report: run it in release. Both are desktop
-//! only and use the terrain at the default tick rate.
+//! 1920×1080 window and prints the report: run it in release. `--benchmark
+//! vertical` does the same with a flight computed in code (`flight.rs`), down
+//! through the ground and up into the sky. All are desktop only and use the
+//! terrain at the default tick rate.
 //!
 //! `cargo run -p sandbox -- --screenshot chunk` renders the scene `chunk` (the
 //! shapes from the start view after a fixed number of ticks, the culling mesh,
@@ -77,9 +79,11 @@
 //! loaded and meshed, the same part on every machine, under the debug panel
 //! and the map of the chunks. The scene `editing` is the shapes from close by
 //! after a fixed list of edits, one a tick, with the outline of the targeted
-//! block. Every scene has the crosshair and the cube of the chosen block, as the
-//! window does; the other scenes' views have no block within reach, so no
-//! outline. `--screenshot` is desktop only and takes no other argument.
+//! block. The scene `mountains` is the terrain with amplitude 400 and
+//! wavelength 1024, seen from over it, borders off. Every scene has the
+//! crosshair and the cube of the chosen block, as the window does; the other
+//! scenes' views have no block within reach, so no outline. `--screenshot` is
+//! desktop only and takes no other argument.
 //!
 //! It depends only on `hive` (layer 5 of `docs/ARCHITECTURE.md`) and has no
 //! `cfg` for the platform: `hive::run`, `hive::screenshot` and
@@ -109,7 +113,7 @@ use hive::{
 use editing::{Editing, SCENE_STEPS, Step};
 use flight::{Flight, HOLD_TICKS, Pilot, Pose, Recording};
 use shapes::shapes;
-use terrain::TerrainWorld;
+use terrain::{MOUNTAINS, TerrainWorld};
 
 /// Seconds the hue takes to turn once, at any tick rate.
 const TURN_SECONDS: u32 = 10;
@@ -389,9 +393,21 @@ impl Sandbox {
         self
     }
 
-    /// The game as `--benchmark` runs it: at the start of the flight, which it
-    /// then flies by itself. Without a flight it is unchanged.
-    fn benchmarking(mut self) -> Self {
+    /// The game as the scene `mountains` runs it: with tall mountains, seen
+    /// from `MOUNTAINS`. Without a terrain it is unchanged.
+    fn overlooking_mountains(mut self) -> Self {
+        if let Scenery::Terrain(terrain) = &mut self.scenery {
+            *terrain = TerrainWorld::mountains();
+            (self.position, self.previous_position) = (MOUNTAINS.position, MOUNTAINS.position);
+            (self.yaw, self.pitch) = looking(MOUNTAINS.position, MOUNTAINS.target);
+        }
+        self
+    }
+
+    /// The game as `--benchmark` runs it: at the start of `flight`, which it
+    /// then flies by itself.
+    fn benchmarking(mut self, flight: Flight) -> Self {
+        self.pilot = Pilot::new(Some(flight));
         if let Some(start) = self.pilot.benchmark() {
             self.fly_to(start);
             self.previous_position = start.position;
@@ -768,6 +784,8 @@ enum Scene {
     /// The shapes from close by after the edits of `SCENE_STEPS`, with what
     /// editing adds to a frame: the outline, the crosshair and the cube.
     Editing,
+    /// Tall mountains from `MOUNTAINS`, loaded whole, borders off.
+    Mountains,
 }
 
 /// Ticks of every scene, at `SCREENSHOT_HZ`; the first one fills the chunk of
@@ -801,7 +819,7 @@ fn screenshot_dir() -> PathBuf {
 }
 
 impl Scene {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Chunk,
         Self::Panel,
         Self::Wireframe,
@@ -809,6 +827,7 @@ impl Scene {
         Self::Terrain,
         Self::Streaming,
         Self::Editing,
+        Self::Mountains,
     ];
 
     /// The name on the command line and in the file name.
@@ -821,6 +840,7 @@ impl Scene {
             Self::Terrain => "terrain",
             Self::Streaming => "streaming",
             Self::Editing => "editing",
+            Self::Mountains => "mountains",
         }
     }
 
@@ -836,7 +856,7 @@ impl Scene {
     /// The world the scene shows.
     fn world(self) -> WorldKind {
         match self {
-            Self::Terrain | Self::Streaming => WorldKind::Terrain,
+            Self::Terrain | Self::Streaming | Self::Mountains => WorldKind::Terrain,
             Self::Chunk | Self::Panel | Self::Wireframe | Self::XRay | Self::Editing => {
                 WorldKind::Shapes
             }
@@ -848,6 +868,7 @@ impl Scene {
         let game = Sandbox::new(self.world());
         match self {
             Self::Editing => game.scripted(),
+            Self::Mountains => game.overlooking_mountains(),
             _ => game,
         }
     }
@@ -891,7 +912,7 @@ impl Scene {
 const BENCHMARK_SIZE: (u32, u32) = (1920, 1080);
 const BENCHMARK_BUDGET: Duration = Duration::from_micros(16_700);
 
-/// What `--benchmark` runs: the flight once, at its own tick rate, after the
+/// What `--benchmark` runs: its flight once, at its own tick rate, after the
 /// ticks the game holds its start.
 fn benchmark_of(flight: &Flight) -> Benchmark {
     Benchmark {
@@ -912,22 +933,28 @@ enum Command {
     Run(TickRate, WorldKind),
     /// Render a scene to a file and exit.
     Screenshot(Scene),
-    /// Fly the recorded flight and print how long the frames took.
-    Benchmark,
+    /// Fly a flight, the recorded one or the vertical one, and print how long
+    /// the frames took.
+    Benchmark { vertical: bool },
     /// Open the window on the terrain, with R recording to this file.
     Record(PathBuf),
 }
 
 /// Reads the command line: `--tick-rate <hz>` and `--world <name>` for the
-/// window, or one of `--screenshot <scene>`, `--benchmark` and
+/// window, or one of `--screenshot <scene>`, `--benchmark [vertical]` and
 /// `--record <file>` alone.
 fn parse_command(args: impl IntoIterator<Item = String>) -> Result<Command, UsageError> {
     let args: Vec<String> = args.into_iter().collect();
     if !args.iter().any(|arg| arg == "--screenshot") {
         if args.iter().any(|arg| arg == "--benchmark") {
             return match args.as_slice() {
-                [_] => Ok(Command::Benchmark),
-                _ => Err(UsageError("--benchmark takes no other argument".to_owned())),
+                [_] => Ok(Command::Benchmark { vertical: false }),
+                [flag, flight] if flag == "--benchmark" && flight == "vertical" => {
+                    Ok(Command::Benchmark { vertical: true })
+                }
+                _ => Err(UsageError(
+                    "--benchmark takes only `vertical` and no other argument".to_owned(),
+                )),
             };
         }
         if args.iter().any(|arg| arg == "--record") {
@@ -1003,9 +1030,15 @@ fn record(path: &Path) -> Result<(), Box<dyn Error>> {
 fn main() -> Result<(), Box<dyn Error>> {
     match parse_command(std::env::args().skip(1))? {
         Command::Run(tick_rate, world) => hive::run(Sandbox::new(world), window(tick_rate))?,
-        Command::Benchmark => {
-            let game = Sandbox::new(WorldKind::Terrain).benchmarking();
-            let report = hive::benchmark(game, &benchmark_of(&Flight::embedded()))?;
+        Command::Benchmark { vertical } => {
+            let flight = if vertical {
+                Flight::vertical()
+            } else {
+                Flight::embedded()
+            };
+            let benchmark = benchmark_of(&flight);
+            let game = Sandbox::new(WorldKind::Terrain).benchmarking(flight);
+            let report = hive::benchmark(game, &benchmark)?;
             writeln!(std::io::stdout(), "{report}")?;
         }
         Command::Record(path) => record(&path)?,
@@ -1234,13 +1267,17 @@ mod tests {
             parse_command(args(&["--screenshot", "streaming"])).unwrap(),
             Command::Screenshot(Scene::Streaming)
         );
+        assert_eq!(
+            parse_command(args(&["--screenshot", "mountains"])).unwrap(),
+            Command::Screenshot(Scene::Mountains)
+        );
     }
 
     /// Every scene states its world, drawing, wireframe and borders, so none
     /// depends on a default: `wireframe` is the culling mesh with `on`, `xray`
     /// the naive mesh with `x-ray`, and the others have it `off`; only
-    /// `terrain` and `streaming` show the terrain, without borders, and only
-    /// `streaming` shows it partly loaded.
+    /// `terrain`, `streaming` and `mountains` show the terrain, without
+    /// borders, and only `streaming` shows it partly loaded.
     #[test]
     fn the_scenes_carry_their_drawing_and_wireframe() {
         use WorldKind::{Shapes, Terrain};
@@ -1281,6 +1318,12 @@ mod tests {
                 ChunkDrawing::CullingMesh,
                 Wireframe::Off,
             ),
+            (
+                Scene::Mountains,
+                Terrain,
+                ChunkDrawing::CullingMesh,
+                Wireframe::Off,
+            ),
         ] {
             assert_eq!(scene.world(), world, "{}", scene.name());
             let spec = scene.spec();
@@ -1301,9 +1344,17 @@ mod tests {
         let message = |a: &[&str]| parse_command(args(a)).unwrap_err().to_string();
         let unknown = message(&["--screenshot", "nope"]);
         assert!(
-            ["\"nope\"", "chunk", "panel", "wireframe", "xray", "terrain"]
-                .iter()
-                .all(|name| unknown.contains(name)),
+            [
+                "\"nope\"",
+                "chunk",
+                "panel",
+                "wireframe",
+                "xray",
+                "terrain",
+                "mountains"
+            ]
+            .iter()
+            .all(|name| unknown.contains(name)),
             "{unknown}"
         );
         let missing = message(&["--screenshot"]);
@@ -1332,7 +1383,11 @@ mod tests {
     fn the_benchmark_and_record_arguments() {
         assert_eq!(
             parse_command(args(&["--benchmark"])).unwrap(),
-            Command::Benchmark
+            Command::Benchmark { vertical: false }
+        );
+        assert_eq!(
+            parse_command(args(&["--benchmark", "vertical"])).unwrap(),
+            Command::Benchmark { vertical: true }
         );
         assert_eq!(
             parse_command(args(&["--record", "a.flight"])).unwrap(),
@@ -1340,7 +1395,7 @@ mod tests {
         );
         for (line, want) in [
             (&["--record"][..], "expects a file"),
-            (&["--record", "--benchmark"], "--benchmark takes no other"),
+            (&["--record", "--benchmark"], "--benchmark takes only"),
             (&["--record", "--tick-rate"], "no other argument"),
             (&["--record", "a", "--tick-rate", "30"], "no other argument"),
             (
@@ -1352,6 +1407,12 @@ mod tests {
             (&["--world", "terrain", "--benchmark"], "no other argument"),
             (&["--benchmark", "--record", "a"], "no other argument"),
             (&["--benchmark", "--benchmark"], "no other argument"),
+            (&["--benchmark", "sideways"], "no other argument"),
+            (
+                &["--benchmark", "vertical", "vertical"],
+                "no other argument",
+            ),
+            (&["vertical", "--benchmark"], "no other argument"),
             (
                 &["--benchmark", "--screenshot", "chunk"],
                 "no other argument",
@@ -1367,23 +1428,27 @@ mod tests {
     }
 
     #[test]
-    fn the_benchmark_flies_the_whole_flight_once_in_1080p() {
-        let flight = Flight::embedded();
-        let benchmark = benchmark_of(&flight);
-        assert_eq!(benchmark.size, (1920, 1080));
-        assert_eq!(benchmark.tick_rate, flight.rate());
-        assert_eq!(benchmark.skip_ticks, 150);
-        assert_eq!(benchmark.ticks as usize, flight.len());
-        assert_eq!(benchmark.budget, Duration::from_micros(16_700));
-        // The game starts where the flight does, at rest.
-        let r = Runner::new(
-            Sandbox::new(WorldKind::Terrain).benchmarking(),
-            flight.rate(),
-        )
-        .unwrap();
-        let start = flight.first().position;
-        assert_eq!(camera_of(&r, 0.0, Vec2::ZERO).position, start);
-        assert_eq!(camera_of(&r, 1.0, Vec2::ZERO).position, start);
+    fn each_benchmark_flies_its_whole_flight_once_in_1080p() {
+        for flight in [Flight::embedded(), Flight::vertical()] {
+            let benchmark = benchmark_of(&flight);
+            assert_eq!(benchmark.size, (1920, 1080));
+            assert_eq!(benchmark.tick_rate, flight.rate());
+            assert_eq!(benchmark.skip_ticks, 150);
+            assert_eq!(benchmark.ticks as usize, flight.len());
+            assert_eq!(benchmark.budget, Duration::from_micros(16_700));
+            // The game starts where the flight does, at rest, and flies it.
+            let mut r = Runner::new(
+                Sandbox::new(WorldKind::Terrain).benchmarking(flight.clone()),
+                flight.rate(),
+            )
+            .unwrap();
+            let start = flight.first().position;
+            assert_eq!(camera_of(&r, 0.0, Vec2::ZERO).position, start);
+            assert_eq!(camera_of(&r, 1.0, Vec2::ZERO).position, start);
+            assert!(r.simulation().game().pilot.flying());
+            r.step();
+            assert_eq!(camera_of(&r, 1.0, Vec2::ZERO).position, start, "held");
+        }
     }
 
     #[test]
@@ -1586,6 +1651,25 @@ mod tests {
         assert!(is_background(0, 0) && is_background(1279, 0));
         for (x, y) in [(640, 360), (640, 600), (640, 719)] {
             assert!(!is_background(x, y), "({x}, {y}) is the background");
+        }
+    }
+
+    /// The `mountains` scene shows the background at the top and ground at the
+    /// bottom. A GPU test.
+    #[test]
+    fn the_mountains_scene_shows_ground_and_sky() {
+        let image = shoot(Scene::Mountains);
+        assert_eq!((image.width, image.height), (1280, 720));
+        let is_background = |x, y| {
+            let pixel = image.pixel(x, y);
+            pixel
+                .into_iter()
+                .zip([204, 143, 82, 255])
+                .all(|(got, want): (u8, u8)| got.abs_diff(want) <= 1)
+        };
+        for x in [0, 640, 1279] {
+            assert!(is_background(x, 0), "({x}, 0) is ground");
+            assert!(!is_background(x, 719), "({x}, 719) is sky");
         }
     }
 

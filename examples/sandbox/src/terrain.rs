@@ -10,8 +10,8 @@ use hive::{
 
 use super::{Blocks, Start};
 
-/// The height the noise swings around, in blocks: with at most 63 blocks of
-/// amplitude the ground is between y = 1 and 127.
+/// The height the noise swings around, in blocks: with the default 56 blocks of
+/// amplitude the ground is between y = 8 and 120.
 const BASE_HEIGHT: f32 = 64.0;
 
 /// Blocks of dirt under the grass.
@@ -19,11 +19,12 @@ const SOIL_DEPTH: u8 = 3;
 
 /// Ranges and defaults of `sandbox:seed`, `sandbox:amplitude` (blocks),
 /// `sandbox:wavelength` (blocks, of the first octave), `sandbox:octaves` and
-/// `sandbox:roughness`, set by the M6 plan. Seed and octaves are integers behind
-/// a slider of `f32`, rounded by `def`.
+/// `sandbox:roughness`, set by the M6 plan; the M8b plan raised the largest
+/// amplitude and wavelength, for mountains, and kept the defaults. Seed and
+/// octaves are integers behind a slider of `f32`, rounded by `def`.
 const SEED: (f32, f32, f32) = (0.0, 999.0, 7.0);
-const AMPLITUDE: (f32, f32, f32) = (0.0, 63.0, 56.0);
-const WAVELENGTH: (f32, f32, f32) = (32.0, 512.0, 160.0);
+const AMPLITUDE: (f32, f32, f32) = (0.0, 512.0, 56.0);
+const WAVELENGTH: (f32, f32, f32) = (32.0, 2048.0, 160.0);
 const OCTAVES: (f32, f32, f32) = (1.0, 8.0, 5.0);
 const ROUGHNESS: (f32, f32, f32) = (0.0, 1.0, 0.5);
 
@@ -31,12 +32,22 @@ const ROUGHNESS: (f32, f32, f32) = (0.0, 1.0, 0.5);
 /// 12 chunks are 384 m. An integer behind a slider of `f32`, rounded.
 const VIEW_DISTANCE: (f32, f32, f32) = (4.0, 16.0, 12.0);
 
-/// Where the camera starts: above every height the sliders allow (127), south
-/// of the origin, looking down at it. It flies 25 m/s, which crosses a chunk in
+/// Where the camera starts: above every height of the default sliders (120),
+/// south of the origin, looking down at it. It flies 25 m/s, which crosses a chunk in
 /// a little over a second.
 pub(super) const START: Start = Start {
     position: Vec3::new(0.0, 140.0, 200.0),
     target: Vec3::new(0.0, 60.0, 0.0),
+    speed: 25.0,
+};
+
+/// The view of the scene `mountains`, set by the M8b plan: with its sliders
+/// ([`TerrainWorld::mountains`]) and the default seed, the ground under the
+/// camera is near y = -100 and the heights in view run from about -100 to 130
+/// (measured).
+pub(super) const MOUNTAINS: Start = Start {
+    position: Vec3::new(0.0, 60.0, 128.0),
+    target: Vec3::new(-160.0, 40.0, -160.0),
     speed: 25.0,
 };
 
@@ -78,22 +89,33 @@ impl TerrainWorld {
         }
     }
 
-    /// Declares the six sliders.
+    /// The sliders of the scene `mountains`: amplitude 400 and wavelength
+    /// 1024 (the M8b plan), the others at their defaults.
+    pub(super) fn mountains() -> Self {
+        Self {
+            amplitude: 400.0,
+            wavelength: 1024.0,
+            ..Self::new()
+        }
+    }
+
+    /// Declares the six sliders, each with the value the world holds as its
+    /// default, which the first tick hands back.
     ///
     /// # Errors
     ///
     /// Those of [`Setup::param`].
     pub(super) fn declare(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
-        let mut param = |name: &str, (min, max, default): (f32, f32, f32)| {
+        let mut param = |name: &str, (min, max, _): (f32, f32, f32), default: f32| {
             setup.param(name, min..=max, default)
         };
         self.params = Some(Params {
-            seed: param("sandbox:seed", SEED)?,
-            amplitude: param("sandbox:amplitude", AMPLITUDE)?,
-            wavelength: param("sandbox:wavelength", WAVELENGTH)?,
-            octaves: param("sandbox:octaves", OCTAVES)?,
-            roughness: param("sandbox:roughness", ROUGHNESS)?,
-            view_distance: param("sandbox:view_distance", VIEW_DISTANCE)?,
+            seed: param("sandbox:seed", SEED, self.seed)?,
+            amplitude: param("sandbox:amplitude", AMPLITUDE, self.amplitude)?,
+            wavelength: param("sandbox:wavelength", WAVELENGTH, self.wavelength)?,
+            octaves: param("sandbox:octaves", OCTAVES, self.octaves)?,
+            roughness: param("sandbox:roughness", ROUGHNESS, self.roughness)?,
+            view_distance: param("sandbox:view_distance", VIEW_DISTANCE, self.view_distance)?,
         });
         Ok(())
     }
@@ -244,8 +266,8 @@ mod tests {
             ("sandbox:speed", 1.0, 50.0, 25.0),
             ("sandbox:sensitivity", 0.0001, 0.01, 0.002),
             ("sandbox:seed", 0.0, 999.0, 7.0),
-            ("sandbox:amplitude", 0.0, 63.0, 56.0),
-            ("sandbox:wavelength", 32.0, 512.0, 160.0),
+            ("sandbox:amplitude", 0.0, 512.0, 56.0),
+            ("sandbox:wavelength", 32.0, 2048.0, 160.0),
             ("sandbox:octaves", 1.0, 8.0, 5.0),
             ("sandbox:roughness", 0.0, 1.0, 0.5),
             ("sandbox:view_distance", 4.0, 16.0, 12.0),
@@ -401,6 +423,24 @@ mod tests {
         }
     }
 
+    /// The sliders of the scene are still its own after the first tick, which
+    /// hands every parameter's value to the game.
+    #[test]
+    fn the_mountains_keep_their_sliders_through_the_first_tick() {
+        let mut r = Runner::new(
+            Sandbox::new(WorldKind::Terrain).overlooking_mountains(),
+            TickRate::DEFAULT,
+        )
+        .unwrap();
+        r.step();
+        let def = def_of(&r);
+        assert_eq!(
+            (def.seed, def.terrain.amplitude, def.terrain.wavelength),
+            (7, 400.0, 1024.0)
+        );
+        assert_eq!(camera_of(&r, 1.0, Vec2::ZERO).position, MOUNTAINS.position);
+    }
+
     #[test]
     fn the_integer_sliders_are_rounded() {
         for (name, fraction, whole, other) in [
@@ -420,7 +460,7 @@ mod tests {
         let mut r = runner();
         let camera: Camera = camera_of(&r, 0.0, Vec2::ZERO);
         assert_eq!(camera.position, START.position);
-        let highest = BASE_HEIGHT + AMPLITUDE.1;
+        let highest = BASE_HEIGHT + AMPLITUDE.2;
         assert!(camera.position.y > highest + 1.0);
         assert!(
             camera

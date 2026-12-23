@@ -421,9 +421,41 @@ Dependencies: none.
     legend.
 
 ## 7. feat(sandbox): add tall mountains and a vertical flight
-- Status: todo
+- Status: done
 - Changes: sandbox (`terrain.rs` slider ranges, `flight.rs`, `main.rs`:
   `--benchmark vertical`, scene `mountains` with amplitude 400 and wavelength
   1024); scene list in CLAUDE.md; ARCHITECTURE.md entry points.
 - Tests: the flight's heights and speed; the command line; both benchmarks'
   specs; the scene's picture has ground and sky.
+- Decisions:
+  - The vertical flight is `Flight::vertical()` in `flight.rs`, a `Flight` like
+    the recorded one, so that the pilot, the hold and `benchmark_of` serve both.
+    Its numbers are constants there; the start is written out, not taken from
+    `terrain::START`, so that moving the camera's start does not change what is
+    measured. 1156 poses: the start and 1155 ticks (405 down, 750 up), each
+    computed from its tick so that no error adds up.
+  - `Command::Benchmark { vertical: bool }`; `vertical` is accepted only right
+    after `--benchmark`. `Sandbox::benchmarking` takes the flight and makes the
+    pilot with it. Both benchmarks keep the window title, so their reports do
+    not say which flight they are of.
+  - The scene's camera is `terrain::MOUNTAINS`, a `Start`, and its sliders
+    `TerrainWorld::mountains()`. `declare` now takes each slider's default from
+    the value the world holds: the first tick hands every parameter's value to
+    the game, which would replace 400 and 1024 by the usual defaults.
+  - The comments of `BASE_HEIGHT` and `START` and the test of the camera's
+    start speak of the default sliders: with 512 of amplitude the ground can
+    reach y = 576, above the camera. The start does not move, as the recorded
+    flight starts near it.
+  - The scene's test asks for background along the top and ground along the
+    bottom, at the two sides and the middle. In the picture, the tips of two far
+    peaks float above the ridge: their bases are outside the sphere of loaded
+    chunks, which is centred on the camera's height (inferred from the sphere,
+    not measured).
+  - README.md gets the `--benchmark vertical` command too (not in the plan's
+    list): it documents the other one.
+  - Benchmarks, release, 1080p, three runs each, one at a time, development
+    machine (RTX 3060). `--benchmark`: mean 0.89, 0.89, 0.89 ms; 99th
+    percentile 1.18, 1.17, 1.16 ms; maximum 6.63, 6.88, 6.65 ms; no frame over
+    16.7 ms. `--benchmark vertical`: mean 0.53, 0.53, 0.53 ms; 99th percentile
+    1.04, 1.05, 1.04 ms; maximum 7.37, 7.30, 7.21 ms; no frame over 16.7 ms.
+    The targets of "Done when" are met.

@@ -665,13 +665,15 @@ run their tests under Miri.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
   and the model for the next ones; it declares four blocks and their five
   textures (`examples/sandbox/assets/textures/`) and has two worlds. The default, `terrain.rs`, asks the engine to stream hills around the camera,
-  shaped by five sliders (`--screenshot terrain`); `--world shapes` writes one chunk
+  shaped by five sliders (`--screenshot terrain`, and `mountains` with tall
+  ones); `--world shapes` writes one chunk
   of test shapes itself, `shapes.rs` (`--screenshot chunk`, `panel`,
   `wireframe`, `xray`). `editing.rs` breaks and places blocks in both worlds:
   the buttons and their repeat, the chosen block, the outline, crosshair and
   cube a frame gets, and the fixed edits of `--screenshot editing`.
   `flight.rs` plays, records and reads camera flights;
   the one in `assets/flights/default.flight` is what F plays and `--benchmark`
-  flies, the engine's frame-time benchmark.
+  flies, the engine's frame-time benchmark, and `--benchmark vertical` flies
+  one computed there, down through the ground and up into the sky.
 
 This section lists more entry points as code appears.
