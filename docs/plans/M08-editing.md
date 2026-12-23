@@ -263,11 +263,25 @@ other by `path`, so the root `Cargo.toml` does not change.
     127 ns on the development machine.
 
 ## 4. feat(hive): let a game cast a ray into its world
-- Status: todo
+- Status: done
 - Changes: `hive` (`world.rs`, `lib.rs`); `scripts/check.sh` (`headless` allows
   `hive-physics`); ARCHITECTURE.md (the headless dependencies, Game API).
 - Tests: a game breaks and places through a hit in `tick`; a ray stops at a
   column that is not loaded, with solid ground behind it.
+- Decisions:
+  - `World::raycast` asks `Streaming::is_loaded` with the chunk's column, the
+    same answer as `World::is_loaded`, so both blocks of a hit (`block` and
+    `before`) can be written; its docs say so.
+  - The game's break and place test is an integration test,
+    `crates/hive/tests/raycast.rs`, through the public API alone, which also
+    proves the re-exports of `Ray` and `RayHit` in the headless build.
+  - The test of the unloaded column is in `world.rs`. Columns can arrive out of
+    order, since up to 32 jobs are in flight, so a ray can cross a gap,
+    but the public API cannot control job timing, so a test cannot produce one
+    deterministically. "Solid ground behind" is therefore a block written
+    straight into `hive_world::World` beyond the loaded columns, which only the
+    engine can do. A block written at the last loaded position is the control
+    that the ray reaches the boundary. (Reworded after the review.)
 
 ## 5. feat(render): draw outlined boxes and a crosshair
 - Status: todo

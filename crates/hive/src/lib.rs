@@ -12,7 +12,8 @@
 //!   with the coordinate and handle types it uses ([`WorldPos`], [`ChunkPos`],
 //!   [`LocalPos`], [`BlockId`], [`CHUNK_SIZE`]), [`TickInput`] (what the
 //!   simulation receives each tick, ADR 0005, 0007; its [`Look`] is the mouse
-//!   motion, ADR 0009), [`PresentInput`] (what [`Game::present`] receives: the
+//!   motion, ADR 0009), [`Ray`] and [`RayHit`] (the block a ray meets,
+//!   [`World::raycast`], ADR 0022), [`PresentInput`] (what [`Game::present`] receives: the
 //!   interpolation factor and the motion still pending), [`Frame`] with its
 //!   [`Camera`], [`Cube`]s and [`Color`] (what a game hands to presentation),
 //!   and [`math`], the glam types the API uses (ADR 0010).
@@ -74,8 +75,9 @@
 //! comes in as [`std::time::Duration`]s, so every test is exact and the
 //! simulation can run on a dedicated server (ADR 0004). Built with
 //! `--no-default-features`, this crate depends on glam (ADR 0010),
-//! `hive-jobs` (background work, ADR 0020), `hive-world` (the world, ADR 0013)
-//! and `hive-worldgen` (its terrain, ADR 0021) and no other crate; the gate
+//! `hive-jobs` (background work, ADR 0020), `hive-physics` (the raycast, ADR
+//! 0022), `hive-world` (the world, ADR 0013) and `hive-worldgen` (its terrain,
+//! ADR 0021) and no other crate; the gate
 //! `headless` of `scripts/check.sh` checks that winit and wgpu stay out and
 //! that these are its only direct dependencies.
 //!
@@ -125,6 +127,7 @@ pub use game::Game;
 pub use glam as math;
 #[cfg(feature = "client")]
 pub use hive_assets::TextureError;
+pub use hive_physics::{Ray, RayHit};
 pub use hive_world::{BlockId, BlockTextures, CHUNK_SIZE, ChunkPos, LocalPos, TextureId, WorldPos};
 pub use hive_worldgen::{TerrainDef, WorldGenDef};
 pub use input::{ActionId, ActionSet, Button, Look, PresentInput, Tick, TickInput};

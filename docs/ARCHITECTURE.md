@@ -199,6 +199,11 @@ registry and versions stay behind it for engine systems, which `hive` reaches
 through a `pub(crate)` accessor. `Simulation::world()` and `Runner::world()`
 read it from outside.
 
+A game finds the block a player looks at with `World::raycast(&Ray) ->
+Option<RayHit>` (ADR 0022): the first block that is not air, its distance and
+the block crossed just before it, where a new block goes. The ray ends, with no
+hit, at the first chunk that is not loaded. The walk is `hive-physics`'s.
+
 A game gets **terrain** by asking for it in `tick` (ADR 0021):
 `World::stream(&WorldGenDef, &StreamArea)`, where the definition is the seed and
 the terrain's settings, blocks included, and the area a centre, a radius in
@@ -234,11 +239,11 @@ for callers that need a tick count regardless of the tick rate (screenshots).
 `hive` has a Cargo feature `client`, on by default: it adds `hive::run`, which
 opens the window (`hive-platform`), starts the renderer (`hive-render`) and
 runs a `Runner` frame by frame, for desktop and web alike. Without it `hive`
-depends on glam (ADR 0010), `hive-jobs` (ADR 0020), `hive-world` (ADR 0013)
-and `hive-worldgen` (ADR 0021) and no other crate, so a dedicated server can use the simulation and
-`Runner`. The gate `headless` in `scripts/check.sh` builds `hive` that way and
+depends on glam (ADR 0010), `hive-jobs` (ADR 0020), `hive-physics` (ADR 0022),
+`hive-world` (ADR 0013) and `hive-worldgen` (ADR 0021) and no other crate, so a
+dedicated server can use the simulation and `Runner`. The gate `headless` in `scripts/check.sh` builds `hive` that way and
 fails if winit or wgpu show up in its dependency tree, or if its direct normal
-dependencies are anything but those four.
+dependencies are anything but those five.
 
 **Space conventions** (ADR 0010). World space is right-handed with +Y up; one
 unit is one block, one metre; angles are radians. A camera with the identity
@@ -606,7 +611,8 @@ run their tests under Miri.
   (`scripts/wasm-fingerprint.mjs`).
 - `hive_physics::raycast` (`crates/hive-physics/src/raycast.rs`): the first
   block a ray meets, up to the first chunk the caller says is not loaded (ADR
-  0022); `cargo bench -p hive-physics` times it. Collision is not there yet.
+  0022), which games call as `World::raycast` (`crates/hive/src/world.rs`);
+  `cargo bench -p hive-physics` times it. Collision is not there yet.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
   and the model for the next ones; it declares four blocks and their five
   textures (`examples/sandbox/assets/textures/`) and has two worlds. The default, `terrain.rs`, asks the engine to stream hills around the camera,
