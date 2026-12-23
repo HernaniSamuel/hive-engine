@@ -21,12 +21,18 @@ use hive_render::egui::{Pos2, RawInput, Rect, Vec2};
 use hive_render::{CubeInstance, Offscreen, RenderError, RenderSettings, Wireframe};
 
 use super::chunks::ChunkCache;
-use super::debug::{DebugPanel, FrameTimer, PanelFrame, record_chunks_generated};
+use super::debug::{
+    DebugPanel, Failed, FrameTimer, PanelFrame, Shown, record_chunks_generated,
+    record_worldgen_time,
+};
 use super::drawing::{ChunkDrawing, ChunkSettings};
+use super::history::FrameSettings;
+use super::map::ColumnMap;
 use super::panel::{PRESENT, RENDER, SIM};
 use super::scene::scene_of;
 use super::textures;
 use crate::{Frame, Game, Runner, SetupError, TickRate};
+use hive_jobs::Jobs;
 
 /// What [`screenshot`] renders: the picture's size and how far the game runs
 /// before it is taken.
@@ -65,6 +71,14 @@ pub struct Screenshot {
     /// `render` group). Set here, like the borders: the build profile and
     /// `RenderSettings::default` do not decide it.
     pub wireframe: Wireframe,
+    /// How much of a streamed world is in the picture. With `None` all of it:
+    /// the area is loaded whole and meshed after the ticks. With `Some(n)` the
+    /// game gets a pool with no threads, which runs `n` jobs (of generating or
+    /// meshing, oldest first) after each tick, followed by one update of the
+    /// meshes as a frame of the window does; the picture is what there is after
+    /// the last tick: a world partly loaded, the same on every machine. A
+    /// world that does not stream is drawn whole either way.
+    pub jobs_per_tick: Option<u32>,
 }
 
 /// A rendered picture: `width * height` pixels, RGBA, 8 bits per channel,
@@ -190,13 +204,17 @@ impl From<RenderError> for ScreenshotError {
 /// The ticks come from [`Runner::step`], not from a clock, so the count is
 /// exact at any tick rate (a clock clamps a frame to 250 ms, which is shorter
 /// than a tick below 4 Hz). The game is presented with `alpha` 0 and no pending
-/// look (nothing collects mouse motion here), and its clear color, camera,
+/// look (nothing collects mouse motion here). A world that streams is first
+/// loaded whole ([`Runner::finish_loading`]) and its chunks meshed, all of
+/// those the window would mesh, with no per-frame budget, unless
+/// [`Screenshot::jobs_per_tick`] asks for it partly loaded. The game's clear color, camera,
 /// cubes and the world's chunks (drawn as `spec.chunk_drawing`, their blocks
 /// with the textures the game declared) are what the picture shows, drawn by
 /// the same code as the window's frame. With `spec.debug_panel` the debug panel
 /// is drawn over it, listing the timings of the ticks and of the first two of
 /// its three renders (the last render's own are not yet recorded when the panel
-/// is built), and the game's parameters at their defaults.
+/// is built), and the game's parameters at their defaults; a world that streams
+/// also has the map of its columns, in the top-right corner.
 ///
 /// Native only: it blocks until the GPU is done.
 ///
@@ -212,7 +230,12 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
     if IS_WEB {
         return Err(ScreenshotError::Unsupported);
     }
-    let mut runner = Runner::new(game, spec.tick_rate).map_err(ScreenshotError::Setup)?;
+    let jobs = match spec.jobs_per_tick {
+        Some(_) => Jobs::inline(),
+        None => Jobs::new(),
+    };
+    let mut runner =
+        Runner::with_jobs(game, spec.tick_rate, jobs).map_err(ScreenshotError::Setup)?;
     let textures = textures::decode(runner.textures())
         .map_err(|(name, error)| ScreenshotError::Texture { name, error })?;
     // The device comes before the ticks, so a bad size fails at once.
@@ -223,15 +246,37 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
     // table has real numbers.
     let mut metrics = Metrics::new();
     let mut timer = FrameTimer::new();
+    let mut chunk_settings = ChunkSettings::drawing(spec.chunk_drawing);
+    // The cache of a picture of everything meshes in the first render and not
+    // in the later ones of a panel scene, so the panel's `mesh.chunks` has a
+    // maximum of 1.
+    let mut chunk_cache = ChunkCache::new(runner.world().inner().registry(), runner.jobs());
     for _ in 0..spec.ticks {
         timer.begin(&mut metrics, Instant::now());
         let generated = runner.world().chunks_generated();
+        let job_time = runner.world().job_time();
         let stopwatch = Stopwatch::start();
         runner.step();
         metrics.record(SIM, stopwatch.elapsed());
         let total = runner.world().chunks_generated();
         record_chunks_generated(&mut metrics, generated, total);
+        record_worldgen_time(&mut metrics, job_time, runner.world().job_time());
+        if let Some(count) = spec.jobs_per_tick {
+            for _ in 0..count {
+                if !runner.jobs().run_one() {
+                    break;
+                }
+            }
+            chunk_cache.update(runner.world(), chunk_settings, &mut metrics);
+        }
         timer.end(&mut metrics, 1, true);
+    }
+    // A streamed world asked for partly loaded stays as the last tick left it.
+    // Any other picture shows the whole area asked for, not what the machine
+    // had generated by then.
+    let partial = spec.jobs_per_tick.is_some() && runner.world().stream_center().is_some();
+    if !partial {
+        runner.finish_loading();
     }
 
     let mut panel = spec.debug_panel.then(|| DebugPanel::new(spec.tick_rate));
@@ -248,11 +293,8 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
     let max_texture_side = offscreen.max_texture_side();
     let renders = if spec.debug_panel { PANEL_RENDERS } else { 1 };
     let mut frame = Frame::default();
+    let mut frame_settings = FrameSettings::default();
     let mut instances: Vec<CubeInstance> = Vec::new();
-    let mut chunk_settings = ChunkSettings::drawing(spec.chunk_drawing);
-    // The cache meshes in the first render and not in the later ones of a
-    // panel scene, so the panel's `mesh.chunks` has a maximum of 1.
-    let mut chunk_cache = ChunkCache::new(runner.world().inner().registry());
     for render in 0..renders {
         timer.begin(&mut metrics, Instant::now());
         let stopwatch = Stopwatch::start();
@@ -262,10 +304,19 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
             // A second between runs, as a clock would give egui.
             let input = raw_input(width, height, max_texture_side, f64::from(render));
             // A screenshot has no hot reload, so nothing has failed to.
-            let mut groups: [&mut dyn Settings; 2] = [&mut settings, &mut chunk_settings];
-            panel.run(input, &mut runner, &mut metrics, &mut groups, &[], &[])
+            let mut groups: [&mut dyn Settings; 3] =
+                [&mut settings, &mut chunk_settings, &mut frame_settings];
+            let map = ColumnMap::new(runner.world(), &chunk_cache);
+            let shown = Shown {
+                history: timer.history(),
+                failed: Failed::default(),
+                map: map.as_ref(),
+            };
+            panel.run(input, &mut runner, &mut metrics, &mut groups, shown)
         });
-        chunk_cache.update(runner.world().inner(), chunk_settings, &mut metrics);
+        if !partial {
+            chunk_cache.finish(runner.world(), chunk_settings, &mut metrics);
+        }
         let chunks = chunk_cache.scene_chunks();
         let scene = scene_of(&frame, &mut instances, &chunks);
         let stopwatch = Stopwatch::start();
@@ -390,7 +441,68 @@ mod tests {
             chunk_borders: false,
             chunk_drawing: ChunkDrawing::default(),
             wireframe: Wireframe::Off,
+            jobs_per_tick: None,
         }
+    }
+
+    /// Streams hills around the origin, seen from above them.
+    struct Streaming;
+
+    impl Game for Streaming {
+        fn init(&mut self, setup: &mut crate::Setup) -> Result<(), SetupError> {
+            setup.block(&crate::BlockDef::new("test:stone"))?;
+            Ok(())
+        }
+
+        fn tick(&mut self, _input: &TickInput, world: &mut crate::World) {
+            // The one block declared has the id after air's.
+            let stone = world.inner().registry().id("test:stone").expect("declared");
+            let def = crate::WorldGenDef {
+                seed: 1,
+                terrain: crate::TerrainDef {
+                    base_height: 16.0,
+                    amplitude: 12.0,
+                    wavelength: 64.0,
+                    octaves: 2,
+                    roughness: 0.5,
+                    soil_depth: 1,
+                    surface: stone,
+                    soil: stone,
+                    rock: stone,
+                },
+            };
+            let area = crate::StreamArea {
+                center: crate::WorldPos::new(0, 0, 0),
+                radius: 4,
+                layers: [0, 0],
+            };
+            world.stream(&def, &area).expect("valid");
+        }
+
+        fn present(&self, _: &crate::PresentInput, frame: &mut Frame) {
+            frame.camera.position = crate::math::Vec3::new(0.0, 100.0, 120.0);
+            frame.camera.rotation = crate::math::Quat::from_rotation_x(-0.6);
+        }
+    }
+
+    #[test]
+    fn a_few_jobs_a_tick_give_the_same_partly_loaded_picture_every_time() {
+        let partly = |jobs_per_tick| Screenshot {
+            width: 128,
+            height: 128,
+            jobs_per_tick,
+            ..spec(12, 30)
+        };
+        let whole = shoot(Streaming, &partly(None)).unwrap();
+        let some = shoot(Streaming, &partly(Some(8))).unwrap();
+        assert_eq!(some, shoot(Streaming, &partly(Some(8))).unwrap());
+        let (drawn, all) = (drawn_pixels(&some), drawn_pixels(&whole));
+        assert!(drawn > 0 && drawn < all, "{drawn} of {all} pixels");
+        // With no job run, nothing arrives.
+        let none = shoot(Streaming, &partly(Some(0))).unwrap();
+        assert_eq!(drawn_pixels(&none), 0);
+        // Enough jobs give the whole picture.
+        assert_eq!(whole, shoot(Streaming, &partly(Some(1000))).unwrap());
     }
 
     #[test]

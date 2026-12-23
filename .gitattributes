@@ -3,3 +3,6 @@
 # Binary assets, such as textures (ADR 0017): no line-ending conversion, no
 # text diff.
 *.png binary
+
+# The recorded camera flights of the sandbox (little-endian numbers).
+*.flight binary

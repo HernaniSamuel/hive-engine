@@ -6,14 +6,18 @@
 //! [`FrameTimer`], so they cannot measure or draw differently. Only the window
 //! has input, so only it uses the routing functions.
 
+use std::time::Duration;
+
 use hive_diagnostics::{Instant, Metrics, Settings, Stopwatch};
 use hive_platform::window::winit::keyboard::KeyCode;
 use hive_render::UiFrame;
 use hive_render::egui::{self, ClippedPrimitive, TexturesDelta};
 
 use super::drawing::only_culling;
+use super::history::FrameHistory;
+use super::map::{self, ColumnMap};
 use super::panel::{
-    self, FRAME, FRAME_WORK, PanelData, ReloadFailure, SIM_TICKS, UI, WORLDGEN_CHUNKS,
+    self, FRAME, FRAME_WORK, PanelData, ReloadFailure, SIM_TICKS, UI, WORLDGEN, WORLDGEN_CHUNKS,
 };
 use crate::{Game, ParamId, Runner, TickRate};
 
@@ -61,6 +65,16 @@ pub(super) fn record_chunks_generated(metrics: &mut Metrics, before: u64, total:
     }
 }
 
+/// Records `worldgen` for the open frame: the time the jobs took for the columns
+/// taken in it, from the world's running total before its ticks (`before`) and
+/// after them (`total`). A frame that took none records nothing.
+pub(super) fn record_worldgen_time(metrics: &mut Metrics, before: Duration, total: Duration) {
+    let taken = total.saturating_sub(before);
+    if !taken.is_zero() {
+        metrics.record(WORLDGEN, taken);
+    }
+}
+
 /// The loop's own metrics for one frame: `frame` (the gap between two
 /// redraws), `frame.work` and `sim.ticks`, and the closing of the frame.
 ///
@@ -73,6 +87,9 @@ pub(super) struct FrameTimer {
     previous: Option<Instant>,
     /// Where the open frame started.
     start: Option<Instant>,
+    /// Every `frame` time recorded, for the panel's graph. Here, so that the
+    /// graph and the metric cannot disagree.
+    history: FrameHistory,
 }
 
 impl FrameTimer {
@@ -81,11 +98,13 @@ impl FrameTimer {
     }
 
     /// Starts a frame at `now`: records `frame`, the time since the previous
-    /// frame started, unless there is none to measure from (this is the
+    /// frame started, in `metrics` and the history, unless there is none to measure from (this is the
     /// first, or the first since [`forget`](Self::forget)).
     pub(super) fn begin(&mut self, metrics: &mut Metrics, now: Instant) {
         if let Some(previous) = self.previous {
-            metrics.record(FRAME, now.saturating_duration_since(previous));
+            let time = now.saturating_duration_since(previous);
+            metrics.record(FRAME, time);
+            self.history.push(time);
         }
         self.start = Some(now);
     }
@@ -111,6 +130,31 @@ impl FrameTimer {
     pub(super) fn forget(&mut self) {
         self.previous = None;
     }
+
+    /// The last frame times.
+    pub(super) fn history(&self) -> &FrameHistory {
+        &self.history
+    }
+}
+
+/// The shaders and textures whose last reload failed, which the panel lists
+/// in red.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Failed<'a> {
+    pub(super) shaders: &'a [ReloadFailure],
+    pub(super) textures: &'a [ReloadFailure],
+}
+
+/// What the loop knows and the panel shows, besides the metrics and the game.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Shown<'a> {
+    /// The last frame times, for the graph.
+    pub(super) history: &'a FrameHistory,
+    /// The reloads listed in red.
+    pub(super) failed: Failed<'a>,
+    /// The state of the columns, in its own window; `None` in a world that
+    /// does not stream.
+    pub(super) map: Option<&'a ColumnMap>,
 }
 
 /// What the panel drew in one frame, ready for `render` to paint.
@@ -197,12 +241,10 @@ impl DebugPanel {
         self.ctx.memory_mut(egui::Memory::stop_text_input);
     }
 
-    /// Runs the panel for one frame on `input`: shows `metrics`, `settings`
-    /// and the game's parameters, delivers a changed parameter to the game
-    /// through `runner` (it reaches the next tick), and tessellates.
-    ///
-    /// `shader_errors` and `texture_errors` are the shaders and textures whose
-    /// last reload failed, listed in red.
+    /// Runs the panel for one frame on `input`: shows `metrics`, `settings`,
+    /// the game's parameters and what is in `shown` (with the map's window, if
+    /// there is one), delivers a changed parameter to the game through
+    /// `runner` (it reaches the next tick), and tessellates.
     ///
     /// Records `ui`, the time of all that, in `metrics`; the panel itself
     /// reads the frames closed before this one.
@@ -212,18 +254,10 @@ impl DebugPanel {
         runner: &mut Runner<G>,
         metrics: &mut Metrics,
         settings: &mut [&mut dyn Settings],
-        shader_errors: &[ReloadFailure],
-        texture_errors: &[ReloadFailure],
+        shown: Shown<'_>,
     ) -> PanelFrame {
         let stopwatch = Stopwatch::start();
-        let mut output = self.show(
-            input,
-            runner,
-            metrics,
-            settings,
-            shader_errors,
-            texture_errors,
-        );
+        let mut output = self.show(input, runner, metrics, settings, shown);
 
         let primitives = self
             .ctx
@@ -246,8 +280,7 @@ impl DebugPanel {
         runner: &mut Runner<G>,
         metrics: &Metrics,
         settings: &mut [&mut dyn Settings],
-        shader_errors: &[ReloadFailure],
-        texture_errors: &[ReloadFailure],
+        shown: Shown<'_>,
     ) -> egui::FullOutput {
         let count = runner.simulation().params().len();
         self.before.clear();
@@ -257,18 +290,23 @@ impl DebugPanel {
 
         let mut data = PanelData {
             metrics,
+            history: shown.history,
             settings,
             only_culling: only_culling(runner.world().inner()),
+            streamed: runner.world().stream_center().is_some(),
             params: runner.simulation().params(),
             values: &mut self.after,
             tick_rate: self.tick_rate,
             tick: runner.tick(),
-            shader_errors,
-            texture_errors,
+            shader_errors: shown.failed.shaders,
+            texture_errors: shown.failed.textures,
         };
-        let output = self
-            .ctx
-            .run_ui(input, |ui| panel::show(ui.ctx(), &mut data));
+        let output = self.ctx.run_ui(input, |ui| {
+            panel::show(ui.ctx(), &mut data);
+            if let Some(map) = shown.map {
+                map::show(ui.ctx(), map);
+            }
+        });
         for (index, value) in changed(&self.before, &self.after) {
             runner.input_param(param_id(index), value);
         }
@@ -298,11 +336,14 @@ fn changed<'a>(before: &'a [f32], after: &'a [f32]) -> impl Iterator<Item = (usi
 mod tests {
     use std::time::Duration;
 
+    use hive_jobs::Jobs;
+
+    use super::super::chunks::ChunkCache;
     use super::super::drawing::ChunkSettings;
     use super::*;
     use crate::{
-        BlockDef, ChunkArea, ChunkPos, Frame, PresentInput, Setup, SetupError, TerrainDef,
-        TickInput, World, WorldGenDef,
+        BlockDef, Frame, PresentInput, Setup, SetupError, StreamArea, TerrainDef, TickInput, World,
+        WorldGenDef, WorldPos,
     };
 
     #[test]
@@ -382,7 +423,7 @@ mod tests {
         assert_eq!((ticks.last, ticks.max), (0, 2));
     }
 
-    /// Asks for one area of terrain in every tick.
+    /// Streams one layer of terrain around the origin.
     struct Terrain;
 
     impl Game for Terrain {
@@ -408,11 +449,12 @@ mod tests {
                     rock: stone,
                 },
             };
-            let area = ChunkArea::new(
-                ChunkPos::new(0, 0, 0).expect("in range"),
-                ChunkPos::new(15, 0, 15).expect("in range"),
-            );
-            world.generate(&def, area).expect("valid");
+            let area = StreamArea {
+                center: WorldPos::new(0, 0, 0),
+                radius: 3,
+                layers: [0, 0],
+            };
+            world.stream(&def, &area).expect("valid");
         }
 
         fn present(&self, _: &PresentInput, _: &mut Frame) {}
@@ -420,7 +462,8 @@ mod tests {
 
     #[test]
     fn the_chunks_gauge_counts_every_tick_of_the_frame() {
-        let mut runner = Runner::new(Terrain, TickRate::DEFAULT).unwrap();
+        // Inline, so that the test decides when the jobs run.
+        let mut runner = Runner::with_jobs(Terrain, TickRate::DEFAULT, Jobs::inline()).unwrap();
         let mut metrics = Metrics::new();
         let gauge = |metrics: &Metrics| {
             metrics
@@ -432,6 +475,7 @@ mod tests {
             let before = runner.world().chunks_generated();
             let ticks = runner.frame(Duration::from_millis(millis));
             record_chunks_generated(metrics, before, runner.world().chunks_generated());
+            runner.run_jobs(Duration::MAX);
             metrics.end_frame(Instant::now());
             ticks
         };
@@ -439,14 +483,17 @@ mod tests {
         // No tick yet, so nothing was ever generated: no gauge.
         assert_eq!(frame(&mut metrics, 0), 0);
         assert_eq!(gauge(&metrics), None);
-        // Three ticks of 33 ms in one frame.
+        // Three ticks of 33 ms in one frame: the jobs run after them.
         assert_eq!(frame(&mut metrics, 101), 3);
-        assert_eq!(gauge(&metrics), Some((192, 192)));
-        // The last of the 256 chunks, and then none.
+        assert_eq!(gauge(&metrics), None);
+        // 32 columns were being generated; the next ticks take 16 each.
         assert_eq!(frame(&mut metrics, 101), 3);
-        assert_eq!(gauge(&metrics), Some((64, 192)));
+        assert_eq!(gauge(&metrics), Some((32, 32)));
+        // The rest of the 49 columns within 4 chunks, and then none.
         assert_eq!(frame(&mut metrics, 101), 3);
-        assert_eq!(gauge(&metrics), Some((0, 192)));
+        assert_eq!(gauge(&metrics), Some((17, 32)));
+        assert_eq!(frame(&mut metrics, 101), 3);
+        assert_eq!(gauge(&metrics), Some((0, 32)));
     }
 
     /// Whether some text of `shape` contains `wanted`.
@@ -458,34 +505,109 @@ mod tests {
         }
     }
 
+    /// Writes a block into nine chunks of a world that does not stream.
+    struct Large;
+
+    impl Game for Large {
+        fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
+            setup.block(&BlockDef::new("test:stone"))?;
+            Ok(())
+        }
+
+        fn tick(&mut self, _: &TickInput, world: &mut World) {
+            let stone = world.inner().registry().id("test:stone").expect("declared");
+            let edits: Vec<_> = (0..9)
+                .map(|i| (WorldPos::new(i * 32, 0, 0), stone))
+                .collect();
+            world.set_blocks(&edits).expect("loaded everywhere");
+        }
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+    }
+
+    /// Whether the panel of `runner`'s game says `wanted`.
+    fn panel_says<G: Game>(panel: &mut DebugPanel, runner: &mut Runner<G>, wanted: &str) -> bool {
+        let mut chunks = ChunkSettings::default();
+        let cache = ChunkCache::new(runner.world().inner().registry(), runner.jobs());
+        let map = ColumnMap::new(runner.world(), &cache);
+        // egui only lays a new window out in its first frame.
+        let [_, mut output] = [(); 2].map(|()| {
+            let mut output = panel.show(
+                egui::RawInput::default(),
+                runner,
+                &Metrics::new(),
+                &mut [&mut chunks],
+                Shown {
+                    history: &FrameHistory::default(),
+                    failed: Failed::default(),
+                    map: map.as_ref(),
+                },
+            );
+            // Nothing paints it; clearing is what egui's debug check asks.
+            output.textures_delta.clear();
+            output
+        });
+        std::mem::take(&mut output.shapes)
+            .iter()
+            .any(|clipped| says(&clipped.shape, wanted))
+    }
+
     #[test]
     fn the_panel_is_told_from_the_world_that_it_draws_culling_only() {
-        let mut runner = Runner::new(Terrain, TickRate::DEFAULT).unwrap();
+        let mut runner = Runner::with_jobs(Large, TickRate::DEFAULT, Jobs::inline()).unwrap();
         let mut panel = DebugPanel::new(TickRate::DEFAULT);
-        let mut chunks = ChunkSettings::default();
-        let mut line_shown = |runner: &mut Runner<Terrain>| {
-            // egui only lays a new window out in its first frame.
-            let [_, mut output] = [(); 2].map(|()| {
-                let mut output = panel.show(
-                    egui::RawInput::default(),
-                    runner,
-                    &Metrics::new(),
-                    &mut [&mut chunks],
-                    &[],
-                    &[],
-                );
-                // Nothing paints it; clearing is what egui's debug check asks.
-                output.textures_delta.clear();
-                output
-            });
-            std::mem::take(&mut output.shapes)
-                .iter()
-                .any(|clipped| says(&clipped.shape, "drawn as culling"))
-        };
-
-        assert!(!line_shown(&mut runner), "no chunks yet");
+        let line = "drawn as culling";
+        assert!(!panel_says(&mut panel, &mut runner, line), "no chunks yet");
         runner.step();
-        assert!(line_shown(&mut runner), "one tick generates 64 chunks");
+        assert!(panel_says(&mut panel, &mut runner, line), "nine chunks");
+    }
+
+    #[test]
+    fn the_panel_is_told_from_the_world_that_it_streams() {
+        let mut runner = Runner::with_jobs(Terrain, TickRate::DEFAULT, Jobs::inline()).unwrap();
+        let mut panel = DebugPanel::new(TickRate::DEFAULT);
+        let line = "streamed world";
+        assert!(!panel_says(&mut panel, &mut runner, line), "no request yet");
+        // Said as soon as the game asks, before any column arrives.
+        runner.step();
+        assert!(panel_says(&mut panel, &mut runner, line));
+        assert!(!panel_says(&mut panel, &mut runner, "drawn as culling"));
+    }
+
+    #[test]
+    fn the_map_is_drawn_beside_the_panel_only_for_a_streamed_world() {
+        let mut runner = Runner::with_jobs(Large, TickRate::DEFAULT, Jobs::inline()).unwrap();
+        let mut panel = DebugPanel::new(TickRate::DEFAULT);
+        runner.step();
+        for text in ["waiting", "generating"] {
+            assert!(!panel_says(&mut panel, &mut runner, text), "no stream");
+        }
+        let mut runner = Runner::with_jobs(Terrain, TickRate::DEFAULT, Jobs::inline()).unwrap();
+        let mut panel = DebugPanel::new(TickRate::DEFAULT);
+        runner.step();
+        for text in ["waiting", "generating", "not meshed", "drawn", "edited"] {
+            assert!(panel_says(&mut panel, &mut runner, text), "{text}");
+        }
+    }
+
+    #[test]
+    fn worldgen_is_timed_only_in_a_frame_that_took_columns() {
+        let mut metrics = Metrics::new();
+        record_worldgen_time(
+            &mut metrics,
+            Duration::from_millis(3),
+            Duration::from_millis(3),
+        );
+        metrics.end_frame(Instant::now());
+        assert!(metrics.timing(WORLDGEN).is_none());
+        record_worldgen_time(
+            &mut metrics,
+            Duration::from_millis(3),
+            Duration::from_millis(5),
+        );
+        metrics.end_frame(Instant::now());
+        let timing = metrics.timing(WORLDGEN).expect("recorded");
+        assert_eq!((timing.frames, timing.max), (1, Duration::from_millis(2)));
     }
 
     #[test]
@@ -510,6 +632,21 @@ mod tests {
         timer.begin(&mut metrics, start + Duration::from_mins(1));
         timer.end(&mut metrics, 0, true);
         assert_eq!(metrics.timing(FRAME).expect("gap").frames, 1);
+    }
+
+    #[test]
+    fn the_history_holds_the_frame_times_the_metric_records() {
+        let mut metrics = Metrics::new();
+        let mut timer = FrameTimer::new();
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        for (at, keep) in [(0, true), (16, true), (46, false), (900, true), (920, true)] {
+            timer.begin(&mut metrics, start + ms(at));
+            timer.end(&mut metrics, 0, keep);
+        }
+        // Not the first frame, nor the one after the forgotten gap.
+        let recorded: Vec<_> = timer.history().times().collect();
+        assert_eq!(recorded, [ms(16), ms(30), ms(20)]);
     }
 
     #[test]

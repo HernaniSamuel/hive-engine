@@ -22,7 +22,7 @@ A crate is created by the milestone that first needs it, not before.
 | Layer | Crate | Owns | Status |
 |---|---|---|---|
 | 0 Foundation | `hive-diagnostics` | metric names, the stopwatch, per-frame statistics, settings types | skeleton |
-| 0 Foundation | `hive-jobs` | background work on threads (native) or time-sliced (web) | planned (M7) |
+| 0 Foundation | `hive-jobs` | background work on threads (native) or time-sliced (web) | skeleton |
 | 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | skeleton |
 | 1 Data | `hive-assets` | decoding textures, their mip levels and texture arrays; block models later | skeleton |
 | 2 Systems | `hive-worldgen` | terrain, biomes, structures | skeleton |
@@ -73,11 +73,20 @@ Each is defined (in code, with docs) by the milestone listed.
    a chunk that has non-air blocks, while one already emptied stays). Every
    chunk carries a version from one counter of the world, so a reader that kept
    the version it saw learns which chunks changed (ADR 0013; events for single
-   blocks come with the first consumer). No system reads chunk storage directly,
+   blocks come with the first consumer). Chunks are shared without copying
+   (`World::share_chunk`, M7): what was given never changes, since a write to a
+   shared chunk goes to a new one. A whole chunk can be taken out and put back
+   (`remove_chunk`, `restore_chunk`), each a change with a version of its own,
+   and `World::version` tells whether anything changed at all. No system reads
+   chunk storage directly,
    so the storage format can change (flat array → palette → octree) freely.
 2. **Jobs** (`hive-jobs`, M7). Heavy work (generation, meshing, light
    propagation) is submitted as jobs. Systems never spawn threads, so the same
-   code runs on native (thread pool) and web (time-sliced).
+   code runs on native (thread pool) and web (time-sliced). `Jobs` is a
+   cloneable handle to a first-in, first-out queue; each system submits through
+   a `JobGroup<T>` of its own and takes each result with the time its job took.
+   There are no priorities and no cancelling, and a job is pure and short,
+   about 1 ms at most (ADR 0020).
 3. **Render graph** (`hive-render`, phase 3; a fixed pass list until then).
    Every visual feature is a pass that declares what it reads and writes. A
    feature can be turned off, replaced or measured on its own.
@@ -116,8 +125,9 @@ pub trait Mesher: Send + Sync {
 // NaiveMesher → CullingMesher → BinaryGreedyMesher: same tests, same benchmark.
 ```
 
-A `ChunkView` is a chunk, its six face neighbours and a `BlockTable`;
-`ChunkMesh` and `MeshVertex` are defined by `hive-mesh` and uploaded by
+A `ChunkView` is a chunk, its six face neighbours and a `BlockTable`, borrowed
+from the world; a `ChunkSnapshot` holds the same, to be meshed off the main
+thread. `ChunkMesh` and `MeshVertex` are defined by `hive-mesh` and uploaded by
 `hive-render` as they are (ADR 0014).
 
 The old implementation stays as long as it is useful as a reference in tests.
@@ -128,11 +138,12 @@ The old implementation stays as long as it is useful as a reference in tests.
 
 Each coordinate space is its own type, in `hive-world`: `WorldPos` (block in
 the world, any `i32` on each axis), `ChunkPos` (which chunk, a cube of
-`CHUNK_SIZE` = 32 blocks, ordered by x, then y, then z) and `LocalPos` (block
+`CHUNK_SIZE` = 32 blocks, ordered by x, then y, then z), `ColumnPos` (the
+chunks that share an x and a z, ordered by x, then z) and `LocalPos` (block
 inside a chunk, `0..32`). Conversions are explicit functions
-(`WorldPos::chunk`, `WorldPos::local`, `ChunkPos::origin`, `ChunkPos::block`);
-negative positions floor, and `ChunkPos` only holds the chunks that contain an
-`i32` block, so no conversion overflows. Mixing spaces is a compile error,
+(`WorldPos::chunk`, `WorldPos::local`, `ChunkPos::column`, `ChunkPos::origin`,
+`ChunkPos::block`); negative positions floor, and `ChunkPos` and `ColumnPos`
+only hold the chunks that contain an `i32` block, so no conversion overflows. Mixing spaces is a compile error,
 not a visual bug.
 
 ### Native and web
@@ -179,22 +190,35 @@ and the `hive` namespace is the engine's. Blocks and textures each have their
 own names, apart from actions and parameters. After `init` the registry is
 frozen, and `Simulation` builds the world from it (ADR 0013). `hive::World` is
 the Game API's face of `hive-world`: `block`, `set_block` and `set_blocks` (a
-batch, applied in order, checked whole first), usable only in `tick`; chunks,
+batch, applied in order, checked whole first; `EditError` for an unknown block
+or a position not loaded), usable only in `tick`; chunks,
 registry and versions stay behind it for engine systems, which `hive` reaches
 through a `pub(crate)` accessor. `Simulation::world()` and `Runner::world()`
 read it from outside.
 
-A game gets **terrain** by asking for it in `tick` (ADR 0018):
-`World::generate(&WorldGenDef, ChunkArea)`, where the definition is the seed and
-the terrain's settings, blocks included, and the area a box of chunks. The call
-only records the request (`generation.rs`); after each `Game::tick`,
-`Simulation` generates its next 64 chunks with `hive-worldgen` and writes each
-with `World::replace_chunk`, whole columns from the area's centre outwards.
-Repeating the request does nothing and a different one starts again. It is
-refused, leaving the previous one, when it names an unknown block or the area
-has more than 16 384 chunks (`GenerateError`). The client shows the gauge
-`worldgen.chunks`, the chunks generated in the frame, once there are any; their
-time is part of `sim`.
+A game gets **terrain** by asking for it in `tick` (ADR 0021):
+`World::stream(&WorldGenDef, &StreamArea)`, where the definition is the seed and
+the terrain's settings, blocks included, and the area a centre, a radius in
+chunks and the chunk layers. The unit is the **column**, the chunks of those
+layers at one (x, z). The call only records the request (`streaming.rs`), and
+`Simulation::step` does the rest around `Game::tick`: before it, at most 16
+columns whose jobs are done come into the world (`World::replace_chunk`); after
+it, the columns beyond `radius + 2` of the centre's leave and the nearest
+missing ones within `radius + 1` are submitted to `hive-jobs`, one job a column
+and at most 32 in flight. *What* a column holds depends only on the request;
+*when* it arrives depends on the machine. `World::is_loaded` says whether a
+position's column is there: reading elsewhere gives air and writing there is
+refused. Chunks the game wrote to are kept when their column leaves and put
+back when it returns. A different definition or different layers regenerates
+everything from the centre outwards, the old columns staying until replaced, and
+discards every edit. A request is refused, leaving the previous one, when it
+names an unknown block or holds more than 16 384 chunks (`StreamError`). A
+world that never calls `stream` is loaded everywhere. `Runner::run_jobs` runs
+the jobs where there are no threads (the window calls it each frame) and
+`Runner::finish_loading` waits for all of them (screenshots, tests). The client
+shows the gauge `worldgen.chunks`, the chunks of the results taken in the frame,
+once there are any, and the timing `worldgen`, the time their jobs ran (not time
+of the frame).
 
 A game also declares **parameters** in `init` (`Setup::param(name, min..=max,
 default)`, ADR 0007): `f32` values that tools, such as the debug panel, change
@@ -207,11 +231,11 @@ for callers that need a tick count regardless of the tick rate (screenshots).
 `hive` has a Cargo feature `client`, on by default: it adds `hive::run`, which
 opens the window (`hive-platform`), starts the renderer (`hive-render`) and
 runs a `Runner` frame by frame, for desktop and web alike. Without it `hive`
-depends on glam (ADR 0010), `hive-world` (ADR 0013) and `hive-worldgen` (ADR
-0018) and no other crate, so a dedicated server can use the simulation and
+depends on glam (ADR 0010), `hive-jobs` (ADR 0020), `hive-world` (ADR 0013)
+and `hive-worldgen` (ADR 0021) and no other crate, so a dedicated server can use the simulation and
 `Runner`. The gate `headless` in `scripts/check.sh` builds `hive` that way and
 fails if winit or wgpu show up in its dependency tree, or if its direct normal
-dependencies are anything but those three.
+dependencies are anything but those four.
 
 **Space conventions** (ADR 0010). World space is right-handed with +Y up; one
 unit is one block, one metre; angles are radians. A camera with the identity
@@ -267,6 +291,25 @@ or disappeared. In a world of more than `MAX_DEBUG_DRAWING_CHUNKS` (8) chunks it
 builds culling meshes whatever the mode says, since `cubes` and `naive` draw
 every face and a large world would not fit in memory; the panel then says so
 under the group `chunks`, and the setting keeps the choice for a smaller world.
+All of that is the *in place* way, on the frame's thread, for a world that does
+not stream. A streamed one (`client/chunks/streamed.rs`) is always drawn as
+culling meshes, and `remesh every frame` does not apply to it (the panel says
+so). Its chunks are meshed by jobs of the simulation's pool, from a
+`ChunkSnapshot`, once their column and the four beside it are loaded (a column
+past the world's edge counts as loaded). When the world's version or the set of
+loaded columns changes, and only then, the cache drops the chunks the world no
+longer has and lists the out-of-date ones again, nearest first; at most 64 jobs
+are in flight, one a chunk, and a chunk that changed meanwhile is submitted
+again after its result, the older mesh being drawn until then. A late result
+is dropped when the mesh drawn already shows the world as it is, which a
+neighbour that came and went can leave. A frame takes
+results until their vertices and indices reach 3 MB (always at least one), so
+uploading does not make a frame late. In this way `mesh.chunks` is the meshes
+taken in the frame and `mesh` the time their jobs ran. In both ways `chunks` is
+the time the cache's update took, and in the streamed one the gauge
+`jobs.in_flight` counts the generation and meshing jobs not yet taken. The
+window then runs `Runner::run_jobs` for 4 ms, the timing `jobs`, which does
+something only without threads.
 The version it hands the renderer is its own counter's, taken at each build, so
 an origin never gets one twice. It records `mesh.chunks` (the chunks built in
 the frame, every frame) and `mesh` (the time of a frame that built any), in the
@@ -394,9 +437,15 @@ re-exported by `hive`) is applied the same way, so the edges of the triangles
 (`on`) and the hidden ones (`x-ray`) are in a picture only when the spec says.
 A test renders one world in the three modes and finds the pictures equal within
 a stated tolerance, with the wireframe off and on, and with `x-ray` for the cubes
-and the naive mesh. The cache meshes
+and the naive mesh. A world that streams
+is loaded whole (`Runner::finish_loading`) and then every chunk the window would
+mesh is meshed, with no per-frame budget. The cache meshes
 in the first of a panel scene's three renders and not in the later two, so the
-panel lists `mesh.chunks` with a maximum of 1.
+panel lists `mesh.chunks` with a maximum of 1. With
+`Screenshot::jobs_per_tick` at `Some(n)` a streamed world is instead left
+partly loaded: the game gets a pool with no threads, each tick is followed by
+`n` jobs and one update of the cache, and nothing more is done after the last
+tick, so the picture is the same on every machine.
 
 **Debug UI.** The debug panel is egui (ADR 0006). `hive-render` does not run
 egui; it only paints what egui produced: `hive_render::UiFrame` (meshes,
@@ -411,8 +460,8 @@ to the sRGB view and logs it. egui sends each texture change once, so every
 what they show on the panel they declare as plain data (parameters, ADR 0007).
 
 `hive` owns the egui context and the panel (`crates/hive/src/client/panel.rs`):
-a function of egui and plain data (the `Metrics` of the last second, the
-settings structs of the crates, the game's parameters and their values), shared
+a function of egui and plain data (the `Metrics` of the last second, the last
+240 frame times, the settings structs of the crates, the game's parameters and their values), shared
 by the window and by `screenshot`. In the window, every event goes to
 `egui_winit::State` first while the panel is shown; what egui consumes does not
 reach the game, except button releases (the collector ignores those of buttons
@@ -420,10 +469,32 @@ not held) and keys while no text field has the focus. Tab and the toggle key
 (`Backquote`, the key left of `1`) never reach egui, and the toggle key never
 reaches the game. A changed parameter reaches the game through
 `Runner::input_param` on the next tick; a changed setting is applied with
-`Renderer::apply_settings`. The loop records its own metrics (`frame`,
-`frame.work`, `sim`, `sim.ticks`, `worldgen.chunks`, `present`, `ui`, `render`)
+`Renderer::apply_settings`. The panel graphs the frame times
+(`client/history.rs`, `FrameHistory`), a bar each, with the frame budget as a
+line: the budget of the metric `frame`, 16.7 ms by default, in the settings
+group `frame` (`FrameSettings`). A bar more than 1 ms over it is red, since
+vsync at 60 Hz varies around the budget itself. The panel scrolls when it is
+taller than the window. For a streamed world a second window, in the top-right
+corner and shown and hidden with the panel, maps the columns within
+`radius + 2` of the centre (`client/map.rs`, `ColumnMap`): waiting, generating,
+loaded and not meshed, or drawn, with a dot on those that hold edits. The loop
+records its own metrics (`frame`,
+`frame.work`, `sim`, `sim.ticks`, `worldgen.chunks`, `worldgen`, `chunks`,
+`jobs`, `jobs.in_flight`, `present`, `ui`, `render`)
 with `hive_diagnostics::Metrics`, and a screenshot records its ticks the same
 way.
+
+**Benchmark.** `hive::benchmark(game, &Benchmark)` (`client` feature, desktop
+only; `client/benchmark.rs`) is the window loop of `run` with vsync, hot reload
+and the panel off and no keyboard or mouse input to the game, in a window
+without decorations of `size` physical pixels. It closes by itself after
+`skip_ticks + ticks` ticks and returns a `BenchmarkReport` of the frames drawn
+after the skipped ticks (a frame's time is the gap to the next redraw): mean,
+median, 99th percentile, maximum, the frames over `budget` and the five slowest
+with their tick. Its `Display` is the report as text. A window that does not
+have the size when the skipped ticks end is `RunError::WindowSize`; one closed
+before the end, or hidden or resized while frames are measured, is
+`RunError::Interrupted`; on the web the call is `RunError::Unsupported`.
 
 **Hot reload** (desktop, debug builds by default). The engine's shaders are
 embedded in the binary with `include_str!`, so a build needs no file at run time
@@ -478,6 +549,8 @@ run their tests under Miri.
 
 - `hive::run` (`crates/hive/src/client.rs`): opens the window, starts the
   renderer and drives the loop; native and web alike.
+- `hive::benchmark` (`crates/hive/src/client/benchmark.rs`): a game run in a
+  window and reported frame by frame, for performance numbers.
 - `hive::Game` (`crates/hive/src/game.rs`): what a game implements, with
   `Setup`, `TickInput` and `Frame` (contract 6).
 - `hive::Runner` (`crates/hive/src/runner.rs`): the loop without a window,
@@ -487,6 +560,9 @@ run their tests under Miri.
   crates' settings and the game's parameters.
 - `hive_diagnostics::Metrics` (`crates/hive-diagnostics/src/metrics.rs`): how a
   crate reports its time per frame (contract 5).
+- `hive_jobs::Jobs` (`crates/hive-jobs/src/pool.rs`): the pool that runs
+  background work, and its `JobGroup` (`group.rs`), through which a system
+  submits jobs and takes their results (contract 2).
 - `hive::screenshot` (`crates/hive/src/client/screenshot.rs`): a game rendered
   to an image, with or without the panel; how agents see a step's result.
 - `hive_render::Renderer::reload_shader` and `SHADER_FILES`
@@ -503,19 +579,21 @@ run their tests under Miri.
   is `crates/hive-mesh/tests/meshers.rs`.
 - `hive_worldgen::Generator` (`crates/hive-worldgen/src/generator.rs`): runs
   named `Stage`s over one chunk, each with seeds of its own (ADR 0019).
-  `Generator::new` takes a `WorldGenDef` (ADR 0018) and runs the terrain stage
+  `Generator::new` takes a `WorldGenDef` (ADR 0021) and runs the terrain stage
   (`src/terrain.rs`, noise in `src/noise.rs`); `cargo bench -p hive-worldgen`
-  times it. `hive` drives it from `crates/hive/src/generation.rs`
-  (`World::generate`). That native and web generate the same
+  times it. `hive` drives it from `crates/hive/src/streaming.rs`
+  (`World::stream`). That native and web generate the same
   chunks is checked against hashes of fixed cases
   (`crates/hive-worldgen/tests/fingerprint/mod.rs`), by
   `tests/determinism.rs` and by the gate `worldgen-wasm`
   (`scripts/wasm-fingerprint.mjs`).
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
   and the model for the next ones; it declares four blocks and their five
-  textures (`examples/sandbox/assets/textures/`) and has two worlds. The default, `terrain.rs`, asks the engine to generate 1024 chunks of hills
-  from five sliders (`--screenshot terrain`); `--world shapes` writes one chunk
+  textures (`examples/sandbox/assets/textures/`) and has two worlds. The default, `terrain.rs`, asks the engine to stream hills around the camera,
+  shaped by five sliders (`--screenshot terrain`); `--world shapes` writes one chunk
   of test shapes itself, `shapes.rs` (`--screenshot chunk`, `panel`,
-  `wireframe`, `xray`).
+  `wireframe`, `xray`). `flight.rs` plays, records and reads camera flights;
+  the one in `assets/flights/default.flight` is what F plays and `--benchmark`
+  flies, the engine's frame-time benchmark.
 
 This section lists more entry points as code appears.

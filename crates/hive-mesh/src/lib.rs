@@ -4,14 +4,14 @@
 //! This crate is layer 2. It depends on `hive-world` (layer 1), on
 //! `hive-diagnostics` (layer 0) for the metric names and on `bytemuck`. It
 //! implements the "swappable implementations" rule of `docs/ARCHITECTURE.md`
-//! with ADR 0014, and reads the world only through contract 1 (`Chunk::get`
-//! and `Chunk::blocks`, never its storage).
+//! with ADR 0014, and reads the world only through contract 1 (`Chunk::get`,
+//! `Chunk::blocks` and `World::share_chunk`, never its storage).
 //!
 //! # What it does
 //!
 //! - [`Mesher`]: `name` and `mesh(&ChunkView, &mut ChunkMesh)`, which clears
 //!   the output and fills it, so a caller reuses allocations. A mesher is
-//!   `Send + Sync`, for the day meshing leaves the main thread (M7).
+//!   `Send + Sync`, so that it can run on any thread.
 //! - [`NaiveMesher`]: six faces for every block that is not air, as the
 //!   instanced cubes of M3 are drawn.
 //! - [`CullingMesher`]: the same, minus the faces an opaque block across them
@@ -25,6 +25,8 @@
 //!   of each face ([`NO_TEXTURE`] for none), built once from the frozen
 //!   registry so the meshing loop touches no `String`.
 //! - [`ChunkView`]: the chunk, its six face neighbours and the table.
+//! - [`ChunkSnapshot`]: the same, held rather than borrowed, to be meshed on
+//!   another thread while the world changes.
 //! - [`MESH`] and [`MESH_CHUNKS`]: the names of the metrics the caller
 //!   records.
 //!
@@ -35,9 +37,10 @@
 //!   the shader takes the coordinates from the position.
 //! - It records no metric: the caller times the call (it owns the frame).
 //! - It does not cache, schedule or version meshes: whoever meshes remeshes a
-//!   chunk when its version, or a neighbour's, changes (ADR 0013). Meshing off
-//!   the main thread is M7's, greedy meshing and a packed vertex are phase 2
-//!   and ambient occlusion phase 3.
+//!   chunk when its version, or a neighbour's, changes (ADR 0013), on whatever
+//!   thread it likes (`hive` meshes a streamed world in jobs, from a
+//!   [`ChunkSnapshot`]). Greedy meshing and a packed vertex are phase 2 and
+//!   ambient occlusion phase 3.
 //! - It has no transparent blocks: `opaque: false` only stops a block from
 //!   hiding its neighbours' faces.
 //!
@@ -65,7 +68,7 @@ pub use mesh::{ChunkMesh, MeshVertex};
 pub use metrics::{MESH, MESH_CHUNKS};
 pub use naive::NaiveMesher;
 pub use table::{BlockTable, NO_TEXTURE};
-pub use view::ChunkView;
+pub use view::{ChunkSnapshot, ChunkView};
 
 /// Turns one chunk into a mesh (ADR 0014).
 ///

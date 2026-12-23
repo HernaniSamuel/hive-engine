@@ -26,7 +26,7 @@ const VOLUME: usize = (CHUNK_SIZE as usize).pow(3);
 /// Storage is a flat array indexed `x + 32·z + 1024·y` (64 KiB), private so
 /// that it can change to a palette or a tree without touching its users
 /// (contract 1).
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ChunkBlocks {
     /// Exactly [`VOLUME`] ids, a slice rather than an array so that making one
     /// never puts 64 KiB on the stack (small on the web).
@@ -108,9 +108,14 @@ impl fmt::Debug for ChunkBlocks {
 /// It is only read outside the crate: [`get`], [`blocks`] and [`version`]. The
 /// storage is private (contract 1), as [`ChunkBlocks`]'s is.
 ///
+/// A clone copies the 64 KiB and keeps the version: it is the same content.
+/// [`World::share_chunk`](crate::World::share_chunk) shares one without
+/// copying.
+///
 /// [`get`]: Chunk::get
 /// [`blocks`]: Chunk::blocks
 /// [`version`]: Chunk::version
+#[derive(Clone)]
 pub struct Chunk {
     blocks: ChunkBlocks,
     version: u64,
@@ -123,6 +128,14 @@ impl Chunk {
         Self {
             blocks: ChunkBlocks::new(),
             version: 0,
+        }
+    }
+
+    /// A chunk holding a copy of `blocks`, without filling it with air first.
+    pub(crate) fn with_blocks(blocks: &ChunkBlocks, version: u64) -> Self {
+        Self {
+            blocks: blocks.clone(),
+            version,
         }
     }
 

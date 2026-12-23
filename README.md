@@ -17,17 +17,23 @@ compares its chunks with native's.
 
 ## Running the sandbox
 
-The sandbox is the test game. It opens on hills of grass, dirt and stone,
-512×512 m, generated from a seed, on a background whose hue turns once every 10
-seconds. The debug panel has sliders for the terrain's seed, amplitude,
-wavelength, octaves and roughness, which regenerate it in a wave from the
-centre. `--world shapes` opens one chunk of test shapes instead (a checkerboard
+The sandbox is the test game. It opens on hills of grass, dirt and stone that
+never end, generated from a seed around the camera, on a background whose hue
+turns once every 10 seconds. The debug panel has sliders for the terrain's seed,
+amplitude, wavelength, octaves and roughness, which regenerate it from the
+camera outwards, and for the view distance (4 to 16 chunks of 32 m).
+`--world shapes` opens one chunk of test shapes instead (a checkerboard
 floor, a staircase and a sphere, textured: stone, dirt, brick and grass). The
 debug panel's `chunk borders` toggle shows or hides the chunks' edges, and
 `textures` off shows each block type in a flat color. P pauses and resumes the
 hue; I turns interpolation between ticks off and on. A left click captures the
 mouse: move it to look, W/A/S/D to fly, Space and Left Shift to go up and down,
 Left Control to fly four times faster, Escape to release the mouse.
+
+The key left of `1` hides and shows the debug panel, which scrolls when it is
+taller than the window. In the terrain it comes with a map of the columns of
+chunks around the camera, in the top-right corner, colored by how far each has
+got: waiting, generating, loaded or drawn.
 
 Desktop:
 
@@ -36,6 +42,23 @@ cargo run -p sandbox
 cargo run -p sandbox -- --world shapes  # the chunk of test shapes
 cargo run -p sandbox -- --tick-rate 2   # 2 ticks/s: the steps show
 ```
+
+In the terrain, on desktop and in the browser, F plays a recorded flight, a
+minute long and repeating, and stops it, leaving the camera where it is. While
+it plays, the movement keys and the mouse do nothing. Two things are desktop
+only, each alone on the command line:
+
+```sh
+cargo run --release -p sandbox -- --benchmark             # fly it, print the frame times
+cargo run -p sandbox -- --record my.flight                # R records a flight of your own
+```
+
+`--benchmark` needs a screen of at least 1920×1080 and closes by itself after
+about a minute; do not touch its window. With `--record`, R starts and stops
+recording (the background is red meanwhile, and it stops by itself at 90 s),
+and the file is written when the window closes. To make it the flight that F
+and `--benchmark` fly, copy it over
+`examples/sandbox/assets/flights/default.flight` and rebuild.
 
 The web build always opens the terrain.
 

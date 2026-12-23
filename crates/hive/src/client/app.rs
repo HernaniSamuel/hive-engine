@@ -6,6 +6,9 @@
 //! [`CursorCapture`] decides to the window and sends mouse motion to the game
 //! only while the cursor is captured.
 //!
+//! A benchmark ([`super::benchmark`]) is the same loop with the panel and vsync
+//! off and no input to the game; [`BenchmarkRun`] says when it ends.
+//!
 //! With hot reload on it watches the files of the shaders and of the game's
 //! textures, and hands a saved one to the renderer before the next frame.
 
@@ -21,7 +24,7 @@ use hive_platform::IS_WEB;
 use hive_platform::time::Instant;
 use hive_platform::watch::{FileWatcher, read_bytes, read_to_string};
 use hive_platform::window::winit::application::ApplicationHandler;
-use hive_platform::window::winit::dpi::PhysicalSize;
+use hive_platform::window::winit::dpi::{PhysicalPosition, PhysicalSize};
 use hive_platform::window::winit::event::{
     DeviceEvent, DeviceId, ElementState, MouseButton, StartCause, WindowEvent,
 };
@@ -36,15 +39,18 @@ use hive_render::{
     CubeInstance, Presented, RenderError, RenderSettings, Renderer, SHADER_FILES, ShaderFile,
 };
 
+use super::benchmark::BenchmarkRun;
 use super::buttons::{button_from_key, button_from_mouse};
 use super::capture::{CursorCapture, Grab, hidden_from_egui};
 use super::chunks::ChunkCache;
 use super::debug::{
-    DebugPanel, FrameTimer, PanelFrame, is_toggle_key, key_to_egui, key_to_game, mouse_to_game,
-    record_chunks_generated,
+    DebugPanel, Failed, FrameTimer, PanelFrame, Shown, is_toggle_key, key_to_egui, key_to_game,
+    mouse_to_game, record_chunks_generated, record_worldgen_time,
 };
 use super::drawing::ChunkSettings;
-use super::panel::{PRESENT, RENDER, ReloadFailures, SIM};
+use super::history::FrameSettings;
+use super::map::ColumnMap;
+use super::panel::{JOBS, PRESENT, RENDER, ReloadFailures, SIM};
 use super::scene::scene_of;
 use super::stats::FrameStats;
 use super::textures;
@@ -57,6 +63,10 @@ use crate::{Frame, Game, Runner, TextureDef, TickRate};
 /// surface knows. Long enough to cost nothing, short enough that the picture
 /// is back within a blink of the window being shown again.
 const HIDDEN_FRAME_INTERVAL: Duration = Duration::from_millis(100);
+
+/// The time of a frame given to background jobs where there are no threads
+/// (the web): about a quarter of a 60 Hz frame, set by the M7 plan.
+const JOBS_BUDGET: Duration = Duration::from_millis(4);
 
 /// What the user sees when the browser cannot give a GPU (ADR 0002).
 const NO_WEBGPU: &str = "WebGPU is not available in this browser. HIVE needs a browser with \
@@ -227,6 +237,8 @@ pub(super) struct App<G: Game> {
     render_settings: RenderSettings,
     /// How the chunks are drawn, which the panel edits and the cache reads.
     chunk_settings: ChunkSettings,
+    /// The frame budget, which the panel edits and its graph is held against.
+    frame_settings: FrameSettings,
     /// Whether the mouse is captured for mouse look (see [`super::capture`]).
     capture: CursorCapture,
     /// The shader files watched for hot reload; `None` when it is off.
@@ -238,6 +250,9 @@ pub(super) struct App<G: Game> {
     texture_watch: Option<TextureWatch>,
     /// The textures whose last reload failed, for the panel.
     texture_errors: ReloadFailures,
+    /// The benchmark this run is, if it is one; `benchmark` reads its report
+    /// after the loop.
+    benchmark: Option<Rc<RefCell<BenchmarkRun>>>,
 }
 
 impl<G: Game> App<G> {
@@ -251,7 +266,7 @@ impl<G: Game> App<G> {
         hot_reload: bool,
     ) -> Self {
         let now = Instant::now();
-        let chunk_cache = ChunkCache::new(runner.world().inner().registry());
+        let chunk_cache = ChunkCache::new(runner.world().inner().registry(), runner.jobs());
         let watching = watches_files(hot_reload, IS_WEB);
         let texture_watch = watching
             .then(|| TextureWatch::new(runner.textures()))
@@ -280,11 +295,36 @@ impl<G: Game> App<G> {
             egui_state: None,
             render_settings: RenderSettings::default(),
             chunk_settings: ChunkSettings::default(),
+            frame_settings: FrameSettings::default(),
             capture: CursorCapture::new(),
             shader_watch: watching.then(ShaderWatch::new).flatten(),
             shader_errors: ReloadFailures::default(),
             texture_watch,
             texture_errors: ReloadFailures::default(),
+            benchmark: None,
+        }
+    }
+
+    /// Makes this run a benchmark, before the loop starts: vsync and the panel
+    /// off.
+    pub(super) fn measure(&mut self, run: Rc<RefCell<BenchmarkRun>>) {
+        self.render_settings.vsync = false;
+        self.panel.set_visible(false);
+        self.benchmark = Some(run);
+    }
+
+    /// Tells a benchmark, if this is one, the window's state after a change,
+    /// and ends the loop if that spoils it.
+    fn check_benchmark_window(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(run) = &self.benchmark else {
+            return;
+        };
+        let hidden = self.occluded || self.hidden;
+        let size = (self.size.width, self.size.height);
+        let result = run.borrow().window_changed(size, hidden);
+        if let Err(error) = result {
+            let message = error.to_string();
+            self.fail(event_loop, error, &message);
         }
     }
 
@@ -405,6 +445,7 @@ impl<G: Game> App<G> {
 
         let stopwatch = Stopwatch::start();
         let generated = self.runner.world().chunks_generated();
+        let job_time = self.runner.world().job_time();
         let ticks = self.runner.frame(elapsed);
         // At high frame rates most frames run no tick, and a zero for each
         // would drag the mean of `sim` down to nothing.
@@ -413,6 +454,26 @@ impl<G: Game> App<G> {
         }
         let total = self.runner.world().chunks_generated();
         record_chunks_generated(&mut self.metrics, generated, total);
+        record_worldgen_time(&mut self.metrics, job_time, self.runner.world().job_time());
+        // A frame with no renderer draws nothing, so it is not measured.
+        if let Some(run) = &self.benchmark
+            && self.renderer.is_some()
+        {
+            let size = (self.size.width, self.size.height);
+            let result = run.borrow_mut().frame(now, self.runner.tick(), size);
+            match result {
+                Ok(false) => {}
+                Ok(true) => {
+                    event_loop.exit();
+                    return;
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    self.fail(event_loop, error, &message);
+                    return;
+                }
+            }
+        }
         let stopwatch = Stopwatch::start();
         self.runner.present(&mut self.frame);
         self.metrics.record(PRESENT, stopwatch.elapsed());
@@ -442,11 +503,8 @@ impl<G: Game> App<G> {
             // The simulation is the only writer, so this finds the world as
             // the last tick left it. After the panel, so that a mode chosen
             // in this frame is drawn in it.
-            self.chunk_cache.update(
-                self.runner.world().inner(),
-                self.chunk_settings,
-                &mut self.metrics,
-            );
+            self.chunk_cache
+                .update(self.runner.world(), self.chunk_settings, &mut self.metrics);
             let chunks = self.chunk_cache.scene_chunks();
             let scene = scene_of(&self.frame, &mut self.instances, &chunks);
             let stopwatch = Stopwatch::start();
@@ -459,6 +517,7 @@ impl<G: Game> App<G> {
             match result {
                 Ok(presented) => {
                     self.hidden = presented == Presented::Occluded;
+                    self.check_benchmark_window(event_loop);
                 }
                 Err(error) => {
                     let message = error.to_string();
@@ -467,6 +526,11 @@ impl<G: Game> App<G> {
                 }
             }
         }
+        // After the drawing, so that the frame's own work comes first. Only a
+        // pool without threads, the web's, does anything here.
+        let stopwatch = Stopwatch::start();
+        self.runner.run_jobs(JOBS_BUDGET);
+        self.metrics.record(JOBS, stopwatch.elapsed());
         // Closes the metrics' frame, so the window of the last second moves
         // on. The gap to the next redraw is a frame time only if this one was
         // shown: a hidden loop wakes every `HIDDEN_FRAME_INTERVAL`.
@@ -492,15 +556,27 @@ impl<G: Game> App<G> {
         let window = self.window.as_ref()?;
         let state = self.egui_state.as_mut()?;
         let input = state.take_egui_input(window);
-        let mut settings: [&mut dyn Settings; 2] =
-            [&mut self.render_settings, &mut self.chunk_settings];
+        let mut settings: [&mut dyn Settings; 3] = [
+            &mut self.render_settings,
+            &mut self.chunk_settings,
+            &mut self.frame_settings,
+        ];
+        // The cache is as the last frame left it: this frame's update of it
+        // comes after the panel.
+        let map = ColumnMap::new(self.runner.world(), &self.chunk_cache);
         let mut frame = self.panel.run(
             input,
             &mut self.runner,
             &mut self.metrics,
             &mut settings,
-            self.shader_errors.as_slice(),
-            self.texture_errors.as_slice(),
+            Shown {
+                history: self.timer.history(),
+                failed: Failed {
+                    shaders: self.shader_errors.as_slice(),
+                    textures: self.texture_errors.as_slice(),
+                },
+                map: map.as_ref(),
+            },
         );
         state.handle_platform_output(window, std::mem::take(&mut frame.platform_output));
         Some(frame)
@@ -663,7 +739,17 @@ impl<G: Game> ApplicationHandler<UserEvent> for App<G> {
         if self.window.is_some() {
             return;
         }
-        let window = match event_loop.create_window(window_attributes(&self.title)) {
+        let mut attributes = window_attributes(&self.title);
+        if let Some(run) = &self.benchmark {
+            let (width, height) = run.borrow().size();
+            // At the screen's origin and without a frame, so that a window the
+            // size of the screen is all on it.
+            attributes = attributes
+                .with_inner_size(PhysicalSize::new(width, height))
+                .with_position(PhysicalPosition::new(0, 0))
+                .with_decorations(false);
+        }
+        let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(error) => {
                 let message = format!("cannot create the window: {error}");
@@ -721,6 +807,15 @@ impl<G: Game> ApplicationHandler<UserEvent> for App<G> {
             return;
         }
         self.poll_pointer_lock();
+        // Nothing the user types or clicks changes a benchmark.
+        if self.benchmark.is_some()
+            && matches!(
+                event,
+                WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. }
+            )
+        {
+            return;
+        }
         // Escape while captured is the engine's: it releases the cursor and
         // reaches neither egui nor the game.
         if let WindowEvent::KeyboardInput {
@@ -740,16 +835,21 @@ impl<G: Game> ApplicationHandler<UserEvent> for App<G> {
         let consumed = self.feed_panel(&event);
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(size) => self.resize(size),
+            WindowEvent::Resized(size) => {
+                self.resize(size);
+                self.check_benchmark_window(event_loop);
+            }
             WindowEvent::ScaleFactorChanged { .. } => {
                 if let Some(window) = &self.window {
                     let size = window.inner_size();
                     self.resize(size);
+                    self.check_benchmark_window(event_loop);
                 }
             }
             WindowEvent::Occluded(occluded) => {
                 self.occluded = occluded;
                 self.refresh_sleep();
+                self.check_benchmark_window(event_loop);
             }
             WindowEvent::Focused(false) => {
                 if self.capture.on_focus_lost() {

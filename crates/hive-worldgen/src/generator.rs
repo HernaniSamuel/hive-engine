@@ -1,5 +1,5 @@
 //! The ordered stages that make a chunk (ADR 0019), and the definition a game
-//! gives to get the engine's own (ADR 0018).
+//! gives to get the engine's own (ADR 0021).
 
 use hive_world::{BlockId, ChunkBlocks, ChunkPos, is_valid_name};
 
@@ -8,7 +8,7 @@ use crate::stage::{Stage, StageContext};
 use crate::terrain::{Terrain, TerrainDef};
 
 /// What a game says about the world to generate: the seed and each engine
-/// stage's settings, as plain data (ADR 0018).
+/// stage's settings, as plain data (ADR 0021).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WorldGenDef {
     /// The world's seed: every stage's seeds come from it.

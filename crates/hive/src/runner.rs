@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use glam::Vec2;
+use hive_jobs::Jobs;
 
 use crate::{
     Button, FixedClock, Frame, Game, InputCollector, ParamId, PresentInput, SetupError, Simulation,
@@ -29,7 +30,13 @@ impl<G: Game> Runner<G> {
     ///
     /// The [`SetupError`] `init` returned.
     pub fn new(game: G, rate: TickRate) -> Result<Self, SetupError> {
-        let simulation = Simulation::new(game, rate)?;
+        Self::with_jobs(game, rate, Jobs::new())
+    }
+
+    /// [`new`](Self::new) with the pool given, as
+    /// [`Simulation::with_jobs`] takes it.
+    pub(crate) fn with_jobs(game: G, rate: TickRate, jobs: Jobs) -> Result<Self, SetupError> {
+        let simulation = Simulation::with_jobs(game, rate, jobs)?;
         let collector = InputCollector::new(simulation.actions(), simulation.params());
         Ok(Self {
             simulation,
@@ -104,6 +111,27 @@ impl<G: Game> Runner<G> {
     pub fn step(&mut self) {
         let input = self.collector.take(self.simulation.tick());
         self.simulation.step(&input);
+    }
+
+    /// The simulation's pool, for the client's own jobs.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn jobs(&self) -> &Jobs {
+        self.simulation.jobs()
+    }
+
+    /// Runs background jobs on this thread until `budget` is spent. Only for a
+    /// pool without worker threads, as on the web; with threads it does
+    /// nothing, as the workers run the jobs.
+    pub fn run_jobs(&mut self, budget: Duration) {
+        self.simulation.run_jobs(budget);
+    }
+
+    /// Loads everything the world's stream still wants
+    /// ([`World::stream`]), without running a tick: submits, waits for the
+    /// jobs and takes their results until none is left. For tests and
+    /// screenshots; a world that does not stream has nothing to wait for.
+    pub fn finish_loading(&mut self) {
+        self.simulation.finish_loading();
     }
 
     /// Fills `frame` with how the game looks now: resets it to the default

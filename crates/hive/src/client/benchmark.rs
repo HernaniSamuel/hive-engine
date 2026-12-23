@@ -1,0 +1,435 @@
+//! A run of a game measured frame by frame: [`benchmark`] and its
+//! [`BenchmarkReport`].
+//!
+//! The window is [`run`](super::run)'s, driven by the same [`app`](super::app);
+//! what differs is in [`BenchmarkRun`], which holds no window and no clock of
+//! its own, so that tests give it frame times and sizes.
+//!
+//! A frame's time is the gap from the start of its redraw to the start of the
+//! next one, which is what the metric `frame` measures: the frame's work and
+//! the time the loop took to come back.
+
+use std::cell::RefCell;
+use std::fmt;
+use std::rc::Rc;
+use std::time::Duration;
+
+use hive_platform::IS_WEB;
+use hive_platform::time::Instant;
+
+use super::{Config, RunError, fatal, start};
+use crate::{Game, Tick, TickRate};
+
+/// How many of the slowest frames a report lists.
+const SLOWEST: usize = 5;
+
+/// What [`benchmark`] runs and what it measures against.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Benchmark {
+    /// The window title.
+    pub title: String,
+    /// The simulation's ticks per second, as in [`Config`].
+    pub tick_rate: TickRate,
+    /// The window's size in physical pixels, width then height. The run fails
+    /// if the window does not get it.
+    pub size: (u32, u32),
+    /// Ticks run before frames count: time for the window to settle and the
+    /// world around the start to load.
+    pub skip_ticks: u32,
+    /// Ticks measured, after the skipped ones. The window closes after them.
+    pub ticks: u32,
+    /// The longest a frame may take; the report counts those over it.
+    pub budget: Duration,
+}
+
+/// The frame times of a [`benchmark`], counted after its skipped ticks.
+///
+/// Its `Display` is the report as text, one figure per line. With no frame
+/// counted every time is zero.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BenchmarkReport {
+    /// Frames counted.
+    pub frames: usize,
+    /// The mean frame time.
+    pub mean: Duration,
+    /// The middle frame time: half of the frames took at most this.
+    pub median: Duration,
+    /// The 99th percentile: 99% of the frames took at most this.
+    pub percentile_99: Duration,
+    /// The longest frame time.
+    pub max: Duration,
+    /// The budget the frames were held against.
+    pub budget: Duration,
+    /// Frames that took longer than the budget.
+    pub over_budget: usize,
+    /// The slowest frames, at most five, slowest first.
+    pub slowest: Vec<SlowFrame>,
+}
+
+/// One of the slowest frames of a [`BenchmarkReport`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlowFrame {
+    /// How many ticks the simulation had run when the frame was drawn, the
+    /// skipped ones included.
+    pub tick: Tick,
+    /// How long the frame took.
+    pub time: Duration,
+}
+
+impl BenchmarkReport {
+    /// The statistics of `frames`, given in the order they were drawn.
+    ///
+    /// The percentiles are by nearest rank: the value at position
+    /// `ceil(p% of the count)` of the sorted times, so each is a frame that
+    /// happened.
+    fn new(frames: &[SlowFrame], budget: Duration) -> Self {
+        let mut slowest = frames.to_vec();
+        // Stable: of two equal times the earlier frame is listed first.
+        slowest.sort_by_key(|frame| std::cmp::Reverse(frame.time));
+        let count = slowest.len();
+        // `slowest` runs from the longest down, so ascending rank `r` (from 1)
+        // is at `count - r`.
+        let percentile = |percent: usize| {
+            let rank = (count * percent).div_ceil(100);
+            slowest.get(count - rank).map_or(Duration::ZERO, |f| f.time)
+        };
+        let median = percentile(50);
+        let percentile_99 = percentile(99);
+        let total: u128 = slowest.iter().map(|f| f.time.as_nanos()).sum();
+        let mean = total.checked_div(count as u128).unwrap_or(0);
+        let max = slowest.first().map_or(Duration::ZERO, |f| f.time);
+        let over_budget = slowest.iter().filter(|f| f.time > budget).count();
+        slowest.truncate(SLOWEST);
+        Self {
+            frames: count,
+            // A mean of `Duration`s is no longer than the longest, which
+            // fits 64 bits of nanoseconds for any run that ends.
+            mean: Duration::from_nanos(mean as u64),
+            median,
+            percentile_99,
+            max,
+            budget,
+            over_budget,
+            slowest,
+        }
+    }
+}
+
+/// A time in milliseconds with two decimals, as the report writes it.
+struct Millis(Duration);
+
+impl fmt::Display for Millis {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:.2} ms", self.0.as_secs_f64() * 1e3)
+    }
+}
+
+impl fmt::Display for BenchmarkReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "frames: {}", self.frames)?;
+        writeln!(f, "mean: {}", Millis(self.mean))?;
+        writeln!(f, "median: {}", Millis(self.median))?;
+        writeln!(f, "99th percentile: {}", Millis(self.percentile_99))?;
+        writeln!(f, "maximum: {}", Millis(self.max))?;
+        writeln!(f, "over {}: {}", Millis(self.budget), self.over_budget)?;
+        write!(f, "slowest:")?;
+        for frame in &self.slowest {
+            write!(f, "\n  {} at tick {}", Millis(frame.time), frame.tick.0)?;
+        }
+        Ok(())
+    }
+}
+
+/// A benchmark under way: what the app tells it, frame by frame.
+#[derive(Debug)]
+pub(super) struct BenchmarkRun {
+    size: (u32, u32),
+    skip_ticks: u64,
+    /// The skipped ticks and the measured ones.
+    end_tick: u64,
+    budget: Duration,
+    /// Where the last frame started and the ticks run when it was drawn.
+    previous: Option<(Instant, Tick)>,
+    frames: Vec<SlowFrame>,
+    /// The skipped ticks are over and the window had the size asked for: from
+    /// here on a change of the window spoils the run.
+    measuring: bool,
+    finished: bool,
+}
+
+impl BenchmarkRun {
+    pub(super) fn new(benchmark: &Benchmark) -> Self {
+        let skip_ticks = u64::from(benchmark.skip_ticks);
+        Self {
+            size: benchmark.size,
+            skip_ticks,
+            end_tick: skip_ticks + u64::from(benchmark.ticks),
+            budget: benchmark.budget,
+            previous: None,
+            frames: Vec::new(),
+            measuring: false,
+            finished: false,
+        }
+    }
+
+    /// The size the window is asked for.
+    pub(super) fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// Takes a frame that started at `now`, after its ticks brought the
+    /// simulation to `tick`, in a window of `window` pixels. Returns whether
+    /// the run is over.
+    ///
+    /// This is when the frame before it ends, so its time is counted now,
+    /// if it was drawn after more than the skipped ticks.
+    ///
+    /// # Errors
+    ///
+    /// [`RunError::WindowSize`] if the skipped ticks just ended and the window
+    /// does not have the benchmark's size.
+    pub(super) fn frame(
+        &mut self,
+        now: Instant,
+        tick: Tick,
+        window: (u32, u32),
+    ) -> Result<bool, RunError> {
+        if self.finished {
+            return Ok(true);
+        }
+        if let Some((started, ran)) = self.previous.replace((now, tick))
+            && ran.0 > self.skip_ticks
+        {
+            self.frames.push(SlowFrame {
+                tick: ran,
+                time: now.saturating_duration_since(started),
+            });
+            if ran.0 >= self.end_tick {
+                self.finished = true;
+                return Ok(true);
+            }
+        }
+        if !self.measuring && tick.0 >= self.skip_ticks {
+            if window != self.size {
+                return Err(RunError::WindowSize {
+                    wanted: self.size,
+                    actual: window,
+                });
+            }
+            self.measuring = true;
+        }
+        Ok(false)
+    }
+
+    /// Takes the state of the window after something happened to it: its size
+    /// and whether it is hidden.
+    ///
+    /// # Errors
+    ///
+    /// [`RunError::Interrupted`] if frames are being measured and the window
+    /// is hidden or no longer has the benchmark's size.
+    pub(super) fn window_changed(&self, window: (u32, u32), hidden: bool) -> Result<(), RunError> {
+        if self.measuring && !self.finished && (hidden || window != self.size) {
+            return Err(RunError::Interrupted);
+        }
+        Ok(())
+    }
+
+    /// The report, once the run is over.
+    pub(super) fn report(&self) -> Option<BenchmarkReport> {
+        self.finished
+            .then(|| BenchmarkReport::new(&self.frames, self.budget))
+    }
+}
+
+/// Runs `game` in a window as [`run`](super::run) does, measures every frame
+/// and closes the window by itself. Desktop only.
+///
+/// The window has no decorations, sits at the top left of the screen and has
+/// `benchmark.size` physical pixels. Vsync, hot reload and the debug panel are
+/// off, and the keyboard and mouse do not reach the game, so that nothing the
+/// user touches changes the run. Frames count once `skip_ticks` ticks have run,
+/// until `ticks` more have. Times are measured as they are: run it in release.
+///
+/// # Errors
+///
+/// What [`run`](super::run) returns, and:
+///
+/// - [`RunError::Unsupported`] on the web;
+/// - [`RunError::WindowSize`] if the window does not have `size` when the
+///   skipped ticks end, as on a smaller screen;
+/// - [`RunError::Interrupted`] if the window is closed before the end, or
+///   hidden or resized after the skipped ticks.
+pub fn benchmark<G: Game>(game: G, benchmark: &Benchmark) -> Result<BenchmarkReport, RunError> {
+    if IS_WEB {
+        return Err(fatal(RunError::Unsupported));
+    }
+    let run = Rc::new(RefCell::new(BenchmarkRun::new(benchmark)));
+    let config = Config {
+        title: benchmark.title.clone(),
+        tick_rate: benchmark.tick_rate,
+        hot_reload: false,
+    };
+    start(game, config, Some(Rc::clone(&run)))?;
+    // Bound first, to end the borrow before `run` is dropped.
+    let report = run.borrow().report();
+    report.ok_or_else(|| fatal(RunError::Interrupted))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: (u32, u32) = (1920, 1080);
+
+    fn ms(millis: u64) -> Duration {
+        Duration::from_millis(millis)
+    }
+
+    fn spec(skip_ticks: u32, ticks: u32) -> Benchmark {
+        Benchmark {
+            title: "test".to_owned(),
+            tick_rate: TickRate::DEFAULT,
+            size: SIZE,
+            skip_ticks,
+            ticks,
+            budget: ms(10),
+        }
+    }
+
+    fn frames(times: impl IntoIterator<Item = u64>) -> Vec<SlowFrame> {
+        times
+            .into_iter()
+            .zip(1..)
+            .map(|(time, tick)| SlowFrame {
+                tick: Tick(tick),
+                time: ms(time),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_statistics_of_known_frame_times() {
+        // 1 to 200 ms, out of order: 7 and 200 have no common factor.
+        let times = (0..200).map(|i| i * 7 % 200 + 1);
+        let report = BenchmarkReport::new(&frames(times), ms(197));
+        assert_eq!(report.frames, 200);
+        assert_eq!(report.mean, Duration::from_micros(100_500));
+        assert_eq!(report.median, ms(100));
+        assert_eq!(report.percentile_99, ms(198));
+        assert_eq!(report.max, ms(200));
+        // A frame of exactly the budget is not over it.
+        assert_eq!(report.over_budget, 3);
+        let slowest: Vec<Duration> = report.slowest.iter().map(|f| f.time).collect();
+        assert_eq!(slowest, [ms(200), ms(199), ms(198), ms(197), ms(196)]);
+        // Time `t` was made at index `i` with `i * 7 % 200 == t - 1`, and
+        // ticks count from 1: 199 * 143 % 200 == 57, 143 being 1/7 mod 200.
+        assert_eq!(report.slowest[0].tick, Tick(58));
+    }
+
+    #[test]
+    fn few_frames_and_none() {
+        let one = BenchmarkReport::new(&frames([4]), ms(10));
+        assert_eq!(
+            (one.median, one.percentile_99, one.max),
+            (ms(4), ms(4), ms(4))
+        );
+        assert_eq!(one.slowest.len(), 1);
+
+        // An even count: the median is the lower of the two middle times.
+        let two = BenchmarkReport::new(&frames([8, 2]), ms(10));
+        assert_eq!((two.median, two.percentile_99), (ms(2), ms(8)));
+
+        let none = BenchmarkReport::new(&[], ms(10));
+        assert_eq!(none.frames, 0);
+        assert_eq!(
+            (none.mean, none.median, none.percentile_99, none.max),
+            (ms(0), ms(0), ms(0), ms(0))
+        );
+        assert!(none.slowest.is_empty());
+    }
+
+    #[test]
+    fn frames_of_the_skipped_ticks_are_left_out() {
+        let mut run = BenchmarkRun::new(&spec(2, 3));
+        let mut now = Instant::now();
+        // Each frame: the ticks run by the time it is drawn, and how long it
+        // then takes. The long ones are those that must not count.
+        let script = [
+            (0, 500),
+            (1, 400),
+            (2, 300),
+            (2, 300),
+            (3, 4),
+            (3, 5),
+            (4, 6),
+            (5, 7),
+        ];
+        for (tick, takes) in script {
+            assert!(!run.frame(now, Tick(tick), SIZE).unwrap(), "tick {tick}");
+            assert_eq!(run.report(), None);
+            now += ms(takes);
+        }
+        // The next frame's start ends the last frame counted.
+        assert!(run.frame(now, Tick(6), SIZE).unwrap());
+        let report = run.report().expect("the run is over");
+        assert_eq!(report.frames, 4);
+        assert_eq!(report.max, ms(7));
+        assert_eq!(report.over_budget, 0);
+        assert_eq!(report.slowest[0].tick, Tick(5));
+
+        // What comes after the end changes nothing.
+        assert!(run.frame(now + ms(900), Tick(9), (1, 1)).unwrap());
+        assert!(run.window_changed((1, 1), true).is_ok());
+        assert_eq!(run.report(), Some(report));
+    }
+
+    #[test]
+    fn the_window_must_have_the_size_when_the_skipped_ticks_end() {
+        let mut run = BenchmarkRun::new(&spec(2, 3));
+        let now = Instant::now();
+        let small = (1280, 720);
+        // Before that the window may be anything, hidden too.
+        assert!(!run.frame(now, Tick(1), small).unwrap());
+        assert!(run.window_changed((0, 0), true).is_ok());
+        match run.frame(now + ms(5), Tick(2), small) {
+            Err(RunError::WindowSize { wanted, actual }) => {
+                assert_eq!((wanted, actual), (SIZE, small));
+            }
+            other => panic!("expected WindowSize, got {other:?}"),
+        }
+        assert_eq!(run.report(), None);
+    }
+
+    #[test]
+    fn a_window_hidden_or_resized_while_measuring_interrupts() {
+        let mut run = BenchmarkRun::new(&spec(2, 3));
+        assert!(!run.frame(Instant::now(), Tick(2), SIZE).unwrap());
+        assert!(run.window_changed(SIZE, false).is_ok());
+        for (window, hidden) in [(SIZE, true), ((1920, 1079), false), ((0, 0), false)] {
+            assert!(matches!(
+                run.window_changed(window, hidden),
+                Err(RunError::Interrupted)
+            ));
+        }
+    }
+
+    #[test]
+    fn the_reports_text() {
+        let budget = Duration::from_micros(16_700);
+        let report = BenchmarkReport::new(&frames([4, 20, 5]), budget);
+        assert_eq!(
+            report.to_string(),
+            "frames: 3\n\
+             mean: 9.67 ms\n\
+             median: 5.00 ms\n\
+             99th percentile: 20.00 ms\n\
+             maximum: 20.00 ms\n\
+             over 16.70 ms: 1\n\
+             slowest:\n  \
+             20.00 ms at tick 2\n  \
+             5.00 ms at tick 3\n  \
+             4.00 ms at tick 1"
+        );
+    }
+}

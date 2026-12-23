@@ -1020,6 +1020,7 @@ dependencies = [
  "glam",
  "hive-assets",
  "hive-diagnostics",
+ "hive-jobs",
  "hive-mesh",
  "hive-platform",
  "hive-render",
@@ -1038,6 +1039,13 @@ dependencies = [
 
 [[package]]
 name = "hive-diagnostics"
+version = "0.1.0"
+dependencies = [
+ "web-time",
+]
+
+[[package]]
+name = "hive-jobs"
 version = "0.1.0"
 dependencies = [
  "web-time",

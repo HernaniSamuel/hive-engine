@@ -39,7 +39,7 @@ decision writes the ADR.
   *You see:* blocks with textures.
 - [x] **M6 Terrain.** `hive-worldgen`: noise terrain, many chunks; deterministic, with a test that the same seed gives the same chunks on native and web (ADR 0004). Generation runs as ordered stages per chunk (terrain first; later caves, ores, structures), each with its own seed derived from the world's seed, the stage's name and the chunk's position, so that stages declared by games and mods (after M12) fit in without shifting the others.
   *You see:* a hilly landscape to fly over; noise parameters on sliders, the terrain regenerating as they move.
-- [ ] **M7 Streaming.** `hive-jobs`: chunks load and unload around the camera; a recorded camera flight, used as demo and as benchmark.
+- [x] **M7 Streaming.** `hive-jobs`: chunks load and unload around the camera; a recorded camera flight, used as demo and as benchmark.
   *You see:* endless flight with no frame spikes above budget; chunk states as colors in a debug view; a frame-time graph.
 - [ ] **M8 Editing.** `hive-physics` raycast: break and place blocks.
   *You see:* the targeted block outlined; blocks break and appear, the chunk remeshed within one frame.

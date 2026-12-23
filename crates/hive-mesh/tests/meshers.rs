@@ -10,9 +10,11 @@
 #![allow(clippy::unwrap_used)]
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use hive_mesh::{
-    BlockTable, ChunkMesh, ChunkView, CullingMesher, Face, Mesher, NO_TEXTURE, NaiveMesher,
+    BlockTable, ChunkMesh, ChunkSnapshot, ChunkView, CullingMesher, Face, Mesher, NO_TEXTURE,
+    NaiveMesher,
 };
 use hive_world::{
     BlockId, BlockProperties, BlockTextures, ChunkPos, RegistryBuilder, World, WorldPos,
@@ -394,6 +396,59 @@ fn a_chunk_at_the_edge_of_the_world_has_no_neighbour_beyond_it() {
     assert!(view.neighbour(Face::NegY).is_none());
     // The mesh of such a chunk is made like any other.
     assert_eq!(mesh_of(&NaiveMesher, &f, edge).quad_count(), 6);
+}
+
+#[test]
+fn a_snapshot_meshes_as_its_view_does() {
+    for mesher in meshers() {
+        let name = mesher.name();
+        let mut f = fixture();
+        // Blocks against each face of the centre, one of them hidden by a
+        // block in the neighbour, and one chunk at the edge of the world.
+        let centre = chunk_pos(0, 0, 0);
+        fill(&mut f.world, centre, f.stone);
+        for face in Face::ALL {
+            let [dx, dy, dz] = face.normal();
+            one_block(&mut f, chunk_pos(dx, dy, dz), [0, 0, 0]);
+        }
+        let edge = chunk_pos(ChunkPos::MAX, ChunkPos::MIN, 0);
+        one_block(&mut f, edge, [31, 0, 0]);
+
+        let table = Arc::new(f.table.clone());
+        for pos in [centre, chunk_pos(1, 0, 0), edge] {
+            let snapshot = ChunkSnapshot::new(&f.world, Arc::clone(&table), pos).unwrap();
+            let mut mesh = ChunkMesh::new();
+            mesher.mesh(&snapshot.view(), &mut mesh);
+            assert_eq!(mesh, mesh_of(&*mesher, &f, pos), "{name}: {pos:?}");
+        }
+    }
+}
+
+#[test]
+fn a_snapshot_does_not_see_later_writes_and_can_cross_threads() {
+    fn sendable<T: Send + Sync + 'static>() {}
+    sendable::<ChunkSnapshot>();
+
+    let mut f = fixture();
+    let centre = chunk_pos(0, 0, 0);
+    let table = Arc::new(f.table.clone());
+    assert!(ChunkSnapshot::new(&f.world, Arc::clone(&table), centre).is_none());
+
+    // A block against the +x face, and the neighbour chunk across it.
+    one_block(&mut f, centre, [31, 0, 0]);
+    one_block(&mut f, chunk_pos(1, 0, 0), [5, 5, 5]);
+    let snapshot = ChunkSnapshot::new(&f.world, table, centre).unwrap();
+    let mut before = ChunkMesh::new();
+    CullingMesher.mesh(&snapshot.view(), &mut before);
+
+    // Both the chunk and the neighbour change; the neighbour's new block would
+    // hide a face.
+    one_block(&mut f, centre, [1, 1, 1]);
+    one_block(&mut f, chunk_pos(1, 0, 0), [0, 0, 0]);
+    let mut after = ChunkMesh::new();
+    CullingMesher.mesh(&snapshot.view(), &mut after);
+    assert_eq!(after, before);
+    assert_ne!(mesh_of(&CullingMesher, &f, centre), before);
 }
 
 #[test]
