@@ -329,12 +329,21 @@ All of that is the *in place* way, on the frame's thread, for a world that does
 not stream. A streamed one (`client/chunks/streamed.rs`) is always drawn as
 culling meshes, and `remesh every frame` does not apply to it (the panel says
 so). Its chunks are meshed by jobs of the simulation's pool (except those a
-game's write put out of date, below), from a `ChunkSnapshot`, once they and their six neighbours are loaded (one
-past the world's edge counts as loaded). When the world's version or the set of
-loaded chunks changes, and only then, the cache drops the chunks the world no
-longer has and lists the out-of-date ones again, nearest first; at most 64 jobs
-are in flight, one a chunk, and a chunk that changed meanwhile is submitted
-again after its result, the older mesh being drawn until then. A late result
+game's write put out of date, below), from a `ChunkSnapshot`, once they and
+their six neighbours are loaded (one past the world's edge counts as loaded).
+The stream keeps a log of the chunks that arrived, left or were written by the
+game (one entry a chunk for a batch), the last 8192, each numbered; the cache
+keeps the number it has read up to, so nobody clears the log and any number of
+ticks a frame loses nothing. A frame rechecks each changed chunk and its six
+neighbours: it drops the entries of those the world no longer holds, and lists,
+nearest first, those that are surrounded and out of date. The cache looks at
+every chunk only the first time and when the log no longer reaches back that far
+(the first `stream` resets it, having emptied the world). A buried chunk
+(`ChunkView::is_buried`) gets its empty mesh during the recheck: it takes no job
+and does not count in `mesh.chunks`. The renderer is given no empty mesh of a
+streamed world, so such a chunk has no border lines either. At most 64 jobs are
+in flight, one a chunk, and a chunk that changed meanwhile is submitted again
+after its result, the older mesh being drawn until then. A late result
 is dropped when the mesh drawn already shows the world as it is, which a
 neighbour that came and went can leave. Before submitting, the frame meshes on
 its own thread the listed chunks a game's write put out of date, nearest first,

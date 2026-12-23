@@ -132,10 +132,18 @@ impl World {
         self.streaming.arrived(pos)
     }
 
-    /// A number that grows each time the set of loaded chunks changes.
+    /// The number the next change to the stream's chunks will take, as
+    /// [`Streaming::change_count`].
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub(crate) fn loaded_changes(&self) -> u64 {
-        self.streaming.loaded_changes()
+    pub(crate) fn change_count(&self) -> u64 {
+        self.streaming.change_count()
+    }
+
+    /// The chunks that arrived, left or were written from change `from` on, as
+    /// [`Streaming::changes_since`].
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn changes_since(&self, from: u64) -> Option<impl Iterator<Item = ChunkPos>> {
+        self.streaming.changes_since(from)
     }
 
     /// The chunks being generated.
@@ -245,8 +253,15 @@ impl World {
         self.inner
             .set_blocks(edits)
             .map_err(|WorldError::UnknownBlock(id)| EditError::UnknownBlock(id))?;
-        for &(pos, _) in edits {
-            self.streaming.mark_edited(pos.chunk());
+        // Each chunk once, so that a batch is one change a chunk in the log.
+        // Neighbours in a batch are mostly in one chunk, hence the `dedup`
+        // before the sort.
+        let mut written: Vec<ChunkPos> = edits.iter().map(|&(pos, _)| pos.chunk()).collect();
+        written.dedup();
+        written.sort_unstable();
+        written.dedup();
+        for pos in written {
+            self.streaming.mark_edited(pos);
         }
         Ok(())
     }

@@ -279,12 +279,18 @@ impl ChunkCache {
     }
 
     /// The cached chunks as the renderer takes them, in [`ChunkPos`] order.
+    /// In a streamed world those with an empty mesh are left out: thousands of
+    /// chunks, with nothing to draw or to upload, nor borders to show.
     ///
     /// One small allocation per call: the slice borrows the geometry, so it
     /// cannot outlive the frame to be reused.
     pub(super) fn scene_chunks(&self) -> Vec<SceneChunk<'_>> {
+        let streaming = self.is_streaming();
         self.entries
             .iter()
+            .filter(|(_, entry)| {
+                !(streaming && matches!(&entry.geometry, Geometry::Mesh(mesh) if mesh.is_empty()))
+            })
             .map(|(pos, entry)| {
                 let origin = pos.origin();
                 SceneChunk {

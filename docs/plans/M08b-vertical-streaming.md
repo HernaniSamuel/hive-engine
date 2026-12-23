@@ -332,7 +332,7 @@ Dependencies: none.
     with the default terrain and 1046 flat.
 
 ## 5. perf(hive): recheck only the chunks that changed
-- Status: todo
+- Status: done
 - Changes: `hive` (`streaming.rs` log, `client/chunks/streamed.rs`,
   `client/chunks.rs`); ARCHITECTURE.md. `--benchmark` before and after.
 - Tests: after random arrivals, departures and edits the pending list and the
@@ -342,6 +342,46 @@ Dependencies: none.
   on screen; a batch of 10 000 blocks in one chunk is one entry; a chunk whose
   neighbour left is no longer pending; a buried chunk uses no job; no empty mesh
   reaches the scene.
+- Decisions:
+  - The log is a private `ChangeLog` in `streaming.rs`: a `VecDeque<ChunkPos>`
+    and the number of its first entry. `World::change_count` is the number a
+    reader up to date passes to `changes_since`. A reset moves the numbers past
+    the end, so that even a reader that had read everything is behind.
+  - The log replaces `loaded_changes` and the cache's (version, count) key: it
+    was their only reader. A chunk stored again with equal blocks is logged too,
+    since the version it arrived at moves (`written_since_arrival` reads it).
+  - `World::set_blocks` takes the batch's chunk positions, deduplicated, and
+    marks each once. A write that changes no block is logged all the same: a
+    recheck costs a few lookups. Without a request nothing is logged, and the
+    cache does not read the log.
+  - One `check` serves the recheck and the scan of every chunk, so that the two
+    cannot differ. The recheck gathers the changed positions and their six
+    neighbours, sorts and deduplicates them, takes them out of `pending` with a
+    binary search, and checks each. The cache keeps the centre it last sorted
+    around.
+  - A chunk buried during a recheck while its job is in flight joins
+    `overtaken` (not in the plan): once a neighbour leaves, the versions cannot
+    tell the old result from the newer empty mesh, which it would replace.
+  - `scene_chunks` knows the world streams from the cache having read the log
+    (`is_streaming`): a world never stops streaming.
+  - The meshing tests that needed jobs moved from the all-rock world, now wholly
+    buried, to flat ground inside the chunks of height 0 (`ground`). The random
+    test compares, with no job left, the pending list and entry versions after a
+    recheck with those after a scan of the same cache, then that every
+    surrounded chunk has the mesh made in place. It uses a xorshift, not a new
+    dependency. Removing the neighbours from the recheck, or the departures from
+    the log, was checked to fail it.
+  - `--benchmark`, release, 1080p, three runs each, before (f1d8fb8) then after,
+    development machine: mean 0.83, 0.83, 0.83 → 0.88, 0.89, 0.89 ms; 99th
+    percentile 1.22, 1.24, 1.26 → 1.15, 1.16, 1.18 ms; maximum 6.75, 8.83, 6.91
+    → 6.13, 7.08, 7.34 ms; no frame over 16.7 ms in any run. The targets of
+    "Done when" (mean 1.5, 99th 2.5 ms) are met.
+  - The mean rose by about 0.06 ms because empty meshes no longer reach the
+    renderer: the same build sending them measured 0.82 ms mean, 1.21 ms 99th.
+    The CPU does less without them (one sample: scene encoding 316 → 101 µs),
+    and waits longer in `render.acquire` (78 → 399 µs). The painter draws
+    nothing for an empty mesh either way, so this is taken to be how the
+    swapchain paces a frame the GPU bounds (inferred, not proven).
 
 ## 6. feat(hive): show the chunks above and below on the debug map
 - Status: todo
