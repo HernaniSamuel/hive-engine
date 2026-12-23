@@ -50,11 +50,11 @@ pub struct RayHit {
 /// before z when the computed distances to the planes are equal, as they are on
 /// an axis-aligned or equal-component diagonal from such a point. Otherwise
 /// rounding may put one a hair before another and decides the order, the same
-/// way on every platform. It ends at the edge of the world, the last `i32`
+/// way on every platform. It ends at the edge of the world, the last `i64`
 /// block.
 ///
 /// There is no hit, too, for a ray that names none: a direction that is zero
-/// or not finite, an origin that is not finite or outside the `i32` blocks, or
+/// or not finite, an origin that is not finite or outside the `i64` blocks, or
 /// a reach that is NaN or negative.
 pub fn raycast(world: &World, loaded: impl Fn(ChunkPos) -> bool, ray: &Ray) -> Option<RayHit> {
     let mut walk = Walk::new(ray)?;
@@ -90,12 +90,18 @@ pub fn raycast(world: &World, loaded: impl Fn(ChunkPos) -> bool, ray: &Ray) -> O
     }
 }
 
+/// −2^63 and 2^63 as `f64`, exactly: the origins a walk accepts are from the
+/// first up to, not including, the second. `i64::MAX` has no `f64` of its own
+/// and rounds up to 2^63, so the upper bound must be strict.
+const FIRST_BLOCK: f64 = i64::MIN as f64;
+const PAST_LAST_BLOCK: f64 = -(i64::MIN as f64);
+
 /// Where the walk is and, per axis, how far along the ray it next leaves it.
 struct Walk {
     /// The block the walk is in.
-    block: [i32; 3],
+    block: [i64; 3],
     /// −1, 0 or 1: what entering the next block adds on each axis.
-    step: [i32; 3],
+    step: [i64; 3],
     /// The distance along the ray to the next plane of each axis; infinite on
     /// an axis the ray does not move on.
     next: [f64; 3],
@@ -127,10 +133,10 @@ impl Walk {
         };
         for (axis, d) in [dx, dy, dz].into_iter().enumerate() {
             let floor = origin[axis].floor();
-            if floor < f64::from(i32::MIN) || floor > f64::from(i32::MAX) {
+            if !(FIRST_BLOCK..PAST_LAST_BLOCK).contains(&floor) {
                 return None;
             }
-            walk.block[axis] = floor as i32;
+            walk.block[axis] = floor as i64;
             if d == 0.0 {
                 continue;
             }
@@ -138,7 +144,13 @@ impl Walk {
             let along = (d / length).abs();
             let to_plane = if d > 0.0 {
                 walk.step[axis] = 1;
-                floor + 1.0 - origin[axis]
+                // On a plane the next one is a whole block away. Said here
+                // because `floor + 1.0` is `floor` itself beyond 2^53.
+                if origin[axis] - floor == 0.0 {
+                    1.0
+                } else {
+                    floor + 1.0 - origin[axis]
+                }
             } else {
                 walk.step[axis] = -1;
                 origin[axis] - floor

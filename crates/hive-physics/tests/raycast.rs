@@ -29,7 +29,7 @@ fn world() -> (World, BlockId) {
 }
 
 /// A world with stone at each of `blocks`.
-fn world_with(blocks: &[[i32; 3]]) -> World {
+fn world_with(blocks: &[[i64; 3]]) -> World {
     let (mut world, stone) = world();
     for &[x, y, z] in blocks {
         world.set_block(WorldPos::new(x, y, z), stone).unwrap();
@@ -37,7 +37,7 @@ fn world_with(blocks: &[[i32; 3]]) -> World {
     world
 }
 
-fn at(x: i32, y: i32, z: i32) -> WorldPos {
+fn at(x: i64, y: i64, z: i64) -> WorldPos {
     WorldPos::new(x, y, z)
 }
 
@@ -107,7 +107,7 @@ fn a_ray_crosses_chunk_borders_into_negative_positions() {
         );
     }
     // The block is in one chunk and the one before it in the next.
-    let world = world_with(&[[CHUNK_SIZE, 0, 0]]);
+    let world = world_with(&[[i64::from(CHUNK_SIZE), 0, 0]]);
     assert_eq!(
         cast(&world, &ray([29.5, 0.5, 0.5], [1.0, 0.0, 0.0], 8.0)),
         Some(hit(at(32, 0, 0), Some(at(31, 0, 0)), 2.5))
@@ -196,7 +196,9 @@ fn a_ray_that_names_none_hits_nothing() {
             refused.extend([direction, origin]);
         }
     }
-    for outside in [3e9, -3e9, 2_147_483_648.0] {
+    // 2^63, one past the last block, and the first `f32` below −2^63.
+    let past_top = 9_223_372_036_854_775_808.0_f32;
+    for outside in [1e19, -1e19, past_top, (-past_top).next_down()] {
         for axis in 0..3 {
             let mut origin = good;
             origin.origin[axis] = outside;
@@ -212,20 +214,46 @@ fn a_ray_that_names_none_hits_nothing() {
 }
 
 #[test]
-fn a_ray_ends_at_the_edge_of_the_world() {
-    // The last `f32` below 2³¹ is 127 blocks from the last block.
-    let near_top = 2_147_483_520.0;
-    let (empty, _) = world();
-    let edge = world_with(&[[i32::MAX, 0, 0]]);
-    let up = ray([near_top, 0.5, 0.5], [1.0, 0.0, 0.0], 1024.0);
+fn a_ray_crosses_the_end_of_i32() {
+    // The last `f32` below 2^31, 137 blocks before the one hit.
+    let near = 2_147_483_520.0;
+    let target = i64::from(i32::MAX) + 10;
+    let world = world_with(&[[target, 0, 0]]);
+    let up = ray([near, 0.5, 0.5], [1.0, 0.0, 0.0], 1024.0);
     assert_eq!(
-        cast(&edge, &up),
-        Some(hit(at(i32::MAX, 0, 0), Some(at(i32::MAX - 1, 0, 0)), 127.0))
+        cast(&world, &up),
+        Some(hit(at(target, 0, 0), Some(at(target - 1, 0, 0)), 137.0))
     );
-    assert_eq!(cast(&empty, &up), None);
-    // −2³¹ is the first block's own plane: one step down leaves the world.
-    let down = ray([-2_147_483_648.0, 0.5, 0.5], [-1.0, 0.0, 0.0], 1024.0);
+}
+
+#[test]
+fn a_ray_ends_at_the_edge_of_the_world() {
+    // −2^63 is the first block's own plane, the only origin an `f32` gives
+    // within reach of an end: one step down leaves the world.
+    let bottom = -9_223_372_036_854_775_808.0_f32;
+    let (empty, _) = world();
+    let down = ray([bottom, 0.5, 0.5], [-1.0, 0.0, 0.0], 1024.0);
     assert_eq!(cast(&empty, &down), None);
+    let edge = world_with(&[[i64::MIN, 0, 0]]);
+    assert_eq!(cast(&edge, &down), Some(hit(at(i64::MIN, 0, 0), None, 0.0)));
+    // Going up from there, the planes are a block apart, though `f64` cannot
+    // tell the blocks' coordinates apart.
+    let five = world_with(&[[i64::MIN + 5, 0, 0]]);
+    let up = ray([bottom, 0.5, 0.5], [1.0, 0.0, 0.0], 1024.0);
+    assert_eq!(
+        cast(&five, &up),
+        Some(hit(
+            at(i64::MIN + 5, 0, 0),
+            Some(at(i64::MIN + 4, 0, 0)),
+            5.0
+        ))
+    );
+    // The last `f32` below 2^63 is inside the world.
+    let top = 9_223_372_036_854_775_808.0_f32.next_down();
+    let block = top as i64;
+    let last = world_with(&[[block, 0, 0]]);
+    let still = ray([top, 0.5, 0.5], [1.0, 0.0, 0.0], 8.0);
+    assert_eq!(cast(&last, &still), Some(hit(at(block, 0, 0), None, 0.0)));
 }
 
 #[test]
@@ -269,13 +297,13 @@ impl Random {
 
 /// Where `ray` enters the block at `block`, by the slab method, or `None` if it
 /// does not: the distance, 0 from inside.
-fn slab(ray: &Ray, block: [i32; 3]) -> Option<f64> {
+fn slab(ray: &Ray, block: [i64; 3]) -> Option<f64> {
     let origin = ray.origin.to_array().map(f64::from);
     let direction = ray.direction.to_array().map(f64::from);
     let length = direction.iter().map(|d| d * d).sum::<f64>().sqrt();
     let (mut enter, mut exit) = (0.0f64, f64::INFINITY);
     for axis in 0..3 {
-        let low = f64::from(block[axis]);
+        let low = block[axis] as f64;
         let d = direction[axis] / length;
         if d == 0.0 {
             if origin[axis] < low || origin[axis] >= low + 1.0 {
@@ -293,7 +321,7 @@ fn slab(ray: &Ray, block: [i32; 3]) -> Option<f64> {
 #[test]
 fn random_rays_agree_with_a_search_of_every_block() {
     // Blocks from −HALF to HALF, around a corner of eight chunks.
-    const HALF: i32 = 8;
+    const HALF: i64 = 8;
     // Arbitrary and not zero, as xorshift needs.
     let mut random = Random(0x9E37_79B9_7F4A_7C15);
     let (mut hits, mut misses) = (0, 0);
@@ -367,13 +395,13 @@ fn check_before(world: &World, ray: &Ray, found: &RayHit) {
         found.block.y - before.y,
         found.block.z - before.z,
     ];
-    assert_eq!(step.map(i32::abs).iter().sum::<i32>(), 1, "{ray:?}");
+    assert_eq!(step.map(i64::abs).iter().sum::<i64>(), 1, "{ray:?}");
     let point = ray.origin + ray.direction.normalize() * found.distance;
     let low = [found.block.x, found.block.y, found.block.z];
     for axis in 0..3 {
         if step[axis] != 0 {
             // Entering along +axis meets the low plane, along −axis the high.
-            let plane = low[axis] + i32::from(step[axis] < 0);
+            let plane = low[axis] + i64::from(step[axis] < 0);
             assert!((point[axis] - plane as f32).abs() < 1e-3, "{ray:?}");
         }
     }

@@ -39,8 +39,8 @@ fn meshers() -> Vec<Box<dyn Mesher>> {
     vec![Box::new(NaiveMesher), Box::new(CullingMesher)]
 }
 
-/// The side of a chunk, an `i32` as a [`WorldPos`] coordinate is.
-const SIDE: i32 = CHUNK_SIZE;
+/// The side of a chunk, an `i64` as a [`WorldPos`] coordinate is.
+const SIDE: i64 = CHUNK_SIZE as i64;
 
 /// Seed of the `noise` chunk. Any non-zero value works for xorshift; this one
 /// is arbitrary and fixed, so every run and every machine meshes the same
@@ -49,7 +49,7 @@ const NOISE_SEED: u64 = 0x2545_F491_4F6C_DD1D;
 
 /// A world with one chunk at the origin, filled by `solid(x, y, z)` (local
 /// coordinates), and the table of its registry.
-fn world_with(mut solid: impl FnMut(i32, i32, i32) -> bool) -> (World, BlockTable) {
+fn world_with(mut solid: impl FnMut(i64, i64, i64) -> bool) -> (World, BlockTable) {
     let mut builder = RegistryBuilder::new();
     // Six different textures, so the table lookup per face reads real layers.
     let [pos_x, neg_x, pos_y, neg_y, pos_z, neg_z] = ["px", "nx", "py", "ny", "pz", "nz"]

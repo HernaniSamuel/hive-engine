@@ -99,13 +99,13 @@ impl ChunkSnapshot {
 }
 
 /// The chunk position across `face` from `pos`, or `None` past the edge of the
-/// world: `checked_add` and `ChunkPos::new` leave it with no neighbour, instead
-/// of wrapping.
+/// world: `ChunkPos::new` leaves it with no neighbour. The sum itself cannot
+/// overflow, a chunk coordinate being within 2^58.
 fn neighbour_pos(pos: ChunkPos, face: Face) -> Option<ChunkPos> {
     let [dx, dy, dz] = face.normal();
     ChunkPos::new(
-        pos.x().checked_add(dx)?,
-        pos.y().checked_add(dy)?,
-        pos.z().checked_add(dz)?,
+        pos.x() + i64::from(dx),
+        pos.y() + i64::from(dy),
+        pos.z() + i64::from(dz),
     )
 }

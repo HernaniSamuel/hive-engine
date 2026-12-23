@@ -11,7 +11,7 @@ use hive::{
 use super::{Blocks, Start};
 
 /// The chunk heights generated, both included: 128 m of height.
-const LAYERS: [i32; 2] = [0, 3];
+const LAYERS: [i64; 2] = [0, 3];
 
 /// The height the noise swings around: the middle of the layers' 128 blocks.
 const BASE_HEIGHT: f32 = 64.0;
@@ -136,7 +136,7 @@ impl TerrainWorld {
     /// The columns around the block `camera` is in.
     fn area(&self, camera: Vec3) -> StreamArea {
         StreamArea {
-            center: WorldPos::from(camera.floor().as_ivec3()),
+            center: WorldPos::from(camera.floor().as_i64vec3()),
             radius: self.view_distance.round() as u32,
             layers: LAYERS,
         }
@@ -177,7 +177,7 @@ mod tests {
     }
 
     /// The highest block of the column at `(x, z)` in the layers' height, if any.
-    fn height(r: &Runner<Sandbox>, x: i32, z: i32) -> Option<i32> {
+    fn height(r: &Runner<Sandbox>, x: i64, z: i64) -> Option<i64> {
         (0..128)
             .rev()
             .find(|&y| r.world().block(WorldPos::new(x, y, z)) != BlockId::AIR)
@@ -185,8 +185,8 @@ mod tests {
 
     /// The heights on a grid around the camera's start, within the smallest
     /// view distance.
-    fn centre_heights(r: &Runner<Sandbox>) -> Vec<Option<i32>> {
-        let camera = START.position.floor().as_ivec3();
+    fn centre_heights(r: &Runner<Sandbox>) -> Vec<Option<i64>> {
+        let camera = START.position.floor().as_i64vec3();
         (-64..64)
             .step_by(7)
             .flat_map(|x| (-64..64).step_by(7).map(move |z| (x, z)))
@@ -230,7 +230,7 @@ mod tests {
     }
 
     /// The centre's heights with `name` set to `value` before the first tick.
-    fn heights_with(name: &str, value: f32) -> Vec<Option<i32>> {
+    fn heights_with(name: &str, value: f32) -> Vec<Option<i64>> {
         let mut r = runner();
         r.input_param(id_of(&r, name), value);
         load(&mut r);
@@ -275,7 +275,7 @@ mod tests {
                 // The lowest top is at 64 - 56 = 8, so all five are at
                 // y >= 0.
                 for (depth, want) in [grass, dirt, dirt, dirt, stone].into_iter().enumerate() {
-                    let y = top - depth as i32;
+                    let y = top - depth as i64;
                     let got = r.world().block(WorldPos::new(x, y, z));
                     assert_eq!(got, want, "{x}, {y}, {z}");
                 }
@@ -291,7 +291,7 @@ mod tests {
         r.finish_loading();
         // The default, 12 chunks from the camera's column, (0, 6): the columns
         // within 13 are loaded.
-        let column = |x: i32, z: i32| WorldPos::new(x * 32, 0, z * 32);
+        let column = |x: i64, z: i64| WorldPos::new(x * 32, 0, z * 32);
         assert!(r.world().is_loaded(column(13, 6)));
         assert!(!r.world().is_loaded(column(14, 6)));
         load(&mut r);
@@ -305,7 +305,7 @@ mod tests {
         }
         r.finish_loading();
         let camera = camera_of(&r, 1.0, Vec2::ZERO).position;
-        let under = WorldPos::from(camera.floor().as_ivec3());
+        let under = WorldPos::from(camera.floor().as_i64vec3());
         assert!(r.world().is_loaded(under), "{camera}");
         assert!(!r.world().is_loaded(column(0, 9)), "{camera}");
     }

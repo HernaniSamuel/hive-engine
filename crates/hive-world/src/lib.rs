@@ -55,10 +55,10 @@
 //!
 //! # Invariants
 //!
-//! - Every `i32` is a valid [`WorldPos`] coordinate; the world is unbounded on
+//! - Every `i64` is a valid [`WorldPos`] coordinate; the world is unbounded on
 //!   every axis within them.
 //! - A [`ChunkPos`] only holds coordinates in `ChunkPos::MIN..=ChunkPos::MAX`,
-//!   the chunks that contain an `i32` block, so no conversion between spaces
+//!   the chunks that contain an `i64` block, so no conversion between spaces
 //!   can overflow.
 //! - A [`LocalPos`] only holds coordinates in `0..32`.
 //! - Chunk storage is private to [`ChunkBlocks`], which a [`Chunk`] holds:

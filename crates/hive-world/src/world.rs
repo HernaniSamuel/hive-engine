@@ -31,7 +31,7 @@ impl fmt::Display for WorldError {
 
 impl std::error::Error for WorldError {}
 
-/// The blocks of a game, in chunks, unbounded on every axis within `i32`
+/// The blocks of a game, in chunks, unbounded on every axis within `i64`
 /// block coordinates.
 ///
 /// A chunk exists once a non-air block was written into it; reading anywhere
@@ -302,11 +302,11 @@ mod tests {
         (World::new(builder.build()), stone, dirt)
     }
 
-    fn at(x: i32, y: i32, z: i32) -> WorldPos {
+    fn at(x: i64, y: i64, z: i64) -> WorldPos {
         WorldPos::new(x, y, z)
     }
 
-    fn chunk_at(x: i32, y: i32, z: i32) -> ChunkPos {
+    fn chunk_at(x: i64, y: i64, z: i64) -> ChunkPos {
         ChunkPos::new(x, y, z).unwrap()
     }
 
@@ -314,7 +314,7 @@ mod tests {
     fn a_world_reads_air_where_it_has_no_chunk() {
         let (world, _, _) = world();
         assert_eq!(world.block(at(5, 5, 5)), BlockId::AIR);
-        assert_eq!(world.block(at(i32::MIN, i32::MAX, -1)), BlockId::AIR);
+        assert_eq!(world.block(at(i64::MIN, i64::MAX, -1)), BlockId::AIR);
         assert!(world.chunk(chunk_at(0, 0, 0)).is_none());
         assert_eq!(world.chunks().count(), 0);
     }
@@ -366,12 +366,12 @@ mod tests {
         let (mut world, stone, _) = world();
         world
             .set_blocks(&[
-                (at(i32::MIN, i32::MIN, i32::MIN), stone),
-                (at(i32::MAX, i32::MAX, i32::MAX), stone),
+                (at(i64::MIN, i64::MIN, i64::MIN), stone),
+                (at(i64::MAX, i64::MAX, i64::MAX), stone),
             ])
             .unwrap();
-        assert_eq!(world.block(at(i32::MIN, i32::MIN, i32::MIN)), stone);
-        assert_eq!(world.block(at(i32::MAX, i32::MAX, i32::MAX)), stone);
+        assert_eq!(world.block(at(i64::MIN, i64::MIN, i64::MIN)), stone);
+        assert_eq!(world.block(at(i64::MAX, i64::MAX, i64::MAX)), stone);
         assert_eq!(world.chunks().count(), 2);
     }
 
@@ -627,7 +627,7 @@ mod tests {
     #[test]
     fn a_block_stamps_the_borders_that_hold_it() {
         use Face::{NegX, NegY, NegZ, PosX, PosY, PosZ};
-        let cases: [([i32; 3], &[Face]); 8] = [
+        let cases: [([i64; 3], &[Face]); 8] = [
             // Inside, on a face, an edge and a corner, at both ends.
             ([5, 6, 7], &[]),
             ([0, 6, 7], &[NegX]),

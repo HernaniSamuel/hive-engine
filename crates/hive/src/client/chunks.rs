@@ -363,7 +363,7 @@ mod tests {
         (World::new(registry), red, blue)
     }
 
-    fn at(x: i32, y: i32, z: i32) -> WorldPos {
+    fn at(x: i64, y: i64, z: i64) -> WorldPos {
         WorldPos::new(x, y, z)
     }
 
@@ -653,7 +653,7 @@ mod tests {
         world.replace_chunk(centre, &full).unwrap();
         for face in Face::ALL {
             let [x, y, z] = face.normal();
-            let pos = ChunkPos::new(x, y, z).unwrap();
+            let pos = ChunkPos::new(x.into(), y.into(), z.into()).unwrap();
             world.replace_chunk(pos, &full).unwrap();
         }
         let mut cache = new_cache(&world);
@@ -797,7 +797,7 @@ mod tests {
         let (mut world, red, _) = world();
         // Two touching blocks in each chunk, none of the chunks neighbours: 12
         // quads in `naive`, 10 in `culling`.
-        let pair = |i: i32| [(at(i * 64, 0, 0), red), (at(i * 64 + 1, 0, 0), red)];
+        let pair = |i: i64| [(at(i * 64, 0, 0), red), (at(i * 64 + 1, 0, 0), red)];
         for i in 0..8 {
             world.set_blocks(&pair(i)).unwrap();
         }
@@ -999,7 +999,7 @@ mod tests {
             .unwrap();
         let mut cache = new_cache(&world);
         update(&mut cache, &world, ChunkDrawing::CullingMesh);
-        let origins: Vec<[i32; 3]> = cache.scene_chunks().iter().map(|c| c.origin).collect();
+        let origins: Vec<[i64; 3]> = cache.scene_chunks().iter().map(|c| c.origin).collect();
         assert_eq!(origins, [[-32, 0, 0], [0, 0, 0], [0, 0, 64]]);
     }
 }

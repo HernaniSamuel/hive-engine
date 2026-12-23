@@ -124,7 +124,7 @@ fn surrounded(world: &crate::World, pos: ChunkPos) -> bool {
     [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]]
         .into_iter()
         .all(|[dx, dz]| {
-            // Cannot overflow: a column's coordinates are within 2^26.
+            // Cannot overflow: a column's coordinates are within 2^58.
             ColumnPos::new(column.x() + dx, column.z() + dz)
                 .is_none_or(|column| world.is_column_loaded(column))
         })
@@ -137,8 +137,12 @@ fn written_since_arrival(world: &crate::World, pos: ChunkPos, seen: SeenVersions
     let mut sources = [Some(pos); 7];
     for (source, face) in sources[1..].iter_mut().zip(Face::ALL) {
         let [dx, dy, dz] = face.normal();
-        // Cannot overflow: a chunk's coordinates are within 2^26.
-        *source = ChunkPos::new(pos.x() + dx, pos.y() + dy, pos.z() + dz);
+        // Cannot overflow: a chunk's coordinates are within 2^58.
+        *source = ChunkPos::new(
+            pos.x() + i64::from(dx),
+            pos.y() + i64::from(dy),
+            pos.z() + i64::from(dz),
+        );
     }
     std::array::from_fn(|slot| {
         sources[slot]
@@ -283,7 +287,7 @@ impl ChunkCache {
             self.streamed.scans += 1;
         }
         let inner = world.inner();
-        let mut found: Vec<(i64, ChunkPos, bool)> = inner
+        let mut found: Vec<(i128, ChunkPos, bool)> = inner
             .chunks()
             .filter_map(|(pos, chunk)| {
                 if !surrounded(world, pos) {
@@ -295,9 +299,10 @@ impl ChunkCache {
                     return None;
                 }
                 let written = written_since_arrival(world, pos, seen).contains(&true);
-                // In `i64`: two columns are less than 2^27 apart on each axis.
-                let dx = i64::from(pos.x()) - i64::from(center.x());
-                let dz = i64::from(pos.z()) - i64::from(center.z());
+                // In `i128`: the world may still hold columns far from a
+                // centre that has just jumped, and the squares pass `i64`.
+                let dx = i128::from(pos.x() - center.x());
+                let dz = i128::from(pos.z() - center.z());
                 Some((dx * dx + dz * dz, pos, written))
             })
             .collect();
@@ -440,7 +445,7 @@ mod tests {
     }
 
     /// An area around the column of chunks `(x, z)`.
-    fn around(x: i32, z: i32, radius: u32, layers: [i32; 2]) -> StreamArea {
+    fn around(x: i64, z: i64, radius: u32, layers: [i64; 2]) -> StreamArea {
         StreamArea {
             center: WorldPos::new(x * 32 + 1, 0, z * 32 + 1),
             radius,
@@ -448,12 +453,12 @@ mod tests {
         }
     }
 
-    fn chunk(x: i32, y: i32, z: i32) -> ChunkPos {
+    fn chunk(x: i64, y: i64, z: i64) -> ChunkPos {
         ChunkPos::new(x, y, z).expect("in range")
     }
 
     /// The columns within `reach` of the origin's.
-    fn disk(reach: i32) -> Vec<(i32, i32)> {
+    fn disk(reach: i64) -> Vec<(i64, i64)> {
         (-reach..=reach)
             .flat_map(|x| (-reach..=reach).map(move |z| (x, z)))
             .filter(|(x, z)| x * x + z * z <= reach * reach)
@@ -461,7 +466,7 @@ mod tests {
     }
 
     /// The columns of `disk(reach)` whose four neighbours are in it too.
-    fn inside(reach: i32) -> Vec<(i32, i32)> {
+    fn inside(reach: i64) -> Vec<(i64, i64)> {
         let all = disk(reach);
         all.iter()
             .copied()
@@ -563,7 +568,7 @@ mod tests {
 
     /// The chunks of `inside(reach)` at the heights of `layers`, in
     /// `ChunkPos` order.
-    fn chunks_inside(reach: i32, layers: [i32; 2]) -> Vec<ChunkPos> {
+    fn chunks_inside(reach: i64, layers: [i64; 2]) -> Vec<ChunkPos> {
         let mut chunks: Vec<ChunkPos> = inside(reach)
             .into_iter()
             .flat_map(|(x, z)| (layers[0]..=layers[1]).map(move |y| chunk(x, y, z)))
@@ -613,6 +618,23 @@ mod tests {
         f.load(&def, around(ChunkPos::MAX, 0, 1, [0, 0]));
         f.mesh_all();
         assert!(f.cached().contains(&chunk(ChunkPos::MAX, 0, 0)));
+    }
+
+    /// Between a request and the tick's unload, the world still holds the
+    /// columns around the old centre, however far the new one is.
+    #[test]
+    fn chunks_far_from_a_new_centre_are_still_listed() {
+        let mut f = Fixture::new();
+        let def = solid(f.rocks[0]);
+        f.load(&def, around(0, 0, 1, [0, 0]));
+        let far = StreamArea {
+            center: WorldPos::new(i64::MAX, 0, 0),
+            radius: 1,
+            layers: [0, 0],
+        };
+        f.world.stream(&def, &far).expect("valid");
+        f.mesh_all();
+        assert!(f.cached().contains(&chunk(0, 0, 0)));
     }
 
     #[test]
@@ -900,7 +922,7 @@ mod tests {
         }
     }
 
-    fn edit(f: &mut Fixture, x: i32, y: i32, z: i32, id: BlockId) {
+    fn edit(f: &mut Fixture, x: i64, y: i64, z: i64, id: BlockId) {
         f.world
             .set_block(WorldPos::new(x, y, z), id)
             .expect("loaded");

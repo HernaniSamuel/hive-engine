@@ -132,7 +132,7 @@ mod tests {
         LocalPos::new(1, 2, 3).expect("in range")
     }
 
-    fn pos(x: i32, y: i32, z: i32) -> ChunkPos {
+    fn pos(x: i64, y: i64, z: i64) -> ChunkPos {
         ChunkPos::new(x, y, z).expect("in range")
     }
 

@@ -46,7 +46,14 @@ fn noise(seed: u64, x: f64, z: f64) -> f64 {
     let (tx, tz) = (x - floor_x, z - floor_z);
     // The corner's gradient dotted with the offset from that corner.
     let corner = |dx: u8, dz: u8| {
-        let [gx, gz] = gradient(seed, cell_x + i64::from(dx), cell_z + i64::from(dz));
+        // Wrapping: far enough out the cell saturates at `i64::MAX`, and its
+        // far corner wraps rather than panics. The terrain has no detail left
+        // there (ADR 0024).
+        let [gx, gz] = gradient(
+            seed,
+            cell_x.wrapping_add(i64::from(dx)),
+            cell_z.wrapping_add(i64::from(dz)),
+        );
         gx * (tx - f64::from(dx)) + gz * (tz - f64::from(dz))
     };
     let u = fade(tx);

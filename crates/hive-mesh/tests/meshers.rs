@@ -67,7 +67,7 @@ fn fixture() -> Fixture {
     }
 }
 
-fn chunk_pos(x: i32, y: i32, z: i32) -> ChunkPos {
+fn chunk_pos(x: i64, y: i64, z: i64) -> ChunkPos {
     ChunkPos::new(x, y, z).unwrap()
 }
 
@@ -94,7 +94,7 @@ fn fill(world: &mut World, pos: ChunkPos, id: BlockId) {
 }
 
 /// A chunk with one stone block at `local`, in the chunk at `pos`.
-fn one_block(f: &mut Fixture, pos: ChunkPos, local: [i32; 3]) {
+fn one_block(f: &mut Fixture, pos: ChunkPos, local: [i64; 3]) {
     let o = pos.origin();
     f.world
         .set_block(
@@ -374,12 +374,23 @@ fn a_view_is_none_for_a_missing_chunk_and_has_its_neighbours_in_face_order() {
 
     for face in Face::ALL {
         let [dx, dy, dz] = face.normal();
-        one_block(&mut f, chunk_pos(2 + dx, -1 + dy, 5 + dz), [0, 0, 0]);
+        one_block(
+            &mut f,
+            chunk_pos(2 + i64::from(dx), -1 + i64::from(dy), 5 + i64::from(dz)),
+            [0, 0, 0],
+        );
     }
     let view = ChunkView::new(&f.world, &f.table, centre).unwrap();
     for face in Face::ALL {
         let [dx, dy, dz] = face.normal();
-        let expected = f.world.chunk(chunk_pos(2 + dx, -1 + dy, 5 + dz)).unwrap();
+        let expected = f
+            .world
+            .chunk(chunk_pos(
+                2 + i64::from(dx),
+                -1 + i64::from(dy),
+                5 + i64::from(dz),
+            ))
+            .unwrap();
         let found = view.neighbour(face).expect("the neighbour exists");
         assert!(std::ptr::eq(found, expected), "{face:?}");
     }
@@ -409,7 +420,11 @@ fn a_snapshot_meshes_as_its_view_does() {
         fill(&mut f.world, centre, f.stone);
         for face in Face::ALL {
             let [dx, dy, dz] = face.normal();
-            one_block(&mut f, chunk_pos(dx, dy, dz), [0, 0, 0]);
+            one_block(
+                &mut f,
+                chunk_pos(dx.into(), dy.into(), dz.into()),
+                [0, 0, 0],
+            );
         }
         let edge = chunk_pos(ChunkPos::MAX, ChunkPos::MIN, 0);
         one_block(&mut f, edge, [31, 0, 0]);
@@ -534,7 +549,11 @@ fn an_opaque_neighbour_hides_the_border_faces_it_touches() {
     // Each of the six neighbours hides its own border.
     for face in Face::ALL {
         let [dx, dy, dz] = face.normal();
-        fill(&mut f.world, chunk_pos(dx, dy, dz), f.stone);
+        fill(
+            &mut f.world,
+            chunk_pos(dx.into(), dy.into(), dz.into()),
+            f.stone,
+        );
     }
     assert_eq!(mesher_mesh(&CullingMesher, &f).triangle_count(), 0);
 }
@@ -707,7 +726,7 @@ fn culling_drops_exactly_the_faces_an_opaque_block_hides_on_noise() {
     let mut edits = Vec::new();
     let neighbours = Face::ALL.map(|face| {
         let [x, y, z] = face.normal();
-        chunk_pos(x, y, z)
+        chunk_pos(x.into(), y.into(), z.into())
     });
     for pos in [chunk_pos(0, 0, 0)].into_iter().chain(neighbours) {
         let o = pos.origin();
@@ -741,13 +760,13 @@ fn culling_drops_exactly_the_faces_an_opaque_block_hides_on_noise() {
         let face = Face::ALL[*face as usize];
         let normal = face.normal();
         // The cell is the first corner, less the step the positive faces add.
-        let cell: Vec<i32> = (0..3)
-            .map(|a| f32::from_bits(corner[a]) as i32 - normal[a].max(0))
+        let cell: Vec<i64> = (0..3)
+            .map(|a| f32::from_bits(corner[a]) as i64 - i64::from(normal[a].max(0)))
             .collect();
         let across = WorldPos::new(
-            cell[0] + normal[0],
-            cell[1] + normal[1],
-            cell[2] + normal[2],
+            cell[0] + i64::from(normal[0]),
+            cell[1] + i64::from(normal[1]),
+            cell[2] + i64::from(normal[2]),
         );
         assert!(
             f.table.is_opaque(f.world.block(across)),
@@ -765,13 +784,13 @@ fn culling_drops_exactly_the_faces_an_opaque_block_hides_on_noise() {
     for (face, corner) in &kept {
         let face = Face::ALL[*face as usize];
         let normal = face.normal();
-        let cell: Vec<i32> = (0..3)
-            .map(|a| f32::from_bits(corner[a]) as i32 - normal[a].max(0))
+        let cell: Vec<i64> = (0..3)
+            .map(|a| f32::from_bits(corner[a]) as i64 - i64::from(normal[a].max(0)))
             .collect();
         let across = WorldPos::new(
-            cell[0] + normal[0],
-            cell[1] + normal[1],
-            cell[2] + normal[2],
+            cell[0] + i64::from(normal[0]),
+            cell[1] + i64::from(normal[1]),
+            cell[2] + i64::from(normal[2]),
         );
         assert!(
             !f.table.is_opaque(f.world.block(across)),

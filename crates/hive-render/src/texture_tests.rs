@@ -30,8 +30,8 @@ const DIFFUSE: f32 = 0.75;
 /// chunk-local positions shows. The face coordinates come from the positions
 /// within the chunk (or the unit cell), not from this origin; they are negative
 /// where the table has a minus sign, and there the sampler has to repeat.
-const ORIGIN: [i32; 3] = [-32, -32, -32];
-const CELL: [i32; 3] = [1, 2, 3];
+const ORIGIN: [i64; 3] = [-32, -32, -32];
+const CELL: [i64; 3] = [1, 2, 3];
 
 /// The layers of a block whose face `i` shows layer `i`.
 const ONE_EACH: [usize; 6] = [0, 1, 2, 3, 4, 5];

@@ -51,7 +51,7 @@ impl std::error::Error for EditError {}
 /// stay behind it, for engine systems.
 ///
 /// Reading a position no write has reached gives [`BlockId::AIR`]; the world
-/// has no edge (every `i32` coordinate is valid). A world that streams holds
+/// has no edge (every `i64` coordinate is valid). A world that streams holds
 /// only the columns of chunks near its centre: ask [`is_loaded`](Self::is_loaded)
 /// before trusting air.
 #[derive(Debug)]
@@ -205,7 +205,7 @@ impl World {
     /// [`Ray::reach`] counts, and a reach above 1024 blocks is cut to it.
     ///
     /// There is no hit, too, for a direction that is zero or not finite, an
-    /// origin that is not finite or outside the `i32` blocks, or a reach that
+    /// origin that is not finite or outside the `i64` blocks, or a reach that
     /// is NaN or negative.
     pub fn raycast(&self, ray: &Ray) -> Option<RayHit> {
         let loaded = |pos: ChunkPos| self.streaming.is_loaded(pos.column());

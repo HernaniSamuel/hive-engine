@@ -44,7 +44,7 @@ pub struct StreamArea {
     pub radius: u32,
     /// The chunk heights generated, both included, in any order. Heights
     /// outside [`ChunkPos`]'s range are clamped to it.
-    pub layers: [i32; 2],
+    pub layers: [i64; 2],
 }
 
 /// Why [`World::stream`](crate::World::stream) refused a request.
@@ -92,7 +92,7 @@ struct Request {
     /// Clamped, so that a repeated request compares equal.
     def: WorldGenDef,
     /// The lowest and the highest chunk height, in range.
-    layers: [i32; 2],
+    layers: [i64; 2],
     /// The number of `def` with `layers`: it grows when either changes.
     revision: u64,
     /// The generator of `def`, shared with the jobs in flight.
@@ -109,11 +109,13 @@ struct Request {
 impl Request {
     /// Whether `column` is within `radius + extra` chunks of the centre.
     fn within(&self, column: ColumnPos, extra: u32) -> bool {
-        // In `i64`: two columns are less than 2^27 apart on each axis.
-        let dx = i64::from(column.x()) - i64::from(self.center.x());
-        let dz = i64::from(column.z()) - i64::from(self.center.z());
+        // Two columns are less than 2^59 apart on each axis, so the
+        // differences fit, but their squares may not: the axes are compared
+        // with the reach, which a request keeps small, before squaring.
+        let dx = column.x() - self.center.x();
+        let dz = column.z() - self.center.z();
         let reach = i64::from(self.radius) + i64::from(extra);
-        dx * dx + dz * dz <= reach * reach
+        dx.abs() <= reach && dz.abs() <= reach && dx * dx + dz * dz <= reach * reach
     }
 }
 
@@ -122,9 +124,9 @@ struct Column {
     /// The revision it was generated for.
     revision: u64,
     /// The layers it was generated in.
-    layers: [i32; 2],
+    layers: [i64; 2],
     /// The heights of the chunks the game has written to.
-    edited: BTreeSet<i32>,
+    edited: BTreeSet<i64>,
     /// The world's version once this column was stored, kept edits included:
     /// a chunk of it with a later version was written by the game (ADR 0023).
     arrived: u64,
@@ -133,7 +135,7 @@ struct Column {
 impl Column {
     /// The heights at which the column can have chunks: its layers, and those
     /// the game wrote to outside them.
-    fn heights(&self) -> impl Iterator<Item = i32> + '_ {
+    fn heights(&self) -> impl Iterator<Item = i64> + '_ {
         let [bottom, top] = self.layers;
         let outside = self.edited.iter().copied();
         (bottom..=top).chain(outside.filter(move |y| !(bottom..=top).contains(y)))
@@ -144,13 +146,13 @@ impl Column {
 struct Generated {
     column: ColumnPos,
     revision: u64,
-    layers: [i32; 2],
+    layers: [i64; 2],
     /// One per layer, from the bottom up.
     chunks: Vec<ChunkBlocks>,
 }
 
 /// The chunk of `column` at height `y`, which is a chunk height in range.
-fn chunk_pos(column: ColumnPos, y: i32) -> ChunkPos {
+fn chunk_pos(column: ColumnPos, y: i64) -> ChunkPos {
     ChunkPos::new(column.x(), y, column.z()).expect("a column and a height in range")
 }
 
@@ -178,7 +180,7 @@ pub(crate) struct Streaming {
     loaded: BTreeMap<ColumnPos, Column>,
     /// The edited chunks of columns that are not loaded, of the revision in
     /// force.
-    kept: BTreeMap<ColumnPos, Vec<(i32, Arc<Chunk>)>>,
+    kept: BTreeMap<ColumnPos, Vec<(i64, Arc<Chunk>)>>,
     /// The columns with a job whose result has not been taken: at most one job
     /// each.
     generating: BTreeSet<ColumnPos>,
@@ -231,7 +233,7 @@ impl Streaming {
         }
         let mut layers = area.layers.map(|y| y.clamp(ChunkPos::MIN, ChunkPos::MAX));
         layers.sort_unstable();
-        // In `u128`: the largest request is near 2^94.
+        // In `u128`: the largest request is near 2^125.
         let side = 2 * (u128::from(area.radius) + 2) + 1;
         let height = u128::from(layers[1].abs_diff(layers[0])) + 1;
         if side * side * height > MAX_STREAM_CHUNKS {
@@ -324,8 +326,10 @@ impl Streaming {
         let statuses = offsets(request.radius + 1)
             .into_iter()
             .filter_map(|offset| {
-                // Cannot overflow: a coordinate is within 2^26.
-                let column = ColumnPos::new(center.x() + offset[0], center.z() + offset[1])?;
+                // Cannot overflow: a coordinate is within 2^58.
+                let x = center.x() + i64::from(offset[0]);
+                let z = center.z() + i64::from(offset[1]);
+                let column = ColumnPos::new(x, z)?;
                 let loaded = self.loaded.get(&column);
                 Some(ColumnStatus {
                     column,
@@ -528,9 +532,10 @@ impl Streaming {
             };
             request.cursor += 1;
             // Columns past the edge of the world do not exist, so are never
-            // wanted. The sum cannot overflow: a coordinate is within 2^26.
+            // wanted. The sum cannot overflow: a coordinate is within 2^58.
             let center = request.center;
-            let Some(column) = ColumnPos::new(center.x() + dx, center.z() + dz) else {
+            let (x, z) = (center.x() + i64::from(dx), center.z() + i64::from(dz));
+            let Some(column) = ColumnPos::new(x, z) else {
                 continue;
             };
             if self.generating.contains(&column) || !self.wanted(column) {
@@ -586,17 +591,17 @@ mod tests {
         EditError, Frame, Game, PresentInput, Runner, Setup, SetupError, TickInput, TickRate, World,
     };
 
-    fn column(x: i32, z: i32) -> ColumnPos {
+    fn column(x: i64, z: i64) -> ColumnPos {
         ColumnPos::new(x, z).expect("in range")
     }
 
     /// A block of the column of chunks `(x, z)`, in the chunk of height `y`.
-    fn block_of(x: i32, y: i32, z: i32) -> WorldPos {
+    fn block_of(x: i64, y: i64, z: i64) -> WorldPos {
         WorldPos::new(x * 32 + 1, y * 32 + 2, z * 32 + 3)
     }
 
     /// An area around the column of chunks `(x, z)`.
-    fn around(x: i32, z: i32, radius: u32, layers: [i32; 2]) -> StreamArea {
+    fn around(x: i64, z: i64, radius: u32, layers: [i64; 2]) -> StreamArea {
         StreamArea {
             center: block_of(x, 0, z),
             radius,
@@ -681,7 +686,7 @@ mod tests {
     }
 
     /// The columns within `reach` chunks of `(x, z)`, in `ColumnPos` order.
-    fn disk(x: i32, z: i32, reach: i32) -> Vec<ColumnPos> {
+    fn disk(x: i64, z: i64, reach: i64) -> Vec<ColumnPos> {
         (-reach..=reach)
             .flat_map(|dx| (-reach..=reach).map(move |dz| (dx, dz)))
             .filter(|(dx, dz)| dx * dx + dz * dz <= reach * reach)
@@ -1004,7 +1009,7 @@ mod tests {
         for (radius, layers) in [
             (62, [0, 0]),
             (0, [0, 655]),
-            (u32::MAX, [i32::MIN, i32::MAX]),
+            (u32::MAX, [i64::MIN, i64::MAX]),
         ] {
             assert_eq!(
                 ask(solid(stone), radius, layers),
@@ -1030,6 +1035,28 @@ mod tests {
     }
 
     #[test]
+    fn a_jump_across_the_world_unloads_the_old_columns() {
+        let mut f = Fixture::new();
+        let stone = f.ids[2];
+        let at = |x| StreamArea {
+            center: WorldPos::new(x, 0, 0),
+            radius: 1,
+            layers: [0, 0],
+        };
+        // Nearly 2^59 chunks apart, so the square of the distance passes `i64`.
+        f.load(stone, at(i64::MIN));
+        f.load(stone, at(i64::MAX));
+        // The half of the disk of radius 2 that exists.
+        let expected: Vec<ColumnPos> = disk(0, 0, 2)
+            .into_iter()
+            .filter(|c| c.x() <= 0)
+            .map(|c| column(ChunkPos::MAX + c.x(), c.z()))
+            .collect();
+        assert_eq!(f.loaded(), expected);
+        assert!(f.chunk_positions().iter().all(|p| p.x() > 0));
+    }
+
+    #[test]
     fn repeating_a_request_is_the_same_revision() {
         let mut f = Fixture::new();
         let [_, dirt, stone] = f.ids;
@@ -1052,9 +1079,9 @@ mod tests {
         let mut f = Fixture::new();
         let stone = f.ids[2];
         let area = StreamArea {
-            center: WorldPos::new(i32::MAX, 0, i32::MIN),
+            center: WorldPos::new(i64::MAX, 0, i64::MIN),
             radius: 2,
-            layers: [i32::MAX, ChunkPos::MAX],
+            layers: [i64::MAX, ChunkPos::MAX],
         };
         f.load(stone, area);
         let (min, max) = (ChunkPos::MIN, ChunkPos::MAX);
@@ -1118,7 +1145,7 @@ mod tests {
             def.terrain.base_height = 40.0;
             def.terrain.amplitude = 30.0;
             def.terrain.octaves = 3;
-            let x = i32::try_from(input.tick.0.min(3)).expect("small");
+            let x = i64::try_from(input.tick.0.min(3)).expect("small");
             world.stream(&def, &around(x, 0, 2, [0, 2])).expect("valid");
         }
 

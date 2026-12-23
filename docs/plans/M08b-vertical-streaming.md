@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0024, 0025
 Implementer model: sonnet
+Base: 5050c17
 Goal: chunks load and unload around the centre in y too, with no limit on height or depth, and block coordinates become `i64`.
 
 You see:
@@ -131,13 +132,59 @@ Web: the same code; jobs run in `run_pending` (4 ms a frame) as now.
 Dependencies: none.
 
 ## 1. feat(world): use i64 for block and chunk coordinates
-- Status: todo
+- Status: done
 - Changes: `hive-world`, `hive-worldgen`, `hive-physics`, `hive-mesh`,
   `hive-render` (`SceneChunk::origin`), `hive`, sandbox; ARCHITECTURE.md
   "Coordinates". Benchmark numbers before and after in the commit body.
 - Tests: conversions at `i64::MIN` and `MAX`; hashes unchanged, natively and in
   WebAssembly; new hashed cases beyond `i32`; generating at the last chunk of
   each axis does not panic; a ray across `i32::MAX` and one refused beyond 2^63.
+- Decisions:
+  - `CHUNK_SIZE` stays `i32`, as do local coordinates, face normals and the
+    offsets between columns (`offsets`, `ColumnStatus::offset`); they are
+    widened with `i64::from` where they meet a coordinate. The mask of
+    `coords.rs` is `i64`, as what it masks. `ColumnPos` and `StreamArea::layers`
+    are `i64` too, although step 4 removes them: they hold chunk coordinates.
+  - A ray that starts on a plane takes 1 as the distance to the next one of
+    that axis, instead of `floor + 1.0 - origin`, which is 0 beyond 2^53 (the
+    plan does not mention it). Every origin beyond 2^23 is on a plane, being an
+    `f32`; below, the computation and its bits are as before.
+  - The bounds of a ray's origin are two `f64` constants, −2^63 (included) and
+    2^63 (excluded).
+  - The terrain stage computes a chunk's top as `bottom + (CHUNK_SIZE - 1)`:
+    `bottom + CHUNK_SIZE - 1` overflows in the last chunk of the world.
+  - `Request::within` compares each axis with the reach before squaring. The
+    sort of the pending meshes (`Streamed::list`) squares in `i128` instead,
+    since the world may still hold columns far from a centre that has just
+    jumped and every one needs a key.
+  - The check of the request's size stays in `u128`: its largest product is now
+    near 2^125, which still fits.
+  - `neighbour_pos` in `hive-mesh` adds without `checked_add`: a chunk
+    coordinate is within 2^58, and `ChunkPos::new` refuses one past the edge.
+  - Committed hashes: the cases that used `ChunkPos::MIN` and `MAX` keep their
+    positions, now written `I32_MIN` and `I32_MAX`, and their hashes; five are
+    new (two surfaces at 2^35 and 2^50 blocks, where `f64` is exact; the finest
+    noise, the sky and the rock at the ends of the world, where the noise's
+    cells saturate). No mountains at the ends: with no precision left the chunk
+    at y = 0 came out as rock only.
+  - Mesh benchmark's `SIDE` is `i64`: it only builds the world, outside what is
+    measured.
+  - Benchmarks, two runs each, before (5050c17) then after (criterion's middle
+    estimate, development machine, all within 10%):
+    `raycast/miss` 126.4, 126.5 ns → 125.8, 125.9 ns;
+    `generate/surface` 108.4, 116.2 µs → 109.7, 109.9 µs;
+    `generate/sky` 487, 508 ns → 480, 487 ns;
+    `generate/deep` 1.390, 1.398 µs → 1.375, 1.381 µs;
+    `mesh/culling/terrain` 267.0, 266.5 µs → 268.1, 268.8 µs;
+    `mesh/culling/solid` 374, 372 µs → 374, 375 µs;
+    `mesh/culling/checker` 987, 996 µs → 989, 995 µs;
+    `mesh/culling/noise` 988, 991 µs → 994, 998 µs;
+    `mesh/culling/empty` 14.1, 14.0 µs → 13.5, 14.0 µs;
+    `mesh/naive/terrain` 836, 917 µs → 850, 850 µs;
+    `mesh/naive/solid` 2.67, 2.91 ms → 2.66, 2.83 ms;
+    `mesh/naive/checker` 962, 854 µs → 839, 851 µs;
+    `mesh/naive/noise` 902, 971 µs → 924, 925 µs;
+    `mesh/naive/empty` 14.4, 14.4 µs → 14.5, 14.4 µs.
 
 ## 2. perf(world): store chunks of a single block compactly
 - Status: todo

@@ -140,14 +140,19 @@ The old implementation stays as long as it is useful as a reference in tests.
 ### Coordinates
 
 Each coordinate space is its own type, in `hive-world`: `WorldPos` (block in
-the world, any `i32` on each axis), `ChunkPos` (which chunk, a cube of
+the world, any `i64` on each axis), `ChunkPos` (which chunk, a cube of
 `CHUNK_SIZE` = 32 blocks, ordered by x, then y, then z), `ColumnPos` (the
 chunks that share an x and a z, ordered by x, then z) and `LocalPos` (block
 inside a chunk, `0..32`). Conversions are explicit functions
 (`WorldPos::chunk`, `WorldPos::local`, `ChunkPos::column`, `ChunkPos::origin`,
 `ChunkPos::block`); negative positions floor, and `ChunkPos` and `ColumnPos`
-only hold the chunks that contain an `i32` block, so no conversion overflows. Mixing spaces is a compile error,
-not a visual bug.
+only hold the chunks that contain an `i64` block (−2^58 to 2^58 − 1), so no
+conversion overflows. Mixing spaces is a compile error, not a visual bug.
+
+What an `i64` leaves to the code (ADR 0024): a squared distance between chunks
+can pass it, so compare each axis first or square in `i128`; terrain is
+computed in `f64`, exact up to 2^53 blocks, and loses detail beyond; drawing
+still turns positions into `f32` (ADR 0010).
 
 ### Native and web
 

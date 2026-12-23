@@ -253,7 +253,7 @@ mod tests {
                 },
             };
             let area = StreamArea {
-                center: WorldPos::new(x * 32 + 1, 0, 1),
+                center: WorldPos::new(i64::from(x) * 32 + 1, 0, 1),
                 radius: RADIUS,
                 layers: [0, 0],
             };

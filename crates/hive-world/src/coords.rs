@@ -3,7 +3,7 @@
 //! A block is named by a [`WorldPos`], a chunk by a [`ChunkPos`] and a block
 //! inside its chunk by a [`LocalPos`]. Mixing them is a type error.
 
-use glam::IVec3;
+use glam::I64Vec3;
 
 /// Blocks along each edge of a chunk. A power of two, so that converting a
 /// block to its chunk is a shift and a mask, which floor negative positions.
@@ -12,31 +12,32 @@ pub const CHUNK_SIZE: i32 = 32;
 /// `log2(CHUNK_SIZE)`: the shift from a block coordinate to its chunk's.
 const CHUNK_SHIFT: u32 = 5;
 /// The mask that keeps a block coordinate's place inside its chunk.
-const LOCAL_MASK: i32 = CHUNK_SIZE - 1;
+const LOCAL_MASK: i64 = CHUNK_SIZE as i64 - 1;
 
 const _: () = assert!(1 << CHUNK_SHIFT == CHUNK_SIZE);
 
-/// A block in the world: three `i32` coordinates, every value valid.
+/// A block in the world: three `i64` coordinates, every value valid
+/// (ADR 0024).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct WorldPos {
     /// East-west coordinate.
-    pub x: i32,
+    pub x: i64,
     /// Vertical coordinate.
-    pub y: i32,
+    pub y: i64,
     /// North-south coordinate.
-    pub z: i32,
+    pub z: i64,
 }
 
 impl WorldPos {
     /// The block at `(x, y, z)`.
-    pub const fn new(x: i32, y: i32, z: i32) -> Self {
+    pub const fn new(x: i64, y: i64, z: i64) -> Self {
         Self { x, y, z }
     }
 
     /// The chunk that holds this block. Negative positions floor: block −1 is
     /// in chunk −1.
     pub const fn chunk(self) -> ChunkPos {
-        // An arithmetic shift of an `i32` lands in `ChunkPos::MIN..=MAX`.
+        // An arithmetic shift of an `i64` lands in `ChunkPos::MIN..=MAX`.
         ChunkPos {
             x: self.x >> CHUNK_SHIFT,
             y: self.y >> CHUNK_SHIFT,
@@ -54,13 +55,13 @@ impl WorldPos {
     }
 }
 
-impl From<IVec3> for WorldPos {
-    fn from(v: IVec3) -> Self {
+impl From<I64Vec3> for WorldPos {
+    fn from(v: I64Vec3) -> Self {
         Self::new(v.x, v.y, v.z)
     }
 }
 
-impl From<WorldPos> for IVec3 {
+impl From<WorldPos> for I64Vec3 {
     fn from(p: WorldPos) -> Self {
         Self::new(p.x, p.y, p.z)
     }
@@ -69,29 +70,29 @@ impl From<WorldPos> for IVec3 {
 /// A chunk: a cube of [`CHUNK_SIZE`]³ blocks, named by its position in chunks.
 ///
 /// Each coordinate is in [`ChunkPos::MIN`]`..=`[`ChunkPos::MAX`], the chunks
-/// that hold an `i32` block, so [`ChunkPos::origin`] and [`ChunkPos::block`]
+/// that hold an `i64` block, so [`ChunkPos::origin`] and [`ChunkPos::block`]
 /// cannot overflow; the fields are private to keep it so.
 ///
 /// Ordering is by `x`, then `y`, then `z` (the order of the fields), so a
 /// `BTreeMap<ChunkPos, _>` iterates in that order on every platform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ChunkPos {
-    x: i32,
-    y: i32,
-    z: i32,
+    x: i64,
+    y: i64,
+    z: i64,
 }
 
 impl ChunkPos {
-    /// The lowest chunk coordinate on any axis: −2^26, the chunk of
-    /// `i32::MIN`.
-    pub const MIN: i32 = i32::MIN >> CHUNK_SHIFT;
-    /// The highest chunk coordinate on any axis: 2^26 − 1, the chunk of
-    /// `i32::MAX`.
-    pub const MAX: i32 = i32::MAX >> CHUNK_SHIFT;
+    /// The lowest chunk coordinate on any axis: −2^58, the chunk of
+    /// `i64::MIN`.
+    pub const MIN: i64 = i64::MIN >> CHUNK_SHIFT;
+    /// The highest chunk coordinate on any axis: 2^58 − 1, the chunk of
+    /// `i64::MAX`.
+    pub const MAX: i64 = i64::MAX >> CHUNK_SHIFT;
 
     /// The chunk at `(x, y, z)`, or `None` if a coordinate is outside
     /// [`ChunkPos::MIN`]`..=`[`ChunkPos::MAX`].
-    pub const fn new(x: i32, y: i32, z: i32) -> Option<Self> {
+    pub const fn new(x: i64, y: i64, z: i64) -> Option<Self> {
         if Self::axis_ok(x) && Self::axis_ok(y) && Self::axis_ok(z) {
             Some(Self { x, y, z })
         } else {
@@ -99,22 +100,22 @@ impl ChunkPos {
         }
     }
 
-    const fn axis_ok(c: i32) -> bool {
+    const fn axis_ok(c: i64) -> bool {
         c >= Self::MIN && c <= Self::MAX
     }
 
     /// The chunk's `x` coordinate, in chunks.
-    pub const fn x(self) -> i32 {
+    pub const fn x(self) -> i64 {
         self.x
     }
 
     /// The chunk's `y` coordinate, in chunks.
-    pub const fn y(self) -> i32 {
+    pub const fn y(self) -> i64 {
         self.y
     }
 
     /// The chunk's `z` coordinate, in chunks.
-    pub const fn z(self) -> i32 {
+    pub const fn z(self) -> i64 {
         self.z
     }
 
@@ -128,7 +129,7 @@ impl ChunkPos {
 
     /// The block of this chunk with the lowest coordinates.
     pub const fn origin(self) -> WorldPos {
-        // In range by the invariant: `MIN * 32` is `i32::MIN`.
+        // In range by the invariant: `MIN * 32` is `i64::MIN`.
         WorldPos {
             x: self.x << CHUNK_SHIFT,
             y: self.y << CHUNK_SHIFT,
@@ -139,11 +140,11 @@ impl ChunkPos {
     /// The block at `local` inside this chunk.
     pub const fn block(self, local: LocalPos) -> WorldPos {
         let origin = self.origin();
-        // `MAX * 32 + 31` is `i32::MAX`: no sum leaves the `i32` range.
+        // `MAX * 32 + 31` is `i64::MAX`: no sum leaves the `i64` range.
         WorldPos {
-            x: origin.x + local.x as i32,
-            y: origin.y + local.y as i32,
-            z: origin.z + local.z as i32,
+            x: origin.x + local.x as i64,
+            y: origin.y + local.y as i64,
+            z: origin.z + local.z as i64,
         }
     }
 }
@@ -155,14 +156,14 @@ impl ChunkPos {
 /// it so. Ordering is by `x`, then `z`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ColumnPos {
-    x: i32,
-    z: i32,
+    x: i64,
+    z: i64,
 }
 
 impl ColumnPos {
     /// The column at `(x, z)`, or `None` if a coordinate is outside
     /// [`ChunkPos::MIN`]`..=`[`ChunkPos::MAX`].
-    pub const fn new(x: i32, z: i32) -> Option<Self> {
+    pub const fn new(x: i64, z: i64) -> Option<Self> {
         if ChunkPos::axis_ok(x) && ChunkPos::axis_ok(z) {
             Some(Self { x, z })
         } else {
@@ -171,12 +172,12 @@ impl ColumnPos {
     }
 
     /// The column's `x` coordinate, in chunks.
-    pub const fn x(self) -> i32 {
+    pub const fn x(self) -> i64 {
         self.x
     }
 
     /// The column's `z` coordinate, in chunks.
-    pub const fn z(self) -> i32 {
+    pub const fn z(self) -> i64 {
         self.z
     }
 }
@@ -238,7 +239,7 @@ impl LocalPos {
 mod tests {
     use super::*;
 
-    fn chunk(x: i32, y: i32, z: i32) -> ChunkPos {
+    fn chunk(x: i64, y: i64, z: i64) -> ChunkPos {
         ChunkPos::new(x, y, z).expect("in range")
     }
 
@@ -265,18 +266,25 @@ mod tests {
 
     #[test]
     fn extreme_positions_land_in_the_extreme_chunks() {
-        let min = WorldPos::new(i32::MIN, i32::MIN, i32::MIN);
+        let min = WorldPos::new(i64::MIN, i64::MIN, i64::MIN);
         assert_eq!(
             min.chunk(),
             chunk(ChunkPos::MIN, ChunkPos::MIN, ChunkPos::MIN)
         );
         assert_eq!(min.local(), local(0, 0, 0));
-        let max = WorldPos::new(i32::MAX, i32::MAX, i32::MAX);
+        let max = WorldPos::new(i64::MAX, i64::MAX, i64::MAX);
         assert_eq!(
             max.chunk(),
             chunk(ChunkPos::MAX, ChunkPos::MAX, ChunkPos::MAX)
         );
         assert_eq!(max.local(), local(31, 31, 31));
+    }
+
+    #[test]
+    fn positions_beyond_i32_split_into_chunk_and_local() {
+        let p = WorldPos::new(1 << 40, -(1 << 40) - 1, (1 << 62) + 33);
+        assert_eq!(p.chunk(), chunk(1 << 35, -(1 << 35) - 1, (1 << 57) + 1));
+        assert_eq!(p.local(), local(0, 31, 1));
     }
 
     #[test]
@@ -292,9 +300,9 @@ mod tests {
     }
 
     #[test]
-    fn the_chunk_range_is_the_one_that_holds_an_i32_block() {
-        assert_eq!(ChunkPos::MIN, -(1 << 26));
-        assert_eq!(ChunkPos::MAX, (1 << 26) - 1);
+    fn the_chunk_range_is_the_one_that_holds_an_i64_block() {
+        assert_eq!(ChunkPos::MIN, -(1 << 58));
+        assert_eq!(ChunkPos::MAX, (1 << 58) - 1);
     }
 
     #[test]
@@ -311,10 +319,14 @@ mod tests {
             -33,
             1_000_003,
             -1_000_003,
-            i32::MAX,
-            i32::MAX - 31,
-            i32::MIN,
-            i32::MIN + 31,
+            // Both sides of the range of `i32`, which is not the world's.
+            i64::from(i32::MAX),
+            i64::from(i32::MAX) + 1,
+            i64::from(i32::MIN) - 1,
+            i64::MAX,
+            i64::MAX - 31,
+            i64::MIN,
+            i64::MIN + 31,
         ];
         for &x in &samples {
             for &y in &samples {
@@ -335,7 +347,7 @@ mod tests {
             WorldPos::new(35, -28, 69)
         );
         let lowest = chunk(ChunkPos::MIN, ChunkPos::MIN, ChunkPos::MIN);
-        assert_eq!(lowest.origin(), WorldPos::new(i32::MIN, i32::MIN, i32::MIN));
+        assert_eq!(lowest.origin(), WorldPos::new(i64::MIN, i64::MIN, i64::MIN));
     }
 
     #[test]
@@ -349,16 +361,16 @@ mod tests {
         assert_eq!(ChunkPos::new(max + 1, 0, 0), None);
         assert_eq!(ChunkPos::new(0, max + 1, 0), None);
         assert_eq!(ChunkPos::new(0, 0, max + 1), None);
-        assert_eq!(ChunkPos::new(i32::MIN, 0, 0), None);
-        assert_eq!(ChunkPos::new(i32::MAX, 0, 0), None);
+        assert_eq!(ChunkPos::new(i64::MIN, 0, 0), None);
+        assert_eq!(ChunkPos::new(i64::MAX, 0, 0), None);
     }
 
     #[test]
-    fn the_last_block_of_the_last_chunk_is_i32_max() {
+    fn the_last_block_of_the_last_chunk_is_i64_max() {
         let last = chunk(ChunkPos::MAX, ChunkPos::MAX, ChunkPos::MAX);
         assert_eq!(
             last.block(local(31, 31, 31)),
-            WorldPos::new(i32::MAX, i32::MAX, i32::MAX)
+            WorldPos::new(i64::MAX, i64::MAX, i64::MAX)
         );
     }
 
@@ -381,15 +393,15 @@ mod tests {
     }
 
     #[test]
-    fn ivec3_round_trips() {
+    fn i64vec3_round_trips() {
         for v in [
-            IVec3::new(0, 0, 0),
-            IVec3::new(-1, 2, -3),
-            IVec3::new(i32::MIN, i32::MAX, 0),
+            I64Vec3::new(0, 0, 0),
+            I64Vec3::new(-1, 2, -3),
+            I64Vec3::new(i64::MIN, i64::MAX, 0),
         ] {
             let p = WorldPos::from(v);
             assert_eq!((p.x, p.y, p.z), (v.x, v.y, v.z));
-            assert_eq!(IVec3::from(p), v);
+            assert_eq!(I64Vec3::from(p), v);
         }
     }
 

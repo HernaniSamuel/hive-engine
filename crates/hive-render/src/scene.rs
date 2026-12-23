@@ -129,7 +129,7 @@ pub enum ChunkGeometry<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct SceneChunk<'a> {
     /// The chunk's minimum corner, in blocks: the key its buffers are kept under.
-    pub origin: [i32; 3],
+    pub origin: [i64; 3],
     /// The length of the chunk's edge, in blocks. The geometry does not depend
     /// on it; the chunk borders use it.
     pub size: u32,
