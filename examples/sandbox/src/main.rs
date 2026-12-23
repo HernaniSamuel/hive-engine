@@ -39,8 +39,8 @@
 //! and Left Shift runs. G switches between walking and flying: flying leaves
 //! the body behind, still falling and standing by its own rules, and G again
 //! brings it to the camera. Flying, W/A/S/D go along the view, Space and Left
-//! Shift up and down, Left Control four times faster. `--world shapes`,
-//! `--record`, `--benchmark` and every screenshot start flying.
+//! Shift up and down, E four times faster. `--world shapes`, `--record`,
+//! `--benchmark` and every screenshot start flying.
 //!
 //! The mouse turns the view once the window has captured it (a left click; ADR
 //! 0009). The tick turns first and then moves, both in the game's state;
@@ -160,7 +160,7 @@ const MAX_PITCH: f32 = 89.0_f32.to_radians();
 const DEFAULT_SPEED: f32 = 10.0;
 const DEFAULT_SENSITIVITY: f32 = 0.002;
 
-/// How much faster Left Control flies.
+/// How much faster E flies.
 const FAST_FACTOR: f32 = 4.0;
 
 /// The scene `collision` (the M9 plan's): the body's feet, on the fourth step
@@ -518,7 +518,8 @@ impl Game for Sandbox {
             right: setup.action("sandbox:right", Button::D)?,
             up: setup.action("sandbox:up", Button::Space)?,
             down: setup.action("sandbox:down", Button::LeftShift)?,
-            fast: setup.action("sandbox:fast", Button::LeftControl)?,
+            // Not Left Control: with W it closes the tab of a browser.
+            fast: setup.action("sandbox:fast", Button::E)?,
             flight: setup.action("sandbox:flight", Button::F)?,
             record: setup.action("sandbox:record", Button::R)?,
             walk: setup.action("sandbox:walk", Button::G)?,
@@ -2164,9 +2165,9 @@ mod tests {
     }
 
     #[test]
-    fn left_control_flies_four_times_faster() {
+    fn e_flies_four_times_faster() {
         let mut r = started();
-        fly(&mut r, &[Button::W, Button::LeftControl], Vec2::ZERO);
+        fly(&mut r, &[Button::W, Button::E], Vec2::ZERO);
         let fast = (r.simulation().game().position - START_POSITION).length();
         assert!((fast - 4.0 * DEFAULT_SPEED / HZ as f32).abs() < 1e-5);
     }

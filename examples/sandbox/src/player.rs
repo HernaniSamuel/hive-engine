@@ -660,7 +660,7 @@ mod tests {
         r.finish_loading();
         r.step();
         r.step();
-        for button in [Button::G, Button::W, Button::LeftControl] {
+        for button in [Button::G, Button::W, Button::E] {
             r.input_button(button, true, false);
         }
         let speed = r.simulation().game().params.unwrap().speed;

@@ -390,7 +390,7 @@ pub(crate) mod tests {
         // 60 ticks at 200 m/s are 400 m: beyond the 6 chunks that are kept.
         let sweep = |r: &mut Runner<Sandbox>, key| {
             for _ in 0..60 {
-                fly(r, &[key, hive::Button::LeftControl], Vec2::ZERO);
+                fly(r, &[key, hive::Button::E], Vec2::ZERO);
             }
             r.finish_loading();
         };

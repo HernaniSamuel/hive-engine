@@ -34,7 +34,7 @@ and are then put on it: W/A/S/D walk, Space jumps (held, it keeps jumping, which
 climbs the hills; a step of one block needs a jump) and Left Shift runs. G
 switches between walking and flying. Flying leaves your body behind, standing
 where it was, and G again brings it to the camera. Flying, W/A/S/D go where you
-look, Space and Left Shift go up and down and Left Control is four times faster.
+look, Space and Left Shift go up and down and E is four times faster.
 The shapes world starts flying. The panel has sliders for the walking speed
 (`sandbox:walk_speed`), the jump height (`sandbox:jump_height`) and the gravity
 (`sandbox:gravity`), `sandbox:speed` being the flying speed, and its `physics`

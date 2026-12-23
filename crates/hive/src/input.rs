@@ -66,7 +66,11 @@ pub enum Button {
     ArrowRight,
     LeftShift,
     RightShift,
+    /// Not a key to hold in a game for the web: a browser keeps some
+    /// shortcuts with Control for itself, and Control with W closes the tab,
+    /// even while the mouse is captured.
     LeftControl,
+    /// As [`LeftControl`](Self::LeftControl).
     RightControl,
     LeftAlt,
     RightAlt,

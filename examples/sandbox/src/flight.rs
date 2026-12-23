@@ -690,7 +690,7 @@ mod tests {
         assert_eq!(camera_of(&r, 0.0, Vec2::ZERO).position, poses[0].position);
         // Movement keys and the mouse do nothing.
         let look = Vec2::new(300.0, 100.0);
-        fly(&mut r, &[Button::W, Button::LeftControl], look);
+        fly(&mut r, &[Button::W, Button::E], look);
         assert_eq!(pose_of(&r), poses[1]);
         let shown = camera_of(&r, 1.0, look);
         assert_eq!(shown.position, poses[1].position);
