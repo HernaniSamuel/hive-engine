@@ -583,6 +583,12 @@ mod tests {
         assert!(f.cache.streamed.in_flight.contains(&centre));
         f.load(&low, area);
         assert!(f.world.inner().chunk(above).is_none());
+        // The chunks are listed while the job runs: the centre is up to date,
+        // so it is not among them, and nothing would mesh it again if the
+        // late mesh took its place.
+        f.update();
+        assert!(f.cache.streamed.in_flight.contains(&centre));
+        assert!(!f.cache.streamed.pending.contains(&centre));
         let now = f.world.inner().chunk(centre).expect("full").version();
         assert_eq!(now, version, "the centre never changed");
 
