@@ -4,7 +4,7 @@
 //! This crate is layer 2 and depends on `hive-world` only. It fills a
 //! [`hive_world::ChunkBlocks`], which its caller hands to
 //! [`hive_world::World::replace_chunk`] (contract 1 of
-//! `docs/ARCHITECTURE.md`). It follows ADRs 0018 and 0019. Entry point: build
+//! `docs/ARCHITECTURE.md`). It follows ADRs 0019 and 0021. Entry point: build
 //! a [`Generator`] from a [`WorldGenDef`] with [`Generator::new`], or from
 //! [`Stage`]s of its own with [`Generator::with_stages`], and call
 //! [`Generator::generate`] for each chunk.

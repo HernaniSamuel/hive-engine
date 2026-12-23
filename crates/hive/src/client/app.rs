@@ -58,6 +58,10 @@ use crate::{Frame, Game, Runner, TextureDef, TickRate};
 /// is back within a blink of the window being shown again.
 const HIDDEN_FRAME_INTERVAL: Duration = Duration::from_millis(100);
 
+/// The time of a frame given to background jobs where there are no threads
+/// (the web): about a quarter of a 60 Hz frame, set by the M7 plan.
+const JOBS_BUDGET: Duration = Duration::from_millis(4);
+
 /// What the user sees when the browser cannot give a GPU (ADR 0002).
 const NO_WEBGPU: &str = "WebGPU is not available in this browser. HIVE needs a browser with \
                          WebGPU turned on, such as a current Chrome, Edge, Firefox or Safari.";
@@ -467,6 +471,9 @@ impl<G: Game> App<G> {
                 }
             }
         }
+        // After the drawing, so that the frame's own work comes first. Only a
+        // pool without threads, the web's, does anything here.
+        self.runner.run_jobs(JOBS_BUDGET);
         // Closes the metrics' frame, so the window of the last second moves
         // on. The gap to the next redraw is a frame time only if this one was
         // shown: a hidden loop wakes every `HIDDEN_FRAME_INTERVAL`.

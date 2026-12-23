@@ -1,6 +1,6 @@
 # 0018. The engine generates the world; the game configures it
 
-Status: Accepted
+Status: Superseded by 0021
 Date: 2026-12-22
 
 ## Context

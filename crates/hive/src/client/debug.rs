@@ -298,11 +298,13 @@ fn changed<'a>(before: &'a [f32], after: &'a [f32]) -> impl Iterator<Item = (usi
 mod tests {
     use std::time::Duration;
 
+    use hive_jobs::Jobs;
+
     use super::super::drawing::ChunkSettings;
     use super::*;
     use crate::{
-        BlockDef, ChunkArea, ChunkPos, Frame, PresentInput, Setup, SetupError, TerrainDef,
-        TickInput, World, WorldGenDef,
+        BlockDef, Frame, PresentInput, Setup, SetupError, StreamArea, TerrainDef, TickInput, World,
+        WorldGenDef, WorldPos,
     };
 
     #[test]
@@ -382,7 +384,7 @@ mod tests {
         assert_eq!((ticks.last, ticks.max), (0, 2));
     }
 
-    /// Asks for one area of terrain in every tick.
+    /// Streams one layer of terrain around the origin.
     struct Terrain;
 
     impl Game for Terrain {
@@ -408,11 +410,12 @@ mod tests {
                     rock: stone,
                 },
             };
-            let area = ChunkArea::new(
-                ChunkPos::new(0, 0, 0).expect("in range"),
-                ChunkPos::new(15, 0, 15).expect("in range"),
-            );
-            world.generate(&def, area).expect("valid");
+            let area = StreamArea {
+                center: WorldPos::new(0, 0, 0),
+                radius: 3,
+                layers: [0, 0],
+            };
+            world.stream(&def, &area).expect("valid");
         }
 
         fn present(&self, _: &PresentInput, _: &mut Frame) {}
@@ -420,7 +423,8 @@ mod tests {
 
     #[test]
     fn the_chunks_gauge_counts_every_tick_of_the_frame() {
-        let mut runner = Runner::new(Terrain, TickRate::DEFAULT).unwrap();
+        // Inline, so that the test decides when the jobs run.
+        let mut runner = Runner::with_jobs(Terrain, TickRate::DEFAULT, Jobs::inline()).unwrap();
         let mut metrics = Metrics::new();
         let gauge = |metrics: &Metrics| {
             metrics
@@ -432,6 +436,7 @@ mod tests {
             let before = runner.world().chunks_generated();
             let ticks = runner.frame(Duration::from_millis(millis));
             record_chunks_generated(metrics, before, runner.world().chunks_generated());
+            runner.run_jobs(Duration::MAX);
             metrics.end_frame(Instant::now());
             ticks
         };
@@ -439,14 +444,17 @@ mod tests {
         // No tick yet, so nothing was ever generated: no gauge.
         assert_eq!(frame(&mut metrics, 0), 0);
         assert_eq!(gauge(&metrics), None);
-        // Three ticks of 33 ms in one frame.
+        // Three ticks of 33 ms in one frame: the jobs run after them.
         assert_eq!(frame(&mut metrics, 101), 3);
-        assert_eq!(gauge(&metrics), Some((192, 192)));
-        // The last of the 256 chunks, and then none.
+        assert_eq!(gauge(&metrics), None);
+        // 32 columns were being generated; the next ticks take 16 each.
         assert_eq!(frame(&mut metrics, 101), 3);
-        assert_eq!(gauge(&metrics), Some((64, 192)));
+        assert_eq!(gauge(&metrics), Some((32, 32)));
+        // The rest of the 49 columns within 4 chunks, and then none.
         assert_eq!(frame(&mut metrics, 101), 3);
-        assert_eq!(gauge(&metrics), Some((0, 192)));
+        assert_eq!(gauge(&metrics), Some((17, 32)));
+        assert_eq!(frame(&mut metrics, 101), 3);
+        assert_eq!(gauge(&metrics), Some((0, 32)));
     }
 
     /// Whether some text of `shape` contains `wanted`.
@@ -460,7 +468,7 @@ mod tests {
 
     #[test]
     fn the_panel_is_told_from_the_world_that_it_draws_culling_only() {
-        let mut runner = Runner::new(Terrain, TickRate::DEFAULT).unwrap();
+        let mut runner = Runner::with_jobs(Terrain, TickRate::DEFAULT, Jobs::inline()).unwrap();
         let mut panel = DebugPanel::new(TickRate::DEFAULT);
         let mut chunks = ChunkSettings::default();
         let mut line_shown = |runner: &mut Runner<Terrain>| {
@@ -485,7 +493,9 @@ mod tests {
 
         assert!(!line_shown(&mut runner), "no chunks yet");
         runner.step();
-        assert!(line_shown(&mut runner), "one tick generates 64 chunks");
+        runner.run_jobs(Duration::MAX);
+        runner.step();
+        assert!(line_shown(&mut runner), "16 columns have arrived");
     }
 
     #[test]

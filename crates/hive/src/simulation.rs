@@ -1,5 +1,10 @@
 //! A game together with its tick counter.
 
+use std::fmt;
+use std::time::Duration;
+
+use hive_jobs::Jobs;
+
 use crate::{
     ActionDef, Frame, Game, ParamDef, PresentInput, Setup, SetupError, TextureDef, Tick, TickInput,
     TickRate, World,
@@ -10,7 +15,6 @@ use crate::{
 ///
 /// It knows nothing about time: whoever owns the loop decides when to call
 /// [`step`](Self::step) and with which input.
-#[derive(Debug)]
 pub struct Simulation<G: Game> {
     game: G,
     tick: Tick,
@@ -18,6 +22,22 @@ pub struct Simulation<G: Game> {
     params: Vec<ParamDef>,
     textures: Vec<TextureDef>,
     world: World,
+    /// The pool that generates the world's terrain.
+    jobs: Jobs,
+}
+
+impl<G: Game + fmt::Debug> fmt::Debug for Simulation<G> {
+    // Not the pool, which has nothing to show.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Simulation")
+            .field("game", &self.game)
+            .field("tick", &self.tick)
+            .field("actions", &self.actions)
+            .field("params", &self.params)
+            .field("textures", &self.textures)
+            .field("world", &self.world)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<G: Game> Simulation<G> {
@@ -28,7 +48,13 @@ impl<G: Game> Simulation<G> {
     /// # Errors
     ///
     /// The error `init` returned.
-    pub fn new(mut game: G, rate: TickRate) -> Result<Self, SetupError> {
+    pub fn new(game: G, rate: TickRate) -> Result<Self, SetupError> {
+        Self::with_jobs(game, rate, Jobs::new())
+    }
+
+    /// [`new`](Self::new) with the pool given, for a world whose jobs run only
+    /// when asked ([`Jobs::inline`]).
+    pub(crate) fn with_jobs(mut game: G, rate: TickRate, jobs: Jobs) -> Result<Self, SetupError> {
         let mut setup = Setup::new(rate);
         game.init(&mut setup)?;
         let declared = setup.into_parts();
@@ -38,22 +64,35 @@ impl<G: Game> Simulation<G> {
             actions: declared.actions,
             params: declared.params,
             textures: declared.textures,
-            world: World::new(declared.blocks),
+            world: World::new(declared.blocks, &jobs),
+            jobs,
         })
     }
 
-    /// Runs one tick with `input` and the world, generates the next chunks of
-    /// the terrain the game asked for ([`World::generate`]), then advances
-    /// [`tick`](Self::tick).
+    /// Runs one tick with `input` and the world, then advances
+    /// [`tick`](Self::tick). Around the game's tick, for a world that streams
+    /// ([`World::stream`]): before it, the columns whose jobs are done come
+    /// into the world; after it, far ones leave and jobs are submitted.
     ///
     /// `input` is handed to the game as it is: unlike
     /// [`Runner::step`](crate::Runner::step), which takes it from its
     /// collector, nothing here decides what it carries. `input.tick` is not
     /// checked: the caller numbers its inputs with [`tick`](Self::tick).
     pub fn step(&mut self, input: &TickInput) {
+        self.world.receive_columns();
         self.game.tick(input, &mut self.world);
-        self.world.generate_step();
+        self.world.update_stream();
         self.tick = Tick(self.tick.0 + 1);
+    }
+
+    /// Runs queued jobs until `budget` is spent; see [`Jobs::run_pending`].
+    pub(crate) fn run_jobs(&mut self, budget: Duration) {
+        self.jobs.run_pending(budget);
+    }
+
+    /// Loads everything the stream still wants, waiting for the jobs.
+    pub(crate) fn finish_loading(&mut self) {
+        self.world.finish_loading();
     }
 
     /// Asks the game how it looks between its last two ticks; see

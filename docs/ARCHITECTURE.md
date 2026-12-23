@@ -190,22 +190,34 @@ and the `hive` namespace is the engine's. Blocks and textures each have their
 own names, apart from actions and parameters. After `init` the registry is
 frozen, and `Simulation` builds the world from it (ADR 0013). `hive::World` is
 the Game API's face of `hive-world`: `block`, `set_block` and `set_blocks` (a
-batch, applied in order, checked whole first), usable only in `tick`; chunks,
+batch, applied in order, checked whole first; `EditError` for an unknown block
+or a position not loaded), usable only in `tick`; chunks,
 registry and versions stay behind it for engine systems, which `hive` reaches
 through a `pub(crate)` accessor. `Simulation::world()` and `Runner::world()`
 read it from outside.
 
-A game gets **terrain** by asking for it in `tick` (ADR 0018):
-`World::generate(&WorldGenDef, ChunkArea)`, where the definition is the seed and
-the terrain's settings, blocks included, and the area a box of chunks. The call
-only records the request (`generation.rs`); after each `Game::tick`,
-`Simulation` generates its next 64 chunks with `hive-worldgen` and writes each
-with `World::replace_chunk`, whole columns from the area's centre outwards.
-Repeating the request does nothing and a different one starts again. It is
-refused, leaving the previous one, when it names an unknown block or the area
-has more than 16 384 chunks (`GenerateError`). The client shows the gauge
-`worldgen.chunks`, the chunks generated in the frame, once there are any; their
-time is part of `sim`.
+A game gets **terrain** by asking for it in `tick` (ADR 0021):
+`World::stream(&WorldGenDef, &StreamArea)`, where the definition is the seed and
+the terrain's settings, blocks included, and the area a centre, a radius in
+chunks and the chunk layers. The unit is the **column**, the chunks of those
+layers at one (x, z). The call only records the request (`streaming.rs`), and
+`Simulation::step` does the rest around `Game::tick`: before it, at most 16
+columns whose jobs are done come into the world (`World::replace_chunk`); after
+it, the columns beyond `radius + 2` of the centre's leave and the nearest
+missing ones within `radius + 1` are submitted to `hive-jobs`, one job a column
+and at most 32 in flight. *What* a column holds depends only on the request;
+*when* it arrives depends on the machine. `World::is_loaded` says whether a
+position's column is there: reading elsewhere gives air and writing there is
+refused. Chunks the game wrote to are kept when their column leaves and put
+back when it returns. A different definition or different layers regenerates
+everything from the centre outwards, the old columns staying until replaced, and
+discards every edit. A request is refused, leaving the previous one, when it
+names an unknown block or holds more than 16 384 chunks (`StreamError`). A
+world that never calls `stream` is loaded everywhere. `Runner::run_jobs` runs
+the jobs where there are no threads (the window calls it each frame) and
+`Runner::finish_loading` waits for all of them (screenshots, tests). The client
+shows the gauge `worldgen.chunks`, the chunks of the results taken in the frame,
+once there are any.
 
 A game also declares **parameters** in `init` (`Setup::param(name, min..=max,
 default)`, ADR 0007): `f32` values that tools, such as the debug panel, change
@@ -218,11 +230,11 @@ for callers that need a tick count regardless of the tick rate (screenshots).
 `hive` has a Cargo feature `client`, on by default: it adds `hive::run`, which
 opens the window (`hive-platform`), starts the renderer (`hive-render`) and
 runs a `Runner` frame by frame, for desktop and web alike. Without it `hive`
-depends on glam (ADR 0010), `hive-world` (ADR 0013) and `hive-worldgen` (ADR
-0018) and no other crate, so a dedicated server can use the simulation and
+depends on glam (ADR 0010), `hive-jobs` (ADR 0020), `hive-world` (ADR 0013)
+and `hive-worldgen` (ADR 0021) and no other crate, so a dedicated server can use the simulation and
 `Runner`. The gate `headless` in `scripts/check.sh` builds `hive` that way and
 fails if winit or wgpu show up in its dependency tree, or if its direct normal
-dependencies are anything but those three.
+dependencies are anything but those four.
 
 **Space conventions** (ADR 0010). World space is right-handed with +Y up; one
 unit is one block, one metre; angles are radians. A camera with the identity
@@ -517,18 +529,18 @@ run their tests under Miri.
   is `crates/hive-mesh/tests/meshers.rs`.
 - `hive_worldgen::Generator` (`crates/hive-worldgen/src/generator.rs`): runs
   named `Stage`s over one chunk, each with seeds of its own (ADR 0019).
-  `Generator::new` takes a `WorldGenDef` (ADR 0018) and runs the terrain stage
+  `Generator::new` takes a `WorldGenDef` (ADR 0021) and runs the terrain stage
   (`src/terrain.rs`, noise in `src/noise.rs`); `cargo bench -p hive-worldgen`
-  times it. `hive` drives it from `crates/hive/src/generation.rs`
-  (`World::generate`). That native and web generate the same
+  times it. `hive` drives it from `crates/hive/src/streaming.rs`
+  (`World::stream`). That native and web generate the same
   chunks is checked against hashes of fixed cases
   (`crates/hive-worldgen/tests/fingerprint/mod.rs`), by
   `tests/determinism.rs` and by the gate `worldgen-wasm`
   (`scripts/wasm-fingerprint.mjs`).
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
   and the model for the next ones; it declares four blocks and their five
-  textures (`examples/sandbox/assets/textures/`) and has two worlds. The default, `terrain.rs`, asks the engine to generate 1024 chunks of hills
-  from five sliders (`--screenshot terrain`); `--world shapes` writes one chunk
+  textures (`examples/sandbox/assets/textures/`) and has two worlds. The default, `terrain.rs`, asks the engine to stream hills around the camera,
+  shaped by five sliders (`--screenshot terrain`); `--world shapes` writes one chunk
   of test shapes itself, `shapes.rs` (`--screenshot chunk`, `panel`,
   `wireframe`, `xray`).
 

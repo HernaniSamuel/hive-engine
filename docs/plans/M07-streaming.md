@@ -312,7 +312,7 @@ the workspace.
   - "An unshared write does not copy" is tested by the chunk's address.
 
 ## 3. feat(hive): stream the world around a centre
-- Status: todo
+- Status: done
 - Changes: `hive` (`streaming.rs`, `world.rs`, `simulation.rs`, `runner.rs`,
   `screenshot.rs`, `app.rs` for `run_jobs`); `sandbox` terrain; `check.sh`
   (`headless`); ARCHITECTURE.md; ADR 0018's status. Meshing stays in place, so
@@ -325,6 +325,55 @@ the workspace.
   still changes;
   the limits; the world's edge; threads and inline agree; memory after a long
   flight.
+- Decisions:
+  - `streaming.rs` holds `StreamArea`, `StreamError` and `Streaming`: the
+    request, the loaded and kept columns and the `JobGroup`. `hive::World` owns
+    it, since `stream`, `is_loaded` and writes all need it; `EditError` is in
+    `world.rs` beside the writes. The pool is `Simulation`'s, so `World::new`
+    takes `&Jobs`.
+  - `Simulation::with_jobs` and `Runner::with_jobs` are the `pub(crate)`
+    constructors, which `new` calls with `Jobs::new()`: no unused code before
+    the scene of step 8.
+  - `Simulation` implements `Debug` by hand: `Jobs` has none, and `hive-jobs`
+    is not part of this step.
+  - `World` holds a channel receiver now, so `World`, `Simulation` and `Runner`
+    are `Send` and no longer `Sync`. Nothing shares them between threads.
+  - A job returns one `ChunkBlocks` per layer with its column, revision and
+    layers; the `Generator` is made once a revision and shared by `Arc`.
+  - A loaded column records its revision, its layers and the heights the game
+    wrote to. Its chunks can only be at those, so unloading and replacing need
+    no scan of the world. Kept chunks are stored by column, with their height.
+  - Every accepted write marks its chunk edited, one that changes nothing
+    included: "writes to" taken literally, and no read before the write. A
+    marked chunk that does not exist (air written into air) is not kept.
+  - Kept chunks are restored only into a column of the revision in force. No
+    result can be older for a column that has kept chunks, so this only states
+    the rule.
+  - A batch with two kinds of fault reports the first faulty entry in slice
+    order, and an entry with both an unknown block and an unloaded position
+    reports the block, as before this step.
+  - The unload pass runs after a tick only when the centre's column, the radius
+    or the revision changed: nothing else puts a column out of reach.
+  - `TooManyChunks` counts the layers after clamping them, as they would be
+    generated.
+  - The totals of chunks and job time count every result taken, dropped ones
+    included, since the work was done. The job time has no reader until step 6
+    records `worldgen`, so it is `allow(dead_code)` outside tests; until then
+    generation time shows in no metric.
+  - `Runner::run_jobs` and `finish_loading` are public (ADR 0021 names the
+    second for tests and screenshots); `Simulation`'s are `pub(crate)`.
+  - `screenshot` calls `finish_loading` once, after the last tick: the sandbox's
+    centre does not move in a scene. The app calls `run_jobs` after drawing,
+    with `JOBS_BUDGET` = 4 ms from the Design.
+  - The sandbox streams after moving the camera in the tick, so the centre is
+    the camera's place now, not a tick before.
+  - `streaming.rs` tests drive `hive::World` with inline jobs, one `run_one` at
+    a time, so arrival order and timing are exact; flat terrain above the
+    layers makes every chunk solid and quick to make. Threads against inline
+    compares only the columns within `radius + 1`, since which of the others
+    stayed depends on arrival. Sandbox tests load at view distance 4, to be
+    quick.
+  - The docs of `hive-worldgen` now name ADR 0021, which supersedes 0018.
 
 ## 4. feat(hive): measure a run of a game as a benchmark
 - Status: todo

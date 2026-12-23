@@ -1,11 +1,40 @@
 //! The world as a game sees it: blocks read and written by position, and
-//! terrain asked for, in [`Game::tick`](crate::Game::tick) only (ADR 0013,
-//! 0018).
+//! terrain streamed around a centre, in [`Game::tick`](crate::Game::tick) only
+//! (ADR 0013, 0021).
 
+use std::fmt;
+
+use hive_jobs::Jobs;
 use hive_world::{BlockId, BlockRegistry, WorldError, WorldPos};
 use hive_worldgen::WorldGenDef;
 
-use crate::generation::{ChunkArea, GenerateError, Generation};
+use crate::streaming::{StreamArea, StreamError, Streaming};
+
+/// Why [`World::set_block`] or [`World::set_blocks`] refused a write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditError {
+    /// The block is not one this game declared.
+    UnknownBlock(BlockId),
+    /// The column of this position is not loaded ([`World::is_loaded`]).
+    NotLoaded(WorldPos),
+}
+
+impl fmt::Display for EditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownBlock(id) => {
+                write!(f, "block id {} is not one the game declared", id.index())
+            }
+            Self::NotLoaded(pos) => write!(
+                f,
+                "the block at ({}, {}, {}) is not loaded",
+                pos.x, pos.y, pos.z
+            ),
+        }
+    }
+}
+
+impl std::error::Error for EditError {}
 
 /// The blocks of the game's world, which the engine owns.
 ///
@@ -15,26 +44,29 @@ use crate::generation::{ChunkArea, GenerateError, Generation};
 /// [`hive_world::World`] and offers only what the Game API allows (ADR 0003):
 /// blocks named by [`WorldPos`] and [`BlockId`], plain values, and writes one
 /// at a time or in batches, which is one call per batch across the future
-/// module boundary (M12), and [`generate`](Self::generate), which has the
-/// engine make the terrain of an area. The world's chunks, registry and
-/// versions stay behind it, for engine systems.
+/// module boundary (M12), and [`stream`](Self::stream), which has the engine
+/// make the terrain around a centre. The world's chunks, registry and versions
+/// stay behind it, for engine systems.
 ///
 /// Reading a position no write has reached gives [`BlockId::AIR`]; the world
-/// has no edge (every `i32` coordinate is valid).
+/// has no edge (every `i32` coordinate is valid). A world that streams holds
+/// only the columns of chunks near its centre: ask [`is_loaded`](Self::is_loaded)
+/// before trusting air.
 #[derive(Debug)]
 pub struct World {
     inner: hive_world::World,
-    /// The terrain asked for and how much of it is done.
-    generation: Generation,
+    /// What is streamed, if anything, and how much of it is there.
+    streaming: Streaming,
 }
 
 impl World {
-    /// An empty world of the blocks in `registry`; the simulation builds it
-    /// after `init`, when the registry is frozen (ADR 0012).
-    pub(crate) fn new(registry: BlockRegistry) -> Self {
+    /// An empty world of the blocks in `registry`, whose terrain is generated
+    /// by jobs of `jobs`; the simulation builds it after `init`, when the
+    /// registry is frozen (ADR 0012).
+    pub(crate) fn new(registry: BlockRegistry, jobs: &Jobs) -> Self {
         Self {
             inner: hive_world::World::new(registry),
-            generation: Generation::new(),
+            streaming: Streaming::new(jobs),
         }
     }
 
@@ -47,10 +79,21 @@ impl World {
         &self.inner
     }
 
-    /// Generates what the current request still owes, one tick's worth. The
-    /// simulation calls it after each [`Game::tick`](crate::Game::tick).
-    pub(crate) fn generate_step(&mut self) {
-        self.generation.step(&mut self.inner);
+    /// Takes the columns that are ready into the world. The simulation calls
+    /// it before each [`Game::tick`](crate::Game::tick).
+    pub(crate) fn receive_columns(&mut self) {
+        self.streaming.receive(&mut self.inner);
+    }
+
+    /// Unloads what is too far and submits what is wanted. The simulation
+    /// calls it after each [`Game::tick`](crate::Game::tick).
+    pub(crate) fn update_stream(&mut self) {
+        self.streaming.update(&mut self.inner);
+    }
+
+    /// Waits until nothing is left to load.
+    pub(crate) fn finish_loading(&mut self) {
+        self.streaming.finish(&mut self.inner);
     }
 
     /// The chunks generated since the world was made, whether or not they
@@ -58,30 +101,45 @@ impl World {
     // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn chunks_generated(&self) -> u64 {
-        self.generation.total()
+        self.streaming.chunks_generated()
     }
 
-    /// Asks the engine to generate the terrain of `def` in `area` (ADR 0018).
+    /// The streaming state, for the tests of this crate.
+    #[cfg(test)]
+    pub(crate) fn streaming(&self) -> &Streaming {
+        &self.streaming
+    }
+
+    /// Asks the engine to keep the terrain of `def` loaded around the centre
+    /// of `area` (ADR 0021). A game calls it every tick, with the centre it
+    /// wants.
     ///
-    /// The call only records the request, which replaces the previous one:
-    /// after each [`Game::tick`](crate::Game::tick) the engine generates its
-    /// next 64 chunks, whole columns from the area's centre outwards, until
-    /// the area is done. Repeating the request in force does nothing, so a
-    /// game can call this every tick; a different one starts again from the
-    /// centre. Settings out of range are clamped
-    /// ([`WorldGenDef::clamped`]), and two definitions that clamp to the same
-    /// one are the same request.
+    /// The call only records the request. The engine then loads the columns of
+    /// chunks within `radius + 1` of the centre's, nearest first, at most 16 at
+    /// the start of each tick as jobs finish them, and unloads those beyond
+    /// `radius + 2`. A column is the chunks of `layers` at one `(x, z)`.
+    /// Settings out of range are clamped ([`WorldGenDef::clamped`]).
     ///
-    /// A generated chunk replaces the whole chunk that was there, edits
-    /// included. Chunks outside the area are left as they are.
+    /// A different definition, or different layers, regenerates everything:
+    /// the old terrain stays until its replacement arrives, and every edit is
+    /// discarded. Otherwise the chunks the game wrote to are kept when their
+    /// column unloads and put back when it returns. The first call removes
+    /// everything written before it.
     ///
     /// # Errors
     ///
-    /// [`GenerateError::UnknownBlock`] if a block of `def` is not one this
-    /// game declared, and [`GenerateError::AreaTooLarge`] if `area` has more
-    /// than 16 384 chunks. The previous request stays in force.
-    pub fn generate(&mut self, def: &WorldGenDef, area: ChunkArea) -> Result<(), GenerateError> {
-        self.generation.request(def, area, self.inner.registry())
+    /// [`StreamError::UnknownBlock`] if a block of `def` is not one this game
+    /// declared, and [`StreamError::TooManyChunks`] if `area` holds more than
+    /// 16 384 chunks. The previous request stays in force.
+    pub fn stream(&mut self, def: &WorldGenDef, area: &StreamArea) -> Result<(), StreamError> {
+        self.streaming.request(&mut self.inner, def, area)
+    }
+
+    /// Whether the column of `pos` is in the world, so that what it reads is
+    /// what is there and it can be written. Everywhere is, in a world that
+    /// never called [`stream`](Self::stream).
+    pub fn is_loaded(&self, pos: WorldPos) -> bool {
+        self.streaming.is_loaded(pos.chunk().column())
     }
 
     /// The block at `pos`: [`BlockId::AIR`] where nothing was ever written.
@@ -93,10 +151,11 @@ impl World {
     ///
     /// # Errors
     ///
-    /// [`WorldError::UnknownBlock`] if `id` is not a block this game declared;
+    /// [`EditError::UnknownBlock`] if `id` is not a block this game declared,
+    /// and [`EditError::NotLoaded`] if the column of `pos` is not loaded;
     /// nothing is written.
-    pub fn set_block(&mut self, pos: WorldPos, id: BlockId) -> Result<(), WorldError> {
-        self.inner.set_block(pos, id)
+    pub fn set_block(&mut self, pos: WorldPos, id: BlockId) -> Result<(), EditError> {
+        self.set_blocks(&[(pos, id)])
     }
 
     /// Writes many blocks in order, so a later entry for a position wins. One
@@ -105,10 +164,26 @@ impl World {
     ///
     /// # Errors
     ///
-    /// [`WorldError::UnknownBlock`] if any id is not a block this game
-    /// declared; the batch is checked whole first, so nothing is written.
-    pub fn set_blocks(&mut self, edits: &[(WorldPos, BlockId)]) -> Result<(), WorldError> {
-        self.inner.set_blocks(edits)
+    /// Those of [`set_block`](Self::set_block), for the first entry of the
+    /// slice that has one; the batch is checked whole first, so nothing is
+    /// written.
+    pub fn set_blocks(&mut self, edits: &[(WorldPos, BlockId)]) -> Result<(), EditError> {
+        let known = self.inner.registry().len();
+        for &(pos, id) in edits {
+            if id.index() >= known {
+                return Err(EditError::UnknownBlock(id));
+            }
+            if !self.is_loaded(pos) {
+                return Err(EditError::NotLoaded(pos));
+            }
+        }
+        self.inner
+            .set_blocks(edits)
+            .map_err(|WorldError::UnknownBlock(id)| EditError::UnknownBlock(id))?;
+        for &(pos, _) in edits {
+            self.streaming.mark_edited(pos.chunk());
+        }
+        Ok(())
     }
 }
 
@@ -129,7 +204,7 @@ mod tests {
                 },
             )
             .unwrap();
-        (World::new(builder.build()), stone)
+        (World::new(builder.build(), &Jobs::inline()), stone)
     }
 
     #[test]
@@ -174,7 +249,7 @@ mod tests {
                 .unwrap();
         }
         let result = world.set_blocks(&[(at, stone), (WorldPos::new(5, 3, 3), foreign)]);
-        assert_eq!(result, Err(WorldError::UnknownBlock(foreign)));
+        assert_eq!(result, Err(EditError::UnknownBlock(foreign)));
         assert_eq!(world.block(at), BlockId::AIR);
     }
 }

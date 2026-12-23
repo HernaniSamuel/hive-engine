@@ -29,6 +29,7 @@ egui-winit = { workspace = true, optional = true }
 glam.workspace = true
 hive-assets = { path = "../hive-assets", optional = true }
 hive-diagnostics = { path = "../hive-diagnostics", optional = true }
+hive-jobs = { path = "../hive-jobs" }
 hive-mesh = { path = "../hive-mesh", optional = true }
 hive-platform = { path = "../hive-platform", features = ["window"], optional = true }
 hive-render = { path = "../hive-render", optional = true }

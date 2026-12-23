@@ -1020,6 +1020,7 @@ dependencies = [
  "glam",
  "hive-assets",
  "hive-diagnostics",
+ "hive-jobs",
  "hive-mesh",
  "hive-platform",
  "hive-render",

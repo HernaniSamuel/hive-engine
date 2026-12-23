@@ -17,11 +17,12 @@ compares its chunks with native's.
 
 ## Running the sandbox
 
-The sandbox is the test game. It opens on hills of grass, dirt and stone,
-512×512 m, generated from a seed, on a background whose hue turns once every 10
-seconds. The debug panel has sliders for the terrain's seed, amplitude,
-wavelength, octaves and roughness, which regenerate it in a wave from the
-centre. `--world shapes` opens one chunk of test shapes instead (a checkerboard
+The sandbox is the test game. It opens on hills of grass, dirt and stone that
+never end, generated from a seed around the camera, on a background whose hue
+turns once every 10 seconds. The debug panel has sliders for the terrain's seed,
+amplitude, wavelength, octaves and roughness, which regenerate it from the
+camera outwards, and for the view distance (4 to 16 chunks of 32 m).
+`--world shapes` opens one chunk of test shapes instead (a checkerboard
 floor, a staircase and a sphere, textured: stone, dirt, brick and grass). The
 debug panel's `chunk borders` toggle shows or hides the chunks' edges, and
 `textures` off shows each block type in a flat color. P pauses and resumes the
