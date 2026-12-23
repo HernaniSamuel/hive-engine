@@ -284,7 +284,7 @@ other by `path`, so the root `Cargo.toml` does not change.
     that the ray reaches the boundary. (Reworded after the review.)
 
 ## 5. feat(render): draw outlined boxes and a crosshair
-- Status: todo
+- Status: done
 - Changes: `hive-render` (`lines`, `crosshair`, `scene.rs`, `frame.rs`,
   `shaders.rs`); `hive` (`client/scene.rs` passes no box and no crosshair);
   ARCHITECTURE.md (the frame's passes). The owner accepts
@@ -293,6 +293,30 @@ other by `path`, so the root `Cargo.toml` does not change.
   no crosshair leave the picture as it was; the crosshair's rectangles are
   centred at even, odd and tiny sizes; both shaders reload; the reference image
   (a textured cube outlined, with the crosshair).
+- Decisions:
+  - `LinePainter` draws both kinds of line, with a vertex buffer each:
+    `paint_boxes`, then `paint_borders`, so the borders stay on top. A box vertex
+    is 24 bytes (position and linear color); `box_edges` and the boxes share
+    `edges_between`.
+  - Boxes are drawn whatever `RenderSettings::chunk_borders` says. Their corners
+    are not checked: a box with `max` under `min` draws the same edges.
+  - The crosshair's dark edge is a constant of `crosshair.wgsl` (linear 0.01),
+    where hot reload can tune it; `Scene::crosshair` is the color of the bars.
+    The vertex shader tells the two apart by `vertex_index`: the dark rectangles
+    are the first 12 vertices.
+  - The dark edge is each bar grown by 1 px, both drawn before both bars: their
+    union is the edge of the plus, inner corners included.
+  - `crosshair::rects` returns signed rectangles that may reach outside a tiny
+    target (the GPU clips them), so they stay centred at any size. Rounding is in
+    integers, halves up.
+  - The borders' `set_enabled` became `set_borders_enabled`, and `prepare`
+    builds no border vertices when they are off.
+  - `block_target` is in the tests of `lines.rs`, with a loose cube of a brick
+    texture made in the test, seen from above a corner and aimed at the middle
+    of the upper brick of its front face, so the crosshair is on one color,
+    away from the mortar and the outline (from the review).
+  - The box's depth test is checked from a camera at (0.9, 1.7, 2.3), where the
+    three hidden edges' middles are at least 3.6 px from any edge in sight.
 
 ## 6. feat(hive): outline the block a game targets
 - Status: todo

@@ -1,21 +1,36 @@
-//! The line pipeline: the borders of the scene's chunks, drawn over everything.
+//! The line pipelines: the edges of the scene's boxes, hidden where something
+//! is in front of them, and the borders of its chunks, drawn over everything.
 //!
 //! One painter per device, built by one constructor for both
 //! [`Renderer`](crate::Renderer) and [`Offscreen`](crate::Offscreen), like the
 //! cube painter whose camera uniform it reads. The shader is `lines.wgsl`.
 
+use bytemuck::{Pod, Zeroable};
+
 use crate::depth::DEPTH_FORMAT;
-use crate::scene::SceneChunk;
+use crate::scene::{SceneBox, SceneChunk};
 use crate::shaders::{LINES_SOURCE, create_module};
 use crate::ui::GrowBuffer;
 
 /// Vertices of a box's outline: 12 edges of two vertices.
 const VERTICES_PER_BOX: usize = 24;
 
-/// Bytes of one vertex: a world-space `[f32; 3]`.
+/// Bytes of one vertex of a chunk border: a world-space `[f32; 3]`.
 const VERTEX_BYTES: u64 = size_of::<[f32; 3]>() as u64;
 
-/// How many boxes the vertex buffer holds before it first grows (a power of
+/// One vertex of a box's outline: a world-space position and the box's color,
+/// linear RGB.
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+#[repr(C)]
+struct BoxVertex {
+    position: [f32; 3],
+    color: [f32; 3],
+}
+
+/// Bytes of one [`BoxVertex`].
+const BOX_VERTEX_BYTES: u64 = size_of::<BoxVertex>() as u64;
+
+/// How many boxes a vertex buffer holds before it first grows (a power of
 /// two, since it grows to powers of two): a few more than the sandbox's one
 /// chunk, so a small scene never reallocates.
 const INITIAL_BOXES: u64 = 16;
@@ -34,6 +49,12 @@ pub(crate) fn box_edges(origin: [i32; 3], size: u32) -> [[f32; 3]; VERTICES_PER_
         min[1] + size as f32,
         min[2] + size as f32,
     ];
+    edges_between(min, max)
+}
+
+/// The 24 vertices of the twelve edges of the box from `min` to `max`, two a
+/// line, grouped as [`box_edges`] says.
+fn edges_between(min: [f32; 3], max: [f32; 3]) -> [[f32; 3]; VERTICES_PER_BOX] {
     // Corner `bits` has the maximum on axis `a` when bit `a` of `bits` is set.
     let corner = |bits: usize| {
         [0, 1, 2].map(|axis| {
@@ -59,174 +80,281 @@ pub(crate) fn box_edges(origin: [i32; 3], size: u32) -> [[f32; 3]; VERTICES_PER_
     edges
 }
 
-/// The line shader's state on one device: the pipeline, the vertex buffer of
-/// the borders of the last scene, and whether they are drawn at all.
+/// The line shader's two pipelines, built from one module and swapped
+/// together.
+pub(crate) struct LinePipelines {
+    /// The chunk borders: no depth test.
+    borders: wgpu::RenderPipeline,
+    /// The scene's boxes: tested against the depth, without writing it.
+    boxes: wgpu::RenderPipeline,
+}
+
+/// The line shader's state on one device: the pipelines, the vertex buffers of
+/// the last scene's borders and boxes, and whether the borders are drawn.
 pub(crate) struct LinePainter {
-    pipeline: wgpu::RenderPipeline,
-    /// Kept so a reloaded shader gets a pipeline of the same shape.
+    pipelines: LinePipelines,
+    /// Kept so a reloaded shader gets pipelines of the same shape.
     layout: wgpu::PipelineLayout,
     color_format: wgpu::TextureFormat,
-    vertices: GrowBuffer,
-    /// The vertices of the scene being prepared, kept between frames so a
-    /// frame allocates only when the scene has more chunks than ever before.
-    scratch: Vec<[f32; 3]>,
-    /// Vertices in the buffer, set by `prepare` and read by `paint`.
-    count: u32,
-    enabled: bool,
+    border_vertices: GrowBuffer,
+    /// The border vertices of the scene being prepared, kept between frames so
+    /// a frame allocates only when the scene has more chunks than ever before.
+    border_scratch: Vec<[f32; 3]>,
+    /// Border vertices in the buffer, set by `prepare`.
+    border_count: u32,
+    box_vertices: GrowBuffer,
+    /// As `border_scratch`, for the boxes.
+    box_scratch: Vec<BoxVertex>,
+    /// As `border_count`, for the boxes.
+    box_count: u32,
+    borders_enabled: bool,
 }
 
 impl LinePainter {
-    /// Builds the pipeline for a target viewed as `color_format`, reading the
+    /// Builds the pipelines for a target viewed as `color_format`, reading the
     /// camera through `camera_layout` (the cube painter's), with the borders
-    /// on or off as `enabled`.
+    /// on or off as `borders_enabled`.
     pub(crate) fn new(
         device: &wgpu::Device,
         color_format: wgpu::TextureFormat,
         camera_layout: &wgpu::BindGroupLayout,
-        enabled: bool,
+        borders_enabled: bool,
     ) -> Self {
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("hive lines"),
             bind_group_layouts: &[Some(camera_layout)],
             immediate_size: 0,
         });
-        let pipeline = create_pipeline(
+        let pipelines = create_pipelines(
             device,
             &create_module(device, "hive lines", LINES_SOURCE),
             &layout,
             color_format,
         );
-        let vertices = GrowBuffer::new(
+        let border_vertices = GrowBuffer::new(
             device,
-            "hive line vertices",
+            "hive chunk border vertices",
             wgpu::BufferUsages::VERTEX,
             INITIAL_BOXES * VERTICES_PER_BOX as u64 * VERTEX_BYTES,
         );
+        let box_vertices = GrowBuffer::new(
+            device,
+            "hive box vertices",
+            wgpu::BufferUsages::VERTEX,
+            INITIAL_BOXES * VERTICES_PER_BOX as u64 * BOX_VERTEX_BYTES,
+        );
         Self {
-            pipeline,
+            pipelines,
             layout,
             color_format,
-            vertices,
-            scratch: Vec::new(),
-            count: 0,
-            enabled,
+            border_vertices,
+            border_scratch: Vec::new(),
+            border_count: 0,
+            box_vertices,
+            box_scratch: Vec::new(),
+            box_count: 0,
+            borders_enabled,
         }
     }
 
-    /// Whether [`paint`](Self::paint) draws the borders from now on.
-    pub(crate) fn set_enabled(&mut self, enabled: bool) {
-        self.enabled = enabled;
+    /// Whether [`paint_borders`](Self::paint_borders) draws from the next
+    /// [`prepare`](Self::prepare) on.
+    pub(crate) fn set_borders_enabled(&mut self, enabled: bool) {
+        self.borders_enabled = enabled;
     }
 
-    /// A module for the line shader `source` and a pipeline with it, with the
-    /// layout and target format of the one in use. Errors in `source` go to
-    /// the device's error scope, not to the caller: build it inside one
+    /// A module for the line shader `source` and both pipelines with it, with
+    /// the layout and target format of those in use. Errors in `source` go to
+    /// the device's error scope, not to the caller: build them inside one
     /// (`shaders::checked`).
-    pub(crate) fn build_pipeline(
+    pub(crate) fn build_pipelines(
         &self,
         device: &wgpu::Device,
         source: &str,
-    ) -> (wgpu::ShaderModule, wgpu::RenderPipeline) {
+    ) -> (wgpu::ShaderModule, LinePipelines) {
         let module = create_module(device, "hive lines", source);
-        let pipeline = create_pipeline(device, &module, &self.layout, self.color_format);
-        (module, pipeline)
+        let pipelines = create_pipelines(device, &module, &self.layout, self.color_format);
+        (module, pipelines)
     }
 
-    /// Draws with `pipeline` from now on (one made by
-    /// [`build_pipeline`](Self::build_pipeline) that had no error).
-    pub(crate) fn set_pipeline(&mut self, pipeline: wgpu::RenderPipeline) {
-        self.pipeline = pipeline;
+    /// Draws with `pipelines` from now on (made by
+    /// [`build_pipelines`](Self::build_pipelines) with no error).
+    pub(crate) fn set_pipelines(&mut self, pipelines: LinePipelines) {
+        self.pipelines = pipelines;
     }
 
-    /// Uploads the borders of `chunks`, every frame they are on (288 bytes a
-    /// chunk: cheaper than finding out what changed), and nothing when they
-    /// are off. What [`paint`](Self::paint) then draws.
+    /// Uploads the borders of `chunks` (when they are on) and the outlines of
+    /// `boxes`, every frame (288 bytes a chunk and 576 a box: cheaper than
+    /// finding out what changed), for the `paint_*` methods to draw.
     pub(crate) fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         chunks: &[SceneChunk<'_>],
+        boxes: &[SceneBox],
     ) {
-        self.count = 0;
-        if !self.enabled || chunks.is_empty() {
-            return;
+        self.border_scratch.clear();
+        if self.borders_enabled {
+            for chunk in chunks {
+                self.border_scratch
+                    .extend(box_edges(chunk.origin, chunk.size));
+            }
         }
-        self.scratch.clear();
-        for chunk in chunks {
-            self.scratch.extend(box_edges(chunk.origin, chunk.size));
+        self.border_count = upload(
+            device,
+            queue,
+            &mut self.border_vertices,
+            &self.border_scratch,
+        );
+        self.box_scratch.clear();
+        for scene_box in boxes {
+            let color = scene_box.color;
+            self.box_scratch.extend(
+                edges_between(scene_box.min, scene_box.max)
+                    .map(|position| BoxVertex { position, color }),
+            );
         }
-        let bytes: &[u8] = bytemuck::cast_slice(&self.scratch);
-        self.vertices.reserve(device, bytes.len() as u64);
-        queue.write_buffer(&self.vertices.buffer, 0, bytes);
-        self.count = u32::try_from(self.scratch.len()).unwrap_or(u32::MAX);
+        self.box_count = upload(device, queue, &mut self.box_vertices, &self.box_scratch);
     }
 
-    /// Draws what [`prepare`](Self::prepare) uploaded, into the scene pass
-    /// that has the depth attachment, reading the camera from `camera`.
-    pub(crate) fn paint(&self, pass: &mut wgpu::RenderPass<'_>, camera: &wgpu::BindGroup) {
-        if self.count == 0 {
-            return;
-        }
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, camera, &[]);
-        pass.set_vertex_buffer(0, self.vertices.buffer.slice(..));
-        pass.draw(0..self.count, 0..1);
+    /// Draws the outlines of the boxes [`prepare`](Self::prepare) uploaded,
+    /// into the scene pass after everything that writes depth, reading the
+    /// camera from `camera`.
+    pub(crate) fn paint_boxes(&self, pass: &mut wgpu::RenderPass<'_>, camera: &wgpu::BindGroup) {
+        draw_lines(
+            pass,
+            &self.pipelines.boxes,
+            camera,
+            &self.box_vertices,
+            self.box_count,
+        );
+    }
+
+    /// Draws the chunk borders [`prepare`](Self::prepare) uploaded, into the
+    /// scene pass, reading the camera from `camera`.
+    pub(crate) fn paint_borders(&self, pass: &mut wgpu::RenderPass<'_>, camera: &wgpu::BindGroup) {
+        draw_lines(
+            pass,
+            &self.pipelines.borders,
+            camera,
+            &self.border_vertices,
+            self.border_count,
+        );
     }
 }
 
-/// The line pipeline for a target viewed as `color_format`.
-fn create_pipeline(
+/// Writes `vertices` into `buffer`, growing it if needed, and returns how many
+/// they are. Writes nothing when there are none.
+fn upload<V: Pod>(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    buffer: &mut GrowBuffer,
+    vertices: &[V],
+) -> u32 {
+    if !vertices.is_empty() {
+        let bytes: &[u8] = bytemuck::cast_slice(vertices);
+        buffer.reserve(device, bytes.len() as u64);
+        queue.write_buffer(&buffer.buffer, 0, bytes);
+    }
+    u32::try_from(vertices.len()).unwrap_or(u32::MAX)
+}
+
+/// Draws the first `count` vertices of `vertices` with `pipeline`; nothing
+/// when there are none.
+fn draw_lines(
+    pass: &mut wgpu::RenderPass<'_>,
+    pipeline: &wgpu::RenderPipeline,
+    camera: &wgpu::BindGroup,
+    vertices: &GrowBuffer,
+    count: u32,
+) {
+    if count == 0 {
+        return;
+    }
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, camera, &[]);
+    pass.set_vertex_buffer(0, vertices.buffer.slice(..));
+    pass.draw(0..count, 0..1);
+}
+
+/// Both line pipelines for a target viewed as `color_format`.
+fn create_pipelines(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     color_format: wgpu::TextureFormat,
-) -> wgpu::RenderPipeline {
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("hive lines"),
-        layout: Some(layout),
-        vertex: wgpu::VertexState {
-            module: shader,
-            entry_point: Some("vs_main"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            buffers: &[Some(wgpu::VertexBufferLayout {
+) -> LinePipelines {
+    let pipeline = |label, vertex, fragment, buffer: wgpu::VertexBufferLayout<'_>, compare| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some(vertex),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Some(buffer)],
+            },
+            primitive: wgpu::PrimitiveState {
+                // 1 px lines: wgpu has no line width, and the web has none.
+                topology: wgpu::PrimitiveTopology::LineList,
+                ..wgpu::PrimitiveState::default()
+            },
+            // Neither writes depth: nothing after them tests against a line.
+            // No bias: WebGPU allows none on lines.
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(compare),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some(fragment),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    LinePipelines {
+        // The borders show through the cubes, so there is no depth test.
+        borders: pipeline(
+            "hive chunk borders",
+            "vs_main",
+            "fs_main",
+            wgpu::VertexBufferLayout {
                 array_stride: VERTEX_BYTES,
                 step_mode: wgpu::VertexStepMode::Vertex,
                 attributes: &wgpu::vertex_attr_array![0 => Float32x3],
-            })],
-        },
-        primitive: wgpu::PrimitiveState {
-            // 1 px lines: wgpu has no line width, and the web has none.
-            topology: wgpu::PrimitiveTopology::LineList,
-            ..wgpu::PrimitiveState::default()
-        },
-        // The borders show through the cubes, so there is no depth test, and
-        // nothing is written for what comes after (the pass ends here).
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(false),
-            depth_compare: Some(wgpu::CompareFunction::Always),
-            stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
-        }),
-        multisample: wgpu::MultisampleState::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: shader,
-            entry_point: Some("fs_main"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: color_format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
+            },
+            wgpu::CompareFunction::Always,
+        ),
+        // Reverse-Z: nearer is greater, and a line on a surface still shows.
+        boxes: pipeline(
+            "hive boxes",
+            "vs_box",
+            "fs_box",
+            wgpu::VertexBufferLayout {
+                array_stride: BOX_VERTEX_BYTES,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+            },
+            wgpu::CompareFunction::GreaterEqual,
+        ),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use glam::Vec3;
+    use hive_assets::{TextureArray, TextureImage};
     use hive_diagnostics::Metrics;
 
     use super::*;
@@ -234,7 +362,9 @@ mod tests {
         CLEAR_BYTES, assert_all_pixels_near, assert_matches_golden, clear_color,
         linear_to_srgb_byte, looking_at, offscreen, origin_camera, pixel_of, read, srgb_to_linear,
     };
-    use crate::{ChunkGeometry, CubeInstance, Offscreen, RenderSettings, Scene};
+    use crate::{
+        ChunkGeometry, CubeInstance, Offscreen, RenderSettings, Scene, SceneBox, SceneCamera,
+    };
 
     const WIDTH: u32 = 64;
     const HEIGHT: u32 = 64;
@@ -284,6 +414,8 @@ mod tests {
                     camera: origin_camera(),
                     cubes,
                     chunks,
+                    boxes: &[],
+                    crosshair: None,
                 },
                 None,
                 &mut Metrics::new(),
@@ -542,11 +674,228 @@ mod tests {
                         version: 1,
                         geometry: ChunkGeometry::Cubes(&cubes),
                     }],
+                    boxes: &[],
+                    crosshair: None,
                 },
                 None,
                 &mut Metrics::new(),
             )
             .expect("render");
         assert_matches_golden("chunk_borders", GOLDEN_WIDTH, GOLDEN_HEIGHT, &read(&target));
+    }
+
+    // Boxes.
+
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+
+    /// A red cube of one block at the origin, and a camera that sees three of
+    /// its faces, placed so that the edges behind it fall a few pixels away from
+    /// those in sight (3.6 px at 128x128).
+    fn corner_view() -> (CubeInstance, SceneCamera) {
+        let cube = CubeInstance {
+            center: [0.0; 3],
+            size: 1.0,
+            color: [1.0, 0.0, 0.0],
+            textures: [hive_mesh::NO_TEXTURE; 6],
+        };
+        (cube, looking_at(Vec3::new(0.9, 1.7, 2.3), Vec3::ZERO))
+    }
+
+    /// A green box 2 mm larger than the unit cube at the origin on every side.
+    fn box_around_the_cube() -> SceneBox {
+        SceneBox {
+            min: [-0.502; 3],
+            max: [0.502; 3],
+            color: [0.0, 1.0, 0.0],
+        }
+    }
+
+    fn box_scene<'a>(cubes: &'a [CubeInstance], boxes: &'a [SceneBox]) -> Scene<'a> {
+        Scene {
+            clear: clear_color(),
+            camera: corner_view().1,
+            cubes,
+            chunks: &[],
+            boxes,
+            crosshair: None,
+        }
+    }
+
+    fn draw_scene(target: &mut Offscreen, scene: &Scene<'_>) -> Vec<u8> {
+        target
+            .render(scene, None, &mut Metrics::new())
+            .expect("render");
+        read(target)
+    }
+
+    #[test]
+    fn a_boxs_near_edges_show_and_those_behind_a_cube_do_not() {
+        let size = (128, 128);
+        let mut target = offscreen(size.0, size.1);
+        let (cube, camera) = corner_view();
+        let scene_box = box_around_the_cube();
+        let rgba = draw_scene(&mut target, &box_scene(&[cube], &[scene_box]));
+        let edges = edges_between(scene_box.min, scene_box.max);
+        let mut hidden = 0;
+        for edge in edges.chunks_exact(2) {
+            let (a, b) = (Vec3::from(edge[0]), Vec3::from(edge[1]));
+            let middle = (a + b) * 0.5;
+            // The three edges that meet at the corner away from the camera,
+            // where two of the middle's coordinates are negative.
+            let behind = middle.to_array().iter().filter(|&&c| c < -0.1).count() == 2;
+            let at = pixel_of(&camera, size, middle.to_array());
+            assert_eq!(
+                color_near(&rgba, size.0, size.1, at, GREEN),
+                !behind,
+                "edge at {middle} (pixel {at:?})"
+            );
+            hidden += usize::from(behind);
+        }
+        assert_eq!(hidden, 3);
+    }
+
+    #[test]
+    fn boxes_are_drawn_with_the_borders_off_and_more_than_the_first_buffer_holds() {
+        let (width, height) = (256, 64);
+        let mut target = offscreen(width, height);
+        // Off whatever the build profile: the boxes do not depend on them.
+        target.apply_settings(&borders(false));
+        let count = INITIAL_BOXES as i32 + 1;
+        let boxes: Vec<SceneBox> = (0..count)
+            .map(|i| {
+                let x = (2 * i - 16) as f32;
+                SceneBox {
+                    min: [x, 0.0, -12.0],
+                    max: [x + 1.0, 1.0, -11.0],
+                    color: [0.0, 1.0, 0.0],
+                }
+            })
+            .collect();
+        let scene = Scene {
+            camera: origin_camera(),
+            ..box_scene(&[], &boxes)
+        };
+        let rgba = draw_scene(&mut target, &scene);
+        for i in [0, count - 1] {
+            let at = pixel_of(
+                &origin_camera(),
+                (width, height),
+                [(2 * i - 16) as f32 + 0.5, 1.0, -11.0],
+            );
+            assert!(
+                color_near(&rgba, width, height, at, GREEN),
+                "box {i} at {at:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_boxes_and_no_crosshair_leave_the_picture_as_it_was() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let (cube, _) = corner_view();
+        let cubes = [cube];
+        let before = draw_scene(&mut target, &box_scene(&cubes, &[]));
+        let boxes = [box_around_the_cube()];
+        let with = Scene {
+            crosshair: Some([1.0; 3]),
+            ..box_scene(&cubes, &boxes)
+        };
+        assert_ne!(draw_scene(&mut target, &with), before);
+        // Nothing of the last frame's box or crosshair is left behind.
+        assert_eq!(draw_scene(&mut target, &box_scene(&cubes, &[])), before);
+    }
+
+    #[test]
+    fn a_reloaded_source_changes_the_boxes_and_a_bad_one_keeps_both_pipelines() {
+        let mut target = with_borders(WIDTH, HEIGHT);
+        let boxes = [box_around_the_cube()];
+        let chunks = [chunk([-1, -1, -1], 2)];
+        let scene = Scene {
+            chunks: &chunks,
+            ..box_scene(&[], &boxes)
+        };
+        let before = draw_scene(&mut target, &scene);
+        let changed = LINES_SOURCE
+            .replace(
+                "return vec4<f32>(in.color, 1.0);",
+                "return vec4<f32>(1.0 - in.color, 1.0);",
+            )
+            .replace(
+                "return vec4<f32>(BORDER_COLOR, 1.0);",
+                "return vec4<f32>(1.0, 0.0, 0.0, 1.0);",
+            );
+        assert_ne!(changed, LINES_SOURCE, "the shader's text changed");
+
+        // The borders' stages are fine, so only the boxes' pipeline fails.
+        let broken = changed.replace("fn fs_box", "fn fragment_box");
+        pollster::block_on(target.reload_shader("lines", &broken)).expect_err("no fs_box");
+        assert_eq!(draw_scene(&mut target, &scene), before);
+
+        pollster::block_on(target.reload_shader("lines", &changed)).expect("valid source");
+        let after = draw_scene(&mut target, &scene);
+        let count =
+            |rgba: &[u8], color: [u8; 4]| rgba.chunks_exact(4).filter(|p| **p == color).count();
+        assert!(count(&before, GREEN) > 0);
+        assert_eq!(count(&after, GREEN), 0);
+        assert!(
+            count(&after, [255, 0, 255, 255]) > 0,
+            "the boxes are not magenta"
+        );
+        assert!(
+            count(&after, [255, 0, 0, 255]) > 0,
+            "the borders are not red"
+        );
+    }
+
+    /// The reference image of the outline and the crosshair:
+    /// `tests/golden/block_target.png`.
+    ///
+    /// A cube of bricks seen from above one corner at 320x180, the camera
+    /// aimed at the middle of the upper brick of its +Z face, so the white
+    /// crosshair with its dark edge is on one color, and the black outline, 2 mm out, shows on the nine
+    /// edges in sight. A change of the box's depth test, the crosshair's size
+    /// or color or the light means a new reference, which the owner accepts.
+    #[test]
+    fn block_target() {
+        let mortar = [200, 195, 185, 255];
+        let brick = [170, 80, 60, 255];
+        // Two courses of bricks of 8x4 texels, the joints staggered by half.
+        let texels: Vec<u8> = (0..8_u32 * 8)
+            .flat_map(|i| {
+                let (x, y) = (i % 8, i / 8);
+                let joint = y % 4 == 3 || x == if y < 4 { 7 } else { 3 };
+                if joint { mortar } else { brick }
+            })
+            .collect();
+        let image = TextureImage::from_rgba8(8, texels).expect("a square power of two, opaque");
+        let mut target = offscreen(GOLDEN_WIDTH, GOLDEN_HEIGHT);
+        target.set_block_textures(&TextureArray::new(&[image]).expect("one size"));
+        let cube = CubeInstance {
+            center: [0.0; 3],
+            size: 1.0,
+            color: [1.0; 3],
+            textures: [0; 6],
+        };
+        let outline = SceneBox {
+            color: [0.0; 3],
+            ..box_around_the_cube()
+        };
+        let rgba = draw_scene(
+            &mut target,
+            &Scene {
+                clear: [0.45, 0.65, 0.85].map(srgb_to_linear),
+                // Texel (3.5, 1.5) of the face's 8x8: the upper brick spans
+                // columns 0 to 6 and rows 0 to 2.
+                camera: looking_at(
+                    Vec3::new(1.1, 1.0, 2.0),
+                    Vec3::new(3.5 / 8.0 - 0.5, 0.5 - 1.5 / 8.0, 0.5),
+                ),
+                cubes: &[cube],
+                chunks: &[],
+                boxes: &[outline],
+                crosshair: Some([1.0; 3]),
+            },
+        );
+        assert_matches_golden("block_target", GOLDEN_WIDTH, GOLDEN_HEIGHT, &rgba);
     }
 }

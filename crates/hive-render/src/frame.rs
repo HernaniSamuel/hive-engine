@@ -3,6 +3,7 @@
 use hive_diagnostics::{Metrics, Stopwatch};
 
 use crate::UiFrame;
+use crate::crosshair::CrosshairPainter;
 use crate::cube::CubePainter;
 use crate::depth::DEPTH_CLEAR;
 use crate::device::Gpu;
@@ -36,6 +37,7 @@ pub(crate) struct Painters<'a> {
     pub(crate) cubes: &'a mut CubePainter,
     pub(crate) meshes: &'a mut MeshPainter,
     pub(crate) lines: &'a mut LinePainter,
+    pub(crate) crosshair: &'a mut CrosshairPainter,
     /// The block textures the cube and mesh pipelines bind.
     pub(crate) textures: &'a BlockTextureGroup,
     pub(crate) ui: &'a mut UiPainter,
@@ -44,8 +46,9 @@ pub(crate) struct Painters<'a> {
 /// Encodes one frame into `target`: the scene pass (the whole target cleared
 /// to the scene's color, the depth buffer cleared, the cubes, the chunks (cubes,
 /// then meshes), then, with the wireframe at `XRay`, the grey edges of hidden
-/// faces (cubes, then meshes) and then the chunks' borders, if they are on,
-/// drawn), then `ui` over it if there is any.
+/// faces (cubes, then meshes), then the edges of the scene's boxes, the chunks'
+/// borders, if they are on, and last the crosshair, if there is one), then `ui`
+/// over it if there is any.
 ///
 /// The one place that knows the pass list; a surface texture and the offscreen
 /// texture are drawn by it alike. Passes that follow the scene go here.
@@ -94,8 +97,8 @@ struct Drawn {
 
 /// The scene pass: clears the color to the scene's color and the depth to
 /// [`DEPTH_CLEAR`], then draws the cubes and the chunks, if any, the x-ray
-/// edges over them when the wireframe asks for them, and over all the chunks'
-/// borders when they are on.
+/// edges over them when the wireframe asks for them, the edges of the boxes,
+/// over all of that the chunks' borders when they are on, and the crosshair.
 fn draw_scene(
     encoder: &mut wgpu::CommandEncoder,
     gpu: &Gpu,
@@ -108,6 +111,7 @@ fn draw_scene(
         cubes,
         meshes,
         lines,
+        crosshair,
         textures,
         ..
     } = painters;
@@ -121,7 +125,8 @@ fn draw_scene(
         target.size,
     );
     let mesh_uploads = meshes.prepare(&gpu.device, &gpu.queue, scene.chunks);
-    lines.prepare(&gpu.device, &gpu.queue, scene.chunks);
+    lines.prepare(&gpu.device, &gpu.queue, scene.chunks, scene.boxes);
+    crosshair.prepare(&gpu.queue, scene.crosshair, target.size);
     let [r, g, b] = scene.clear;
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("scene"),
@@ -152,10 +157,13 @@ fn draw_scene(
     });
     cubes.paint(&mut pass, textures);
     meshes.paint(&mut pass, cubes.camera_group(), textures);
-    // The grey edges of hidden faces, over the fill and under the borders.
+    // The grey edges of hidden faces, over the fill and under the lines.
     cubes.paint_xray(&mut pass, textures);
     meshes.paint_xray(&mut pass, cubes.camera_group(), textures);
-    lines.paint(&mut pass, cubes.camera_group());
+    lines.paint_boxes(&mut pass, cubes.camera_group());
+    lines.paint_borders(&mut pass, cubes.camera_group());
+    // Last, so that only the debug UI covers it.
+    crosshair.paint(&mut pass);
     Drawn {
         uploads: cube_uploads.saturating_add(mesh_uploads),
         triangles: cubes.triangles() + meshes.triangles(),

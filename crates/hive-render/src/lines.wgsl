@@ -1,7 +1,10 @@
-// The line pipeline's shader: the chunk borders, 1 px lines in one flat color.
+// The line pipelines' shader, 1 px lines: the chunk borders (`vs_main`,
+// `fs_main`) in one flat color, and the scene's boxes (`vs_box`, `fs_box`),
+// each in its own.
 //
-// The vertex buffer holds world-space positions (`[f32; 3]`, two a line, from
-// `box_edges` in `lines.rs`) and the camera uniform is the cube pipeline's. The
+// The vertex buffers hold world-space positions, two a line (the borders' are
+// `[f32; 3]`, the boxes' have a linear RGB color after it: `BoxVertex` in
+// `lines.rs`), and the camera uniform is the cube pipeline's. The borders'
 // color is here, not in Rust, so that hot reload can tune it; the GPU tests of
 // `lines.rs` mirror it as a copy, so a change made for good goes there too (and
 // into the reference image).
@@ -24,4 +27,22 @@ fn vs_main(@location(0) position: vec3<f32>) -> @builtin(position) vec4<f32> {
 @fragment
 fn fs_main() -> @location(0) vec4<f32> {
     return vec4<f32>(BORDER_COLOR, 1.0);
+}
+
+struct BoxVertex {
+    @builtin(position) position: vec4<f32>,
+    @location(0) color: vec3<f32>,
+};
+
+@vertex
+fn vs_box(@location(0) position: vec3<f32>, @location(1) color: vec3<f32>) -> BoxVertex {
+    var out: BoxVertex;
+    out.position = camera.view_projection * vec4<f32>(position, 1.0);
+    out.color = color;
+    return out;
+}
+
+@fragment
+fn fs_box(in: BoxVertex) -> @location(0) vec4<f32> {
+    return vec4<f32>(in.color, 1.0);
 }

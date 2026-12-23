@@ -10,6 +10,7 @@ use hive_diagnostics::{Metrics, Stopwatch};
 
 use crate::Presented;
 use crate::RenderError;
+use crate::crosshair::CrosshairPainter;
 use crate::cube::CubePainter;
 use crate::depth::DepthBuffer;
 use crate::device::Gpu;
@@ -45,6 +46,7 @@ pub struct Offscreen {
     pub(crate) cubes: CubePainter,
     pub(crate) meshes: MeshPainter,
     lines: LinePainter,
+    crosshair: CrosshairPainter,
     textures: BlockTextureGroup,
     /// Made once: the texture never changes size. In an `Option` because
     /// that is what [`DepthBuffer::view_for`] takes.
@@ -108,6 +110,7 @@ impl Offscreen {
             cubes.camera_layout(),
             RenderSettings::default().chunk_borders,
         );
+        let crosshair = CrosshairPainter::new(&gpu.device, FORMAT);
         let depth = Some(DepthBuffer::new(&gpu.device, (width, height)));
         Ok(Self {
             gpu,
@@ -115,6 +118,7 @@ impl Offscreen {
             cubes,
             meshes,
             lines,
+            crosshair,
             textures,
             depth,
             texture,
@@ -145,7 +149,7 @@ impl Offscreen {
     /// depends on the build profile unless the caller applies its own
     /// settings.
     pub fn apply_settings(&mut self, settings: &RenderSettings) {
-        self.lines.set_enabled(settings.chunk_borders);
+        self.lines.set_borders_enabled(settings.chunk_borders);
         self.cubes.set_wireframe(settings.wireframe);
         self.meshes.set_wireframe(settings.wireframe);
         self.textures
@@ -213,6 +217,7 @@ impl Offscreen {
                 cubes: &mut self.cubes,
                 meshes: &mut self.meshes,
                 lines: &mut self.lines,
+                crosshair: &mut self.crosshair,
                 textures: &self.textures,
                 ui: &mut self.painter,
             },
@@ -232,7 +237,8 @@ impl Offscreen {
         Ok(Presented::Yes)
     }
 
-    /// Replaces the shader called `name` (`cube`, `mesh`, `lines` or `ui`, see
+    /// Replaces the shader called `name` (`cube`, `mesh`, `lines`,
+    /// `crosshair` or `ui`, see
     /// [`SHADER_FILES`](crate::SHADER_FILES)) with `source`, WGSL text, for
     /// the frames after this call. The new source is built inside a
     /// validation error scope and swapped in only if that made no error; the
@@ -253,6 +259,7 @@ impl Offscreen {
                 cubes: &mut self.cubes,
                 meshes: &mut self.meshes,
                 lines: &mut self.lines,
+                crosshair: &mut self.crosshair,
                 textures: &self.textures,
                 ui: &mut self.painter,
             },

@@ -7,6 +7,7 @@ use hive_assets::TextureArray;
 use hive_diagnostics::{Metrics, Stopwatch};
 use wgpu::rwh::HasDisplayHandle;
 
+use crate::crosshair::CrosshairPainter;
 use crate::cube::CubePainter;
 use crate::depth::DepthBuffer;
 use crate::device::Gpu;
@@ -116,6 +117,7 @@ pub struct Renderer {
     cubes: CubePainter,
     meshes: MeshPainter,
     lines: LinePainter,
+    crosshair: CrosshairPainter,
     textures: BlockTextureGroup,
     /// The scene pass's depth buffer, the size of the surface texture drawn
     /// last; made again when that changes.
@@ -195,6 +197,7 @@ impl Renderer {
             cubes.camera_layout(),
             RenderSettings::default().chunk_borders,
         );
+        let crosshair = CrosshairPainter::new(&gpu.device, view_format);
         let mut renderer = Self {
             surface,
             create_surface,
@@ -202,6 +205,7 @@ impl Renderer {
             cubes,
             meshes,
             lines,
+            crosshair,
             textures,
             depth: None,
             gpu,
@@ -274,7 +278,7 @@ impl Renderer {
     /// ([`RenderSettings::wireframe`]) for the frames after this call. Until
     /// called, the renderer runs with [`RenderSettings::default`].
     pub fn apply_settings(&mut self, settings: &RenderSettings) {
-        self.lines.set_enabled(settings.chunk_borders);
+        self.lines.set_borders_enabled(settings.chunk_borders);
         self.cubes.set_wireframe(settings.wireframe);
         self.meshes.set_wireframe(settings.wireframe);
         self.textures
@@ -296,7 +300,8 @@ impl Renderer {
             .set_array(&self.gpu.device, &self.gpu.queue, array);
     }
 
-    /// Replaces the shader called `name` (`cube`, `mesh`, `lines` or `ui`, see
+    /// Replaces the shader called `name` (`cube`, `mesh`, `lines`,
+    /// `crosshair` or `ui`, see
     /// [`SHADER_FILES`](crate::SHADER_FILES)) with `source`, WGSL text, for
     /// the frames after this call. The new source is built inside a
     /// validation error scope and swapped in only if that made no error; the
@@ -317,6 +322,7 @@ impl Renderer {
                 cubes: &mut self.cubes,
                 meshes: &mut self.meshes,
                 lines: &mut self.lines,
+                crosshair: &mut self.crosshair,
                 textures: &self.textures,
                 ui: &mut self.painter,
             },
@@ -489,6 +495,7 @@ impl Renderer {
                 cubes: &mut self.cubes,
                 meshes: &mut self.meshes,
                 lines: &mut self.lines,
+                crosshair: &mut self.crosshair,
                 textures: &self.textures,
                 ui: &mut self.painter,
             },

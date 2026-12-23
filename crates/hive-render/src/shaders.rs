@@ -21,8 +21,12 @@ pub(crate) const CUBE_SOURCE: &str = include_str!("cube.wgsl");
 /// The chunk mesh shader as it was built into the binary.
 pub(crate) const MESH_SOURCE: &str = include_str!("mesh.wgsl");
 
-/// The chunk borders' shader as it was built into the binary.
+/// The shader of the boxes and the chunk borders as it was built into the
+/// binary.
 pub(crate) const LINES_SOURCE: &str = include_str!("lines.wgsl");
+
+/// The crosshair's shader as it was built into the binary.
+pub(crate) const CROSSHAIR_SOURCE: &str = include_str!("crosshair.wgsl");
 
 /// The egui painter's shader as it was built into the binary.
 pub(crate) const UI_SOURCE: &str = include_str!("ui.wgsl");
@@ -67,6 +71,10 @@ pub const SHADER_FILES: &[ShaderFile] = &[
     ShaderFile {
         name: "lines",
         path: source_path!("/src/lines.wgsl"),
+    },
+    ShaderFile {
+        name: "crosshair",
+        path: source_path!("/src/crosshair.wgsl"),
     },
     ShaderFile {
         name: "ui",
@@ -156,7 +164,9 @@ pub(crate) async fn checked<T>(
 ///
 /// For `cube` and `mesh`, builds the module and its three pipelines (the fill,
 /// the one with edges and the x-ray one) inside one error scope and swaps them
-/// together; for `lines`, the module and the pipeline with it; for `ui`, the
+/// together; for `lines`, the module and its two pipelines (the chunk borders'
+/// and the boxes'), swapped together; for `crosshair`, the module and the
+/// pipeline with it; for `ui`, the
 /// module and the pipeline for `ui_format`, the format its pass draws in. `ui`
 /// is checked for that format only: a source that lacks the entry point another
 /// format would need still passes. That cannot happen while `ui_format` is
@@ -175,6 +185,7 @@ pub(crate) async fn reload(
         cubes,
         meshes,
         lines,
+        crosshair,
         ui,
         ..
     } = painters;
@@ -190,9 +201,16 @@ pub(crate) async fn reload(
             meshes.set_pipelines(pipelines);
         }
         "lines" => {
-            let (_, pipeline) =
-                checked(&gpu.device, || lines.build_pipeline(&gpu.device, source)).await?;
-            lines.set_pipeline(pipeline);
+            let (_, pipelines) =
+                checked(&gpu.device, || lines.build_pipelines(&gpu.device, source)).await?;
+            lines.set_pipelines(pipelines);
+        }
+        "crosshair" => {
+            let (_, pipeline) = checked(&gpu.device, || {
+                crosshair.build_pipeline(&gpu.device, source)
+            })
+            .await?;
+            crosshair.set_pipeline(pipeline);
         }
         "ui" => {
             let built = checked(&gpu.device, || ui.build(&gpu.device, source, ui_format)).await?;
@@ -267,6 +285,8 @@ mod tests {
             camera: origin_camera(),
             cubes,
             chunks: &[],
+            boxes: &[],
+            crosshair: None,
         }
     }
 
@@ -310,6 +330,8 @@ mod tests {
                     camera: origin_camera(),
                     cubes: &[],
                     chunks: &chunks,
+                    boxes: &[],
+                    crosshair: None,
                 },
                 None,
                 &mut Metrics::new(),
@@ -373,6 +395,7 @@ mod tests {
             ("cube", CUBE_SOURCE),
             ("mesh", MESH_SOURCE),
             ("lines", LINES_SOURCE),
+            ("crosshair", CROSSHAIR_SOURCE),
             ("ui", UI_SOURCE),
         ] {
             let file = SHADER_FILES

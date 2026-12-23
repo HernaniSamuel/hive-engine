@@ -39,6 +39,9 @@ pub(super) fn scene_of<'a>(
         },
         cubes: instances,
         chunks,
+        // A `Frame` names no target and no crosshair yet.
+        boxes: &[],
+        crosshair: None,
     }
 }
 

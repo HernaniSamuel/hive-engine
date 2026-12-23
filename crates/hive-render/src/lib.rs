@@ -5,7 +5,8 @@
 //! and, from phase 3, its contract 3 (the render graph). Until the graph exists
 //! its pass list is two passes: the scene (clear the target, then draw lit
 //! cubes and chunk meshes with a depth buffer, then the x-ray edges when asked,
-//! then the chunks' borders), then the debug UI over it (ADR 0006). It reports
+//! then the outlines of boxes, the chunks' borders and the crosshair), then the
+//! debug UI over it (ADR 0006). It reports
 //! its timings as metrics (contract 5) and takes its quality settings as a
 //! struct (contract 4).
 //!
@@ -44,8 +45,8 @@
 //!   [`Offscreen::apply_settings`] takes the same struct (`vsync` means
 //!   nothing there).
 //! - The scene: a [`Scene`] is a clear color, a [`SceneCamera`], a slice of
-//!   [`CubeInstance`]s uploaded every frame and a slice of [`SceneChunk`]s,
-//!   in world space (right-handed, +Y up, a camera with the
+//!   [`CubeInstance`]s uploaded every frame, a slice of [`SceneChunk`]s, a
+//!   slice of [`SceneBox`]es and an optional crosshair color, in world space (right-handed, +Y up, a camera with the
 //!   identity rotation looks along −Z; ADR 0010). [`view_projection`] is the
 //!   camera's matrix: reverse-Z with an infinite far plane, into a
 //!   `Depth32Float` buffer the size of the target, which the renderer keeps.
@@ -59,6 +60,12 @@
 //!   changes, and frees them when the origin leaves the scene or changes kind
 //!   of geometry. The camera is uploaded for every scene, with cubes or
 //!   without.
+//! - Boxes and the crosshair: the twelve edges of each [`SceneBox`] are 1 px
+//!   lines in its color, hidden where something is in front of them
+//!   (`lines.wgsl`). The crosshair ([`Scene::crosshair`]) is a plus in the
+//!   middle of the target with a 1 px dark edge, its size from the target's
+//!   height in whole pixels (`crosshair.wgsl`), over everything in the scene
+//!   and under the debug UI.
 //! - Timings: `render` adds [`RENDER_ACQUIRE`], [`RENDER_SCENE`],
 //!   [`RENDER_UI`] and [`RENDER_SUBMIT`] to the `Metrics` it is given, in the
 //!   frame the caller has open, and sets the gauges [`RENDER_CHUNK_UPLOADS`]
@@ -76,8 +83,8 @@
 //!   targets encode the frame through one private function, so they cannot
 //!   draw differently.
 //! - Shader reload: [`Renderer::reload_shader`] and
-//!   [`Offscreen::reload_shader`] replace the `cube`, `mesh`, `lines` or `ui`
-//!   shader with a new source while running (hot reload). The new source is
+//!   [`Offscreen::reload_shader`] replace the `cube`, `mesh`, `lines`,
+//!   `crosshair` or `ui` shader with a new source while running (hot reload). The new source is
 //!   built inside a validation error scope and swapped in only if it made no
 //!   error, so a bad edit returns a [`ShaderError`] and the old shader keeps
 //!   drawing. [`SHADER_FILES`] lists the shaders' names and, in a debug build,
@@ -97,9 +104,8 @@
 //! - `Offscreen` never skips a frame, has no present mode (so it ignores
 //!   `vsync`) and records no `render.acquire`; reading it back blocks the
 //!   thread, so it is not meant for the web's page thread.
-//! - It draws no line but the chunk borders, and none wider than 1 px: lines
-//!   drawn by games (block outlines, boxes) come with the milestone that needs
-//!   them. The wireframe's edges are the fill's own shading (and, in x-ray, the
+//! - It draws no line but the chunk borders and the edges of boxes, and none
+//!   wider than 1 px (wgpu has no line width). The wireframe's edges are the fill's own shading (and, in x-ray, the
 //!   second pass's), about 1 to 2 px wide, and rely on every drawn face being a
 //!   quad (a [`ChunkMesh`](hive_mesh::ChunkMesh)'s or a cube's): geometry that
 //!   is not quads, such as block models, needs another way to find its edges.
@@ -144,6 +150,7 @@
 //!   (at 1x1) only once, when the renderer is created with no size, to find
 //!   out which view the egui pass can use.
 
+mod crosshair;
 mod cube;
 mod depth;
 mod device;
@@ -173,8 +180,8 @@ pub use metrics::{
 pub use offscreen::Offscreen;
 pub use renderer::{Presented, RenderError, Renderer};
 pub use scene::{
-    ChunkGeometry, CubeInstance, FOV_Y_FALLBACK, FOV_Y_RANGE, Scene, SceneCamera, SceneChunk,
-    view_projection,
+    ChunkGeometry, CubeInstance, FOV_Y_FALLBACK, FOV_Y_RANGE, Scene, SceneBox, SceneCamera,
+    SceneChunk, view_projection,
 };
 pub use settings::{RenderSettings, Wireframe};
 pub use shaders::{SHADER_FILES, ShaderError, ShaderFile};

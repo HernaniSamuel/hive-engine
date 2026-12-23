@@ -247,6 +247,8 @@ pub(crate) fn clear_scene(clear: [f32; 3]) -> Scene<'static> {
         camera: origin_camera(),
         cubes: &[],
         chunks: &[],
+        boxes: &[],
+        crosshair: None,
     }
 }
 
@@ -561,6 +563,8 @@ mod tests {
                         textures: [hive_mesh::NO_TEXTURE; 6],
                     }],
                     chunks: &[],
+                    boxes: &[],
+                    crosshair: None,
                 },
                 None,
                 &mut Metrics::new(),

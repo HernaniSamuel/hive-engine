@@ -356,16 +356,28 @@ slope-scaled bias towards the camera so that a hidden face's edge lying on a
 visible one loses the test and the black stays black. The cube painter and the
 mesh painter each walk their chunks with one function for both draws, and
 `render.triangles` stays the fill's count. The three pipelines of a shader are
-built together, so a reload of `cube` or `mesh` swaps all or none. The scene
-pass ends with the chunks' *borders* when `RenderSettings::chunk_borders` is on
-(default: in a debug build; after the x-ray edges, so they stay on top): the
+built together, so a reload of `cube` or `mesh` swaps all or none. After the
+x-ray edges come the scene's *boxes* (`SceneBox`: two corners and a color): the
+twelve edges of each, 1 px lines in its color, uploaded every frame, tested
+against the depth (`GreaterEqual`) without writing it, so what is in front hides
+them; WebGPU allows no depth bias on lines, so the caller makes a box around a
+block a little larger than the block. Then the chunks' *borders* when
+`RenderSettings::chunk_borders` is on (default: in a debug build): the
 twelve edges of each scene chunk's box, empty chunks too, 1 px lines
 (`LineList`) in one color (`lines.wgsl`), with no depth test so they show
 through the cubes, using the camera uniform and bind group of the cubes. The
 corners are `f32` from `origin` and `size`, uploaded every frame (288 bytes a
-chunk). The *ui* pass follows (below). Both `Renderer` and `Offscreen` encode
-them through one function and build the cube, mesh and line pipelines through
-one constructor each, so they cannot draw differently;
+chunk). The boxes and the borders are two pipelines of `lines.wgsl`, which a
+reload swaps both or none. The scene pass ends with the *crosshair*, when
+`Scene::crosshair` has a color: a plus in the middle of the target with a 1 px
+dark edge, over everything in the scene and under the debug UI. A pure function
+(`crosshair.rs`) gives its rectangles in whole pixels from the target's size
+(for a height `h`, thickness `max(1, round(h / 540))` and length the larger of 5
+thicknesses and `round(h / 54)`, each 1 px larger where its parity differs from
+that of the side it is centred on), drawn by `crosshair.wgsl`. The *ui* pass
+follows (below). Both `Renderer` and `Offscreen` encode them through one
+function and build the cube, mesh, line and crosshair pipelines through one
+constructor each, so they cannot draw differently;
 `Offscreen::apply_settings` takes the same `RenderSettings` (only
 `chunk_borders`, `wireframe` and `textures` mean anything there). The scene
 pass's CPU time (uploading the camera, the cubes, the meshes and the changed
@@ -518,7 +530,7 @@ before the end, or hidden or resized while frames are measured, is
 **Hot reload** (desktop, debug builds by default). The engine's shaders are
 embedded in the binary with `include_str!`, so a build needs no file at run time
 and the web has the same sources. `hive_render::SHADER_FILES` also lists each
-shader's name (`cube`, `mesh`, `lines`, `ui`) and, in a build with
+shader's name (`cube`, `mesh`, `lines`, `crosshair`, `ui`) and, in a build with
 `debug_assertions`, its source path at compile time (`CARGO_MANIFEST_DIR`).
 `hive::texture!` does the same with a texture's path. A release build carries
 neither, so it does not show the directories of the machine that built it, and

@@ -441,6 +441,8 @@ mod tests {
             camera,
             cubes,
             chunks,
+            boxes: &[],
+            crosshair: None,
         }
     }
 
@@ -454,6 +456,8 @@ mod tests {
                 camera: origin_camera(),
                 cubes: &[],
                 chunks,
+                boxes: &[],
+                crosshair: None,
             },
         );
         (rgba, gauge(&metrics, RENDER_CHUNK_UPLOADS))
@@ -832,6 +836,8 @@ mod tests {
                         camera: origin_camera(),
                         cubes,
                         chunks,
+                        boxes: &[],
+                        crosshair: None,
                     },
                 );
                 gauge(&metrics, RENDER_TRIANGLES)
@@ -879,6 +885,8 @@ mod tests {
                     camera: looking_at(Vec3::new(5.5, 1.7, 4.0), Vec3::new(2.3, 1.2, 0.5)),
                     cubes: &cube,
                     chunks: &chunks,
+                    boxes: &[],
+                    crosshair: None,
                 },
                 None,
                 &mut hive_diagnostics::Metrics::new(),
@@ -916,6 +924,8 @@ mod tests {
                     camera: looking_at(Vec3::new(2.7, 2.0, 3.0), Vec3::new(1.0, 0.5, 0.5)),
                     cubes: &[],
                     chunks: &chunks,
+                    boxes: &[],
+                    crosshair: None,
                 },
                 None,
                 &mut hive_diagnostics::Metrics::new(),
