@@ -6,15 +6,17 @@
 //! HIVE crate. Entry points: build a [`BlockRegistry`] with a
 //! [`RegistryBuilder`], make a [`World`] from it, and write and read blocks by
 //! [`WorldPos`]; readers that work per chunk use [`World::chunks`] and
-//! [`Chunk::version`], and code that makes whole chunks fills a [`ChunkBlocks`]
-//! for [`World::replace_chunk`].
+//! [`Chunk::version`], code that makes whole chunks fills a [`ChunkBlocks`]
+//! for [`World::replace_chunk`], and code that works on chunks elsewhere takes
+//! them with [`World::share_chunk`].
 //!
 //! # What it does
 //!
-//! - [`WorldPos`], [`ChunkPos`] and [`LocalPos`]: one type per coordinate
-//!   space, with the conversions between them ([`WorldPos::chunk`],
-//!   [`WorldPos::local`], [`ChunkPos::origin`], [`ChunkPos::block`]). Chunks
-//!   are cubes of [`CHUNK_SIZE`] blocks.
+//! - [`WorldPos`], [`ChunkPos`], [`ColumnPos`] and [`LocalPos`]: one type per
+//!   coordinate space, with the conversions between them ([`WorldPos::chunk`],
+//!   [`WorldPos::local`], [`ChunkPos::column`], [`ChunkPos::origin`],
+//!   [`ChunkPos::block`]). Chunks are cubes of [`CHUNK_SIZE`] blocks; a column
+//!   is the chunks that share an `x` and a `z`.
 //! - [`is_valid_name`]: the one rule for `namespace:name` identifiers (blocks,
 //!   actions, parameters).
 //! - [`RegistryBuilder`] and [`BlockRegistry`]: the blocks a game declares, by
@@ -35,6 +37,9 @@
 //!   versions the changes: each call that changes a block stamps the chunks it
 //!   changed, so a reader finds what changed since it last looked by comparing
 //!   versions (ADR 0013). Single-block change events are not here yet.
+//! - Chunks move in and out whole: [`World::share_chunk`] gives one without
+//!   copying, [`World::remove_chunk`] takes one out and
+//!   [`World::restore_chunk`] puts it back.
 //!
 //! # What it deliberately does not do
 //!
@@ -59,8 +64,11 @@
 //! - Chunk versions are above 0 and no two changes of one world share one,
 //!   even for the same chunk; reading a missing chunk gives air, and a chunk
 //!   is never made by writing air.
+//! - A chunk someone else holds never changes: a write to it goes to a copy
+//!   that takes its place in the world.
 //! - A write with an id the world's registry did not give is refused, and a
-//!   batch or a whole chunk containing one writes nothing.
+//!   batch or a whole chunk containing one writes nothing. Restoring a chunk
+//!   that holds one panics.
 //! - Only a registry makes a [`BlockId`] or a [`TextureId`]; ids follow
 //!   declaration order, and a [`BlockRegistry`] never changes.
 
@@ -71,7 +79,7 @@ mod registry;
 mod world;
 
 pub use chunk::{Chunk, ChunkBlocks};
-pub use coords::{CHUNK_SIZE, ChunkPos, LocalPos, WorldPos};
+pub use coords::{CHUNK_SIZE, ChunkPos, ColumnPos, LocalPos, WorldPos};
 pub use name::is_valid_name;
 pub use registry::{
     BlockId, BlockProperties, BlockRegistry, BlockTextures, MAX_TEXTURES, RegistryBuilder,

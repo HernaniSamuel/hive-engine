@@ -1,4 +1,7 @@
-//! What a mesher sees of the world: a chunk, its six neighbours and the table.
+//! What a mesher sees of the world: a chunk, its six neighbours and the table,
+//! borrowed ([`ChunkView`]) or held ([`ChunkSnapshot`]).
+
+use std::sync::Arc;
 
 use hive_world::{Chunk, ChunkPos, World};
 
@@ -27,17 +30,7 @@ impl<'a> ChunkView<'a> {
     /// the caller to measure (M7).
     pub fn new(world: &'a World, table: &'a BlockTable, pos: ChunkPos) -> Option<Self> {
         let chunk = world.chunk(pos)?;
-        let neighbours = Face::ALL.map(|face| {
-            let [dx, dy, dz] = face.normal();
-            // `checked_add` and `ChunkPos::new` leave the edge of the world
-            // with no neighbour, instead of wrapping.
-            let next = ChunkPos::new(
-                pos.x().checked_add(dx)?,
-                pos.y().checked_add(dy)?,
-                pos.z().checked_add(dz)?,
-            )?;
-            world.chunk(next)
-        });
+        let neighbours = Face::ALL.map(|face| world.chunk(neighbour_pos(pos, face)?));
         Some(Self {
             chunk,
             neighbours,
@@ -59,4 +52,54 @@ impl<'a> ChunkView<'a> {
     pub fn table(&self) -> &'a BlockTable {
         self.table
     }
+}
+
+/// What a [`ChunkView`] reads, held instead of borrowed: the chunk, its six
+/// face neighbours and the table, all shared. It does not borrow the world, so
+/// it can be meshed on another thread while the world changes, and it keeps
+/// showing the blocks of the moment it was made.
+///
+/// Making one copies no block. While it lives, the first write to one of its
+/// chunks copies that chunk (see [`World`]).
+#[derive(Clone, Debug)]
+pub struct ChunkSnapshot {
+    chunk: Arc<Chunk>,
+    neighbours: [Option<Arc<Chunk>>; 6],
+    table: Arc<BlockTable>,
+}
+
+impl ChunkSnapshot {
+    /// The snapshot of the chunk at `pos`, or `None` if `world` has no chunk
+    /// there. `table` should come from `world`'s registry. Neighbours are
+    /// missing as in [`ChunkView::new`].
+    pub fn new(world: &World, table: Arc<BlockTable>, pos: ChunkPos) -> Option<Self> {
+        let chunk = world.share_chunk(pos)?;
+        let neighbours = Face::ALL.map(|face| world.share_chunk(neighbour_pos(pos, face)?));
+        Some(Self {
+            chunk,
+            neighbours,
+            table,
+        })
+    }
+
+    /// The view a [`Mesher`](crate::Mesher) reads.
+    pub fn view(&self) -> ChunkView<'_> {
+        ChunkView {
+            chunk: &self.chunk,
+            neighbours: self.neighbours.each_ref().map(Option::as_deref),
+            table: &self.table,
+        }
+    }
+}
+
+/// The chunk position across `face` from `pos`, or `None` past the edge of the
+/// world: `checked_add` and `ChunkPos::new` leave it with no neighbour, instead
+/// of wrapping.
+fn neighbour_pos(pos: ChunkPos, face: Face) -> Option<ChunkPos> {
+    let [dx, dy, dz] = face.normal();
+    ChunkPos::new(
+        pos.x().checked_add(dx)?,
+        pos.y().checked_add(dy)?,
+        pos.z().checked_add(dz)?,
+    )
 }

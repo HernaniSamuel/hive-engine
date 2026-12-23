@@ -279,12 +279,37 @@ the workspace.
     review.
 
 ## 2. feat(world): share chunks and move them in and out of a world
-- Status: todo
+- Status: done
 - Changes: `hive-world`; `hive-mesh` (`ChunkSnapshot`); ARCHITECTURE.md
   (contract 1, coordinates).
 - Tests: a held chunk does not change when the world is written; an unshared
   write does not copy; remove and restore keep the blocks and take versions;
   `ColumnPos` of negative positions; a snapshot meshes as its view does.
+- Decisions:
+  - `ColumnPos` has private fields with `new -> Option`, `x()` and `z()`, in
+    the range of `ChunkPos`, like `ChunkPos`: every column then holds chunks
+    and nothing made from one can overflow.
+  - `remove_chunk` where there is no chunk takes no version: nothing changed,
+    as for every other call that changes nothing.
+  - `restore_chunk` replaces any chunk there, takes a version every time and
+    keeps an all-air chunk, so an edit that emptied a chunk comes back.
+  - `restore_chunk` panics on an id outside the world's registry. Only a world
+    of another registry can make such a chunk, the plan's signature returns
+    nothing, and the world's rule that it holds no unknown id stays. The check
+    reads the 32 768 ids once.
+  - Restoring a chunk someone else still holds copies it, to stamp the version
+    without changing theirs.
+  - `set_blocks` skips a run that writes only what is there before it asks for
+    the chunk mutably, so a no-op write never copies a shared chunk.
+  - `Chunk` and `ChunkBlocks` both derive `Clone` (`Chunk` needs it of its
+    field); a clone keeps the version, being the same content.
+  - `replace_chunk` builds a new chunk from the blocks (`Chunk::with_blocks`,
+    crate-private) both for a missing and for a shared one, without filling it
+    with air first.
+  - `ChunkSnapshot` is in `view.rs` beside `ChunkView`, whose private fields
+    `view()` fills; both find neighbours with one `neighbour_pos` function, so
+    they cannot disagree at the world's edge.
+  - "An unshared write does not copy" is tested by the chunk's address.
 
 ## 3. feat(hive): stream the world around a centre
 - Status: todo

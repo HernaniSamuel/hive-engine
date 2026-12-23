@@ -73,7 +73,12 @@ Each is defined (in code, with docs) by the milestone listed.
    a chunk that has non-air blocks, while one already emptied stays). Every
    chunk carries a version from one counter of the world, so a reader that kept
    the version it saw learns which chunks changed (ADR 0013; events for single
-   blocks come with the first consumer). No system reads chunk storage directly,
+   blocks come with the first consumer). Chunks are shared without copying
+   (`World::share_chunk`, M7): what was given never changes, since a write to a
+   shared chunk goes to a new one. A whole chunk can be taken out and put back
+   (`remove_chunk`, `restore_chunk`), each a change with a version of its own,
+   and `World::version` tells whether anything changed at all. No system reads
+   chunk storage directly,
    so the storage format can change (flat array → palette → octree) freely.
 2. **Jobs** (`hive-jobs`, M7). Heavy work (generation, meshing, light
    propagation) is submitted as jobs. Systems never spawn threads, so the same
@@ -120,8 +125,9 @@ pub trait Mesher: Send + Sync {
 // NaiveMesher → CullingMesher → BinaryGreedyMesher: same tests, same benchmark.
 ```
 
-A `ChunkView` is a chunk, its six face neighbours and a `BlockTable`;
-`ChunkMesh` and `MeshVertex` are defined by `hive-mesh` and uploaded by
+A `ChunkView` is a chunk, its six face neighbours and a `BlockTable`, borrowed
+from the world; a `ChunkSnapshot` holds the same, to be meshed off the main
+thread. `ChunkMesh` and `MeshVertex` are defined by `hive-mesh` and uploaded by
 `hive-render` as they are (ADR 0014).
 
 The old implementation stays as long as it is useful as a reference in tests.
@@ -132,11 +138,12 @@ The old implementation stays as long as it is useful as a reference in tests.
 
 Each coordinate space is its own type, in `hive-world`: `WorldPos` (block in
 the world, any `i32` on each axis), `ChunkPos` (which chunk, a cube of
-`CHUNK_SIZE` = 32 blocks, ordered by x, then y, then z) and `LocalPos` (block
+`CHUNK_SIZE` = 32 blocks, ordered by x, then y, then z), `ColumnPos` (the
+chunks that share an x and a z, ordered by x, then z) and `LocalPos` (block
 inside a chunk, `0..32`). Conversions are explicit functions
-(`WorldPos::chunk`, `WorldPos::local`, `ChunkPos::origin`, `ChunkPos::block`);
-negative positions floor, and `ChunkPos` only holds the chunks that contain an
-`i32` block, so no conversion overflows. Mixing spaces is a compile error,
+(`WorldPos::chunk`, `WorldPos::local`, `ChunkPos::column`, `ChunkPos::origin`,
+`ChunkPos::block`); negative positions floor, and `ChunkPos` and `ColumnPos`
+only hold the chunks that contain an `i32` block, so no conversion overflows. Mixing spaces is a compile error,
 not a visual bug.
 
 ### Native and web

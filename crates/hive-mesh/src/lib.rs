@@ -4,8 +4,8 @@
 //! This crate is layer 2. It depends on `hive-world` (layer 1), on
 //! `hive-diagnostics` (layer 0) for the metric names and on `bytemuck`. It
 //! implements the "swappable implementations" rule of `docs/ARCHITECTURE.md`
-//! with ADR 0014, and reads the world only through contract 1 (`Chunk::get`
-//! and `Chunk::blocks`, never its storage).
+//! with ADR 0014, and reads the world only through contract 1 (`Chunk::get`,
+//! `Chunk::blocks` and `World::share_chunk`, never its storage).
 //!
 //! # What it does
 //!
@@ -25,6 +25,8 @@
 //!   of each face ([`NO_TEXTURE`] for none), built once from the frozen
 //!   registry so the meshing loop touches no `String`.
 //! - [`ChunkView`]: the chunk, its six face neighbours and the table.
+//! - [`ChunkSnapshot`]: the same, held rather than borrowed, to be meshed on
+//!   another thread while the world changes.
 //! - [`MESH`] and [`MESH_CHUNKS`]: the names of the metrics the caller
 //!   records.
 //!
@@ -65,7 +67,7 @@ pub use mesh::{ChunkMesh, MeshVertex};
 pub use metrics::{MESH, MESH_CHUNKS};
 pub use naive::NaiveMesher;
 pub use table::{BlockTable, NO_TEXTURE};
-pub use view::ChunkView;
+pub use view::{ChunkSnapshot, ChunkView};
 
 /// Turns one chunk into a mesh (ADR 0014).
 ///
