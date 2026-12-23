@@ -661,7 +661,11 @@ run their tests under Miri.
 - `hive_physics::raycast` (`crates/hive-physics/src/raycast.rs`): the first
   block a ray meets, up to the first chunk the caller says is not loaded (ADR
   0022), which games call as `World::raycast` (`crates/hive/src/world.rs`);
-  `cargo bench -p hive-physics` times it. Collision is not there yet.
+  `cargo bench -p hive-physics` times it.
+- `hive_physics::move_box` (`crates/hive-physics/src/boxes.rs`): an upright
+  box moved along y, x and z as far as the blocks and the loaded chunks let it,
+  never into one (ADR 0026); gravity and walking are the game's. The same
+  `cargo bench` times it.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
   and the model for the next ones; it declares four blocks and their five
   textures (`examples/sandbox/assets/textures/`) and has two worlds. The default, `terrain.rs`, asks the engine to stream hills around the camera,

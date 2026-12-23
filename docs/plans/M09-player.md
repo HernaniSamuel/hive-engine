@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0026 (builds on 0004, 0010, 0013, 0022, 0025)
 Implementer model: sonnet
+Base: 11f6d779904e224bc46fcf5072657992e7d91224
 Goal: walk and jump on the terrain without falling through, with AABB collision, gravity and movement that is a pure function of state and input.
 
 You see:
@@ -207,7 +208,7 @@ Web: the same code. Larger scales and portals: see ADR 0026.
 Dependencies: none.
 
 ## 1. feat(physics): move boxes through the world
-- Status: todo
+- Status: done
 - Changes: `hive-physics` (`boxes.rs`, crate docs, benchmark); ARCHITECTURE.md,
   "Where to start reading".
 - Tests: falling onto a floor lands exactly on it and is `on_ground`; walls on both
@@ -223,6 +224,30 @@ Dependencies: none.
   and short of it only where an axis is stopped.
 - Benchmarks: `move_box/walk`, a player's box across the corner of eight chunks,
   stopped by the floor and a wall; `move_box/fall`, 2 m of free fall.
+- Decisions:
+  - The limits are private constants of `boxes.rs` (2^45, 1/16, 16, 1024), all
+    inclusive: the values of the design, and no caller needs them yet.
+  - A position within 2^45 stays within it without a check: near there `f32`
+    steps by millions, far more than twice the longest motion.
+  - The chunk cache holds a `Read` enum (not loaded, or the chunk if the world
+    has one), since clippy refuses `Option<Option<_>>`. `loaded` is asked again
+    when a box goes back to a chunk it left: only the last one is kept.
+  - In the layer that stops an axis, a chunk not loaded stops the box and the
+    blocks of the loaded ones are still contacts. No block is a contact twice in
+    one move: a stopped axis leaves the box outside that layer.
+  - `Moved` carries `allow(clippy::struct_excessive_bools)`: its four flags are
+    the design's. `sweep` and `against` allow `float_cmp`: they compare `f32`
+    positions that are either the same or not.
+  - "Never farther than asked" is tested against the target as `f32` holds it,
+    `(f64(p) + motion) as f32`: rounding to the nearest, as the design says, can
+    pass `p + motion` by half a step of `f32`, half a block at 10^7.
+  - The random test also has one chunk not loaded per world and checks the
+    space swept by each axis, not only where the box ends, so that skipping a
+    block fails it. Its five centres are 0, ±10^5 and ±10^7 (all chunk
+    corners), 20 000 moves each, with the box respawned every 32 moves.
+  - `move_box/walk` moves 1 m on x, faster than a tick of walking, so that one
+    box both straddles the eight chunks and reaches the wall. It slides on z.
+  - The description of `hive-physics` in `Cargo.toml` names boxes too.
 
 ## 2. feat(hive): let games move boxes
 - Status: todo

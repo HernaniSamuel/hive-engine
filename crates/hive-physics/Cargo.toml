@@ -1,6 +1,6 @@
 [package]
 name = "hive-physics"
-description = "HIVE systems layer: what a ray through the voxel world hits"
+description = "HIVE systems layer: what a ray through the voxel world hits and where a box can move"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -22,4 +22,8 @@ criterion.workspace = true
 
 [[bench]]
 name = "raycast"
+harness = false
+
+[[bench]]
+name = "move_box"
 harness = false
