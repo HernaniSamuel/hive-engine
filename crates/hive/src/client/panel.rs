@@ -45,6 +45,10 @@ pub(super) const CHUNKS: Metric = Metric::new("chunks");
 /// workers.
 pub(super) const JOBS: Metric = Metric::new("jobs");
 
+/// A timing: the meshing of edited chunks of a streamed world on this thread
+/// (ADR 0023), in the frames that did any. The jobs' time is `mesh`.
+pub(super) const MESH_EDITS: Metric = Metric::new("mesh.edits");
+
 /// A gauge: the generation and meshing jobs submitted whose results are not
 /// taken yet.
 pub(super) const JOBS_IN_FLIGHT: Metric = Metric::new("jobs.in_flight");

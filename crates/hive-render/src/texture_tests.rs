@@ -199,6 +199,8 @@ impl Block {
                 camera,
                 cubes,
                 chunks,
+                boxes: &[],
+                crosshair: None,
             },
         )
         .0

@@ -28,7 +28,7 @@ A crate is created by the milestone that first needs it, not before.
 | 2 Systems | `hive-worldgen` | terrain, biomes, structures | skeleton |
 | 2 Systems | `hive-mesh` | chunk → GPU-ready geometry | skeleton |
 | 2 Systems | `hive-lighting` | CPU light propagation (block light, skylight) | planned (phase 3) |
-| 2 Systems | `hive-physics` | AABB collision, voxel raycast | planned (M8) |
+| 2 Systems | `hive-physics` | AABB collision, voxel raycast | skeleton |
 | 2 Systems | `hive-audio` | sound playback, 3D positioning, voxel occlusion | planned (M10) |
 | 2 Systems | `hive-persistence` | saving and loading worlds | planned (M11) |
 | 3 Presentation | `hive-platform` | window, events, time, logging, file access and watching, native/web differences | skeleton |
@@ -73,7 +73,10 @@ Each is defined (in code, with docs) by the milestone listed.
    a chunk that has non-air blocks, while one already emptied stays). Every
    chunk carries a version from one counter of the world, so a reader that kept
    the version it saw learns which chunks changed (ADR 0013; events for single
-   blocks come with the first consumer). Chunks are shared without copying
+   blocks come with the first consumer). Each border of a chunk, the layer of
+   blocks touching one of its `Face`s, carries the version of its last change
+   too (`Chunk::border_version`, M8, ADR 0023): all of a chunk that the mesh of
+   the neighbour there reads. Chunks are shared without copying
    (`World::share_chunk`, M7): what was given never changes, since a write to a
    shared chunk goes to a new one. A whole chunk can be taken out and put back
    (`remove_chunk`, `restore_chunk`), each a change with a version of its own,
@@ -196,6 +199,17 @@ registry and versions stay behind it for engine systems, which `hive` reaches
 through a `pub(crate)` accessor. `Simulation::world()` and `Runner::world()`
 read it from outside.
 
+A game finds the block a player looks at with `World::raycast(&Ray) ->
+Option<RayHit>` (ADR 0022): the first block that is not air, its distance and
+the block crossed just before it, where a new block goes. The ray ends, with no
+hit, at the first chunk that is not loaded. The walk is `hive-physics`'s.
+The outline of that block is not the game's to draw: it sets `Frame::target` (a
+reach and a color) and the client casts the same ray from the frame's camera
+each frame (`client/target.rs`), in the window and in screenshots, so it does
+not trail the view by a tick; the box is the block grown by 0.002 on every
+side. `Frame::crosshair` (a color) asks for the cross in the middle. Both are
+`None` by default.
+
 A game gets **terrain** by asking for it in `tick` (ADR 0021):
 `World::stream(&WorldGenDef, &StreamArea)`, where the definition is the seed and
 the terrain's settings, blocks included, and the area a centre, a radius in
@@ -231,18 +245,19 @@ for callers that need a tick count regardless of the tick rate (screenshots).
 `hive` has a Cargo feature `client`, on by default: it adds `hive::run`, which
 opens the window (`hive-platform`), starts the renderer (`hive-render`) and
 runs a `Runner` frame by frame, for desktop and web alike. Without it `hive`
-depends on glam (ADR 0010), `hive-jobs` (ADR 0020), `hive-world` (ADR 0013)
-and `hive-worldgen` (ADR 0021) and no other crate, so a dedicated server can use the simulation and
-`Runner`. The gate `headless` in `scripts/check.sh` builds `hive` that way and
+depends on glam (ADR 0010), `hive-jobs` (ADR 0020), `hive-physics` (ADR 0022),
+`hive-world` (ADR 0013) and `hive-worldgen` (ADR 0021) and no other crate, so a
+dedicated server can use the simulation and `Runner`. The gate `headless` in `scripts/check.sh` builds `hive` that way and
 fails if winit or wgpu show up in its dependency tree, or if its direct normal
-dependencies are anything but those four.
+dependencies are anything but those five.
 
 **Space conventions** (ADR 0010). World space is right-handed with +Y up; one
 unit is one block, one metre; angles are radians. A camera with the identity
 rotation looks along −Z with +X to its right. The Game API uses glam types
 (`Vec2`, `Vec3`, `Quat`), which `hive` re-exports as `hive::math`. A game
 fills `hive::Frame` each frame with a `Camera` (position, rotation, vertical
-field of view; `Camera::look_at` builds one) and a list of `Cube`s;
+field of view; `Camera::look_at` builds one), a list of `Cube`s, a `Target` and
+a crosshair color (both optional);
 `Runner::present` calls `Frame::reset` first, which restores the defaults and
 keeps the cubes' allocation (it is built from `Frame::default()`, so a new
 field is reset without being listed). `view_projection` sanitises the camera
@@ -250,7 +265,7 @@ it is given (a broken rotation is the identity, a non-finite position the
 origin, the field of view clamped to 1–179 degrees), so a bad camera gives a
 plausible picture rather than a blank frame. The app turns the `Frame` into a
 `hive_render::Scene` (a `SceneCamera`, a slice of `CubeInstance`, the clear
-color), reusing one `Vec<CubeInstance>` between frames; the sandbox's
+color, the target's box and the crosshair), reusing one `Vec<CubeInstance>` between frames; the sandbox's
 screenshot does the same.
 
 **The frame's passes** (`hive-render`, a fixed list until the render graph of
@@ -286,26 +301,37 @@ each chunk's geometry in the mode of `ChunkDrawing` (`client/drawing.rs`):
 mesh of `hive-mesh`'s mesher of that name; the default is the culling one). It
 builds a chunk only when it has to: the chunk's version changed (the world's),
 the mode changed, `remesh every frame` is on, or (in the mesh modes, which read
-the six face neighbours) a neighbour's version changed or a neighbour appeared
-or disappeared. In a world of more than `MAX_DEBUG_DRAWING_CHUNKS` (8) chunks it
+the six face neighbours) the version of a neighbour's border that touches it
+changed, a neighbour appearing or disappearing with blocks there included (ADR
+0023). So one block rebuilds at most 4 chunks in the mesh modes, its own and,
+in a corner, three neighbours. In a world of more than `MAX_DEBUG_DRAWING_CHUNKS` (8) chunks it
 builds culling meshes whatever the mode says, since `cubes` and `naive` draw
 every face and a large world would not fit in memory; the panel then says so
 under the group `chunks`, and the setting keeps the choice for a smaller world.
 All of that is the *in place* way, on the frame's thread, for a world that does
 not stream. A streamed one (`client/chunks/streamed.rs`) is always drawn as
 culling meshes, and `remesh every frame` does not apply to it (the panel says
-so). Its chunks are meshed by jobs of the simulation's pool, from a
-`ChunkSnapshot`, once their column and the four beside it are loaded (a column
+so). Its chunks are meshed by jobs of the simulation's pool (except those a
+game's write put out of date, below), from a `ChunkSnapshot`, once their column and the four beside it are loaded (a column
 past the world's edge counts as loaded). When the world's version or the set of
 loaded columns changes, and only then, the cache drops the chunks the world no
 longer has and lists the out-of-date ones again, nearest first; at most 64 jobs
 are in flight, one a chunk, and a chunk that changed meanwhile is submitted
 again after its result, the older mesh being drawn until then. A late result
 is dropped when the mesh drawn already shows the world as it is, which a
-neighbour that came and went can leave. A frame takes
+neighbour that came and went can leave. Before submitting, the frame meshes on
+its own thread the listed chunks a game's write put out of date, nearest first,
+at most 8 (ADR 0023), so that an edit is drawn by the first frame after its
+tick: a chunk with a mesh, if some version differs from the one it shows and is
+above the world's version when the chunk it comes from arrived
+(`World::arrived`, inside `hive`); one without, only if its own is. A job in
+flight for such a chunk does not hold it back, and its result is dropped. The
+others go to the jobs, what streaming brought included. A frame takes
 results until their vertices and indices reach 3 MB (always at least one), so
-uploading does not make a frame late. In this way `mesh.chunks` is the meshes
-taken in the frame and `mesh` the time their jobs ran. In both ways `chunks` is
+uploading does not make a frame late; the meshes it made itself do not count.
+In this way `mesh.chunks` is the meshes that came in the frame, `mesh` the time
+the jobs of those taken ran and `mesh.edits` the time the frame spent meshing,
+in the frames that did. In both ways `chunks` is
 the time the cache's update took, and in the streamed one the gauge
 `jobs.in_flight` counts the generation and meshing jobs not yet taken. The
 window then runs `Runner::run_jobs` for 4 ms, the timing `jobs`, which does
@@ -337,16 +363,28 @@ slope-scaled bias towards the camera so that a hidden face's edge lying on a
 visible one loses the test and the black stays black. The cube painter and the
 mesh painter each walk their chunks with one function for both draws, and
 `render.triangles` stays the fill's count. The three pipelines of a shader are
-built together, so a reload of `cube` or `mesh` swaps all or none. The scene
-pass ends with the chunks' *borders* when `RenderSettings::chunk_borders` is on
-(default: in a debug build; after the x-ray edges, so they stay on top): the
+built together, so a reload of `cube` or `mesh` swaps all or none. After the
+x-ray edges come the scene's *boxes* (`SceneBox`: two corners and a color): the
+twelve edges of each, 1 px lines in its color, uploaded every frame, tested
+against the depth (`GreaterEqual`) without writing it, so what is in front hides
+them; WebGPU allows no depth bias on lines, so the caller makes a box around a
+block a little larger than the block. Then the chunks' *borders* when
+`RenderSettings::chunk_borders` is on (default: in a debug build): the
 twelve edges of each scene chunk's box, empty chunks too, 1 px lines
 (`LineList`) in one color (`lines.wgsl`), with no depth test so they show
 through the cubes, using the camera uniform and bind group of the cubes. The
 corners are `f32` from `origin` and `size`, uploaded every frame (288 bytes a
-chunk). The *ui* pass follows (below). Both `Renderer` and `Offscreen` encode
-them through one function and build the cube, mesh and line pipelines through
-one constructor each, so they cannot draw differently;
+chunk). The boxes and the borders are two pipelines of `lines.wgsl`, which a
+reload swaps both or none. The scene pass ends with the *crosshair*, when
+`Scene::crosshair` has a color: a plus in the middle of the target with a 1 px
+dark edge, over everything in the scene and under the debug UI. A pure function
+(`crosshair.rs`) gives its rectangles in whole pixels from the target's size
+(for a height `h`, thickness `max(1, round(h / 540))` and length the larger of 5
+thicknesses and `round(h / 54)`, each 1 px larger where its parity differs from
+that of the side it is centred on), drawn by `crosshair.wgsl`. The *ui* pass
+follows (below). Both `Renderer` and `Offscreen` encode them through one
+function and build the cube, mesh, line and crosshair pipelines through one
+constructor each, so they cannot draw differently;
 `Offscreen::apply_settings` takes the same `RenderSettings` (only
 `chunk_borders`, `wireframe` and `textures` mean anything there). The scene
 pass's CPU time (uploading the camera, the cubes, the meshes and the changed
@@ -499,7 +537,7 @@ before the end, or hidden or resized while frames are measured, is
 **Hot reload** (desktop, debug builds by default). The engine's shaders are
 embedded in the binary with `include_str!`, so a build needs no file at run time
 and the web has the same sources. `hive_render::SHADER_FILES` also lists each
-shader's name (`cube`, `mesh`, `lines`, `ui`) and, in a build with
+shader's name (`cube`, `mesh`, `lines`, `crosshair`, `ui`) and, in a build with
 `debug_assertions`, its source path at compile time (`CARGO_MANIFEST_DIR`).
 `hive::texture!` does the same with a texture's path. A release build carries
 neither, so it does not show the directories of the machine that built it, and
@@ -590,12 +628,19 @@ run their tests under Miri.
   (`crates/hive-worldgen/tests/fingerprint/mod.rs`), by
   `tests/determinism.rs` and by the gate `worldgen-wasm`
   (`scripts/wasm-fingerprint.mjs`).
+- `hive_physics::raycast` (`crates/hive-physics/src/raycast.rs`): the first
+  block a ray meets, up to the first chunk the caller says is not loaded (ADR
+  0022), which games call as `World::raycast` (`crates/hive/src/world.rs`);
+  `cargo bench -p hive-physics` times it. Collision is not there yet.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
   and the model for the next ones; it declares four blocks and their five
   textures (`examples/sandbox/assets/textures/`) and has two worlds. The default, `terrain.rs`, asks the engine to stream hills around the camera,
   shaped by five sliders (`--screenshot terrain`); `--world shapes` writes one chunk
   of test shapes itself, `shapes.rs` (`--screenshot chunk`, `panel`,
-  `wireframe`, `xray`). `flight.rs` plays, records and reads camera flights;
+  `wireframe`, `xray`). `editing.rs` breaks and places blocks in both worlds:
+  the buttons and their repeat, the chosen block, the outline, crosshair and
+  cube a frame gets, and the fixed edits of `--screenshot editing`.
+  `flight.rs` plays, records and reads camera flights;
   the one in `assets/flights/default.flight` is what F plays and `--benchmark`
   flies, the engine's frame-time benchmark.
 

@@ -10,8 +10,9 @@
 //! ([`only_culling`]) it builds culling meshes whatever the settings ask.
 //!
 //! A world that streams ([`World::stream`](crate::World::stream)) is meshed
-//! another way, by jobs ([`streamed`]); everything else is built in place, on
-//! the frame's thread.
+//! another way, by jobs ([`streamed`]), except that the chunks a write of the
+//! game's put out of date are meshed on the frame's thread, a few a frame (ADR
+//! 0023). Everything else is built in place, on the frame's thread.
 
 mod streamed;
 
@@ -32,10 +33,13 @@ use super::drawing::{ChunkDrawing, ChunkSettings, only_culling};
 use super::panel::CHUNKS;
 use crate::CHUNK_SIZE;
 
-/// The versions a chunk was built from: its own and its six neighbours', in the
-/// order of [`Face::ALL`]. A missing neighbour is 0, which no chunk has: the
-/// world stamps a chunk the first time it changes, from 1 (`hive-world`'s
-/// `World` docs), so a neighbour appearing or disappearing is a difference.
+/// The versions a chunk was built from: its own, and for each of its six
+/// neighbours, in the order of [`Face::ALL`], that of the border which touches
+/// it (`Chunk::border_version`, ADR 0023), all a mesh reads of a neighbour. A
+/// missing neighbour is 0. So is a border that was only ever air: the mesh is
+/// the same as with no neighbour. Any other change to a border, a neighbour
+/// appearing or disappearing included, is a difference, since versions are
+/// never reused (`hive-world`'s `World` docs).
 type SeenVersions = [u64; 7];
 
 /// What a chunk was built into: cubes or a mesh. Holding one at a time frees
@@ -197,9 +201,9 @@ impl ChunkCache {
     ///
     /// A chunk is built when it is new to the cache, when its version differs
     /// from the one last built from, when the mode differs, when (in the mesh
-    /// modes) the version of one of its six face neighbours differs or a
-    /// neighbour appeared or disappeared (a mesh reads them; `cubes` does not),
-    /// and in every
+    /// modes) the version of the border of a face neighbour that touches it
+    /// differs, a neighbour appearing or disappearing with blocks there
+    /// included (a mesh reads them; `cubes` does not), and in every
     /// frame with `settings.remesh_every_frame`. Chunks the world no longer has
     /// are dropped.
     ///
@@ -297,15 +301,17 @@ impl ChunkCache {
     }
 }
 
-/// The versions `chunk` is built from: its own, and its neighbours' when there
-/// is a `view` (the mesh modes); 0 for a neighbour that is missing and for all
-/// six in `cubes`, which reads none.
+/// The versions `chunk` is built from: its own, and its neighbours' facing
+/// borders' when there is a `view` (the mesh modes); 0 for a neighbour that is
+/// missing and for all six in `cubes`, which reads none.
 fn seen_versions(chunk: &Chunk, view: Option<&ChunkView<'_>>) -> SeenVersions {
     let mut seen = [0; 7];
     seen[0] = chunk.version();
     if let Some(view) = view {
         for (slot, face) in seen[1..].iter_mut().zip(Face::ALL) {
-            *slot = view.neighbour(face).map_or(0, Chunk::version);
+            *slot = view
+                .neighbour(face)
+                .map_or(0, |neighbour| neighbour.border_version(face.opposite()));
         }
     }
     seen
@@ -613,12 +619,83 @@ mod tests {
             let mut cache = new_cache(&world);
             assert_eq!(update(&mut cache, &world, drawing), 2);
 
-            world.set_block(at(41, 0, 0), red).unwrap();
+            // On chunk 1's -X border, which touches chunk 0.
+            world.set_block(at(32, 1, 0), red).unwrap();
             let expected = if drawing == ChunkDrawing::Cubes { 1 } else { 2 };
             assert_eq!(update(&mut cache, &world, drawing), expected, "{drawing:?}");
             // And then it is current again.
             assert_eq!(update(&mut cache, &world, drawing), 0, "{drawing:?}");
         }
+    }
+
+    /// Every cached mesh is the one a fresh mesher makes of the world, and
+    /// there is one for each chunk.
+    fn assert_fresh(cache: &ChunkCache, world: &World) {
+        let table = BlockTable::new(world.registry());
+        let chunks = cache.scene_chunks();
+        assert_eq!(chunks.len(), world.chunks().count());
+        for (cached, (pos, _)) in chunks.iter().zip(world.chunks()) {
+            let view = ChunkView::new(world, &table, pos).unwrap();
+            let mut fresh = ChunkMesh::new();
+            CullingMesher.mesh(&view, &mut fresh);
+            assert_eq!(mesh(cached), &fresh, "{pos:?}");
+        }
+    }
+
+    #[test]
+    fn an_edit_rebuilds_one_to_four_chunks_and_leaves_every_mesh_fresh() {
+        let (mut world, red, blue) = world();
+        // A full chunk and its six neighbours, full too: seven, within what the
+        // mode asked for is built for.
+        let mut full = ChunkBlocks::new();
+        full.fill(red);
+        let centre = ChunkPos::new(0, 0, 0).unwrap();
+        world.replace_chunk(centre, &full).unwrap();
+        for face in Face::ALL {
+            let [x, y, z] = face.normal();
+            let pos = ChunkPos::new(x, y, z).unwrap();
+            world.replace_chunk(pos, &full).unwrap();
+        }
+        let mut cache = new_cache(&world);
+        assert_eq!(update(&mut cache, &world, ChunkDrawing::CullingMesh), 7);
+        assert_fresh(&cache, &world);
+
+        // In the middle, on a face, an edge and a corner of the centre chunk.
+        let cases = [
+            (at(10, 11, 12), 1),
+            (at(31, 11, 12), 2),
+            (at(0, 31, 12), 3),
+            (at(31, 31, 31), 4),
+            (at(0, 0, 0), 4),
+        ];
+        for (block, expected) in cases {
+            for id in [BlockId::AIR, blue] {
+                world.set_block(block, id).unwrap();
+                let built = update(&mut cache, &world, ChunkDrawing::CullingMesh);
+                assert_eq!(built, expected, "{block:?}");
+                assert_fresh(&cache, &world);
+            }
+        }
+
+        // A neighbour disappears: the centre alone shows its border again.
+        let east = ChunkPos::new(1, 0, 0).unwrap();
+        world.replace_chunk(east, &ChunkBlocks::new()).unwrap();
+        assert_eq!(update(&mut cache, &world, ChunkDrawing::CullingMesh), 1);
+        assert_fresh(&cache, &world);
+
+        // It appears again, made by one block that touches the centre: itself
+        // and the centre.
+        world.set_block(at(32, 11, 12), red).unwrap();
+        assert_eq!(update(&mut cache, &world, ChunkDrawing::CullingMesh), 2);
+        assert_fresh(&cache, &world);
+
+        // And one that appears away from the border: the centre reads the air
+        // it read before.
+        world.replace_chunk(east, &ChunkBlocks::new()).unwrap();
+        update(&mut cache, &world, ChunkDrawing::CullingMesh);
+        world.set_block(at(40, 11, 12), red).unwrap();
+        assert_eq!(update(&mut cache, &world, ChunkDrawing::CullingMesh), 1);
+        assert_fresh(&cache, &world);
     }
 
     #[test]

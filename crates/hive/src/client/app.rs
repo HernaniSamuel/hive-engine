@@ -51,6 +51,7 @@ use super::map::ColumnMap;
 use super::panel::{JOBS, PRESENT, RENDER, ReloadFailures, SIM};
 use super::scene::scene_of;
 use super::stats::FrameStats;
+use super::target::target_box;
 use super::textures;
 use super::{RunError, UserEvent};
 use crate::math::Vec2;
@@ -518,7 +519,8 @@ impl<G: Game> App<G> {
             self.chunk_cache
                 .update(self.runner.world(), self.chunk_settings, &mut self.metrics);
             let chunks = self.chunk_cache.scene_chunks();
-            let scene = scene_of(&self.frame, &mut self.instances, &chunks);
+            let target = target_box(self.runner.world(), &self.frame);
+            let scene = scene_of(&self.frame, &mut self.instances, &chunks, target.as_slice());
             let stopwatch = Stopwatch::start();
             let result = renderer.render(
                 &scene,

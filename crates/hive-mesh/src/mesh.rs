@@ -2,7 +2,9 @@
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::face::{CORNERS, Face};
+use hive_world::Face;
+
+use crate::face::CORNERS;
 
 /// One vertex of a chunk mesh, 32 bytes, with exactly the layout of the vertex
 /// buffer `hive-render` uploads: there is no conversion between the two

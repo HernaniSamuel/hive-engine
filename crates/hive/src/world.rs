@@ -6,7 +6,8 @@ use std::fmt;
 use std::time::Duration;
 
 use hive_jobs::Jobs;
-use hive_world::{BlockId, BlockRegistry, ColumnPos, WorldError, WorldPos};
+use hive_physics::{Ray, RayHit};
+use hive_world::{BlockId, BlockRegistry, ChunkPos, ColumnPos, WorldError, WorldPos};
 use hive_worldgen::WorldGenDef;
 
 use crate::streaming::{ColumnStatus, StreamArea, StreamError, Streaming};
@@ -124,6 +125,13 @@ impl World {
         self.streaming.is_loaded(column)
     }
 
+    /// The world's version once streaming had stored the chunk at `pos`, as
+    /// [`Streaming::arrived`]: a later version there is the game's write.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn arrived(&self, pos: ChunkPos) -> Option<u64> {
+        self.streaming.arrived(pos)
+    }
+
     /// A number that grows each time the set of loaded columns changes.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn loaded_changes(&self) -> u64 {
@@ -187,6 +195,23 @@ impl World {
         self.inner.block(pos)
     }
 
+    /// The first block that is not air along `ray`, or `None`: what a player
+    /// looks at, for breaking it or placing against it (ADR 0022). A game
+    /// casts it in [`Game::tick`](crate::Game::tick).
+    ///
+    /// The ray ends, with no hit, at the first chunk it enters whose column is
+    /// not loaded ([`is_loaded`](Self::is_loaded)), since what is behind is
+    /// unknown; so both blocks of a hit can be written. A block met at exactly
+    /// [`Ray::reach`] counts, and a reach above 1024 blocks is cut to it.
+    ///
+    /// There is no hit, too, for a direction that is zero or not finite, an
+    /// origin that is not finite or outside the `i32` blocks, or a reach that
+    /// is NaN or negative.
+    pub fn raycast(&self, ray: &Ray) -> Option<RayHit> {
+        let loaded = |pos: ChunkPos| self.streaming.is_loaded(pos.column());
+        hive_physics::raycast(&self.inner, loaded, ray)
+    }
+
     /// Writes one block.
     ///
     /// # Errors
@@ -230,7 +255,9 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::Vec3;
     use hive_world::{BlockProperties, RegistryBuilder};
+    use hive_worldgen::TerrainDef;
 
     fn world() -> (World, BlockId) {
         let mut builder = RegistryBuilder::new();
@@ -257,6 +284,50 @@ mod tests {
         assert_eq!(world.block(WorldPos::new(0, 40, 7)), BlockId::AIR);
         // The wrapped world holds the same block, for the engine's systems.
         assert_eq!(world.inner().block(at), stone);
+    }
+
+    #[test]
+    fn a_ray_stops_at_a_column_that_is_not_loaded() {
+        let (mut world, stone) = world();
+        let def = WorldGenDef {
+            seed: 1,
+            terrain: TerrainDef {
+                base_height: 16.0,
+                amplitude: 0.0,
+                wavelength: 64.0,
+                octaves: 1,
+                roughness: 0.5,
+                soil_depth: 3,
+                surface: stone,
+                soil: stone,
+                rock: stone,
+            },
+        };
+        // Radius 0 loads the columns within 1 of the centre's: x below 64.
+        let area = StreamArea {
+            center: WorldPos::new(0, 0, 0),
+            radius: 0,
+            layers: [0, 0],
+        };
+        world.stream(&def, &area).unwrap();
+        world.finish_loading();
+        assert!(!world.is_loaded(WorldPos::new(64, 40, 0)));
+
+        // Solid ground past the boundary, which only the engine can write. The
+        // ray runs above the terrain, so it meets nothing else.
+        let behind = WorldPos::new(70, 40, 0);
+        world.inner.set_blocks(&[(behind, stone)]).unwrap();
+        let ray = Ray {
+            origin: Vec3::new(0.5, 40.5, 0.5),
+            direction: Vec3::X,
+            reach: 100.0,
+        };
+        assert_eq!(world.raycast(&ray), None);
+
+        // The last loaded block before it is still met.
+        let last = WorldPos::new(63, 40, 0);
+        world.set_block(last, stone).unwrap();
+        assert_eq!(world.raycast(&ray).map(|hit| hit.block), Some(last));
     }
 
     #[test]

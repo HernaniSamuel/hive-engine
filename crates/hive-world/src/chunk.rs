@@ -1,6 +1,6 @@
 //! A chunk's [`CHUNK_SIZE`]³ blocks: [`ChunkBlocks`], which anyone may write,
-//! and [`Chunk`], the blocks a world holds with the version of their last
-//! change.
+//! and [`Chunk`], the blocks a world holds with the versions of their last
+//! changes, whole and per border.
 //!
 //! Outside this crate a [`Chunk`] is read-only; only [`World`](crate::World)
 //! writes it, so it can stamp the version (ADR 0013).
@@ -8,6 +8,7 @@
 use std::fmt;
 
 use crate::coords::{CHUNK_SIZE, LocalPos};
+use crate::face::Face;
 use crate::registry::BlockId;
 
 /// Blocks in a chunk.
@@ -102,23 +103,28 @@ impl fmt::Debug for ChunkBlocks {
     }
 }
 
-/// A chunk of a world: [`CHUNK_SIZE`]³ blocks and the version of their last
-/// change.
+/// A chunk of a world: [`CHUNK_SIZE`]³ blocks, the version of their last
+/// change and one of the last change to each border.
 ///
-/// It is only read outside the crate: [`get`], [`blocks`] and [`version`]. The
+/// It is only read outside the crate: [`get`], [`blocks`], [`version`] and
+/// [`border_version`]. The
 /// storage is private (contract 1), as [`ChunkBlocks`]'s is.
 ///
-/// A clone copies the 64 KiB and keeps the version: it is the same content.
+/// A clone copies the 64 KiB and keeps the versions: it is the same content.
 /// [`World::share_chunk`](crate::World::share_chunk) shares one without
 /// copying.
 ///
 /// [`get`]: Chunk::get
 /// [`blocks`]: Chunk::blocks
 /// [`version`]: Chunk::version
+/// [`border_version`]: Chunk::border_version
 #[derive(Clone)]
 pub struct Chunk {
     blocks: ChunkBlocks,
     version: u64,
+    /// The version of the last change to each border, indexed by
+    /// [`Face::index`].
+    borders: [u64; 6],
 }
 
 impl Chunk {
@@ -128,6 +134,7 @@ impl Chunk {
         Self {
             blocks: ChunkBlocks::new(),
             version: 0,
+            borders: [0; 6],
         }
     }
 
@@ -136,6 +143,7 @@ impl Chunk {
         Self {
             blocks: blocks.clone(),
             version,
+            borders: [version; 6],
         }
     }
 
@@ -158,8 +166,20 @@ impl Chunk {
         self.version
     }
 
-    /// Writes `id` at `local` and says whether the block changed. The version
-    /// is the caller's to stamp.
+    /// The version of the last change to the border on `face`: the layer of
+    /// 32 × 32 blocks touching that face of the chunk, which is all of this
+    /// chunk that the mesh of the neighbour across `face` reads (ADR 0023).
+    ///
+    /// It is 0 while that layer has only ever been air, as for a missing
+    /// neighbour, and rightly: the neighbour's mesh is the same either way. A
+    /// chunk replaced or restored whole takes its new version on all six,
+    /// changed or not.
+    pub fn border_version(&self, face: Face) -> u64 {
+        self.borders[face.index() as usize]
+    }
+
+    /// Writes `id` at `local` and says whether the block changed. The versions
+    /// are the caller's to stamp.
     pub(crate) fn set(&mut self, local: LocalPos, id: BlockId) -> bool {
         let changed = self.blocks.get(local) != id;
         self.blocks.set(local, id);
@@ -171,13 +191,37 @@ impl Chunk {
         &self.blocks
     }
 
-    /// Copies `blocks` over the chunk's. The version is the caller's to stamp.
+    /// Copies `blocks` over the chunk's. The versions are the caller's to
+    /// stamp.
     pub(crate) fn replace(&mut self, blocks: &ChunkBlocks) {
         self.blocks.copy_from(blocks);
     }
 
+    /// Stamps the chunk's version, and no border's.
     pub(crate) fn set_version(&mut self, version: u64) {
         self.version = version;
+    }
+
+    /// Stamps the borders that hold the block at `local`: none for a block
+    /// inside, up to three for a corner.
+    pub(crate) fn stamp_borders(&mut self, local: LocalPos, version: u64) {
+        let at = [local.x(), local.y(), local.z()];
+        for face in Face::ALL {
+            let layer = if face.is_positive() {
+                CHUNK_SIZE - 1
+            } else {
+                0
+            };
+            if i32::from(at[face.axis()]) == layer {
+                self.borders[face.index() as usize] = version;
+            }
+        }
+    }
+
+    /// Stamps the chunk and all six borders, for a chunk written whole.
+    pub(crate) fn stamp_whole(&mut self, version: u64) {
+        self.version = version;
+        self.borders = [version; 6];
     }
 }
 
@@ -219,6 +263,7 @@ mod tests {
     fn a_new_chunk_is_air_at_version_zero() {
         let chunk = Chunk::new();
         assert_eq!(chunk.version(), 0);
+        assert!(Face::ALL.iter().all(|&f| chunk.border_version(f) == 0));
         assert!(chunk.blocks().all(|(_, b)| b == BlockId::AIR));
     }
 

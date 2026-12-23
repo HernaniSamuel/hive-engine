@@ -3,9 +3,8 @@
 
 use std::sync::Arc;
 
-use hive_world::{Chunk, ChunkPos, World};
+use hive_world::{Chunk, ChunkPos, Face, World};
 
-use crate::face::Face;
 use crate::table::BlockTable;
 
 /// A chunk, the chunks that share a face with it and the [`BlockTable`]: all a
@@ -15,6 +14,12 @@ use crate::table::BlockTable;
 /// outside [`ChunkPos::MIN`]`..=`[`ChunkPos::MAX`]) is `None`, and a mesher
 /// reads it as air. The 20 chunks that touch only at an edge or a corner are
 /// not here: they matter only to per-vertex ambient occlusion (phase 3).
+///
+/// Of a neighbour, a mesher reads only its border that touches the chunk, the
+/// layer of the [`Face::opposite`] face: a cached mesh is rebuilt when that
+/// layer's [`Chunk::border_version`] changes and at no other edit of the
+/// neighbour (ADR 0023). A mesher that needs to read deeper changes that rule
+/// with it, or its meshes go stale.
 #[derive(Clone, Copy, Debug)]
 pub struct ChunkView<'a> {
     chunk: &'a Chunk,
@@ -43,7 +48,8 @@ impl<'a> ChunkView<'a> {
         self.chunk
     }
 
-    /// The chunk across `face`, or `None` if there is none.
+    /// The chunk across `face`, or `None` if there is none. A mesher reads only
+    /// the layer of blocks touching this chunk (see [`ChunkView`]).
     pub fn neighbour(&self, face: Face) -> Option<&'a Chunk> {
         self.neighbours[face.index() as usize]
     }

@@ -1,8 +1,6 @@
 //! What meshing needs to know about each block, in flat tables.
 
-use hive_world::{BlockId, BlockRegistry};
-
-use crate::face::Face;
+use hive_world::{BlockId, BlockRegistry, Face};
 
 /// The layer number of a face that shows no texture: a block without textures,
 /// or an id the table does not know. It is past every layer of a texture array,

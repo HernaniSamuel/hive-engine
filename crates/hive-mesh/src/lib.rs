@@ -20,7 +20,8 @@
 //!   as it is. A [`ChunkMesh`] is quads (4 vertices and 6 `u32` indices
 //!   each, in a fixed pattern its docs state); [`ChunkMesh::push_quad`]
 //!   keeps it.
-//! - [`Face`]: the six faces in the order of `cube.wgsl`.
+//! - [`Face`]: the six faces in the order of `cube.wgsl`, re-exported from
+//!   `hive-world`.
 //! - [`BlockTable`]: whether each block is opaque, its color and the texture
 //!   of each face ([`NO_TEXTURE`] for none), built once from the frozen
 //!   registry so the meshing loop touches no `String`.
@@ -37,7 +38,8 @@
 //!   the shader takes the coordinates from the position.
 //! - It records no metric: the caller times the call (it owns the frame).
 //! - It does not cache, schedule or version meshes: whoever meshes remeshes a
-//!   chunk when its version, or a neighbour's, changes (ADR 0013), on whatever
+//!   chunk when its version, or a neighbour's facing border version
+//!   (`Chunk::border_version`), changes (ADRs 0013, 0023), on whatever
 //!   thread it likes (`hive` meshes a streamed world in jobs, from a
 //!   [`ChunkSnapshot`]). Greedy meshing and a packed vertex are phase 2 and
 //!   ambient occlusion phase 3.
@@ -63,12 +65,15 @@ mod table;
 mod view;
 
 pub use culling::CullingMesher;
-pub use face::Face;
 pub use mesh::{ChunkMesh, MeshVertex};
 pub use metrics::{MESH, MESH_CHUNKS};
 pub use naive::NaiveMesher;
 pub use table::{BlockTable, NO_TEXTURE};
 pub use view::{ChunkSnapshot, ChunkView};
+
+/// Defined in `hive-world`, which versions a chunk's borders by it (ADR 0023),
+/// and re-exported here for the users of meshes.
+pub use hive_world::Face;
 
 /// Turns one chunk into a mesh (ADR 0014).
 ///

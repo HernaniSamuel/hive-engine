@@ -1,5 +1,5 @@
 //! What the renderer is asked to draw: a camera, some cubes, chunks kept on the
-//! GPU (as cubes or as meshes), a clear color.
+//! GPU (as cubes or as meshes), outlined boxes, a crosshair, a clear color.
 //!
 //! Plain data in world space (ADR 0010: right-handed, +Y up, a camera with the
 //! identity rotation looks along −Z), and the one function that turns the
@@ -77,6 +77,29 @@ pub struct Scene<'a> {
     /// buffer, drawn once, and uploads on every frame its versions differ.
     /// Chunks the scene lacks are freed whatever else it holds.
     pub chunks: &'a [SceneChunk<'a>],
+    /// The boxes whose twelve edges are drawn, hidden where a cube or a chunk
+    /// is in front of them. Uploaded every frame.
+    pub boxes: &'a [SceneBox],
+    /// The color, linear RGB, of a crosshair drawn in the middle of the target
+    /// with a dark edge around it, over everything in the scene and under the
+    /// debug UI; `None` draws none.
+    pub crosshair: Option<[f32; 3]>,
+}
+
+/// A box outlined by its twelve edges, 1 px lines, in world space.
+///
+/// The edges are tested against the depth of what was drawn (they show where
+/// they are no farther) and write none. There is no depth bias (WebGPU allows
+/// none on lines), so a box around a cube must be a little larger than the
+/// cube, or its edges and the cube's faces fight for the same depth.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneBox {
+    /// The corner with the smallest coordinates.
+    pub min: [f32; 3],
+    /// The corner with the largest coordinates.
+    pub max: [f32; 3],
+    /// The color of the edges, linear RGB.
+    pub color: [f32; 3],
 }
 
 /// What a [`SceneChunk`] is drawn from.

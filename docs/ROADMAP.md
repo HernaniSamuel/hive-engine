@@ -59,7 +59,7 @@ M11 writes them to disk; shaders, which have no `i64` in WebGPU, keep getting
   *You see:* a hilly landscape to fly over; noise parameters on sliders, the terrain regenerating as they move.
 - [x] **M7 Streaming.** `hive-jobs`: chunks load and unload around the camera; a recorded camera flight, used as demo and as benchmark.
   *You see:* endless flight with no frame spikes above budget; chunk states as colors in a debug view; a frame-time graph.
-- [ ] **M8 Editing.** `hive-physics` raycast: break and place blocks.
+- [x] **M8 Editing.** `hive-physics` raycast: break and place blocks.
   *You see:* the targeted block outlined; blocks break and appear, the chunk remeshed within one frame.
 - [ ] **M8b Vertical streaming.** Chunks load and unload around the centre in y too, instead of whole columns of a fixed range of heights: solid ground however deep, air however high, edits kept when a chunk leaves and returns. A new ADR supersedes ADR 0021; it settles what "loaded" means for a chunk, which M9 (collision) and M11 (the save format) build on. Block and chunk coordinates move from `i32` to `i64`, proposed in an ADR with a benchmark before and after.
   *You see:* fly down through the ground and up into the sky with no end and no frame spikes above budget; the debug map shows the chunks above and below too.

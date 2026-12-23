@@ -21,7 +21,13 @@
 //! ([`ChunkDrawing`], chosen live in the panel's `chunks` group, [`drawing`]),
 //! rebuilt only when the chunk or a neighbour it reads changes. A streamed
 //! world's are meshed by jobs, and a frame takes only so many bytes of them,
-//! so that no frame waits.
+//! so that no frame waits for a mesher, except for the chunks a write of the
+//! game's put out of date: a frame meshes a few of those itself, so that an
+//! edit is drawn at once (ADR 0023).
+//!
+//! A [`Frame`](crate::Frame) that names a target has the block in the middle
+//! of its view outlined: [`target`] casts that ray in the world, each frame,
+//! for the window and for screenshots alike (ADR 0022).
 //!
 //! The game's textures are decoded into one texture array right after `init`,
 //! before any window or device ([`textures`]); [`app`] keeps it and hands it to
@@ -48,6 +54,7 @@ mod panel;
 mod scene;
 mod screenshot;
 mod stats;
+mod target;
 mod textures;
 
 use std::cell::RefCell;

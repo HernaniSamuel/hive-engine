@@ -17,6 +17,8 @@
 //!   [`WorldPos::local`], [`ChunkPos::column`], [`ChunkPos::origin`],
 //!   [`ChunkPos::block`]). Chunks are cubes of [`CHUNK_SIZE`] blocks; a column
 //!   is the chunks that share an `x` and a `z`.
+//! - [`Face`]: the six faces of a block or a chunk, which meshes and border
+//!   versions are named by.
 //! - [`is_valid_name`]: the one rule for `namespace:name` identifiers (blocks,
 //!   actions, parameters).
 //! - [`RegistryBuilder`] and [`BlockRegistry`]: the blocks a game declares, by
@@ -28,7 +30,8 @@
 //!   [`TextureId`], at most [`MAX_TEXTURES`], which [`BlockTextures`] names per
 //!   face in a block's properties. Textures have their own names.
 //! - [`Chunk`]: [`CHUNK_SIZE`]³ blocks, read-only outside the crate, with the
-//!   version of its last change.
+//!   version of its last change and, per [`Face`], of the last change to the
+//!   border of blocks touching it ([`Chunk::border_version`], ADR 0023).
 //! - [`ChunkBlocks`]: the blocks of a chunk without a version, which other
 //!   crates may write and reuse.
 //! - [`World`]: the chunks of a game, made by the first non-air write into
@@ -64,6 +67,8 @@
 //! - Chunk versions are above 0 and no two changes of one world share one,
 //!   even for the same chunk; reading a missing chunk gives air, and a chunk
 //!   is never made by writing air.
+//! - A border version is at most the chunk's version, and 0 only while that
+//!   layer has been air since the chunk was made block by block.
 //! - A chunk someone else holds never changes: a write to it goes to a copy
 //!   that takes its place in the world.
 //! - A write with an id the world's registry did not give is refused, and a
@@ -74,12 +79,14 @@
 
 mod chunk;
 mod coords;
+mod face;
 mod name;
 mod registry;
 mod world;
 
 pub use chunk::{Chunk, ChunkBlocks};
 pub use coords::{CHUNK_SIZE, ChunkPos, ColumnPos, LocalPos, WorldPos};
+pub use face::Face;
 pub use name::is_valid_name;
 pub use registry::{
     BlockId, BlockProperties, BlockRegistry, BlockTextures, MAX_TEXTURES, RegistryBuilder,

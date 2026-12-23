@@ -1,9 +1,8 @@
 //! The face-culling mesher: a face is emitted unless an opaque block hides it.
 
-use hive_world::{BlockId, CHUNK_SIZE, LocalPos};
+use hive_world::{BlockId, CHUNK_SIZE, Face, LocalPos};
 
 use crate::Mesher;
-use crate::face::Face;
 use crate::mesh::ChunkMesh;
 use crate::view::ChunkView;
 

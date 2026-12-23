@@ -594,6 +594,8 @@ mod tests {
                     camera,
                     cubes,
                     chunks: &[],
+                    boxes: &[],
+                    crosshair: None,
                 },
                 None,
                 &mut Metrics::new(),
@@ -670,6 +672,8 @@ mod tests {
                 camera: origin_camera(),
                 cubes: &cubes,
                 chunks: &[],
+                boxes: &[],
+                crosshair: None,
             },
         );
         assert!(dark_near(&rgba, diagonal), "no edge on the diagonal");
@@ -689,6 +693,8 @@ mod tests {
                 camera: origin_camera(),
                 cubes: &cubes,
                 chunks: &[],
+                boxes: &[],
+                crosshair: None,
             },
         );
         assert!(!dark_near(&rgba, diagonal));
@@ -706,6 +712,8 @@ mod tests {
                 camera,
                 cubes,
                 chunks: &[],
+                boxes: &[],
+                crosshair: None,
             },
         );
         rgba
@@ -826,6 +834,8 @@ mod tests {
                     camera: origin_camera(),
                     cubes: &cubes,
                     chunks: &[],
+                    boxes: &[],
+                    crosshair: None,
                 },
             );
             triangles.push(gauge(&metrics, crate::RENDER_TRIANGLES));
@@ -1067,6 +1077,8 @@ mod tests {
                 camera: origin_camera(),
                 cubes: &[],
                 chunks,
+                boxes: &[],
+                crosshair: None,
             },
         );
         (rgba, gauge(&metrics, crate::RENDER_CHUNK_UPLOADS))
@@ -1182,6 +1194,8 @@ mod tests {
                     camera: origin_camera(),
                     cubes: &far,
                     chunks: &chunks,
+                    boxes: &[],
+                    crosshair: None,
                 },
                 None,
                 &mut metrics,
@@ -1204,6 +1218,8 @@ mod tests {
                     camera: origin_camera(),
                     cubes: &[],
                     chunks: &[],
+                    boxes: &[],
+                    crosshair: None,
                 },
                 None,
                 &mut metrics,

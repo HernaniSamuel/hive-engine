@@ -52,6 +52,11 @@ impl std::error::Error for WorldError {}
 /// earlier change's, and a reader that kept the version it last saw finds
 /// changed chunks by comparing.
 ///
+/// Each border of a chunk has a version too
+/// ([`Chunk::border_version`]): [`World::set_blocks`] stamps those of the
+/// blocks it changed, and [`World::replace_chunk`] and
+/// [`World::restore_chunk`] all six.
+///
 /// # Sharing
 ///
 /// Chunks are held in [`Arc`]s, so [`World::share_chunk`] gives one away
@@ -109,7 +114,8 @@ impl World {
     }
 
     /// Writes blocks in order, so a later entry for a position wins, as one
-    /// change with one version (see [`World`]).
+    /// change with one version (see [`World`]). The borders that hold a changed
+    /// block take it too.
     ///
     /// # Errors
     ///
@@ -153,7 +159,10 @@ impl World {
             // Copies the chunk first if someone else holds it.
             let chunk = Arc::make_mut(chunk);
             for &(pos, id) in run {
-                chunk.set(pos.local(), id);
+                let local = pos.local();
+                if chunk.set(local, id) {
+                    chunk.stamp_borders(local, stamp);
+                }
             }
             chunk.set_version(stamp);
             changed_any = true;
@@ -170,7 +179,8 @@ impl World {
     /// Blocks equal to the ones there change nothing: no version is taken. That
     /// includes all air where there is no chunk, and all air over a chunk
     /// already emptied block by block, which therefore stays. Otherwise the
-    /// chunk is stamped with a new version, or, if `blocks` is all air, removed.
+    /// chunk and its six borders are stamped with a new version, or, if
+    /// `blocks` is all air, it is removed.
     ///
     /// # Errors
     ///
@@ -200,7 +210,7 @@ impl World {
             self.chunks.remove(&pos);
         } else if let Some(chunk) = self.chunks.get_mut(&pos).and_then(Arc::get_mut) {
             chunk.replace(blocks);
-            chunk.set_version(self.version);
+            chunk.stamp_whole(self.version);
         } else {
             // No chunk, or one someone else holds: a new one, rather than a
             // copy of blocks about to be overwritten.
@@ -233,8 +243,8 @@ impl World {
         Some(chunk)
     }
 
-    /// Puts `chunk` at `pos`, in place of any there, stamped with a new
-    /// version: the way back for one that [`World::remove_chunk`] gave. Its
+    /// Puts `chunk` at `pos`, in place of any there, stamped, borders
+    /// included, with a new version: the way back for one that [`World::remove_chunk`] gave. Its
     /// blocks are not copied unless someone else still holds it, and then the
     /// holder's keeps its version.
     ///
@@ -251,7 +261,7 @@ impl World {
             "restored chunk holds {unknown:?}, which is not in the world's registry"
         );
         self.version += 1;
-        Arc::make_mut(&mut chunk).set_version(self.version);
+        Arc::make_mut(&mut chunk).stamp_whole(self.version);
         self.chunks.insert(pos, chunk);
     }
 
@@ -276,7 +286,7 @@ impl fmt::Debug for World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BlockProperties, LocalPos, RegistryBuilder};
+    use crate::{BlockProperties, Face, LocalPos, RegistryBuilder};
 
     const GREY: BlockProperties = BlockProperties {
         color: [0.5; 3],
@@ -603,6 +613,99 @@ mod tests {
         // The counter did not move either.
         world.set_block(at(1, 0, 0), stone).unwrap();
         assert_eq!(world.chunk(held).unwrap().version(), before + 1);
+    }
+
+    /// The faces of the chunk at `pos` whose border has the version `stamp`.
+    fn stamped(world: &World, pos: ChunkPos, stamp: u64) -> Vec<Face> {
+        let chunk = world.chunk(pos).unwrap();
+        Face::ALL
+            .into_iter()
+            .filter(|&face| chunk.border_version(face) == stamp)
+            .collect()
+    }
+
+    #[test]
+    fn a_block_stamps_the_borders_that_hold_it() {
+        use Face::{NegX, NegY, NegZ, PosX, PosY, PosZ};
+        let cases: [([i32; 3], &[Face]); 8] = [
+            // Inside, on a face, an edge and a corner, at both ends.
+            ([5, 6, 7], &[]),
+            ([0, 6, 7], &[NegX]),
+            ([5, 31, 7], &[PosY]),
+            ([31, 6, 0], &[PosX, NegZ]),
+            ([0, 0, 7], &[NegX, NegY]),
+            ([31, 31, 31], &[PosX, PosY, PosZ]),
+            ([0, 0, 0], &[NegX, NegY, NegZ]),
+            ([30, 1, 30], &[]),
+        ];
+        for ([x, y, z], faces) in cases {
+            let (mut world, stone, _) = world();
+            // In a chunk at negative coordinates, where the local position is
+            // not the remainder of a division.
+            let pos = chunk_at(-1, -2, 3);
+            let origin = pos.origin();
+            let block = at(origin.x + x, origin.y + y, origin.z + z);
+            world.set_block(block, stone).unwrap();
+            let stamp = world.version();
+            assert_eq!(stamped(&world, pos, stamp), faces, "{x} {y} {z}");
+            // The other borders were only ever air.
+            assert_eq!(stamped(&world, pos, 0).len(), 6 - faces.len());
+
+            // Turning it to air changes the same layers again.
+            world.set_block(block, BlockId::AIR).unwrap();
+            assert_eq!(stamped(&world, pos, stamp + 1), faces, "{x} {y} {z}");
+        }
+    }
+
+    #[test]
+    fn writing_the_same_block_stamps_no_border() {
+        let (mut world, stone, _) = world();
+        let pos = chunk_at(0, 0, 0);
+        world.set_block(at(0, 0, 0), stone).unwrap();
+        let chunk = world.chunk(pos).unwrap();
+        let before = Face::ALL.map(|face| chunk.border_version(face));
+
+        world.set_block(at(0, 0, 0), stone).unwrap();
+        world.set_block(at(31, 31, 31), BlockId::AIR).unwrap();
+        // A batch that does change the chunk, inside it, beside a block that is
+        // written again as it is.
+        world
+            .set_blocks(&[(at(0, 0, 0), stone), (at(5, 5, 5), stone)])
+            .unwrap();
+        let chunk = world.chunk(pos).unwrap();
+        assert_eq!(Face::ALL.map(|face| chunk.border_version(face)), before);
+        assert_eq!(chunk.version(), world.version());
+    }
+
+    #[test]
+    fn replacing_and_restoring_a_chunk_stamp_all_six_borders() {
+        let (mut world, stone, _) = world();
+        let pos = chunk_at(0, 0, 0);
+        // No block of it on any border.
+        let mut inside = ChunkBlocks::new();
+        inside.set(LocalPos::new(5, 5, 5).unwrap(), stone);
+
+        // A new chunk.
+        world.replace_chunk(pos, &inside).unwrap();
+        assert_eq!(stamped(&world, pos, world.version()), Face::ALL);
+
+        // In place.
+        inside.set(LocalPos::new(6, 5, 5).unwrap(), stone);
+        world.replace_chunk(pos, &inside).unwrap();
+        assert_eq!(stamped(&world, pos, world.version()), Face::ALL);
+
+        // In place of one someone else holds, which keeps its own.
+        let held = world.share_chunk(pos).unwrap();
+        let held_version = held.version();
+        inside.set(LocalPos::new(7, 5, 5).unwrap(), stone);
+        world.replace_chunk(pos, &inside).unwrap();
+        assert_eq!(stamped(&world, pos, world.version()), Face::ALL);
+        assert_eq!(held.border_version(Face::PosX), held_version);
+
+        // Restored.
+        let removed = world.remove_chunk(pos).unwrap();
+        world.restore_chunk(pos, removed);
+        assert_eq!(stamped(&world, pos, world.version()), Face::ALL);
     }
 
     #[test]
