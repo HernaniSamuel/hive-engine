@@ -19,8 +19,8 @@ Game API) keeps it possible, and its planner records how. The first to need a
 decision writes the ADR.
 
 **Intention: a world practically infinite in every direction**, up and down
-included: no artificial limit on height or depth, only that of the coordinates
-(`i32` blocks on each axis). M8b removes the fixed range of heights that
+included: no artificial limit on height or depth, only that of the block
+coordinates. M8b removes the fixed range of heights that
 streaming has since M7; until then no milestone adds a new dependence on whole
 columns or on that range, and after it none brings one back.
 
@@ -32,8 +32,9 @@ camera, and give positions a chunk part), and block coordinates are `i32`, about
 2.1 million km each way at 1 m a block. Each milestone that touches positions
 or fixes a coordinate in a format (M8b streaming, M9 physics, M11 saves, M12 the
 module API, phase 4 the network) weighs both, and its planner records how it
-keeps larger scales possible. Whether `i32` stays is decided at the latest
-before M11 writes it to disk.
+keeps larger scales possible. M8b's ADR proposes `i64` block coordinates, before
+M11 writes them to disk; shaders, which have no `i64` in WebGPU, keep getting
+`f32`.
 
 ## Phase 0 — Foundation
 
@@ -60,7 +61,7 @@ before M11 writes it to disk.
   *You see:* endless flight with no frame spikes above budget; chunk states as colors in a debug view; a frame-time graph.
 - [ ] **M8 Editing.** `hive-physics` raycast: break and place blocks.
   *You see:* the targeted block outlined; blocks break and appear, the chunk remeshed within one frame.
-- [ ] **M8b Vertical streaming.** Chunks load and unload around the centre in y too, instead of whole columns of a fixed range of heights: solid ground however deep, air however high, edits kept when a chunk leaves and returns. A new ADR supersedes ADR 0021; it settles what "loaded" means for a chunk, which M9 (collision) and M11 (the save format) build on.
+- [ ] **M8b Vertical streaming.** Chunks load and unload around the centre in y too, instead of whole columns of a fixed range of heights: solid ground however deep, air however high, edits kept when a chunk leaves and returns. A new ADR supersedes ADR 0021; it settles what "loaded" means for a chunk, which M9 (collision) and M11 (the save format) build on. Block and chunk coordinates move from `i32` to `i64`, proposed in an ADR with a benchmark before and after.
   *You see:* fly down through the ground and up into the sky with no end and no frame spikes above budget; the debug map shows the chunks above and below too.
 - [ ] **M9 Player.** AABB collision, gravity, walking; movement as a pure function of state and input (ADR 0004).
   *You see:* walk and jump on the terrain without falling through; collision boxes in a debug view.
