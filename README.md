@@ -77,6 +77,15 @@ inside it fails. Install Trunk instead from its prebuilt binary (the
 `PATH`), or build it with a newer toolchain:
 `cargo +stable install trunk --locked`.
 
+To give a build to others, use the script below, not `cargo build --release`:
+a plain release binary holds the paths of the machine that built it, the user's
+name among them. It writes `target/dist/release/sandbox` (`.exe` on Windows)
+and `target/dist/web`, and fails if such a path is left.
+
+```sh
+sh scripts/dist.sh          # or: native, web
+```
+
 Click the canvas once to give it the keyboard. Once a second the log (the
 browser console on the web) prints ticks, frames and the most ticks run in
 one frame.
