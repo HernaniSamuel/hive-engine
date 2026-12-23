@@ -904,9 +904,8 @@ impl<G: Game> ApplicationHandler<UserEvent> for App<G> {
     ) {
         if let DeviceEvent::MouseMotion { delta: (x, y) } = event {
             self.poll_pointer_lock();
-            // The web sends this for every pointer move, locked or not.
-            if self.capture.is_captured() {
-                self.runner.input_look(Vec2::new(x as f32, y as f32));
+            if let Some(delta) = self.capture.motion(Vec2::new(x as f32, y as f32)) {
+                self.runner.input_look(delta);
             }
         }
     }
