@@ -1,0 +1,198 @@
+# Plan: M8b Vertical streaming
+
+Status: Approved
+ADRs: 0024, 0025
+Implementer model: sonnet
+Goal: chunks load and unload around the centre in y too, with no limit on height or depth, and block coordinates become `i64`.
+
+You see:
+- `cargo run --release -p sandbox`: fly down through the ground and up into the
+  sky with no end. The amplitude and wavelength sliders now make mountains more
+  than 200 m from valley to peak. Breaking blocks underground digs into solid
+  rock at any depth.
+- The debug map has two views, from above and from the side, so the chunks above
+  and below show their state.
+- Scenes for the agents: `terrain`, `streaming` (both views of the map), and the
+  new `mountains`.
+
+Done when:
+- The gate passes, with the committed hashes of generated chunks unchanged.
+- An edit made at y = −5000 and one at y = 5000 are still there after flying 40
+  chunks away and back (test).
+- With the sandbox's default terrain, centre at y = 64 and radius 12, at most
+  1100 loaded chunks are stored as 64 KiB, also after the definition changes and
+  changes back (test in `hive`, with the sandbox's defaults copied; 988 in the
+  prototype).
+- `--benchmark` (the recorded flight), release, 1080p, three runs on the
+  development machine: mean at most 1.5 ms and 99th percentile at most 2.5 ms
+  (M8: 1.25 and 1.86), no frame over 16.7 ms in at least two of the three.
+- `--benchmark vertical`, three runs: no frame over 16.7 ms in at least two.
+- `i64` (step 1 alone, before and after, two runs each): `cargo bench` of
+  `hive-physics`, `hive-worldgen` and `hive-mesh` within 10%.
+- Manual, by the owner: fly down and up on desktop and in a browser, dig
+  underground, and drag the amplitude to its maximum.
+
+Out of scope:
+- Caves and other things to see underground: a later stage of worldgen, after
+  palette compression (phase 2), since they make most chunks mixed.
+- Positions beyond `f32` precision, drawing relative to the camera: the ADR
+  that ADR 0010 announces. Sunlight: phase 3 (ADR 0025).
+- Several centres (portals, players): the first milestone that needs them.
+- A limit on kept edits: M11.
+
+Defaults taken without asking:
+- The default sliders do not change, so that the recorded flight stays
+  comparable with M8. Amplitude goes up to 512 blocks and wavelength to 2048.
+- Camera speed stays at 25 m/s; there is still no collision (M9).
+- In a streamed world, chunks with nothing to draw get no chunk border lines.
+- The vertical flight is computed in code, not recorded: 30 Hz, from (0, 140,
+  200) down to y = −400 and up to 600 at 40 m/s, drifting east at 5 m/s, yaw 0
+  and pitch −0.3 throughout (38.5 s).
+- The scene `mountains` looks from (0, 60, 128) at (−160, 40, −160), seed 7: the
+  ground under the camera is near −100 and the heights in view run from about
+  −100 to 130 (measured).
+- Memory freed when `ChunkBlocks::fill` goes back to one id is not kept for
+  reuse: a generation job makes a new `ChunkBlocks` anyway.
+- `hive-world`'s `ColumnPos` is removed, as nothing uses it any more.
+
+## Design
+
+**Coordinates** (`hive-world`, ADR 0024). `WorldPos`, `ChunkPos` and
+`SceneChunk::origin` become `i64`. Traps: `noise` adds 1 to a cell that may have
+saturated at `i64::MAX` (use `wrapping_add`); `Walk::new` refuses an origin
+outside the `i64` range, comparing in `f64` with a strict upper bound, since
+`i64::MAX as f64` is 2^63; `within` compares axes before squaring.
+
+**Single-block chunks** (`hive-world`). `ChunkBlocks` holds either one id or the
+flat array. `new` and `fill` give the first form; `set` of a different id
+expands it. New public methods: `ChunkBlocks::compact(&mut self)`, which goes
+back to one id if all are equal, called at the end of `Generator::generate`; and
+`Chunk::uniform(&self) -> Option<BlockId>`, `Some` only in the compact form.
+Equality compares blocks, not forms. Writes by position never compact.
+Copying whole blocks over a chunk (`replace_chunk`) takes the source's form, so
+regenerated rock gives its 64 KiB back. The docs that promise a kept allocation
+change.
+
+**Meshing** (`hive-mesh`). `ChunkView::is_buried(&self) -> bool`: the chunk and
+its six neighbours are each `uniform` and opaque, so no face can show.
+`CullingMesher` returns at once for it and for uniform air, and for another
+uniform opaque chunk visits only the blocks on its borders, in the same order as
+today, so the output is identical. A buried chunk costs 0.40 ms today, and 4100
+of the 5900 non-air chunks in view have an empty mesh.
+
+**Streaming** (`hive`, `streaming.rs`). `StreamArea { center: WorldPos, radius:
+u32 }`; `StreamError::TooManyChunks` becomes `RadiusTooLarge` (above 16). The
+loaded set, the kept edits and the jobs are keyed by `ChunkPos`; a job makes one
+chunk. A tick takes results until 64 mixed chunks are stored (about 21 µs each);
+single-block ones are free and do not count. At most 256 jobs are in flight, so
+the 9200 chunks of radius 12 load in at least 36 ticks on native, about as
+today's columns do. On the web the pace is set by the 4 ms of jobs a frame: with
+the default sliders about 2000 chunks need the noise, as today (taller mountains
+need it for more), and up to 256 of them can be queued ahead of a mesh. This
+closes issue 20.
+
+**What changed** (`hive`, internal). Today the cache scans every chunk when the
+world changes: 1.4 ms for 5900 chunks with 7 lookups each, and it needs 14, so
+about 11 ms for 24 000 (radius 16, underground), up to 30 times a second.
+Instead `Streaming` keeps a log of the chunks that arrived, left or were
+written, each entry with a growing number, limited to the last 8192.
+`changes_since(n)` gives the entries after `n`, or `None` if some were dropped,
+and then the cache scans everything. The cache keeps its own `n`, so any number
+of ticks a frame is fine and nobody clears the log (the objection of ADR 0023 to
+a list of edits). A batch of writes adds one entry a chunk, however many blocks
+it has. The first request, which empties the world, resets the log, so the cache
+scans everything.
+
+The cache rechecks each changed chunk and its six neighbours: it takes them all
+out of `pending`, puts back those that are out of date and still have their six
+neighbours loaded, and drops the entry of every one the world no longer holds,
+which includes a loaded chunk regenerated as air. `pending` stays a `Vec` sorted
+by distance, sorted once in a frame that rechecked something or moved the
+centre.
+
+A chunk is meshed once its six neighbours are loaded; one past the edge of the
+world counts as loaded. A buried one gets its empty mesh during the recheck: it
+never enters `pending`, takes no job and none of the 64 places, has no limit a
+frame (a check is a few lookups, and at most 256 chunks arrive a tick) and does
+not count in `mesh.chunks`. `scene_chunks` leaves out empty meshes in a streamed
+world. ADR 0023's rules for edits do not change: `arrived` is now per chunk.
+
+**Map** (`client/map.rs`). Two grids through the centre's chunk: from above (x
+and z) and from the side (x and y, seen from the south, up is up), a square of 4
+points every 5 with an edit dot of radius 1, one above the other. A new state,
+*nothing to draw*, makes the ground's profile visible from the side: a loaded
+chunk that the world does not hold (air) or whose mesh in the cache is empty.
+One the world holds with no entry in the cache is *not meshed*; any other loaded
+one is *drawn*. Only the cells shown are looked up, and the time counts in the
+metric `ui`; the window fits its content (issue 21).
+
+Web: the same code; jobs run in `run_pending` (4 ms a frame) as now.
+
+Dependencies: none.
+
+## 1. feat(world): use i64 for block and chunk coordinates
+- Status: todo
+- Changes: `hive-world`, `hive-worldgen`, `hive-physics`, `hive-mesh`,
+  `hive-render` (`SceneChunk::origin`), `hive`, sandbox; ARCHITECTURE.md
+  "Coordinates". Benchmark numbers before and after in the commit body.
+- Tests: conversions at `i64::MIN` and `MAX`; hashes unchanged, natively and in
+  WebAssembly; new hashed cases beyond `i32`; generating at the last chunk of
+  each axis does not panic; a ray across `i32::MAX` and one refused beyond 2^63.
+
+## 2. perf(world): store chunks of a single block compactly
+- Status: todo
+- Changes: `hive-world` (`chunk.rs`), `hive-worldgen` (`generate` compacts);
+  ARCHITECTURE.md contract 1. Mesh and generation benchmarks before and after.
+- Tests: the two forms of the same blocks are equal; replacing a mixed chunk
+  with a single-block one leaves it compact; `set` expands and keeps the
+  other blocks; a shared compact chunk does not change under a write; a deep and
+  a sky chunk come out compact.
+
+## 3. perf(mesh): skip the hidden inside of single-block chunks
+- Status: todo
+- Changes: `hive-mesh` (`view.rs`, `culling.rs`), new benchmark case `buried`
+  (target: at most 1 µs).
+- Tests: the shared suite; a uniform chunk meshes identically to the same blocks
+  not compacted, beside every kind of neighbour; `is_buried` is false with one
+  neighbour missing, mixed, air or not opaque.
+
+## 4. feat(hive): stream chunks in a sphere
+- Status: todo
+- Changes: `hive` (`streaming.rs`, `world.rs`, `client/chunks/streamed.rs`; the
+  map shows the slice at the centre's height for now), `hive-world` (`ColumnPos`
+  removed), sandbox (`LAYERS` removed); ADR 0021 to `Superseded by 0025`;
+  ARCHITECTURE.md terrain and streaming.
+- Tests: the existing streaming tests, by chunk; nearest first in three axes;
+  each chunk within the radius has its six neighbours; going down and back
+  reloads nothing within the margin; edits kept at y = ±5000; the 64 and 256
+  limits; the radius limit; the 1100 mixed chunks, after a regeneration too; a
+  centre at the last chunk of an axis.
+
+## 5. perf(hive): recheck only the chunks that changed
+- Status: todo
+- Changes: `hive` (`streaming.rs` log, `client/chunks/streamed.rs`,
+  `client/chunks.rs`); ARCHITECTURE.md. `--benchmark` before and after.
+- Tests: after random arrivals, departures and edits the pending list and the
+  cache's entries equal a full scan's; a hill regenerated as air leaves the
+  screen; a cache too far behind scans everything; several ticks between two
+  frames lose nothing; a world written before its first `stream` leaves no chunk
+  on screen; a batch of 10 000 blocks in one chunk is one entry; a chunk whose
+  neighbour left is no longer pending; a buried chunk uses no job; no empty mesh
+  reaches the scene.
+
+## 6. feat(hive): show the chunks above and below on the debug map
+- Status: todo
+- Changes: `hive` (`client/map.rs`, `client/debug.rs`, `app.rs`,
+  `screenshot.rs`), sandbox (`STREAMING_JOBS_PER_TICK` measured again, now that
+  a job is one chunk, so that `streaming` shows every state); ARCHITECTURE.md
+  debug UI; the scene `streaming` in CLAUDE.md. Closes issue 21.
+- Tests: each state in each view, with a chunk above and one below the centre;
+  the outline of the centre and the dot of edits in both; the scene `streaming`.
+
+## 7. feat(sandbox): add tall mountains and a vertical flight
+- Status: todo
+- Changes: sandbox (`terrain.rs` slider ranges, `flight.rs`, `main.rs`:
+  `--benchmark vertical`, scene `mountains` with amplitude 400 and wavelength
+  1024); scene list in CLAUDE.md; ARCHITECTURE.md entry points.
+- Tests: the flight's heights and speed; the command line; both benchmarks'
+  specs; the scene's picture has ground and sky.
