@@ -91,7 +91,10 @@
 //! and the map of the chunks. The scene `editing` is the shapes from close by
 //! after a fixed list of edits, one a tick, with the outline of the targeted
 //! block. The scene `mountains` is the terrain with amplitude 400 and
-//! wavelength 1024, seen from over it, borders off. Every scene has the
+//! wavelength 1024, seen from over it, borders off. The scene `collision` is
+//! the shapes with the collision boxes on and borders off: the player's body,
+//! left behind on the stairs and pushed against the next step, seen from
+//! farther than the reach. Every scene has the
 //! crosshair and the cube of the chosen block, as the window does; the other
 //! scenes' views have no block within reach, so no outline. `--screenshot` is
 //! desktop only and takes no other argument.
@@ -159,6 +162,15 @@ const DEFAULT_SENSITIVITY: f32 = 0.002;
 
 /// How much faster Left Control flies.
 const FAST_FACTOR: f32 = 4.0;
+
+/// The scene `collision` (the M9 plan's): the body's feet, on the fourth step
+/// of the stairs, the direction it is pushed in, against the fifth, and the
+/// camera and what it looks at. The eye is over 8 m, the reach, from the
+/// stairs, so that no target is outlined.
+const COLLISION_FEET: Vec3 = Vec3::new(9.0, 5.0, 7.5);
+const COLLISION_PUSH: Vec2 = Vec2::X;
+const COLLISION_EYE: Vec3 = Vec3::new(5.0, 9.5, 15.0);
+const COLLISION_AT: Vec3 = Vec3::new(10.5, 4.8, 7.5);
 
 /// Defaults of the parameters `sandbox:saturation` and `sandbox:value`, the HSV
 /// saturation and value of the clear color. Chosen by eye: a color that is
@@ -344,6 +356,9 @@ struct Sandbox {
     mode: Mode,
     /// The player's body; `None` until it has landed or walked.
     body: Option<Body>,
+    /// What a body left behind is made to do while flying: nothing, except in
+    /// the scene `collision`.
+    push: Stride,
     /// How the body moves, as of the last tick that changed it.
     gait: Gait,
     /// Heading in radians, about +Y; positive turns left, as in glam.
@@ -384,6 +399,7 @@ impl Sandbox {
             previous_position: start.position,
             mode: Mode::Flying,
             body: None,
+            push: Stride::default(),
             gait: Gait::default(),
             yaw,
             pitch,
@@ -438,6 +454,19 @@ impl Sandbox {
     /// camera and edit, as `SCENE_STEPS` says.
     fn scripted(mut self) -> Self {
         self.script = &SCENE_STEPS;
+        self
+    }
+
+    /// The game as the scene `collision` runs it: flying, seeing from
+    /// `COLLISION_EYE` a body that walks into the stairs.
+    fn colliding(mut self) -> Self {
+        self.body = Some(Body::at(COLLISION_FEET));
+        self.push = Stride {
+            direction: COLLISION_PUSH,
+            ..Stride::default()
+        };
+        (self.position, self.previous_position) = (COLLISION_EYE, COLLISION_EYE);
+        (self.yaw, self.pitch) = looking(COLLISION_EYE, COLLISION_AT);
         self
     }
 
@@ -733,10 +762,10 @@ impl Sandbox {
     }
 
     /// The tick of a body nobody is moving, if there is one: it stops, and
-    /// falls if its ground is broken.
+    /// falls if its ground is broken. The scene `collision` pushes it.
     fn stand(&mut self, world: &mut World) {
         if let Some(body) = self.body {
-            let body = player::walk(body, Stride::default(), self.gait, self.dt(), world);
+            let body = player::walk(body, self.push, self.gait, self.dt(), world);
             self.body = Some(body);
         }
     }
@@ -946,6 +975,9 @@ enum Scene {
     Editing,
     /// Tall mountains from `MOUNTAINS`, loaded whole, borders off.
     Mountains,
+    /// The shapes with the collision boxes on, borders off: a body pushed
+    /// against a step of the stairs, seen from `COLLISION_EYE`.
+    Collision,
 }
 
 /// Ticks of every scene, at `SCREENSHOT_HZ`; the first one fills the chunk of
@@ -979,7 +1011,7 @@ fn screenshot_dir() -> PathBuf {
 }
 
 impl Scene {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Chunk,
         Self::Panel,
         Self::Wireframe,
@@ -988,6 +1020,7 @@ impl Scene {
         Self::Streaming,
         Self::Editing,
         Self::Mountains,
+        Self::Collision,
     ];
 
     /// The name on the command line and in the file name.
@@ -1001,6 +1034,7 @@ impl Scene {
             Self::Streaming => "streaming",
             Self::Editing => "editing",
             Self::Mountains => "mountains",
+            Self::Collision => "collision",
         }
     }
 
@@ -1017,9 +1051,12 @@ impl Scene {
     fn world(self) -> WorldKind {
         match self {
             Self::Terrain | Self::Streaming | Self::Mountains => WorldKind::Terrain,
-            Self::Chunk | Self::Panel | Self::Wireframe | Self::XRay | Self::Editing => {
-                WorldKind::Shapes
-            }
+            Self::Chunk
+            | Self::Panel
+            | Self::Wireframe
+            | Self::XRay
+            | Self::Editing
+            | Self::Collision => WorldKind::Shapes,
         }
     }
 
@@ -1029,6 +1066,7 @@ impl Scene {
         match self {
             Self::Editing => game.scripted(),
             Self::Mountains => game.overlooking_mountains(),
+            Self::Collision => game.colliding(),
             _ => game,
         }
     }
@@ -1047,7 +1085,8 @@ impl Scene {
             // Stated in every scene, so that a picture does not depend on the
             // build (`RenderSettings::chunk_borders` is on in debug only). The
             // terrain's thousand chunks would bury it in edges.
-            chunk_borders: self.world() == WorldKind::Shapes && self != Self::Editing,
+            chunk_borders: self.world() == WorldKind::Shapes
+                && !matches!(self, Self::Editing | Self::Collision),
             // What the window starts with, stated so that a change of the
             // default does not change the scenes. `xray` is the naive mesh,
             // whose faces between blocks the x-ray shows.
@@ -1063,7 +1102,7 @@ impl Scene {
                 _ => Wireframe::Off,
             },
             jobs_per_tick: (self == Self::Streaming).then_some(STREAMING_JOBS_PER_TICK),
-            collision_boxes: false,
+            collision_boxes: self == Self::Collision,
         }
     }
 }
@@ -1613,14 +1652,19 @@ mod tests {
         }
     }
 
-    /// The window's terrain waits to land; everything else starts flying.
+    /// The window's terrain waits to land; everything else starts flying, and
+    /// with no body but the one the scene `collision` leaves behind.
     #[test]
     fn only_the_window_of_the_terrain_starts_landing() {
         assert_eq!(Sandbox::in_window(WorldKind::Terrain).mode, Mode::Landing);
         assert_eq!(Sandbox::in_window(WorldKind::Shapes).mode, Mode::Flying);
         let flying = |game: Sandbox| assert_eq!((game.mode, game.body), (Mode::Flying, None));
         for scene in Scene::ALL {
-            flying(scene.game());
+            if scene == Scene::Collision {
+                assert_eq!(scene.game().mode, Mode::Flying);
+            } else {
+                flying(scene.game());
+            }
         }
         flying(Sandbox::new(WorldKind::Terrain).benchmarking(Flight::embedded()));
         flying(Sandbox::new(WorldKind::Terrain).recording_into(Recording::default()));
@@ -1895,6 +1939,51 @@ mod tests {
         let black =
             (x - 1..=x + 1).any(|x| (y - 1..=y + 1).any(|y| image.pixel(x, y)[..3] == [0, 0, 0]));
         assert!(black, "no outline around ({x}, {y})");
+    }
+
+    /// The body of the scene `collision` ends on the fourth step, against the
+    /// fifth: its side on the plane x = 10.
+    #[test]
+    fn the_collision_scene_pushes_the_body_against_the_fifth_step() {
+        let mut r = Runner::new(
+            Scene::Collision.game(),
+            TickRate::new(SCREENSHOT_HZ).unwrap(),
+        )
+        .unwrap();
+        for _ in 0..SCENE_TICKS {
+            r.step();
+        }
+        let game = r.simulation().game();
+        assert_eq!(game.mode, Mode::Flying);
+        assert_eq!(game.position, COLLISION_EYE);
+        let body = game.body.unwrap();
+        assert!(body.on_ground);
+        assert_near(body.position, Vec3::new(9.7, 5.0, 7.5));
+    }
+
+    /// The `collision` scene shows the body's box in yellow and, in red, the
+    /// step it is against and the block it stands on. A GPU test.
+    #[test]
+    fn the_collision_scene_shows_the_body_box_and_the_blocks_that_stop_it() {
+        let spec = Scene::Collision.spec();
+        assert!(spec.collision_boxes && !spec.chunk_borders);
+        let image = shoot(Scene::Collision);
+        let camera = Camera::look_at(COLLISION_EYE, COLLISION_AT);
+        // The lines are 1 px wide, so look around the pixel. Each point is
+        // the middle of an edge towards the camera, grown by the outline's
+        // margin of 0.002.
+        let shows = |point: Vec3, color: [u8; 3]| {
+            let (x, y) = pixel_of(&camera, point, image.width, image.height);
+            (x - 1..=x + 1).any(|x| (y - 1..=y + 1).any(|y| image.pixel(x, y)[..3] == color))
+        };
+        // Linear (1, 0.8, 0) and (1, 0, 0) in sRGB.
+        let (yellow, red) = ([255, 231, 0], [255, 0, 0]);
+        // The top of the body's box.
+        assert!(shows(Vec3::new(9.7, 6.802, 7.802), yellow));
+        // The top of the fifth step's block beside the body, (10, 5, 7).
+        assert!(shows(Vec3::new(10.5, 6.002, 8.002), red));
+        // The bottom of the block under the body, (9, 4, 7).
+        assert!(shows(Vec3::new(9.5, 3.998, 8.002), red));
     }
 
     /// The five textures, in the order of their ids, are 16×16 PNGs, each with

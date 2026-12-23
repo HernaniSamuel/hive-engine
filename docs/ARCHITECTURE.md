@@ -694,7 +694,8 @@ run their tests under Miri.
   shaped by five sliders (`--screenshot terrain`, and `mountains` with tall
   ones); `--world shapes` writes one chunk
   of test shapes itself, `shapes.rs` (`--screenshot chunk`, `panel`,
-  `wireframe`, `xray`). `editing.rs` breaks and places blocks in both worlds:
+  `wireframe`, `xray`; `collision` shows the player's collision box against
+  the stairs). `editing.rs` breaks and places blocks in both worlds:
   the buttons and their repeat, the chosen block, the outline, crosshair and
   cube a frame gets, and the fixed edits of `--screenshot editing`.
   `player.rs` walks and jumps the player's body with `World::move_box`

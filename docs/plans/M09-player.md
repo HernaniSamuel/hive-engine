@@ -347,7 +347,20 @@ Dependencies: none.
     10 s. Measured: 255 m and 18 jumps that ended higher.
 
 ## 5. feat(sandbox): add the collision scene
-- Status: todo
+- Status: done
 - Changes: sandbox (`main.rs`); the list of scenes in CLAUDE.md and ARCHITECTURE.md.
 - Tests: the scene has the yellow box and red blocks; the picture is opened and
   looked at.
+- Decisions:
+  - The fixed `Stride` is the field `Sandbox::push`, which `stand` always
+    passes to `walk`: it is `Stride::default()` but in the scene, so `stand`
+    needs no case for it. `Sandbox::colliding` sets it with the body and the
+    camera, as `overlooking_mountains` does for `mountains`.
+  - The camera moved from about (4.5, 10, 17) looking at (9.5, 5.5, 7.5) to
+    (5, 9.5, 15) looking at (10.5, 4.8, 7.5): the box is larger and the
+    crosshair no longer covers it. The stairs are still beyond the reach.
+  - Two tests: one without a GPU, that the body ends against the fifth step,
+    and one that looks for the line colors at a point of each of the three
+    boxes, since brick is red too and a count of red pixels would be weak.
+  - The scene `collision` is the one scene with a body, so
+    `only_the_window_of_the_terrain_starts_landing` checks only that it flies.
