@@ -417,7 +417,11 @@ mod tests {
         f.cache
             .update(&f.world, ChunkSettings::default(), &mut Metrics::new());
         assert_eq!(cell(&f.map().above, 0, 0).state, State::Drawn);
+        // And once the new meshes are taken.
         f.mesh_jobs.run_pending(Duration::MAX);
+        f.cache
+            .update(&f.world, ChunkSettings::default(), &mut Metrics::new());
+        assert_eq!(cell(&f.map().above, 0, 0).state, State::Drawn);
     }
 
     #[test]

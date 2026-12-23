@@ -13,7 +13,6 @@
 //! returns and hands it the poses to record.
 
 use std::f32::consts::{PI, TAU};
-use std::fmt;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -95,21 +94,6 @@ pub(super) enum FlightError {
     /// The pose of this index has a number that is not finite, or a pitch
     /// beyond the game's limit.
     Pose(usize),
-}
-
-impl fmt::Display for FlightError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotAFlight => write!(f, "not a flight file"),
-            Self::Version(version) => write!(f, "flight version {version}, not {VERSION}"),
-            Self::Rate(hz) => write!(f, "a tick rate of {hz} Hz"),
-            Self::Count(count) => {
-                write!(f, "{count} poses, not 1 to {MAX_SECONDS} seconds of them")
-            }
-            Self::Length => write!(f, "the file's length does not match its count"),
-            Self::Pose(index) => write!(f, "pose {index} is not a view of the game"),
-        }
-    }
 }
 
 /// A recorded flight: at least one pose per tick of its rate.

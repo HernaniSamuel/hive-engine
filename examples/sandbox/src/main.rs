@@ -483,6 +483,7 @@ impl Sandbox {
             *terrain = TerrainWorld::mountains();
             (self.position, self.previous_position) = (MOUNTAINS.position, MOUNTAINS.position);
             (self.yaw, self.pitch) = looking(MOUNTAINS.position, MOUNTAINS.target);
+            self.speed = MOUNTAINS.speed;
         }
         self
     }

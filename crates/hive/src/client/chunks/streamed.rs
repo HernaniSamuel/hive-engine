@@ -1128,10 +1128,9 @@ mod tests {
             seen_versions(view.chunk(), Some(&view))
         }));
 
-        // Only the jobs submitted before the edit: their results are taken
-        // before any later one exists.
+        // The job of `edge` in flight is older than the edit, and no newer one
+        // exists when its result is taken.
         f.mesh_jobs.run_pending(Duration::MAX);
-        while f.mesh_jobs.run_one() {}
         f.update_within(usize::MAX);
         assert_eq!(f.version_of(edge), version, "the old mesh was dropped");
         assert_ne!(f.mesh_of(edge), &before);

@@ -1050,6 +1050,7 @@ mod tests {
             _ => {}
         }
     }
+
     /// Runs the panel with `times` as the history and `settings` as its groups.
     fn graph(times: &[Duration], settings: &mut [&mut dyn Settings]) -> Graph {
         let metrics = metrics();
