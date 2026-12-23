@@ -228,8 +228,8 @@ mod tests {
     const RADIUS: u32 = 2;
 
     /// A streamed world of flat ground that ends inside the chunks of height 0,
-    /// and its cache, on two inline pools, so that a test decides when a chunk is generated and when
-    /// it is meshed.
+    /// and its cache, on two inline pools, so that a test decides when a chunk
+    /// is generated and when it is meshed.
     struct Fixture {
         world_jobs: Jobs,
         mesh_jobs: Jobs,
@@ -417,7 +417,11 @@ mod tests {
         f.cache
             .update(&f.world, ChunkSettings::default(), &mut Metrics::new());
         assert_eq!(cell(&f.map().above, 0, 0).state, State::Drawn);
+        // And once the new meshes are taken.
         f.mesh_jobs.run_pending(Duration::MAX);
+        f.cache
+            .update(&f.world, ChunkSettings::default(), &mut Metrics::new());
+        assert_eq!(cell(&f.map().above, 0, 0).state, State::Drawn);
     }
 
     #[test]

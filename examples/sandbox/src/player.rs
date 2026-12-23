@@ -162,7 +162,8 @@ pub(super) fn walk(body: Body, stride: Stride, gait: Gait, dt: f32, world: &mut 
 }
 
 /// The body put on the ground under a camera at `camera`, or `None` while the
-/// world under it is not all loaded.
+/// world under it is not all loaded, or if there is no block within
+/// [`LANDING_REACH`].
 ///
 /// It stands on the highest block under its four corners, which between them
 /// cover every column the body is over.
@@ -233,7 +234,7 @@ fn is_clear(position: Vec3, world: &World) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::f32::consts::FRAC_PI_2;
+    use std::f32::consts::{FRAC_PI_2, TAU};
 
     use hive::{Button, Frame, Game, PresentInput, Runner, Setup, SetupError, TickInput, TickRate};
 
@@ -650,6 +651,22 @@ mod tests {
         assert!(r.simulation().game().body.unwrap().on_ground);
     }
 
+    #[test]
+    fn the_mouse_turns_the_view_while_landing() {
+        let game = Sandbox::new(WorldKind::Terrain).landing();
+        let mut r = Runner::new(game, TickRate::DEFAULT).unwrap();
+        let start = Sandbox::new(WorldKind::Terrain);
+        r.input_look(Vec2::new(100.0, 50.0));
+        r.step();
+        let game = r.simulation().game();
+        assert_eq!(game.mode, Mode::Landing);
+        // To the right and down, both of which are smaller angles.
+        let turned = (start.yaw - game.yaw).rem_euclid(TAU);
+        assert!((turned - 100.0 * game.sensitivity).abs() < 1e-5);
+        let lowered = start.pitch - game.pitch;
+        assert!((lowered - 50.0 * game.sensitivity).abs() < 1e-5);
+    }
+
     /// A body left in terrain that unloads stays where it is, at rest.
     #[test]
     fn a_body_left_far_behind_is_held() {
@@ -660,7 +677,7 @@ mod tests {
         r.finish_loading();
         r.step();
         r.step();
-        for button in [Button::G, Button::W, Button::LeftControl] {
+        for button in [Button::G, Button::W, Button::E] {
             r.input_button(button, true, false);
         }
         let speed = r.simulation().game().params.unwrap().speed;
@@ -701,8 +718,14 @@ mod tests {
         sandbox.pilot = Pilot::new(Some(hovering(Vec3::new(110.5, 8.0, 105.5))));
         let mut r = built(sandbox, HZ, &[FLOOR]);
         r.step();
+        // The flight starts in the middle of a jump, which it does not freeze.
+        tap(&mut r, Button::Space);
         tap(&mut r, Button::F);
         assert_eq!(game(&r).mode, Mode::Flying);
+        assert!(body(&r).position.y > 1.0 && !body(&r).on_ground);
+        step(&mut r, HZ);
+        assert!(game(&r).pilot.flying());
+        assert!(body(&r).on_ground, "landed during the flight");
         // G is ignored while it plays.
         tap(&mut r, Button::G);
         assert_eq!(game(&r).mode, Mode::Flying);

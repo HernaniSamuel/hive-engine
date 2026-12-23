@@ -33,8 +33,8 @@ const ROUGHNESS: (f32, f32, f32) = (0.0, 1.0, 0.5);
 const VIEW_DISTANCE: (f32, f32, f32) = (4.0, 16.0, 12.0);
 
 /// Where the camera starts: above every height of the default sliders (120),
-/// south of the origin, looking down at it. It flies 25 m/s, which crosses a chunk in
-/// a little over a second.
+/// south of the origin, looking down at it. It flies 25 m/s, which crosses a
+/// chunk in a little over a second.
 pub(super) const START: Start = Start {
     position: Vec3::new(0.0, 140.0, 200.0),
     target: Vec3::new(0.0, 60.0, 0.0),
@@ -390,7 +390,7 @@ pub(crate) mod tests {
         // 60 ticks at 200 m/s are 400 m: beyond the 6 chunks that are kept.
         let sweep = |r: &mut Runner<Sandbox>, key| {
             for _ in 0..60 {
-                fly(r, &[key, hive::Button::LeftControl], Vec2::ZERO);
+                fly(r, &[key, hive::Button::E], Vec2::ZERO);
             }
             r.finish_loading();
         };

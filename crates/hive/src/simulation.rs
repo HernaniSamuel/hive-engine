@@ -89,6 +89,7 @@ impl<G: Game> Simulation<G> {
     }
 
     /// The pool, which the client also meshes on.
+    // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn jobs(&self) -> &Jobs {
         &self.jobs

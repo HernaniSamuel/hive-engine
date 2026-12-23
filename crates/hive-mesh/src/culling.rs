@@ -43,10 +43,11 @@ const STRIDE: [usize; 3] = [1, SIDE * SIDE, SIDE];
 /// benchmark counts it.
 ///
 /// A chunk stored as one block ([`hive_world::Chunk::uniform`]) needs no such
-/// array. Air and a buried chunk ([`ChunkView::is_buried`]) give an empty mesh
-/// at once. Of another opaque one only the blocks on the borders are visited,
-/// every block inside being hidden, in the same order, so the mesh is the one
-/// the array would give.
+/// array if it is air or opaque; any other takes the loop over every block. Air
+/// and a buried chunk ([`ChunkView::is_buried`]) give an empty mesh at once. Of
+/// another opaque one only the blocks on the borders are visited, every block
+/// inside being hidden, in the same order, so the mesh is the one the array
+/// would give.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CullingMesher;
 

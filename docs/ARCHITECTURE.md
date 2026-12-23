@@ -226,7 +226,8 @@ side. `Frame::crosshair` (a color) asks for the cross in the middle. Both are
 
 With `collision boxes` on (the panel's `physics` settings group,
 `PhysicsSettings`, the app's like `chunks`; off by default, ADR 0026) the
-client also outlines, over the picture, each box `World::move_box` moved in the
+client also outlines, in the scene (what is in front hides them), each box
+`World::move_box` moved in the
 latest tick, in yellow, `alpha` of the way along its move (the clock's, the one
 `present` got, so a camera interpolated the same way does not tremble against
 it), and each block that stopped one, in red, grown like the target's box, which
@@ -282,8 +283,10 @@ for callers that need a tick count regardless of the tick rate (screenshots).
 opens the window (`hive-platform`), starts the renderer (`hive-render`) and
 runs a `Runner` frame by frame, for desktop and web alike. Without it `hive`
 depends on glam (ADR 0010), `hive-jobs` (ADR 0020), `hive-physics` (ADR 0022,
-0026), `hive-world` (ADR 0013) and `hive-worldgen` (ADR 0025) and no other crate, so a
-dedicated server can use the simulation and `Runner`. The gate `headless` in `scripts/check.sh` builds `hive` that way and
+0026), `hive-world` (ADR 0013) and `hive-worldgen` (ADR 0025) and no other
+crate, so a
+dedicated server can use the simulation and `Runner`. The gate `headless` in
+`scripts/check.sh` builds `hive` that way and
 fails if winit or wgpu show up in its dependency tree, or if its direct normal
 dependencies are anything but those five.
 
@@ -301,7 +304,8 @@ it is given (a broken rotation is the identity, a non-finite position the
 origin, the field of view clamped to 1–179 degrees), so a bad camera gives a
 plausible picture rather than a blank frame. The app turns the `Frame` into a
 `hive_render::Scene` (a `SceneCamera`, a slice of `CubeInstance`, the clear
-color, the target's box and the crosshair), reusing one `Vec<CubeInstance>` between frames; the sandbox's
+color, the target's box and the crosshair), reusing one `Vec<CubeInstance>`
+between frames; the sandbox's
 screenshot does the same.
 
 **The frame's passes** (`hive-render`, a fixed list until the render graph of
@@ -340,7 +344,8 @@ the mode changed, `remesh every frame` is on, or (in the mesh modes, which read
 the six face neighbours) the version of a neighbour's border that touches it
 changed, a neighbour appearing or disappearing with blocks there included (ADR
 0023). So one block rebuilds at most 4 chunks in the mesh modes, its own and,
-in a corner, three neighbours. In a world of more than `MAX_DEBUG_DRAWING_CHUNKS` (8) chunks it
+in a corner, three neighbours. In a world of more than
+`MAX_DEBUG_DRAWING_CHUNKS` (8) chunks it
 builds culling meshes whatever the mode says, since `cubes` and `naive` draw
 every face and a large world would not fit in memory; the panel then says so
 under the group `chunks`, and the setting keeps the choice for a smaller world.
@@ -480,7 +485,8 @@ capturing click and the Escape that releases are the engine's: neither reaches
 the game. Losing the focus releases. On the web the browser leaves pointer lock
 by itself on Escape, and refuses a request it does not like, and winit reports
 neither, so `hive_platform::window::pointer_lock_lost()` (the document's
-`pointerlockchange` and `pointerlockerror`; its `cfg` lives in `hive-platform`) is
+`pointerlockchange` and `pointerlockerror`; its `cfg` lives in `hive-platform`)
+is
 asked each frame and event, and a loss releases the capture: the engine is never
 "captured" without a lock. Toggling the panel does not release. While captured
 the panel gets no pointer events, except button releases, so that egui does not
@@ -521,7 +527,8 @@ since `alpha` is 0. `Screenshot::wireframe` (`Wireframe`,
 re-exported by `hive`) is applied the same way, so the edges of the triangles
 (`on`) and the hidden ones (`x-ray`) are in a picture only when the spec says.
 A test renders one world in the three modes and finds the pictures equal within
-a stated tolerance, with the wireframe off and on, and with `x-ray` for the cubes
+a stated tolerance, with the wireframe off and on, and with `x-ray` for the
+cubes
 and the naive mesh. A world that streams
 is loaded whole (`Runner::finish_loading`) and then every chunk the window would
 mesh is meshed, with no per-frame budget. The cache meshes
@@ -546,7 +553,8 @@ what they show on the panel they declare as plain data (parameters, ADR 0007).
 
 `hive` owns the egui context and the panel (`crates/hive/src/client/panel.rs`):
 a function of egui and plain data (the `Metrics` of the last second, the last
-240 frame times, the settings structs of the crates, the game's parameters and their values), shared
+240 frame times, the settings structs of the crates, the game's parameters and
+their values), shared
 by the window and by `screenshot`. In the window, every event goes to
 `egui_winit::State` first while the panel is shown; what egui consumes does not
 reach the game, except button releases (the collector ignores those of buttons
@@ -592,7 +600,8 @@ shader's name (`cube`, `mesh`, `lines`, `crosshair`, `ui`) and, in a build with
 `debug_assertions`, its source path at compile time (`CARGO_MANIFEST_DIR`).
 `hive::texture!` does the same with a texture's path. A release build carries
 neither, so it does not show the directories of the machine that built it, and
-has nothing to reload: asking for it is logged. With `hive::Config::hot_reload` (default
+has nothing to reload: asking for it is logged. With `hive::Config::hot_reload`
+(default
 `cfg!(debug_assertions)`; never on the web) the app watches those files with
 `hive_platform::watch::FileWatcher`, which polls `std::fs::metadata` at most
 every 250 ms and reports a file once, after its modification time and size
@@ -663,7 +672,8 @@ run their tests under Miri.
   textures' is `reload_textures` there.
 - Block textures: `hive_assets::TextureImage::from_png`
   (`crates/hive-assets/src/image.rs`) decodes one, `TextureArray` (`array.rs`)
-  holds them with their mip levels, and `hive_render::Renderer::set_block_textures`
+  holds them with their mip levels, and
+  `hive_render::Renderer::set_block_textures`
   uploads them.
 - `hive_mesh::Mesher` (`crates/hive-mesh/src/lib.rs`): turns a `ChunkView`
   (a chunk, its six neighbours and a `BlockTable`) into a `ChunkMesh`;
@@ -690,7 +700,8 @@ run their tests under Miri.
   `cargo bench` times it.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
   and the model for the next ones; it declares four blocks and their five
-  textures (`examples/sandbox/assets/textures/`) and has two worlds. The default, `terrain.rs`, asks the engine to stream hills around the camera,
+  textures (`examples/sandbox/assets/textures/`) and has two worlds. The
+  default, `terrain.rs`, asks the engine to stream hills around the camera,
   shaped by five sliders (`--screenshot terrain`, and `mountains` with tall
   ones); `--world shapes` writes one chunk
   of test shapes itself, `shapes.rs` (`--screenshot chunk`, `panel`,

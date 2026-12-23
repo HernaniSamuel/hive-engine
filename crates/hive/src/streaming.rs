@@ -332,6 +332,7 @@ impl Streaming {
     /// version of it or of its border is a write of the game's; `None` if it is
     /// not loaded. 0 without a request, where nothing arrives and every write
     /// is the game's.
+    // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn arrived(&self, pos: ChunkPos) -> Option<u64> {
         if self.request.is_none() {
@@ -349,6 +350,7 @@ impl Streaming {
 
     /// The number the next change in the log will take: a reader that is up to
     /// date passes it to [`changes_since`](Self::changes_since).
+    // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn change_count(&self) -> u64 {
         self.log.end()
@@ -358,12 +360,14 @@ impl Streaming {
     /// on, oldest first, one possibly more than once; `None` if the log no
     /// longer holds them all, or was reset by the first request. Empty without
     /// a request.
+    // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn changes_since(&self, from: u64) -> Option<impl Iterator<Item = ChunkPos>> {
         self.log.since(from)
     }
 
     /// The chunks with a job whose result has not been taken.
+    // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn generating(&self) -> usize {
         self.generating.len()
@@ -373,6 +377,7 @@ impl Streaming {
     /// reaches, which is `radius + 2`, and the status of each of its chunks
     /// inside the world: those of `slice` within that distance of the centre's.
     /// `None` without a request.
+    // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn slice_statuses(&self, slice: Slice) -> Option<(u32, Vec<ChunkStatus>)> {
         let request = self.request.as_ref()?;

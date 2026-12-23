@@ -41,6 +41,7 @@ impl std::error::Error for EditError {}
 
 /// A box [`World::move_box`] moved in the latest tick, for the debug view of
 /// collision boxes (ADR 0026).
+// Only the client (feature `client`) reads it outside the tests.
 #[cfg_attr(not(feature = "client"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct MoveRecord {
@@ -118,12 +119,14 @@ impl World {
 
     /// The boxes moved since [`clear_moves`](Self::clear_moves), that is, in
     /// the latest tick. A move that was [`MoveStart::Invalid`] is not one.
+    // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn moves(&self) -> &[MoveRecord] {
         &self.moves
     }
 
     /// The blocks that stopped the boxes of [`moves`](Self::moves).
+    // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn contacts(&self) -> &[WorldPos] {
         &self.contacts
@@ -149,6 +152,7 @@ impl World {
     }
 
     /// The time the jobs of the chunks generated so far took.
+    // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn job_time(&self) -> Duration {
         self.streaming.job_time()
@@ -156,12 +160,14 @@ impl World {
 
     /// The chunk the stream is centred on, or `None` in a world that does not
     /// stream.
+    // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn stream_center(&self) -> Option<ChunkPos> {
         self.streaming.center()
     }
 
     /// Whether the chunk at `pos` is loaded, as [`is_loaded`](Self::is_loaded).
+    // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn is_chunk_loaded(&self, pos: ChunkPos) -> bool {
         self.streaming.is_loaded(pos)
@@ -169,6 +175,7 @@ impl World {
 
     /// The world's version once streaming had stored the chunk at `pos`, as
     /// [`Streaming::arrived`]: a later version there is the game's write.
+    // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn arrived(&self, pos: ChunkPos) -> Option<u64> {
         self.streaming.arrived(pos)
@@ -176,6 +183,7 @@ impl World {
 
     /// The number the next change to the stream's chunks will take, as
     /// [`Streaming::change_count`].
+    // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn change_count(&self) -> u64 {
         self.streaming.change_count()
@@ -183,12 +191,14 @@ impl World {
 
     /// The chunks that arrived, left or were written from change `from` on, as
     /// [`Streaming::changes_since`].
+    // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn changes_since(&self, from: u64) -> Option<impl Iterator<Item = ChunkPos>> {
         self.streaming.changes_since(from)
     }
 
     /// The chunks being generated.
+    // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn generating(&self) -> usize {
         self.streaming.generating()
@@ -196,6 +206,7 @@ impl World {
 
     /// How far the map reaches, and the status of each chunk of `slice`, as
     /// [`Streaming::slice_statuses`]. `None` in a world that does not stream.
+    // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn slice_statuses(&self, slice: Slice) -> Option<(u32, Vec<ChunkStatus>)> {
         self.streaming.slice_statuses(slice)

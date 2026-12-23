@@ -48,7 +48,7 @@ pub struct RayHit {
 /// A block met at exactly [`Ray::reach`] counts. Where the ray crosses an edge
 /// or a corner, it goes through the blocks one face at a time: x before y
 /// before z when the computed distances to the planes are equal, as they are on
-/// an axis-aligned or equal-component diagonal from such a point. Otherwise
+/// a diagonal with equal components from the middle of a block. Otherwise
 /// rounding may put one a hair before another and decides the order, the same
 /// way on every platform. It ends at the edge of the world, the last `i64`
 /// block.

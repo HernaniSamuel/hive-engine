@@ -6,7 +6,8 @@ use hive_diagnostics::Metric;
 
 /// A timing: what turns chunks into the renderer's geometry in a frame, the
 /// work of every drawing mode included (cube instances too), so the modes
-/// compare.
+/// compare. For a streamed world, meshed by jobs, it is not work done in the
+/// frame but the time the jobs of the meshes taken in it ran.
 pub const MESH: Metric = Metric::new("mesh");
 
 /// A gauge: how many chunks were built in the frame, 0 when nothing changed.

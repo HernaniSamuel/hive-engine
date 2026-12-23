@@ -54,21 +54,21 @@
 //!   [`TickInput::param`] on the next tick.
 //! - With the feature `client` (on by default): [`run`] opens a window on
 //!   desktop or in the browser, starts the renderer, and drives a [`Runner`]
-//!   with the window's keyboard and mouse events, configured by [`Config`],
-//!   and draws a debug panel over the game (frame rate, timings, settings, the
-//!   game's parameters as sliders); and [`screenshot`] runs a game for a
-//!   number of ticks and renders it to an [`Image`], with or without the
-//!   panel, with no window (desktop only). Both draw the world's chunks as
-//!   `hive-mesh`'s face-culling mesh by default; the panel's `chunks` group
-//!   switches live to the naive mesh or to M3's instanced cubes
-//!   ([`ChunkDrawing`], which a [`Screenshot`] states too, as it does the
-//!   [`Wireframe`] of the renderer's debug view). The panel's `physics` group
-//!   outlines the boxes [`World::move_box`] moved and the blocks that stopped
-//!   them ([`Screenshot::collision_boxes`] in a picture). A world that streams is
+//!   with the window's keyboard and mouse events, configured by [`Config`], and
+//!   draws a debug panel over the game (frame rate, timings, settings, the
+//!   game's parameters as sliders); and [`screenshot`] runs a game for a number
+//!   of ticks and renders it to an [`Image`], with or without the panel, with
+//!   no window (desktop only). Both draw the world's chunks as `hive-mesh`'s
+//!   face-culling mesh by default; the panel's `chunks` group switches live to
+//!   the naive mesh or to M3's instanced cubes ([`ChunkDrawing`], which a
+//!   [`Screenshot`] states too, as it does the [`Wireframe`] of the renderer's
+//!   debug view). The panel's `physics` group outlines the boxes
+//!   [`World::move_box`] moved and the blocks that stopped them
+//!   ([`Screenshot::collision_boxes`] in a picture). A world that streams is
 //!   instead always drawn as culling meshes, made by jobs a few frames after
-//!   streaming changes a chunk, nearest first; the chunks a write of the
-//!   game's put out of date are meshed in the next frame instead, at most 8 a
-//!   frame. Both decode the game's
+//!   streaming changes a chunk, nearest first; the chunks a write of the game's
+//!   put out of date are meshed in the next frame instead, at most 8 a frame,
+//!   and the ones beyond those by the jobs (ADR 0023). Both decode the game's
 //!   textures right after `init` and fail with the name of one that cannot be
 //!   used ([`TextureError`]). [`benchmark`](benchmark()) (desktop only) is
 //!   `run` measured: it closes by itself and returns the frame times in a

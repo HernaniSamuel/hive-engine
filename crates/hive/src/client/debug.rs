@@ -99,8 +99,9 @@ impl FrameTimer {
     }
 
     /// Starts a frame at `now`: records `frame`, the time since the previous
-    /// frame started, in `metrics` and the history, unless there is none to measure from (this is the
-    /// first, or the first since [`forget`](Self::forget)).
+    /// frame started, in `metrics` and the history, unless there is none to
+    /// measure from (this is the first, or the first since
+    /// [`forget`](Self::forget)).
     pub(super) fn begin(&mut self, metrics: &mut Metrics, now: Instant) {
         if let Some(previous) = self.previous {
             let time = now.saturating_duration_since(previous);

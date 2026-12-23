@@ -114,6 +114,7 @@ impl<G: Game> Runner<G> {
     }
 
     /// The simulation's pool, for the client's own jobs.
+    // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn jobs(&self) -> &Jobs {
         self.simulation.jobs()

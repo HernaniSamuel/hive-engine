@@ -1,6 +1,6 @@
 //! The debug view of collision boxes (ADR 0026): the boxes the latest tick
-//! moved and the blocks that stopped them, outlined over the picture, and the
-//! `physics` settings group that turns it on.
+//! moved and the blocks that stopped them, outlined in the scene, where what is
+//! in front hides them, and the `physics` settings group that turns it on.
 //!
 //! The window and `screenshot` get the boxes of a frame from
 //! [`outline_boxes`], so the two draw the same.
