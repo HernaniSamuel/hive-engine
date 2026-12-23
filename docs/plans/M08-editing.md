@@ -1,0 +1,221 @@
+# Plan: M8 Editing
+
+Status: Approved
+ADRs: 0022, 0023 (build on 0003, 0004, 0009, 0010, 0013, 0014, 0020, 0021)
+Implementer model: sonnet
+Base: ac291d77b2ccf3593408740fc4b169968168feb9
+Goal: the player breaks and places blocks with a raycast from `hive-physics`,
+and the chunk is remeshed within one frame.
+
+You see:
+The sandbox has a crosshair, and the block under it, up to 8 m away, has a
+black outline. The left button breaks it and the right one places a block
+against it; holding repeats 5 times a second. Keys 1 to 4 choose stone, dirt,
+brick or grass, the middle button copies the targeted block, and a small cube
+in the lower right shows the choice. Edits show at once, in both worlds, and
+are still there after flying away and back. Agents check with the new scene
+`--screenshot editing`: the shapes from close by, with blocks broken and
+placed, the outline, the crosshair and the cube.
+
+Done when:
+- After an edit in a streamed world, one update of the client's chunk cache
+  gives every chunk the edit touched the mesh a fresh mesher makes, with no
+  meshing job allowed to run (test).
+- One block puts at most 4 chunks out of date, and 1 when it is not on a border
+  (test); `mesh/culling/*` stays within 10% of `Base:` and each case at most
+  1.1 ms (`cargo bench -p hive-mesh`).
+- The raycast agrees with a brute-force search over random worlds and rays
+  (test), and a miss with a reach of 8 takes under 5 µs
+  (`cargo bench -p hive-physics`).
+- `--benchmark`, in release on the development machine, reports no frame over
+  16.7 ms in at least two of three runs, and at most one in the third.
+- The five existing reference images pass unchanged; the new `block_target.png`
+  is accepted by the owner. `scripts/check.sh` passes.
+- Manual: the owner edits terrain on desktop and in a browser, on chunk borders
+  too (borders on), and sees no flash of a hole. In release on the development
+  machine, while holding a button on terrain, the panel's maximum of
+  `mesh.edits` stays under 2 ms (ADR 0023 expects up to 1.1) and no bar of the
+  frame graph is red. Flies away and back: the edits are there.
+
+Out of scope:
+- Saving edits: M11. Moving the slider of the terrain still discards them (ADR
+  0021).
+- Collision, and blocks that rays pass through: M9 or later. Sounds: M10.
+- Outlining anything but the middle of the picture, and batches of rays: when a
+  game needs them (ADR 0022).
+- Events for single blocks: replication, phase 4 (ADR 0023).
+- Chunks above and below the terrain's layers, and `i64` blocks: M8b. Blocks can
+  be placed there already; they are kept like any edit.
+- Positions far from the origin, where `f32` makes the small cube shake (a few
+  km) and loses the outline's 2 mm margin (about 16 km): the ADR that ADR 0010
+  names.
+
+Defaults taken without asking:
+- Reach 8 m; repeat every fifth of a second; black outline, white crosshair with
+  a dark edge. Lines are 1 px, as wgpu has no other width.
+- A block is not placed in the cell the camera is in. With the camera inside a
+  block, that block is the target, and nothing can be placed.
+- While a flight plays, there is no editing, outline, crosshair or cube.
+- The cube shows the block's flat color: loose cubes have no textures. It is
+  aligned to the world, so it seems to turn as the view does.
+- Stone is chosen at the start.
+- As with the keys today, the right and middle buttons reach the game while the
+  mouse is not captured, and act on the middle of the picture.
+
+## Design
+
+**`hive-world`** (layer 1). `Face` moves here from `hive-mesh`, which re-exports
+it; its `axis` and `is_positive` become public, and the corner table stays in
+`hive-mesh`. `Chunk::border_version(Face) -> u64`: see ADR 0023. It is 0 while
+the layer was only ever air, which reads as a missing neighbour does, rightly:
+the mesh is the same. `World::set_blocks` stamps the borders of the blocks it
+changed; `replace_chunk` and `restore_chunk` stamp all six.
+
+**`hive-physics`** (layer 2, new; depends on `glam` and `hive-world`).
+
+```rust
+pub struct Ray { pub origin: Vec3, pub direction: Vec3, pub reach: f32 }
+pub struct RayHit {
+    pub block: WorldPos,
+    /// The block crossed just before; `None` if the ray starts inside `block`.
+    pub before: Option<WorldPos>,
+    pub distance: f32, // blocks along the ray, 0 if it starts inside
+}
+pub fn raycast(world: &World, loaded: impl Fn(ChunkPos) -> bool, ray: &Ray)
+    -> Option<RayHit>;
+```
+
+- `direction` need not be a unit vector. `None` for a zero or non-finite
+  direction, a non-finite origin or one outside `i32` blocks, and a NaN or
+  negative reach. A hit at exactly `reach` counts. Reach is capped at 1024, so a
+  mistake cannot stall a tick.
+- It steps from block to block (Amanatides and Woo) in `f64`, using only
+  `+ - * /`, `floor` and `sqrt`, so native and web agree. On a tie it steps x,
+  then y, then z. It ends at the edge of the world.
+- It asks `loaded` and looks the chunk up only when the ray enters a new chunk.
+
+**`hive`, simulation** (every build). `World::raycast(&self, &Ray) ->
+Option<RayHit>` passes the stream's own `is_loaded`; `Ray` and `RayHit` are
+re-exported. The client asks `World::arrived(ChunkPos) -> Option<u64>`
+(`pub(crate)`): the world's version once streaming had stored that chunk, kept
+edits included; `None` if it is not loaded. `streaming.rs` answers from one
+number per `Column` until M8b.
+
+**`hive`, client, meshing** (`chunks.rs`, `chunks/streamed.rs`).
+`seen_versions` takes each neighbour's `border_version` of the face that
+touches the chunk. `pass` gains a part between listing and submitting: of the
+pending chunks, some are meshed at once, nearest first, at most
+`EDIT_MESHES_PER_FRAME` = 8, and leave `pending`: a chunk with an entry, if some
+version differs from the entry's and is above `arrived` of the chunk it comes
+from; a chunk without one, only if its own version is above its own `arrived`.
+The others are submitted as today, and can be meshed this way in a later frame
+if still listed. A job in flight for one of them does not hold it back: its late
+result is one that `accept` already drops. They do not count towards the upload
+budget. A chunk whose neighbour columns are not loaded waits, as today.
+`mesh.chunks` counts them; the new timing `mesh.edits` (`panel.rs`) is their
+time, recorded only in a frame that had any; `mesh` stays the jobs' time. Worlds
+that do not stream are already meshed in the frame.
+
+**`hive-render`** (layer 3). `Scene` gains `boxes: &[SceneBox]`
+(`SceneBox { min, max, color }`, three `[f32; 3]`) and
+`crosshair: Option<[f32; 3]>`.
+- Boxes: twelve 1 px lines each, a second pipeline in `lines.rs` and
+  `lines.wgsl` with a color per vertex, uploaded every frame. They test depth
+  (`GreaterEqual`) without writing it, and are drawn after the x-ray edges and
+  before the chunk borders. WebGPU allows no depth bias on lines, so the caller
+  makes the box larger than the block. A reload of `lines` swaps both pipelines
+  or none.
+- Crosshair: a painter of its own (`crosshair.rs`, `crosshair.wgsl`, in
+  `SHADER_FILES`), last in the scene pass, so the panel covers it. A pure
+  function gives its rectangles in whole pixels from the target's size. For a
+  height `h`, thickness `t = max(1, round(h / 540))` and length
+  `max(5 t, round(h / 54))` (2 and 20 px at 1080p), each made 1 px larger where
+  its parity differs from that of the target's side it is centred on; a 1 px
+  dark edge goes around.
+
+**`hive`, client, target** (`client/target.rs`, used by the window and by
+`screenshot`). `Frame` gains `target: Option<Target>`
+(`Target { reach: f32, color: Color }`) and `crosshair: Option<Color>`, both
+`None` by default. The ray goes from `Camera::position` along
+`Camera::forward()`; the box is the block grown by 0.002 on every side.
+
+**`sandbox`.** `editing.rs`: the buttons, the repeat, the chosen block. It runs
+in `tick` after the camera moves. Each action happens on the tick that has it
+`pressed`, then every `tick_hz / 5` ticks (at least 1) while `down`; breaking
+goes before placing, each with a raycast of its own. The cube is a loose
+`Cube` 0.12 m ahead of the camera, 0.02 m wide, 1.0 half-heights of the view to
+the right and 0.75 down: past the near plane (0.05 m), close enough to rarely
+sink into a wall, and inside any picture at least 1.25 times as wide as high.
+The scene `editing` has a fixed list of a view and a button each, one a tick,
+applied through the same functions as the buttons; the last view is the
+picture's.
+
+Dependencies: no new external crate. `hive-physics` uses `glam` and, for its
+benchmark, `criterion` (ADR 0015), both in the workspace. HIVE crates name each
+other by `path`, so the root `Cargo.toml` does not change.
+
+## 1. feat(world): give each border of a chunk its own version
+- Status: todo
+- Changes: `hive-world` (`face.rs`, `chunk.rs`, `world.rs`); `hive-mesh`
+  (re-export); `hive` (`seen_versions`); ARCHITECTURE.md (contract 1, when a
+  chunk is remeshed).
+- Tests: a block in the middle, on a face, an edge and a corner stamps 0, 1, 2
+  and 3 borders; replacing and restoring stamp six; writing the same block
+  stamps none; an edit rebuilds 1 to 4 chunks and every cached mesh equals a
+  fresh one, a neighbour that appears and disappears included.
+
+## 2. feat(hive): mesh edited chunks in the frame that shows them
+- Status: todo
+- Changes: `hive` (`streaming.rs`, `world.rs`, `chunks/streamed.rs`,
+  `panel.rs`); ARCHITECTURE.md.
+- Tests: the first item of "Done when", for a block on a border and one in a
+  chunk that did not exist; a late job does not replace the newer mesh; columns
+  that arrive, kept edits included, are still meshed by jobs, also beside an
+  edited chunk that stayed; one frame meshes 8 chunks of a large edit and submits
+  the rest, and all are right in the end; two ticks of edits in one frame both
+  show.
+
+## 3. feat(physics): add a voxel raycast
+- Status: todo
+- Changes: `crates/hive-physics` with its benchmark; ARCHITECTURE.md (crate
+  map).
+- Tests: brute force agrees (the nearest of every solid block's slab
+  intersection); hits on the six faces give the right `before`; negative
+  positions and chunk borders; starting inside; the reach, just short and just
+  enough; every refused input; the world's edge; a chunk not loaded ends it.
+
+## 4. feat(hive): let a game cast a ray into its world
+- Status: todo
+- Changes: `hive` (`world.rs`, `lib.rs`); `scripts/check.sh` (`headless` allows
+  `hive-physics`); ARCHITECTURE.md (the headless dependencies, Game API).
+- Tests: a game breaks and places through a hit in `tick`; a ray stops at a
+  column that is not loaded, with solid ground behind it.
+
+## 5. feat(render): draw outlined boxes and a crosshair
+- Status: todo
+- Changes: `hive-render` (`lines`, `crosshair`, `scene.rs`, `frame.rs`,
+  `shaders.rs`); `hive` (`client/scene.rs` passes no box and no crosshair);
+  ARCHITECTURE.md (the frame's passes). The owner accepts
+  `block_target.png` before the commit.
+- Tests: a box's near edges show and those behind a cube do not; no boxes and
+  no crosshair leave the picture as it was; the crosshair's rectangles are
+  centred at even, odd and tiny sizes; both shaders reload; the reference image
+  (a textured cube outlined, with the crosshair).
+
+## 6. feat(hive): outline the block a game targets
+- Status: todo
+- Changes: `hive` client (`target.rs`, `scene.rs`, `app.rs`, `screenshot.rs`),
+  `frame.rs`; ARCHITECTURE.md.
+- Tests: the box is the block in the middle of the picture; none beyond the
+  reach or without a target; `Frame::reset` clears both; a screenshot shows
+  them.
+
+## 7. feat(sandbox): break and place blocks
+- Status: todo
+- Changes: `sandbox` (`editing.rs`, `main.rs`, the scene `editing`); README,
+  CLAUDE.md (the list of scenes), ARCHITECTURE.md. The commit body has the three
+  benchmark reports.
+- Tests: break, place, copy and choose; the repeat at 30 Hz and at 2 Hz; a tap
+  shorter than a tick; nothing placed in the camera's cell; nothing happens
+  beyond the reach or while a flight plays; an edit in the terrain survives a
+  round trip.
