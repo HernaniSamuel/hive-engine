@@ -62,42 +62,42 @@
 //! it, on the press and then 5 times a second while held; keys 1 to 4 choose
 //! stone, dirt, brick or grass, and the middle button copies the targeted
 //! block. No block is placed in the body while walking, nor in the cell the
-//! camera is in while flying. While a flight plays
-//! there is no editing, outline, crosshair or cube. What the player changed in
-//! the terrain stays when its chunk unloads and returns, until a slider of the
-//! terrain is moved (ADR 0025).
+//! camera is in while flying. While a flight plays there is no editing,
+//! outline, crosshair or cube. What the player changed in the terrain stays
+//! when its chunk unloads and returns, until a slider of the terrain is moved
+//! (ADR 0025).
 //!
 //! F plays the recorded flight of the terrain (`flight.rs`,
 //! `assets/flights/default.flight`) and stops it, leaving the camera there; it
 //! repeats from the start, and while it plays the movement keys and the mouse
-//! do nothing; the player flies when it stops. `--record <file>` lets R start and stop a recording, at most
-//! 90 s, on a red background; the file is written when the window closes.
-//! `--benchmark` flies the recorded flight once with `hive::benchmark` in a
-//! 1920×1080 window and prints the report: run it in release. `--benchmark
-//! vertical` does the same with a flight computed in code (`flight.rs`), down
-//! through the ground and up into the sky. All are desktop only and use the
-//! terrain at the default tick rate.
+//! do nothing; the player flies when it stops. `--record <file>` lets R start
+//! and stop a recording, at most 90 s, on a red background; the file is written
+//! when the window closes. `--benchmark` flies the recorded flight once with
+//! `hive::benchmark` in a 1920×1080 window and prints the report: run it in
+//! release. `--benchmark vertical` does the same with a flight computed in code
+//! (`flight.rs`), down through the ground and up into the sky. All are desktop
+//! only and use the terrain at the default tick rate.
 //!
 //! `cargo run -p sandbox -- --screenshot chunk` renders the scene `chunk` (the
 //! shapes from the start view after a fixed number of ticks, the culling mesh,
 //! chunk borders on) to `target/screenshots/chunk.png` without opening a
-//! window, and exits: how agents see what a step draws. The scene `panel` is the
-//! same with the debug panel; `wireframe` is the same as `chunk` with the edges
-//! of every visible triangle drawn over the faces, and `xray` is the naive mesh
-//! with the edges of the hidden faces too (the panel's `wireframe` choice, `on`
-//! and `x-ray`). The scene `terrain` is the terrain from its start view, borders
-//! off. The scene `streaming` is that view with only part of the terrain
-//! loaded and meshed, the same part on every machine, under the debug panel
-//! and the map of the chunks. The scene `editing` is the shapes from close by
-//! after a fixed list of edits, one a tick, with the outline of the targeted
-//! block. The scene `mountains` is the terrain with amplitude 400 and
+//! window, and exits: how agents see what a step draws. The scene `panel` is
+//! the same with the debug panel; `wireframe` is the same as `chunk` with the
+//! edges of every visible triangle drawn over the faces, and `xray` is the
+//! naive mesh with the edges of the hidden faces too (the panel's `wireframe`
+//! choice, `on` and `x-ray`). The scene `terrain` is the terrain from its start
+//! view, borders off. The scene `streaming` is that view with only part of the
+//! terrain loaded and meshed, the same part on every machine, under the debug
+//! panel and the map of the chunks. The scene `editing` is the shapes from
+//! close by after a fixed list of edits, one a tick, with the outline of the
+//! targeted block. The scene `mountains` is the terrain with amplitude 400 and
 //! wavelength 1024, seen from over it, borders off. The scene `collision` is
 //! the shapes with the collision boxes on and borders off: the player's body,
 //! left behind on the stairs and pushed against the next step, seen from
-//! farther than the reach. Every scene has the
-//! crosshair and the cube of the chosen block, as the window does; the other
-//! scenes' views have no block within reach, so no outline. `--screenshot` is
-//! desktop only and takes no other argument.
+//! farther than the reach. Every scene has the crosshair and the cube of the
+//! chosen block, as the window does; the other scenes' views have no block
+//! within reach, so no outline. `--screenshot` is desktop only and takes no
+//! other argument.
 //!
 //! It depends only on `hive` (layer 5 of `docs/ARCHITECTURE.md`) and has no
 //! `cfg` for the platform: `hive::run`, `hive::screenshot` and
@@ -632,8 +632,8 @@ impl Game for Sandbox {
                 pitch: self.pitch,
             });
         }
-        // After the camera has moved, so the terrain is streamed around where the camera
-        // now is.
+        // After the camera has moved, so the terrain is streamed around where
+        // the camera now is.
         if let Some(blocks) = self.blocks
             && let Scenery::Terrain(terrain) = &mut self.scenery
         {

@@ -228,8 +228,8 @@ mod tests {
     const RADIUS: u32 = 2;
 
     /// A streamed world of flat ground that ends inside the chunks of height 0,
-    /// and its cache, on two inline pools, so that a test decides when a chunk is generated and when
-    /// it is meshed.
+    /// and its cache, on two inline pools, so that a test decides when a chunk
+    /// is generated and when it is meshed.
     struct Fixture {
         world_jobs: Jobs,
         mesh_jobs: Jobs,

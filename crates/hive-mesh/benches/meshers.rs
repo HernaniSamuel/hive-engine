@@ -8,7 +8,7 @@
 //! work and not the first growth of its output. Each chunk lives in a world
 //! of its own, and only `buried` has neighbours.
 //!
-//! The chunks (for a culling mesher `empty` is the best case and `checker` the
+//! The chunks (for a culling mesher `buried` is the best case and `checker` the
 //! worst):
 //!
 //! - `empty`: no block; the cost of scanning 32 768 air cells.

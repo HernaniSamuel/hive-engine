@@ -44,13 +44,13 @@ impl std::error::Error for WorldError {}
 ///
 /// The world has one counter, starting at 0. Each call that changes at least
 /// one block takes the next value and stamps every chunk it changed with it; a
-/// call that changes nothing (air into air, a block into itself) takes no
-/// value and stamps nothing. A batch counts every write that changed a block: a
-/// chunk is stamped even if a later write of the same call put the old block
-/// back. A call that removes a chunk takes a value too, though no chunk is left
-/// to carry it, and [`World::restore_chunk`] always takes one. A chunk's [`version`](Chunk::version) is therefore above every
-/// earlier change's, and a reader that kept the version it last saw finds
-/// changed chunks by comparing.
+/// call that changes nothing (air into air, a block into itself) takes no value
+/// and stamps nothing. A batch counts every write that changed a block: a chunk
+/// is stamped even if a later write of the same call put the old block back. A
+/// call that removes a chunk takes a value too, though no chunk is left to
+/// carry it, and [`World::restore_chunk`] always takes one. A chunk's
+/// [`version`](Chunk::version) is therefore above every earlier change's, and a
+/// reader that kept the version it last saw finds changed chunks by comparing.
 ///
 /// Each border of a chunk has a version too
 /// ([`Chunk::border_version`]): [`World::set_blocks`] stamps those of the
@@ -243,10 +243,10 @@ impl World {
         Some(chunk)
     }
 
-    /// Puts `chunk` at `pos`, in place of any there, stamped, borders
-    /// included, with a new version: the way back for one that [`World::remove_chunk`] gave. Its
-    /// blocks are not copied unless someone else still holds it, and then the
-    /// holder's keeps its version.
+    /// Puts `chunk` at `pos`, in place of any there, stamped, borders included,
+    /// with a new version: the way back for one that [`World::remove_chunk`]
+    /// gave. Its blocks are not copied unless someone else still holds it, and
+    /// then the holder's keeps its version.
     ///
     /// It always takes a version, and puts the chunk even if it is all air.
     ///

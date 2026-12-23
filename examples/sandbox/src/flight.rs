@@ -46,9 +46,9 @@ pub(super) const HOLD_TICKS: u32 = 150;
 /// The flight F plays and the benchmark flies.
 const DEFAULT_FLIGHT: &[u8] = include_bytes!("../assets/flights/default.flight");
 
-// The vertical flight, set by the M8b plan: down through the ground and then
-// up into the sky, which the recorded flight never does. 1540 m of climbing at
-// 40 m/s are 38.5 s.
+// The vertical flight, set by the M8b plan: down through the ground and then up
+// into the sky, which the recorded flight never does. 1540 m of travel, 540
+// down and 1000 up, at 40 m/s are 38.5 s.
 
 /// Its poses a second.
 const VERTICAL_HZ: u32 = 30;

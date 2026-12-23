@@ -162,7 +162,8 @@ pub(super) fn walk(body: Body, stride: Stride, gait: Gait, dt: f32, world: &mut 
 }
 
 /// The body put on the ground under a camera at `camera`, or `None` while the
-/// world under it is not all loaded.
+/// world under it is not all loaded, or if there is no block within
+/// [`LANDING_REACH`].
 ///
 /// It stands on the highest block under its four corners, which between them
 /// cover every column the body is over.

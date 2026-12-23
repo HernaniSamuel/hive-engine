@@ -4,7 +4,8 @@ A Rust voxel engine for native and web games, aiming at shaderpack-level
 graphics as built-in features, with every subsystem optimizable on its own.
 
 Early development: a sandbox to walk and fly over generated, textured terrain
-and to break and place its blocks, on desktop and in the browser. See [docs/ROADMAP.md](docs/ROADMAP.md).
+and to break and place its blocks, on desktop and in the browser. See
+[docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Prerequisites
 

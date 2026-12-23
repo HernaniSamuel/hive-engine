@@ -254,11 +254,12 @@ impl Chunk {
         self.blocks.blocks()
     }
 
-    /// The id of every block, if the chunk is stored compactly, as one:
-    /// `Some` for a chunk written whole from compact blocks
-    /// ([`ChunkBlocks::compact`]). A write of a different block ends that, and
-    /// writing it back does not restore it, so `None` does not mean that the
-    /// blocks differ.
+    /// The id of every block, if the chunk is stored compactly, as one: `Some`
+    /// for a chunk written whole from compact blocks
+    /// ([`ChunkBlocks::compact`]), unless they equal the blocks it held: that
+    /// is no change, and an array stays one. A write of a different block ends
+    /// that, and writing it back does not restore it, so `None` does not mean
+    /// that the blocks differ.
     pub fn uniform(&self) -> Option<BlockId> {
         self.blocks.uniform()
     }

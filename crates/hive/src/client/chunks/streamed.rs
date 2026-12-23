@@ -8,14 +8,14 @@
 //! A chunk is meshed once it and its six neighbours are loaded, stale or not,
 //! so that the faces at a border are decided once and not drawn and then
 //! removed. A buried one ([`ChunkView::is_buried`]) gets its empty mesh with no
-//! job. Until its new mesh arrives a chunk keeps the one it has, and
-//! the frame takes meshes up to [`UPLOAD_BYTES_PER_FRAME`], since each is an
-//! upload to the GPU. The meshes are always culling ones.
+//! job. Until its new mesh arrives a chunk keeps the one it has, and the frame
+//! takes meshes up to [`UPLOAD_BYTES_PER_FRAME`], since each is an upload to
+//! the GPU. The meshes are always culling ones.
 //!
 //! Only the chunks that changed are looked at, and their six neighbours: the
-//! world keeps a log of them, and the cache the number it has read
-//! up to, so any number of ticks a frame is fine. Every chunk is looked at only
-//! the first time and when the log no longer reaches back to that number.
+//! world keeps a log of them, and the cache the number it has read up to, so
+//! any number of ticks a frame is fine. Every chunk is looked at only the first
+//! time and when the log no longer reaches back to that number.
 
 use std::collections::BTreeSet;
 use std::fmt;
