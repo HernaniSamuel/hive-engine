@@ -62,7 +62,9 @@
 //!   `hive-mesh`'s face-culling mesh by default; the panel's `chunks` group
 //!   switches live to the naive mesh or to M3's instanced cubes
 //!   ([`ChunkDrawing`], which a [`Screenshot`] states too, as it does the
-//!   [`Wireframe`] of the renderer's debug view). A world that streams is
+//!   [`Wireframe`] of the renderer's debug view). The panel's `physics` group
+//!   outlines the boxes [`World::move_box`] moved and the blocks that stopped
+//!   them ([`Screenshot::collision_boxes`] in a picture). A world that streams is
 //!   instead always drawn as culling meshes, made by jobs a few frames after
 //!   streaming changes a chunk, nearest first; the chunks a write of the
 //!   game's put out of date are meshed in the next frame instead, at most 8 a

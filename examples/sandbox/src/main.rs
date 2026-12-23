@@ -903,6 +903,7 @@ impl Scene {
                 _ => Wireframe::Off,
             },
             jobs_per_tick: (self == Self::Streaming).then_some(STREAMING_JOBS_PER_TICK),
+            collision_boxes: false,
         }
     }
 }

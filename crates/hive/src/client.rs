@@ -27,7 +27,9 @@
 //!
 //! A [`Frame`](crate::Frame) that names a target has the block in the middle
 //! of its view outlined: [`target`] casts that ray in the world, each frame,
-//! for the window and for screenshots alike (ADR 0022).
+//! for the window and for screenshots alike (ADR 0022). With the panel's
+//! `physics` group on, the boxes the latest tick moved and the blocks that
+//! stopped them are outlined too ([`bodies`], ADR 0026).
 //!
 //! The game's textures are decoded into one texture array right after `init`,
 //! before any window or device ([`textures`]); [`app`] keeps it and hands it to
@@ -43,6 +45,7 @@
 
 mod app;
 mod benchmark;
+mod bodies;
 mod buttons;
 mod capture;
 mod chunks;

@@ -4,9 +4,9 @@
 
 use hive_render::SceneBox;
 
-use crate::{Frame, Ray, World};
+use crate::{Frame, Ray, World, WorldPos};
 
-/// How far the outline stands off each face of its block, in blocks. Lines
+/// How far an outline stands off each face of what it is around, in blocks. Lines
 /// cannot have a depth bias in WebGPU, so the box is made larger for its edges
 /// to pass the depth test against the block's own faces (the M8 plan's value:
 /// 2 mm, enough up to about 16 km from the origin).
@@ -24,19 +24,31 @@ pub(super) fn target_box(world: &World, frame: &Frame) -> Option<SceneBox> {
         direction: frame.camera.forward(),
         reach: target.reach,
     })?;
-    let block = [hit.block.x, hit.block.y, hit.block.z].map(|c| c as f32);
-    Some(SceneBox {
-        min: block.map(|c| c - MARGIN),
-        max: block.map(|c| c + 1.0 + MARGIN),
-        color: [target.color.r, target.color.g, target.color.b],
-    })
+    let color = [target.color.r, target.color.g, target.color.b];
+    Some(outline_block(hit.block, color))
+}
+
+/// The lines around the block at `pos`, in `color`.
+pub(super) fn outline_block(pos: WorldPos, color: [f32; 3]) -> SceneBox {
+    let block = [pos.x, pos.y, pos.z].map(|c| c as f32);
+    outline(block, block.map(|c| c + 1.0), color)
+}
+
+/// The lines around the box from `min` to `max`, standing off it by
+/// [`MARGIN`], in `color`.
+pub(super) fn outline(min: [f32; 3], max: [f32; 3], color: [f32; 3]) -> SceneBox {
+    SceneBox {
+        min: min.map(|c| c - MARGIN),
+        max: max.map(|c| c + MARGIN),
+        color,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::math::Vec3;
-    use crate::{Camera, Color, Target, WorldPos};
+    use crate::{Camera, Color, Target};
     use hive_jobs::Jobs;
     use hive_world::{BlockProperties, RegistryBuilder};
 

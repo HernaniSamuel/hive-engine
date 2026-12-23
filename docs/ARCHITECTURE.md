@@ -224,6 +224,15 @@ not trail the view by a tick; the box is the block grown by 0.002 on every
 side. `Frame::crosshair` (a color) asks for the cross in the middle. Both are
 `None` by default.
 
+With `collision boxes` on (the panel's `physics` settings group,
+`PhysicsSettings`, the app's like `chunks`; off by default, ADR 0026) the
+client also outlines, over the picture, each box `World::move_box` moved in the
+latest tick, in yellow, `alpha` of the way along its move (the clock's, the one
+`present` got, so a camera interpolated the same way does not tremble against
+it), and each block that stopped one, in red, grown like the target's box, which
+is drawn last (`client/bodies.rs`, one function for the window and for
+screenshots, where it is `Screenshot::collision_boxes`).
+
 A game moves a player, or any upright box, with `World::move_box(&BoxMove) ->
 Moved` (ADR 0026): the box goes along y, x and z until a block or a chunk that
 is not loaded stops it, and the result says which axes were stopped, whether it
@@ -506,7 +515,9 @@ the two pictures are drawn alike), `Screenshot::chunk_borders` says whether
 their borders are on: the screenshot applies it to its `Offscreen`, so a picture
 does not depend on the build profile, and `Screenshot::chunk_drawing` is the
 `ChunkDrawing` the chunks are built in (culling meshes, whatever it says, in a
-world of more than 8 chunks, as in the window). `Screenshot::wireframe` (`Wireframe`,
+world of more than 8 chunks, as in the window). `Screenshot::collision_boxes`
+draws the collision boxes of the last tick (above), each where its move started,
+since `alpha` is 0. `Screenshot::wireframe` (`Wireframe`,
 re-exported by `hive`) is applied the same way, so the edges of the triangles
 (`on`) and the hidden ones (`x-ray`) are in a picture only when the spec says.
 A test renders one world in the three modes and finds the pictures equal within

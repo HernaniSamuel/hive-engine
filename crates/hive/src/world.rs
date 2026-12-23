@@ -41,8 +41,7 @@ impl std::error::Error for EditError {}
 
 /// A box [`World::move_box`] moved in the latest tick, for the debug view of
 /// collision boxes (ADR 0026).
-// Nothing draws them yet: the client's debug view will.
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "client"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct MoveRecord {
     /// The middle of the base of the box before the move.
@@ -119,13 +118,13 @@ impl World {
 
     /// The boxes moved since [`clear_moves`](Self::clear_moves), that is, in
     /// the latest tick. A move that was [`MoveStart::Invalid`] is not one.
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn moves(&self) -> &[MoveRecord] {
         &self.moves
     }
 
     /// The blocks that stopped the boxes of [`moves`](Self::moves).
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn contacts(&self) -> &[WorldPos] {
         &self.contacts
     }

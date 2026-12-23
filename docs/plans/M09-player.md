@@ -272,7 +272,7 @@ Dependencies: none.
     outlive the tick for the frames drawn until the next one.
 
 ## 3. feat(hive): show collision boxes
-- Status: todo
+- Status: done
 - Look at: the scenes `panel` and `streaming`, whose panel gains a group (and in
   step 4 three sliders).
 - Changes: `hive` (`client/bodies.rs`, `app.rs`, `screenshot.rs`, `Runner`), the
@@ -281,6 +281,22 @@ Dependencies: none.
 - Tests: a box is drawn at `alpha` between its ends; nothing is drawn with the
   setting off; a screenshot of a test game with it on has yellow and red pixels, and
   with it off is the picture without the call.
+- Decisions:
+  - One function, `outline_boxes` in `client/bodies.rs`, fills the frame's whole
+    list of boxes (moves, contacts, then the target's), so the order is written
+    once for the window and `screenshot`. The list is kept for its allocation.
+  - `target.rs` gained `outline` and `outline_block`, which grow by its margin,
+    used by the target's box and by `bodies.rs`: one margin, one place.
+  - `physics` is last in the panel's list, after `frame`: it is the fourth group.
+  - In the `panel` and `streaming` scenes the panel is cut above the new group
+    (it scrolls), so neither picture shows it, unlike what "You see" expects.
+  - `App::outline_boxes` and `screenshot.rs`'s `render_settings` exist to keep
+    the two long functions under clippy's line limit.
+  - The sandbox states `collision_boxes: false` for every scene; step 5 turns it
+    on for its own.
+  - The screenshot test drops a box every tick from the same place: with
+    `alpha` 0 it is drawn where the move started, clear of the floor, and the
+    floor is blue, apart from both line colors.
 
 ## 4. feat(sandbox): walk on the terrain
 - Status: todo
