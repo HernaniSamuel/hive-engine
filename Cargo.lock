@@ -1062,6 +1062,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hive-physics"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "glam",
+ "hive-world",
+]
+
+[[package]]
 name = "hive-platform"
 version = "0.1.0"
 dependencies = [

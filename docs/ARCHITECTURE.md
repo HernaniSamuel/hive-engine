@@ -28,7 +28,7 @@ A crate is created by the milestone that first needs it, not before.
 | 2 Systems | `hive-worldgen` | terrain, biomes, structures | skeleton |
 | 2 Systems | `hive-mesh` | chunk → GPU-ready geometry | skeleton |
 | 2 Systems | `hive-lighting` | CPU light propagation (block light, skylight) | planned (phase 3) |
-| 2 Systems | `hive-physics` | AABB collision, voxel raycast | planned (M8) |
+| 2 Systems | `hive-physics` | AABB collision, voxel raycast | skeleton |
 | 2 Systems | `hive-audio` | sound playback, 3D positioning, voxel occlusion | planned (M10) |
 | 2 Systems | `hive-persistence` | saving and loading worlds | planned (M11) |
 | 3 Presentation | `hive-platform` | window, events, time, logging, file access and watching, native/web differences | skeleton |
@@ -604,6 +604,9 @@ run their tests under Miri.
   (`crates/hive-worldgen/tests/fingerprint/mod.rs`), by
   `tests/determinism.rs` and by the gate `worldgen-wasm`
   (`scripts/wasm-fingerprint.mjs`).
+- `hive_physics::raycast` (`crates/hive-physics/src/raycast.rs`): the first
+  block a ray meets, up to the first chunk the caller says is not loaded (ADR
+  0022); `cargo bench -p hive-physics` times it. Collision is not there yet.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
   and the model for the next ones; it declares four blocks and their five
   textures (`examples/sandbox/assets/textures/`) and has two worlds. The default, `terrain.rs`, asks the engine to stream hills around the camera,

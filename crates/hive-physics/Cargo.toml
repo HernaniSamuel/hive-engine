@@ -1,0 +1,25 @@
+[package]
+name = "hive-physics"
+description = "HIVE systems layer: what a ray through the voxel world hits"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+# No libtest benchmarks here, so that `cargo bench` hands criterion's flags to
+# criterion alone (as in `hive-mesh`).
+bench = false
+
+[lints]
+workspace = true
+
+[dependencies]
+glam.workspace = true
+hive-world = { path = "../hive-world" }
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "raycast"
+harness = false

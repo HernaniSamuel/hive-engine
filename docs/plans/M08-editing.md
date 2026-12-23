@@ -228,13 +228,39 @@ other by `path`, so the root `Cargo.toml` does not change.
     rebuilt.
 
 ## 3. feat(physics): add a voxel raycast
-- Status: todo
+- Status: done
 - Changes: `crates/hive-physics` with its benchmark; ARCHITECTURE.md (crate
   map).
 - Tests: brute force agrees (the nearest of every solid block's slab
   intersection); hits on the six faces give the right `before`; negative
   positions and chunk borders; starting inside; the reach, just short and just
   enough; every refused input; the world's edge; a chunk not loaded ends it.
+- Decisions:
+  - The walk is in `raycast.rs`, `lib.rs` holding the crate docs; every test is
+    in `tests/raycast.rs`, since all of it shows through the public function.
+  - From the review: "on a tie it steps x, then y, then z" holds for computed
+    distances that are equal. Rounding can make the two planes of a true edge
+    differ (direction `(1, 3, 0)` from a block's middle steps y first), and
+    then decides, still the same on every platform. The docs say so; exact
+    comparison of the crossings is not worth its cost.
+  - A block holds `[x, x + 1)` on each axis (`floor`): an origin on a plane
+    starts in the block of the positive side, so a ray going the other way
+    steps at distance 0 and reports that block as `before`.
+  - The direction is normalized in scalar `f64`, not with glam (ADR 0010), so
+    that distances are in blocks. Every finite non-zero `f32` direction is
+    accepted, subnormal ones included.
+  - An infinite reach is not refused: it is cut to 1024 like any longer one.
+  - The origin's range is checked on the `floor` of each axis, in `f64`, so
+    2^31 (what `i32::MAX as f32` rounds to) is outside.
+  - No `clippy.toml` banning platform math, as `hive-worldgen` has: the crate
+    calls `floor` and `sqrt` alone.
+  - The brute-force test uses four worlds of 16^3 blocks around a corner of
+    eight chunks, from 1 in 200 to 1 in 3 solid, with 1000 rays each from a
+    fixed-seed xorshift (no `rand`), some with zero components; it accepts
+    1e-4 blocks of difference in distance. Ties are tested by hand, as random
+    rays do not meet them.
+  - `raycast/miss` is a diagonal of 8 through four chunks that exist. It takes
+    127 ns on the development machine.
 
 ## 4. feat(hive): let a game cast a ray into its world
 - Status: todo
