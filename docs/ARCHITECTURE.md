@@ -137,6 +137,12 @@ from the world; a `ChunkSnapshot` holds the same, to be meshed off the main
 thread. `ChunkMesh` and `MeshVertex` are defined by `hive-mesh` and uploaded by
 `hive-render` as they are (ADR 0014).
 
+The culling mesher reads how a chunk is stored (M8b). Air stored as one block,
+and a buried chunk (`ChunkView::is_buried`: it and its six neighbours are each
+stored as one opaque block), give an empty mesh at once; of another opaque
+chunk stored as one block it visits only the borders. The mesh is the one the
+same blocks in an array give.
+
 The old implementation stays as long as it is useful as a reference in tests.
 
 ## Cross-cutting rules

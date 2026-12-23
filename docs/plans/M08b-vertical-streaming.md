@@ -242,12 +242,52 @@ Dependencies: none.
     A generation job already made a new `ChunkBlocks` each time.
 
 ## 3. perf(mesh): skip the hidden inside of single-block chunks
-- Status: todo
+- Status: done
 - Changes: `hive-mesh` (`view.rs`, `culling.rs`), new benchmark case `buried`
   (target: at most 1 µs).
 - Tests: the shared suite; a uniform chunk meshes identically to the same blocks
   not compacted, beside every kind of neighbour; `is_buried` is false with one
   neighbour missing, mixed, air or not opaque.
+- Decisions:
+  - The borders of an opaque single-block chunk are a function of their own,
+    `mesh_borders`, which builds no scratch array: every block inside is
+    hidden, and so is every face of a border block that does not point out of
+    the chunk, so only the neighbours are read. A uniform block that is not
+    opaque (or unknown to the table) takes the loop over every block, which
+    shows its inner faces.
+  - `is_buried` asks each of the seven chunks for its own id, so rock beside
+    another opaque block is buried too. It goes by form, as `Chunk::uniform`:
+    an array of equal opaque ids is not buried. A missing neighbour, the edge
+    of the world included, is not buried, as the mesher draws that face.
+  - `is_buried` reads more of a neighbour than its facing layer. ADR 0023 still
+    holds, and the doc of `ChunkView` says why: it changes only the work done,
+    never the mesh.
+  - The early return for uniform air has no test: no public call leaves a
+    world with a chunk of air stored as one block (`replace_chunk` removes air,
+    and a write by position expands). It stays as the plan asks.
+  - The test fixture of `hive-mesh` gains a second opaque block, `game:rock`,
+    for a chunk buried among other blocks than its own.
+  - "The same blocks not compacted" are made by writing air and the block back
+    at one position, and every neighbour kind is put on all six sides and on
+    each side among other kinds.
+  - `buried` is in the list of chunks of the benchmark, so the naive mesher
+    runs it too (2.67 ms, as `solid`). Its seven chunks are the only ones with
+    neighbours; `replace_chunk` makes them compact.
+  - Benchmarks of the culling mesher, two runs each, before (727dcf2, with the
+    new case added) then after (criterion's middle estimate, development
+    machine):
+    `mesh/culling/buried` 315.6, 313.8 µs → 6.46, 6.49 ns (target: at most
+    1 µs);
+    `mesh/culling/empty` 17.1, 17.1 µs → 12.6, 12.6 µs;
+    `mesh/culling/solid` 360, 358 µs → 352, 352 µs;
+    `mesh/culling/checker` 1.056, 1.050 ms → 1.025, 1.044 ms;
+    `mesh/culling/terrain` 257, 257 µs → 258, 258 µs;
+    `mesh/culling/noise` 986, 986 µs → 988, 993 µs.
+    The five old cases are flat arrays, which the change does not touch beyond
+    one test of the form (`empty` moving is most likely code layout).
+    A single-block opaque chunk with no neighbours, the border-only path,
+    measured with a temporary case that is not committed: 357, 359 µs → 84.3,
+    84.5 µs.
 
 ## 4. feat(hive): stream chunks in a sphere
 - Status: todo

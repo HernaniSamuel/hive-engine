@@ -17,7 +17,8 @@ use hive_mesh::{
     NaiveMesher,
 };
 use hive_world::{
-    BlockId, BlockProperties, BlockTextures, ChunkPos, RegistryBuilder, World, WorldPos,
+    BlockId, BlockProperties, BlockTextures, ChunkBlocks, ChunkPos, RegistryBuilder, World,
+    WorldPos,
 };
 
 const STONE_COLOR: [f32; 3] = [0.25, 0.5, 0.75];
@@ -27,12 +28,13 @@ fn meshers() -> Vec<Box<dyn Mesher>> {
     vec![Box::new(NaiveMesher), Box::new(CullingMesher)]
 }
 
-/// A world of two blocks: opaque stone and non-opaque glass.
+/// A world of three blocks: opaque stone and rock, and non-opaque glass.
 struct Fixture {
     world: World,
     table: BlockTable,
     stone: BlockId,
     glass: BlockId,
+    rock: BlockId,
 }
 
 fn fixture() -> Fixture {
@@ -57,6 +59,16 @@ fn fixture() -> Fixture {
             },
         )
         .unwrap();
+    let rock = builder
+        .register(
+            "game:rock",
+            BlockProperties {
+                color: [0.4, 0.5, 0.6],
+                opaque: true,
+                textures: None,
+            },
+        )
+        .unwrap();
     let world = World::new(builder.build());
     let table = BlockTable::new(world.registry());
     Fixture {
@@ -64,6 +76,7 @@ fn fixture() -> Fixture {
         table,
         stone,
         glass,
+        rock,
     }
 }
 
@@ -470,7 +483,7 @@ fn a_snapshot_does_not_see_later_writes_and_can_cross_threads() {
 fn the_block_table_has_each_blocks_opacity_and_color() {
     let f = fixture();
     let t = &f.table;
-    assert_eq!(t.len(), 3);
+    assert_eq!(t.len(), 4);
     assert!(!t.is_empty());
     assert!(!t.is_opaque(BlockId::AIR));
     assert!(t.is_opaque(f.stone));
@@ -797,4 +810,205 @@ fn culling_drops_exactly_the_faces_an_opaque_block_hides_on_noise() {
             "{face:?} of {cell:?} is drawn although an opaque block hides it"
         );
     }
+}
+
+/// What a chunk of the tests of single-block chunks holds. Not a uniform chunk
+/// of air: a world keeps none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Missing,
+    /// Stone, stored as one block.
+    Stone,
+    /// Rock, stored as one block.
+    Rock,
+    /// Glass, stored as one block: uniform and not opaque.
+    Glass,
+    /// Stone, stored as an array.
+    FlatStone,
+    /// Stone with one glass block in every border layer.
+    Mixed,
+    /// Air, stored as an array.
+    Air,
+}
+
+const KINDS: [Kind; 7] = [
+    Kind::Missing,
+    Kind::Stone,
+    Kind::Rock,
+    Kind::Glass,
+    Kind::FlatStone,
+    Kind::Mixed,
+    Kind::Air,
+];
+
+/// Makes the chunk at `pos` of `kind`. The world must hold no chunk there.
+fn put(f: &mut Fixture, pos: ChunkPos, kind: Kind) {
+    let uniform = match kind {
+        Kind::Missing => None,
+        Kind::Stone => Some(f.stone),
+        Kind::Rock => Some(f.rock),
+        Kind::Glass => Some(f.glass),
+        Kind::FlatStone => {
+            fill(&mut f.world, pos, f.stone);
+            None
+        }
+        Kind::Mixed => {
+            fill(&mut f.world, pos, f.stone);
+            let o = pos.origin();
+            // Two corners touch all six layers; the other blocks are at a
+            // place of their own in each, so the facing layer differs by face.
+            for [x, y, z] in [[0, 0, 0], [31, 31, 31], [0, 5, 9], [9, 0, 5], [5, 9, 31]] {
+                let at = WorldPos::new(o.x + x, o.y + y, o.z + z);
+                f.world.set_block(at, f.glass).unwrap();
+            }
+            None
+        }
+        Kind::Air => {
+            one_block(f, pos, [0, 0, 0]);
+            f.world.set_block(pos.origin(), BlockId::AIR).unwrap();
+            None
+        }
+    };
+    if let Some(id) = uniform {
+        let mut blocks = ChunkBlocks::new();
+        blocks.fill(id);
+        f.world.replace_chunk(pos, &blocks).unwrap();
+        assert_eq!(f.world.chunk(pos).unwrap().uniform(), Some(id));
+    } else if kind != Kind::Missing {
+        assert_eq!(f.world.chunk(pos).unwrap().uniform(), None);
+    }
+}
+
+/// The position across `face` from the origin.
+fn beside(face: Face) -> ChunkPos {
+    let [x, y, z] = face.normal();
+    chunk_pos(x.into(), y.into(), z.into())
+}
+
+/// A world with a chunk of `centre` at the origin and the `neighbours`, in the
+/// order of [`Face::ALL`], around it.
+fn surrounded(centre: Kind, neighbours: [Kind; 6]) -> Fixture {
+    let mut f = fixture();
+    put(&mut f, chunk_pos(0, 0, 0), centre);
+    for (face, kind) in Face::ALL.into_iter().zip(neighbours) {
+        put(&mut f, beside(face), kind);
+    }
+    f
+}
+
+#[test]
+fn a_chunk_of_one_block_meshes_as_the_same_blocks_in_an_array() {
+    // Every kind on all six sides, then every kind on every side among others.
+    let same = KINDS.map(|kind| [kind; 6]);
+    let rotated =
+        std::array::from_fn::<_, 7, _>(|turn| std::array::from_fn(|i| KINDS[(turn + i) % 7]));
+    for neighbours in same.into_iter().chain(rotated) {
+        for centre in [Kind::Stone, Kind::Glass] {
+            let compact = surrounded(centre, neighbours);
+            let mut array = surrounded(centre, neighbours);
+            // Another block and back leaves the same blocks in an array.
+            let id = if centre == Kind::Stone {
+                array.stone
+            } else {
+                array.glass
+            };
+            let at = WorldPos::new(1, 1, 1);
+            array.world.set_block(at, BlockId::AIR).unwrap();
+            array.world.set_block(at, id).unwrap();
+            let origin = chunk_pos(0, 0, 0);
+            assert_eq!(array.world.chunk(origin).unwrap().uniform(), None);
+
+            for mesher in meshers() {
+                let found = mesh_of(&*mesher, &compact, origin);
+                let wanted = mesh_of(&*mesher, &array, origin);
+                // Not `assert_eq!`: the meshes have hundreds of thousands of
+                // vertices to print.
+                assert!(
+                    found == wanted,
+                    "{}: {centre:?} beside {neighbours:?}: {} quads, not {}",
+                    mesher.name(),
+                    found.quad_count(),
+                    wanted.quad_count()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn an_opaque_chunk_of_one_block_shows_only_the_sides_no_neighbour_covers() {
+    let origin = chunk_pos(0, 0, 0);
+    let alone = surrounded(Kind::Stone, [Kind::Missing; 6]);
+    let mesh = mesh_of(&CullingMesher, &alone, origin);
+    assert_eq!(mesh.quad_count(), 6 * 1024);
+
+    let mut neighbours = [Kind::Stone; 6];
+    neighbours[Face::PosY.index() as usize] = Kind::Air;
+    let ground = surrounded(Kind::Stone, neighbours);
+    let mesh = mesh_of(&CullingMesher, &ground, origin);
+    assert_eq!(mesh.quad_count(), 1024);
+    assert!(mesh.vertices.iter().all(|v| v.face == Face::PosY.index()));
+}
+
+/// Whether the chunk at the origin is buried, by view and by snapshot.
+fn buried(f: &Fixture) -> bool {
+    let origin = chunk_pos(0, 0, 0);
+    let view = ChunkView::new(&f.world, &f.table, origin).unwrap();
+    let snapshot = ChunkSnapshot::new(&f.world, Arc::new(f.table.clone()), origin).unwrap();
+    assert_eq!(snapshot.view().is_buried(), view.is_buried());
+    view.is_buried()
+}
+
+#[test]
+fn a_chunk_is_buried_between_six_opaque_chunks_of_one_block() {
+    // The seven need not be of the same block.
+    for neighbours in [[Kind::Stone; 6], [Kind::Rock; 6]] {
+        let f = surrounded(Kind::Stone, neighbours);
+        assert!(buried(&f));
+        assert!(mesh_of(&CullingMesher, &f, chunk_pos(0, 0, 0)).is_empty());
+        // The naive mesher hides nothing.
+        let naive = mesh_of(&NaiveMesher, &f, chunk_pos(0, 0, 0));
+        assert_eq!(naive.quad_count(), 32_768 * 6);
+    }
+}
+
+#[test]
+fn one_neighbour_missing_mixed_air_or_not_opaque_leaves_a_chunk_not_buried() {
+    // `FlatStone` is opaque all through, but `is_buried` reads no block.
+    let others = [
+        Kind::Missing,
+        Kind::Mixed,
+        Kind::Air,
+        Kind::Glass,
+        Kind::FlatStone,
+    ];
+    for other in others {
+        for face in Face::ALL {
+            let mut neighbours = [Kind::Stone; 6];
+            neighbours[face.index() as usize] = other;
+            let f = surrounded(Kind::Stone, neighbours);
+            assert!(!buried(&f), "{other:?} across {face:?}");
+        }
+        if other != Kind::Missing {
+            let f = surrounded(other, [Kind::Stone; 6]);
+            assert!(!buried(&f), "{other:?} in the middle");
+        }
+    }
+}
+
+#[test]
+fn a_chunk_at_the_edge_of_the_world_is_not_buried() {
+    let mut f = fixture();
+    let edge = chunk_pos(ChunkPos::MAX, 0, 0);
+    put(&mut f, edge, Kind::Stone);
+    for face in Face::ALL {
+        let [x, y, z] = face.normal();
+        if face != Face::PosX {
+            let pos = chunk_pos(ChunkPos::MAX + i64::from(x), y.into(), z.into());
+            put(&mut f, pos, Kind::Stone);
+        }
+    }
+    let view = ChunkView::new(&f.world, &f.table, edge).unwrap();
+    assert!(!view.is_buried());
+    assert_eq!(mesh_of(&CullingMesher, &f, edge).quad_count(), 1024);
 }
