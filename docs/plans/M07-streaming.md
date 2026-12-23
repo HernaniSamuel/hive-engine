@@ -464,7 +464,7 @@ the workspace.
     three-pose flight put in, which streams nothing and is quick.
 
 ## 6. perf(hive): mesh streamed chunks in jobs
-- Status: todo
+- Status: done
 - Changes: `hive` client (`chunks.rs`, metrics, panel line); ARCHITECTURE.md.
   The commit body has one benchmark report from before this step and the three
   of "Done when" after it; if those fail, the constants above are tuned here.
@@ -473,6 +473,50 @@ the workspace.
   centre; a late mesh of an edited chunk is followed by a newer one; the
   upload budget; no scan when nothing changed; the finished picture equals
   the one meshed in place.
+- Decisions:
+  - The streamed path is `client/chunks/streamed.rs`, a child of `chunks` so
+    that it fills the same entries and takes versions from the same counter.
+    `ChunkCache::update` takes `hive::World` and picks the path by whether the
+    world has a stream centre; the in-place code is now `update_in_place`,
+    unchanged, so its tests stand.
+  - The cache's group comes from the simulation's pool (`Runner::jobs`,
+    crate-private), and its `BlockTable` is now in an `Arc` for the jobs. Tests
+    give it an inline pool of its own, so that generating and meshing advance
+    separately.
+  - `Streaming` counts changes of the set of loaded columns (`loaded_changes`):
+    the world's version alone misses a column that arrives all air. A column
+    replaced by another revision's does not count.
+  - Entries are dropped only when the version changed, since a chunk never
+    leaves the world without taking one; both scans are behind the same key.
+  - `UPLOAD_BYTES_PER_FRAME` is `3 << 20`, the Design's 3 MB, counted as the
+    bytes of vertices and indices. A frame takes results while the total is
+    below it. A discarded result adds nothing, since it uploads nothing.
+  - A result is stored even when already out of date, so the chunk has the
+    newest mesh there is while the next is made. From the review: except over an
+    entry that matches the world now (a neighbour that came and went, a missing
+    one being 0 again). Such a chunk is not listed, so the late mesh would stay.
+    It is dropped instead of queued again: the mesh drawn is already the right
+    one, and the wrong one never shows.
+  - `pending` is sorted when listed, by squared horizontal distance in chunks
+    and then position. A centre that moved is followed at the next change of
+    the world, which the columns it brings and drops make soon.
+  - `screenshot` uses `ChunkCache::finish`: passes with no budget until nothing
+    is in flight. "Meshes everything" is read as every chunk the window would
+    mesh, not every chunk in the world, so the picture is the window's: the
+    outer ring of columns is not in the `terrain` scene any more. No reference
+    image shows a streamed world.
+  - "The finished picture equals the one meshed in place" is tested on the
+    geometry: each cached chunk has the mesh the mesher makes of the world, and
+    the cached chunks are those surrounded by loaded columns. A picture of the
+    whole world meshed in place also has the outer ring.
+  - `chunks` is recorded by both paths, `jobs.in_flight` only for a streamed
+    world, and `jobs` every frame of the window. `worldgen` is recorded only in
+    a frame whose ticks took job time, beside `worldgen.chunks`
+    (`record_worldgen_time`).
+  - The panel's line for a streamed world replaces the one for a large one, from
+    the first tick that streams, before any chunk arrives. The test of the
+    large world's line now writes nine chunks without streaming.
+  - No constant was tuned: the benchmark passed with the Design's.
 
 ## 7. feat(hive): show frame times as a graph with a budget
 - Status: todo

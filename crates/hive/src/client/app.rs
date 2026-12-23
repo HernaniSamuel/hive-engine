@@ -45,10 +45,10 @@ use super::capture::{CursorCapture, Grab, hidden_from_egui};
 use super::chunks::ChunkCache;
 use super::debug::{
     DebugPanel, FrameTimer, PanelFrame, is_toggle_key, key_to_egui, key_to_game, mouse_to_game,
-    record_chunks_generated,
+    record_chunks_generated, record_worldgen_time,
 };
 use super::drawing::ChunkSettings;
-use super::panel::{PRESENT, RENDER, ReloadFailures, SIM};
+use super::panel::{JOBS, PRESENT, RENDER, ReloadFailures, SIM};
 use super::scene::scene_of;
 use super::stats::FrameStats;
 use super::textures;
@@ -262,7 +262,7 @@ impl<G: Game> App<G> {
         hot_reload: bool,
     ) -> Self {
         let now = Instant::now();
-        let chunk_cache = ChunkCache::new(runner.world().inner().registry());
+        let chunk_cache = ChunkCache::new(runner.world().inner().registry(), runner.jobs());
         let watching = watches_files(hot_reload, IS_WEB);
         let texture_watch = watching
             .then(|| TextureWatch::new(runner.textures()))
@@ -440,6 +440,7 @@ impl<G: Game> App<G> {
 
         let stopwatch = Stopwatch::start();
         let generated = self.runner.world().chunks_generated();
+        let job_time = self.runner.world().job_time();
         let ticks = self.runner.frame(elapsed);
         // At high frame rates most frames run no tick, and a zero for each
         // would drag the mean of `sim` down to nothing.
@@ -448,6 +449,7 @@ impl<G: Game> App<G> {
         }
         let total = self.runner.world().chunks_generated();
         record_chunks_generated(&mut self.metrics, generated, total);
+        record_worldgen_time(&mut self.metrics, job_time, self.runner.world().job_time());
         // A frame with no renderer draws nothing, so it is not measured.
         if let Some(run) = &self.benchmark
             && self.renderer.is_some()
@@ -496,11 +498,8 @@ impl<G: Game> App<G> {
             // The simulation is the only writer, so this finds the world as
             // the last tick left it. After the panel, so that a mode chosen
             // in this frame is drawn in it.
-            self.chunk_cache.update(
-                self.runner.world().inner(),
-                self.chunk_settings,
-                &mut self.metrics,
-            );
+            self.chunk_cache
+                .update(self.runner.world(), self.chunk_settings, &mut self.metrics);
             let chunks = self.chunk_cache.scene_chunks();
             let scene = scene_of(&self.frame, &mut self.instances, &chunks);
             let stopwatch = Stopwatch::start();
@@ -524,7 +523,9 @@ impl<G: Game> App<G> {
         }
         // After the drawing, so that the frame's own work comes first. Only a
         // pool without threads, the web's, does anything here.
+        let stopwatch = Stopwatch::start();
         self.runner.run_jobs(JOBS_BUDGET);
+        self.metrics.record(JOBS, stopwatch.elapsed());
         // Closes the metrics' frame, so the window of the last second moves
         // on. The gap to the next redraw is a frame time only if this one was
         // shown: a hidden loop wakes every `HIDDEN_FRAME_INTERVAL`.

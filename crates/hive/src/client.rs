@@ -16,7 +16,9 @@
 //! The world's chunks reach the renderer through [`chunks`]: a cache of each
 //! chunk's geometry, as instanced cubes or as a mesh from `hive-mesh`
 //! ([`ChunkDrawing`], chosen live in the panel's `chunks` group, [`drawing`]),
-//! rebuilt only when the chunk or a neighbour it reads changes.
+//! rebuilt only when the chunk or a neighbour it reads changes. A streamed
+//! world's are meshed by jobs, and a frame takes only so many bytes of them,
+//! so that no frame waits.
 //!
 //! The game's textures are decoded into one texture array right after `init`,
 //! before any window or device ([`textures`]); [`app`] keeps it and hands it to

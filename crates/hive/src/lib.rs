@@ -58,7 +58,9 @@
 //!   `hive-mesh`'s face-culling mesh by default; the panel's `chunks` group
 //!   switches live to the naive mesh or to M3's instanced cubes
 //!   ([`ChunkDrawing`], which a [`Screenshot`] states too, as it does the
-//!   [`Wireframe`] of the renderer's debug view). Both decode the game's
+//!   [`Wireframe`] of the renderer's debug view). A world that streams is
+//!   instead always drawn as culling meshes, made by jobs a few frames after
+//!   a chunk changes, nearest first. Both decode the game's
 //!   textures right after `init` and fail with the name of one that cannot be
 //!   used ([`TextureError`]). [`benchmark`](benchmark()) (desktop only) is
 //!   `run` measured: it closes by itself and returns the frame times in a

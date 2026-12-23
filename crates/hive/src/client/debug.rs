@@ -6,6 +6,8 @@
 //! [`FrameTimer`], so they cannot measure or draw differently. Only the window
 //! has input, so only it uses the routing functions.
 
+use std::time::Duration;
+
 use hive_diagnostics::{Instant, Metrics, Settings, Stopwatch};
 use hive_platform::window::winit::keyboard::KeyCode;
 use hive_render::UiFrame;
@@ -13,7 +15,7 @@ use hive_render::egui::{self, ClippedPrimitive, TexturesDelta};
 
 use super::drawing::only_culling;
 use super::panel::{
-    self, FRAME, FRAME_WORK, PanelData, ReloadFailure, SIM_TICKS, UI, WORLDGEN_CHUNKS,
+    self, FRAME, FRAME_WORK, PanelData, ReloadFailure, SIM_TICKS, UI, WORLDGEN, WORLDGEN_CHUNKS,
 };
 use crate::{Game, ParamId, Runner, TickRate};
 
@@ -58,6 +60,16 @@ pub(super) fn mouse_to_game(down: bool, consumed_by_egui: bool) -> bool {
 pub(super) fn record_chunks_generated(metrics: &mut Metrics, before: u64, total: u64) {
     if total > 0 {
         metrics.gauge(WORLDGEN_CHUNKS, total - before);
+    }
+}
+
+/// Records `worldgen` for the open frame: the time the jobs took for the columns
+/// taken in it, from the world's running total before its ticks (`before`) and
+/// after them (`total`). A frame that took none records nothing.
+pub(super) fn record_worldgen_time(metrics: &mut Metrics, before: Duration, total: Duration) {
+    let taken = total.saturating_sub(before);
+    if !taken.is_zero() {
+        metrics.record(WORLDGEN, taken);
     }
 }
 
@@ -259,6 +271,7 @@ impl DebugPanel {
             metrics,
             settings,
             only_culling: only_culling(runner.world().inner()),
+            streamed: runner.world().stream_center().is_some(),
             params: runner.simulation().params(),
             values: &mut self.after,
             tick_rate: self.tick_rate,
@@ -466,36 +479,88 @@ mod tests {
         }
     }
 
+    /// Writes a block into nine chunks of a world that does not stream.
+    struct Large;
+
+    impl Game for Large {
+        fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
+            setup.block(&BlockDef::new("test:stone"))?;
+            Ok(())
+        }
+
+        fn tick(&mut self, _: &TickInput, world: &mut World) {
+            let stone = world.inner().registry().id("test:stone").expect("declared");
+            let edits: Vec<_> = (0..9)
+                .map(|i| (WorldPos::new(i * 32, 0, 0), stone))
+                .collect();
+            world.set_blocks(&edits).expect("loaded everywhere");
+        }
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+    }
+
+    /// Whether the panel of `runner`'s game says `wanted`.
+    fn panel_says<G: Game>(panel: &mut DebugPanel, runner: &mut Runner<G>, wanted: &str) -> bool {
+        let mut chunks = ChunkSettings::default();
+        // egui only lays a new window out in its first frame.
+        let [_, mut output] = [(); 2].map(|()| {
+            let mut output = panel.show(
+                egui::RawInput::default(),
+                runner,
+                &Metrics::new(),
+                &mut [&mut chunks],
+                &[],
+                &[],
+            );
+            // Nothing paints it; clearing is what egui's debug check asks.
+            output.textures_delta.clear();
+            output
+        });
+        std::mem::take(&mut output.shapes)
+            .iter()
+            .any(|clipped| says(&clipped.shape, wanted))
+    }
+
     #[test]
     fn the_panel_is_told_from_the_world_that_it_draws_culling_only() {
+        let mut runner = Runner::with_jobs(Large, TickRate::DEFAULT, Jobs::inline()).unwrap();
+        let mut panel = DebugPanel::new(TickRate::DEFAULT);
+        let line = "drawn as culling";
+        assert!(!panel_says(&mut panel, &mut runner, line), "no chunks yet");
+        runner.step();
+        assert!(panel_says(&mut panel, &mut runner, line), "nine chunks");
+    }
+
+    #[test]
+    fn the_panel_is_told_from_the_world_that_it_streams() {
         let mut runner = Runner::with_jobs(Terrain, TickRate::DEFAULT, Jobs::inline()).unwrap();
         let mut panel = DebugPanel::new(TickRate::DEFAULT);
-        let mut chunks = ChunkSettings::default();
-        let mut line_shown = |runner: &mut Runner<Terrain>| {
-            // egui only lays a new window out in its first frame.
-            let [_, mut output] = [(); 2].map(|()| {
-                let mut output = panel.show(
-                    egui::RawInput::default(),
-                    runner,
-                    &Metrics::new(),
-                    &mut [&mut chunks],
-                    &[],
-                    &[],
-                );
-                // Nothing paints it; clearing is what egui's debug check asks.
-                output.textures_delta.clear();
-                output
-            });
-            std::mem::take(&mut output.shapes)
-                .iter()
-                .any(|clipped| says(&clipped.shape, "drawn as culling"))
-        };
+        let line = "streamed world";
+        assert!(!panel_says(&mut panel, &mut runner, line), "no request yet");
+        // Said as soon as the game asks, before any column arrives.
+        runner.step();
+        assert!(panel_says(&mut panel, &mut runner, line));
+        assert!(!panel_says(&mut panel, &mut runner, "drawn as culling"));
+    }
 
-        assert!(!line_shown(&mut runner), "no chunks yet");
-        runner.step();
-        runner.run_jobs(Duration::MAX);
-        runner.step();
-        assert!(line_shown(&mut runner), "16 columns have arrived");
+    #[test]
+    fn worldgen_is_timed_only_in_a_frame_that_took_columns() {
+        let mut metrics = Metrics::new();
+        record_worldgen_time(
+            &mut metrics,
+            Duration::from_millis(3),
+            Duration::from_millis(3),
+        );
+        metrics.end_frame(Instant::now());
+        assert!(metrics.timing(WORLDGEN).is_none());
+        record_worldgen_time(
+            &mut metrics,
+            Duration::from_millis(3),
+            Duration::from_millis(5),
+        );
+        metrics.end_frame(Instant::now());
+        let timing = metrics.timing(WORLDGEN).expect("recorded");
+        assert_eq!((timing.frames, timing.max), (1, Duration::from_millis(2)));
     }
 
     #[test]

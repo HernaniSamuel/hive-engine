@@ -21,7 +21,9 @@ use hive_render::egui::{Pos2, RawInput, Rect, Vec2};
 use hive_render::{CubeInstance, Offscreen, RenderError, RenderSettings, Wireframe};
 
 use super::chunks::ChunkCache;
-use super::debug::{DebugPanel, FrameTimer, PanelFrame, record_chunks_generated};
+use super::debug::{
+    DebugPanel, FrameTimer, PanelFrame, record_chunks_generated, record_worldgen_time,
+};
 use super::drawing::{ChunkDrawing, ChunkSettings};
 use super::panel::{PRESENT, RENDER, SIM};
 use super::scene::scene_of;
@@ -191,7 +193,8 @@ impl From<RenderError> for ScreenshotError {
 /// exact at any tick rate (a clock clamps a frame to 250 ms, which is shorter
 /// than a tick below 4 Hz). The game is presented with `alpha` 0 and no pending
 /// look (nothing collects mouse motion here). A world that streams is first
-/// loaded whole ([`Runner::finish_loading`]). The game's clear color, camera,
+/// loaded whole ([`Runner::finish_loading`]) and its chunks meshed, all of
+/// those the window would mesh, with no per-frame budget. The game's clear color, camera,
 /// cubes and the world's chunks (drawn as `spec.chunk_drawing`, their blocks
 /// with the textures the game declared) are what the picture shows, drawn by
 /// the same code as the window's frame. With `spec.debug_panel` the debug panel
@@ -227,11 +230,13 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
     for _ in 0..spec.ticks {
         timer.begin(&mut metrics, Instant::now());
         let generated = runner.world().chunks_generated();
+        let job_time = runner.world().job_time();
         let stopwatch = Stopwatch::start();
         runner.step();
         metrics.record(SIM, stopwatch.elapsed());
         let total = runner.world().chunks_generated();
         record_chunks_generated(&mut metrics, generated, total);
+        record_worldgen_time(&mut metrics, job_time, runner.world().job_time());
         timer.end(&mut metrics, 1, true);
     }
     // The picture shows the whole area asked for, not what the machine had
@@ -256,7 +261,7 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
     let mut chunk_settings = ChunkSettings::drawing(spec.chunk_drawing);
     // The cache meshes in the first render and not in the later ones of a
     // panel scene, so the panel's `mesh.chunks` has a maximum of 1.
-    let mut chunk_cache = ChunkCache::new(runner.world().inner().registry());
+    let mut chunk_cache = ChunkCache::new(runner.world().inner().registry(), runner.jobs());
     for render in 0..renders {
         timer.begin(&mut metrics, Instant::now());
         let stopwatch = Stopwatch::start();
@@ -269,7 +274,7 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
             let mut groups: [&mut dyn Settings; 2] = [&mut settings, &mut chunk_settings];
             panel.run(input, &mut runner, &mut metrics, &mut groups, &[], &[])
         });
-        chunk_cache.update(runner.world().inner(), chunk_settings, &mut metrics);
+        chunk_cache.finish(runner.world(), chunk_settings, &mut metrics);
         let chunks = chunk_cache.scene_chunks();
         let scene = scene_of(&frame, &mut instances, &chunks);
         let stopwatch = Stopwatch::start();

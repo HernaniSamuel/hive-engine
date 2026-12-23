@@ -167,6 +167,9 @@ pub(crate) struct Streaming {
     generating: BTreeSet<ColumnPos>,
     /// The centre, the radius or the revision changed since the last unload.
     moved: bool,
+    /// Grows when a column enters or leaves `loaded`: what the client's meshes
+    /// wait for. A column replaced by another revision's does not count.
+    loaded_changes: u64,
     /// The chunks generated since the world was made, stored or not.
     chunks: u64,
     /// The time the jobs of those chunks took.
@@ -182,6 +185,7 @@ impl Streaming {
             kept: BTreeMap::new(),
             generating: BTreeSet::new(),
             moved: false,
+            loaded_changes: 0,
             chunks: 0,
             job_time: Duration::ZERO,
         }
@@ -262,6 +266,25 @@ impl Streaming {
         self.request.is_none() || self.loaded.contains_key(&column)
     }
 
+    /// The column the request is centred on; `None` without a request.
+    // Only the client (feature `client`) reads these outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn center(&self) -> Option<ColumnPos> {
+        self.request.as_ref().map(|request| request.center)
+    }
+
+    /// A number that grows each time the set of loaded columns changes.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn loaded_changes(&self) -> u64 {
+        self.loaded_changes
+    }
+
+    /// The columns with a job whose result has not been taken.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn generating(&self) -> usize {
+        self.generating.len()
+    }
+
     /// Records that the game wrote to the chunk at `pos`, which is loaded.
     pub(crate) fn mark_edited(&mut self, pos: ChunkPos) {
         if let Some(column) = self.loaded.get_mut(&pos.column()) {
@@ -312,8 +335,8 @@ impl Streaming {
     }
 
     /// The time the jobs of the results taken so far took.
-    // Nothing records it until the client's job metrics (M7).
-    #[cfg_attr(not(test), allow(dead_code))]
+    // Only the client (feature `client`) reads it outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn job_time(&self) -> Duration {
         self.job_time
     }
@@ -374,6 +397,8 @@ impl Streaming {
             for y in old.heights().filter(|y| !(bottom..=top).contains(y)) {
                 world.remove_chunk(chunk_pos(column, y));
             }
+        } else {
+            self.loaded_changes += 1;
         }
         for (y, blocks) in (bottom..=top).zip(&generated.chunks) {
             if kept.iter().all(|&(kept_y, _)| kept_y != y) {
@@ -418,6 +443,7 @@ impl Streaming {
             let Some(column) = self.loaded.remove(&pos) else {
                 continue;
             };
+            self.loaded_changes += 1;
             let current = column.revision == request.revision;
             let mut kept = Vec::new();
             for y in column.heights() {

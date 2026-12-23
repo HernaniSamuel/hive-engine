@@ -11,7 +11,7 @@
 //!
 //! - [`Mesher`]: `name` and `mesh(&ChunkView, &mut ChunkMesh)`, which clears
 //!   the output and fills it, so a caller reuses allocations. A mesher is
-//!   `Send + Sync`, for the day meshing leaves the main thread (M7).
+//!   `Send + Sync`, so that it can run on any thread.
 //! - [`NaiveMesher`]: six faces for every block that is not air, as the
 //!   instanced cubes of M3 are drawn.
 //! - [`CullingMesher`]: the same, minus the faces an opaque block across them
@@ -37,9 +37,10 @@
 //!   the shader takes the coordinates from the position.
 //! - It records no metric: the caller times the call (it owns the frame).
 //! - It does not cache, schedule or version meshes: whoever meshes remeshes a
-//!   chunk when its version, or a neighbour's, changes (ADR 0013). Meshing off
-//!   the main thread is M7's, greedy meshing and a packed vertex are phase 2
-//!   and ambient occlusion phase 3.
+//!   chunk when its version, or a neighbour's, changes (ADR 0013), on whatever
+//!   thread it likes (`hive` meshes a streamed world in jobs, from a
+//!   [`ChunkSnapshot`]). Greedy meshing and a packed vertex are phase 2 and
+//!   ambient occlusion phase 3.
 //! - It has no transparent blocks: `opaque: false` only stops a block from
 //!   hiding its neighbours' faces.
 //!

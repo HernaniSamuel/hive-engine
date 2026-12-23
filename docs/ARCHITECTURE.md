@@ -217,7 +217,8 @@ world that never calls `stream` is loaded everywhere. `Runner::run_jobs` runs
 the jobs where there are no threads (the window calls it each frame) and
 `Runner::finish_loading` waits for all of them (screenshots, tests). The client
 shows the gauge `worldgen.chunks`, the chunks of the results taken in the frame,
-once there are any.
+once there are any, and the timing `worldgen`, the time their jobs ran (not time
+of the frame).
 
 A game also declares **parameters** in `init` (`Setup::param(name, min..=max,
 default)`, ADR 0007): `f32` values that tools, such as the debug panel, change
@@ -290,6 +291,25 @@ or disappeared. In a world of more than `MAX_DEBUG_DRAWING_CHUNKS` (8) chunks it
 builds culling meshes whatever the mode says, since `cubes` and `naive` draw
 every face and a large world would not fit in memory; the panel then says so
 under the group `chunks`, and the setting keeps the choice for a smaller world.
+All of that is the *in place* way, on the frame's thread, for a world that does
+not stream. A streamed one (`client/chunks/streamed.rs`) is always drawn as
+culling meshes, and `remesh every frame` does not apply to it (the panel says
+so). Its chunks are meshed by jobs of the simulation's pool, from a
+`ChunkSnapshot`, once their column and the four beside it are loaded (a column
+past the world's edge counts as loaded). When the world's version or the set of
+loaded columns changes, and only then, the cache drops the chunks the world no
+longer has and lists the out-of-date ones again, nearest first; at most 64 jobs
+are in flight, one a chunk, and a chunk that changed meanwhile is submitted
+again after its result, the older mesh being drawn until then. A late result
+is dropped when the mesh drawn already shows the world as it is, which a
+neighbour that came and went can leave. A frame takes
+results until their vertices and indices reach 3 MB (always at least one), so
+uploading does not make a frame late. In this way `mesh.chunks` is the meshes
+taken in the frame and `mesh` the time their jobs ran. In both ways `chunks` is
+the time the cache's update took, and in the streamed one the gauge
+`jobs.in_flight` counts the generation and meshing jobs not yet taken. The
+window then runs `Runner::run_jobs` for 4 ms, the timing `jobs`, which does
+something only without threads.
 The version it hands the renderer is its own counter's, taken at each build, so
 an origin never gets one twice. It records `mesh.chunks` (the chunks built in
 the frame, every frame) and `mesh` (the time of a frame that built any), in the
@@ -417,7 +437,9 @@ re-exported by `hive`) is applied the same way, so the edges of the triangles
 (`on`) and the hidden ones (`x-ray`) are in a picture only when the spec says.
 A test renders one world in the three modes and finds the pictures equal within
 a stated tolerance, with the wireframe off and on, and with `x-ray` for the cubes
-and the naive mesh. The cache meshes
+and the naive mesh. A world that streams
+is loaded whole (`Runner::finish_loading`) and then every chunk the window would
+mesh is meshed, with no per-frame budget. The cache meshes
 in the first of a panel scene's three renders and not in the later two, so the
 panel lists `mesh.chunks` with a maximum of 1.
 
@@ -444,7 +466,8 @@ not held) and keys while no text field has the focus. Tab and the toggle key
 reaches the game. A changed parameter reaches the game through
 `Runner::input_param` on the next tick; a changed setting is applied with
 `Renderer::apply_settings`. The loop records its own metrics (`frame`,
-`frame.work`, `sim`, `sim.ticks`, `worldgen.chunks`, `present`, `ui`, `render`)
+`frame.work`, `sim`, `sim.ticks`, `worldgen.chunks`, `worldgen`, `chunks`,
+`jobs`, `jobs.in_flight`, `present`, `ui`, `render`)
 with `hive_diagnostics::Metrics`, and a screenshot records its ticks the same
 way.
 

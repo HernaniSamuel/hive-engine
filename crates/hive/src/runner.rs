@@ -113,6 +113,12 @@ impl<G: Game> Runner<G> {
         self.simulation.step(&input);
     }
 
+    /// The simulation's pool, for the client's own jobs.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn jobs(&self) -> &Jobs {
+        self.simulation.jobs()
+    }
+
     /// Runs background jobs on this thread until `budget` is spent. Only for a
     /// pool without worker threads, as on the web; with threads it does
     /// nothing, as the workers run the jobs.

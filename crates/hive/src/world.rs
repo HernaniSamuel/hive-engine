@@ -3,9 +3,10 @@
 //! (ADR 0013, 0021).
 
 use std::fmt;
+use std::time::Duration;
 
 use hive_jobs::Jobs;
-use hive_world::{BlockId, BlockRegistry, WorldError, WorldPos};
+use hive_world::{BlockId, BlockRegistry, ColumnPos, WorldError, WorldPos};
 use hive_worldgen::WorldGenDef;
 
 use crate::streaming::{StreamArea, StreamError, Streaming};
@@ -102,6 +103,37 @@ impl World {
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn chunks_generated(&self) -> u64 {
         self.streaming.chunks_generated()
+    }
+
+    /// The time the jobs of the chunks generated so far took.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn job_time(&self) -> Duration {
+        self.streaming.job_time()
+    }
+
+    /// The column the stream is centred on, or `None` in a world that does not
+    /// stream.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn stream_center(&self) -> Option<ColumnPos> {
+        self.streaming.center()
+    }
+
+    /// Whether `column` is in the world, as [`is_loaded`](Self::is_loaded).
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn is_column_loaded(&self, column: ColumnPos) -> bool {
+        self.streaming.is_loaded(column)
+    }
+
+    /// A number that grows each time the set of loaded columns changes.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn loaded_changes(&self) -> u64 {
+        self.streaming.loaded_changes()
+    }
+
+    /// The columns being generated.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn generating(&self) -> usize {
+        self.streaming.generating()
     }
 
     /// The streaming state, for the tests of this crate.

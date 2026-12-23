@@ -85,6 +85,12 @@ impl<G: Game> Simulation<G> {
         self.tick = Tick(self.tick.0 + 1);
     }
 
+    /// The pool, which the client also meshes on.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn jobs(&self) -> &Jobs {
+        &self.jobs
+    }
+
     /// Runs queued jobs until `budget` is spent; see [`Jobs::run_pending`].
     pub(crate) fn run_jobs(&mut self, budget: Duration) {
         self.jobs.run_pending(budget);

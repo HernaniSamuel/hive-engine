@@ -8,18 +8,28 @@
 //! serves the three [`ChunkDrawing`]s, so that the mode can change while the
 //! program runs; in a world too large for the other two
 //! ([`only_culling`]) it builds culling meshes whatever the settings ask.
+//!
+//! A world that streams ([`World::stream`](crate::World::stream)) is meshed
+//! another way, by jobs ([`streamed`]); everything else is built in place, on
+//! the frame's thread.
+
+mod streamed;
 
 use std::collections::BTreeMap;
 use std::mem;
+use std::sync::Arc;
 
 use hive_diagnostics::{Metrics, Stopwatch};
+use hive_jobs::Jobs;
 use hive_mesh::{
     BlockTable, ChunkMesh, ChunkView, CullingMesher, Face, MESH, MESH_CHUNKS, Mesher, NaiveMesher,
 };
 use hive_render::{ChunkGeometry, CubeInstance, SceneChunk};
 use hive_world::{BlockId, BlockRegistry, Chunk, ChunkPos, World};
 
+use self::streamed::Streamed;
 use super::drawing::{ChunkDrawing, ChunkSettings, only_culling};
+use super::panel::CHUNKS;
 use crate::CHUNK_SIZE;
 
 /// The versions a chunk was built from: its own and its six neighbours', in the
@@ -110,26 +120,72 @@ struct Entry {
 #[derive(Debug)]
 pub(super) struct ChunkCache {
     entries: BTreeMap<ChunkPos, Entry>,
-    table: BlockTable,
+    /// Shared with the meshing jobs.
+    table: Arc<BlockTable>,
     /// The last version handed out. The renderer compares versions for
     /// equality and trusts that an origin and a version mean one geometry, so
     /// every build takes the next value, whichever chunk it is for (a chunk
     /// rebuilt in place by `remesh every frame` still gets a new one).
     last_version: u64,
+    /// What is being meshed by jobs, for a world that streams.
+    streamed: Streamed,
 }
 
 impl ChunkCache {
-    /// An empty cache for a world whose blocks are those of `registry`.
-    pub(super) fn new(registry: &BlockRegistry) -> Self {
+    /// An empty cache for a world whose blocks are those of `registry`, which
+    /// meshes a streamed world on `jobs`.
+    pub(super) fn new(registry: &BlockRegistry, jobs: &Jobs) -> Self {
         Self {
             entries: BTreeMap::new(),
-            table: BlockTable::new(registry),
+            table: Arc::new(BlockTable::new(registry)),
             last_version: 0,
+            streamed: Streamed::new(jobs),
         }
     }
 
-    /// Brings the cache up to `world` in the mode of `settings`, and says how
-    /// many chunks it built. In a world of [`only_culling`] the mode is
+    /// The frame's share of bringing the cache up to `world`, and how many
+    /// chunks it built: [`update_in_place`](Self::update_in_place) for a world
+    /// that does not stream, and for one that does, a pass over the meshing
+    /// jobs ([`streamed`]), which does not read `settings`.
+    ///
+    /// Records `chunks`, the time of the call, besides what each way records.
+    pub(super) fn update(
+        &mut self,
+        world: &crate::World,
+        settings: ChunkSettings,
+        metrics: &mut Metrics,
+    ) -> usize {
+        let stopwatch = Stopwatch::start();
+        let built = match world.stream_center() {
+            Some(center) => {
+                self.update_streamed(world, center, streamed::UPLOAD_BYTES_PER_FRAME, metrics)
+            }
+            None => self.update_in_place(world.inner(), settings, metrics),
+        };
+        metrics.record(CHUNKS, stopwatch.elapsed());
+        built
+    }
+
+    /// Brings the whole cache up to `world`, waiting for the jobs of a streamed
+    /// one, and says how many chunks it built. For a picture, which has no
+    /// next frame: [`update`](Self::update) is what the window calls.
+    pub(super) fn finish(
+        &mut self,
+        world: &crate::World,
+        settings: ChunkSettings,
+        metrics: &mut Metrics,
+    ) -> usize {
+        let Some(center) = world.stream_center() else {
+            return self.update(world, settings, metrics);
+        };
+        let stopwatch = Stopwatch::start();
+        let built = self.finish_streamed(world, center, metrics);
+        metrics.record(CHUNKS, stopwatch.elapsed());
+        built
+    }
+
+    /// Brings the cache up to `world` in the mode of `settings`, meshing on this
+    /// thread, and says how many chunks it built. In a world of [`only_culling`] the mode is
     /// [`ChunkDrawing::CullingMesh`]; `settings` is not changed, so the mode
     /// asked for returns with a smaller world.
     ///
@@ -150,7 +206,7 @@ impl ChunkCache {
     /// A version is compared for equality, as the renderer does, so the cache
     /// is only right for one world at a time: a different world may reuse a
     /// version for other blocks.
-    pub(super) fn update(
+    fn update_in_place(
         &mut self,
         world: &World,
         settings: ChunkSettings,
@@ -170,10 +226,9 @@ impl ChunkCache {
         let mut rebuilt = 0;
         for (pos, chunk) in world.chunks() {
             // The view's six neighbour lookups are what tell their versions,
-            // so it is made for every chunk every frame in the mesh modes. The
-            // sandbox's terrain holds up to 1024 chunks (16 x 4 x 16; all-air
-            // ones are not held), so that is about 6,000 lookups a frame even
-            // when nothing changed. Not optimized here: M7 owns that.
+            // so it is made for every chunk every frame in the mesh modes: fine
+            // for the small worlds built in place, and why a streamed one is
+            // not.
             let view = mesher.and_then(|_| ChunkView::new(world, &self.table, pos));
             let seen = seen_versions(chunk, view.as_ref());
             let current = self
@@ -203,9 +258,7 @@ impl ChunkCache {
             rebuilt += 1;
         }
         // Every chunk of the world is cached now: what else is kept is gone
-        // from the world. This is one more lookup per entry every frame, up to
-        // 1024 on the sandbox's terrain; M7 (which adds unloading) owns making
-        // it cheaper.
+        // from the world.
         self.entries.retain(|pos, _| world.chunk(*pos).is_some());
 
         metrics.gauge(MESH_CHUNKS, rebuilt as u64);
@@ -303,7 +356,7 @@ mod tests {
     }
 
     fn new_cache(world: &World) -> ChunkCache {
-        ChunkCache::new(world.registry())
+        ChunkCache::new(world.registry(), &Jobs::inline())
     }
 
     fn cubes_settings() -> ChunkSettings {
@@ -314,7 +367,7 @@ mod tests {
     /// (chunks built, the `mesh.chunks` gauge, whether `mesh` was timed).
     fn frame(cache: &mut ChunkCache, world: &World, settings: ChunkSettings) -> (usize, u64, bool) {
         let mut metrics = Metrics::new();
-        let rebuilt = cache.update(world, settings, &mut metrics);
+        let rebuilt = cache.update_in_place(world, settings, &mut metrics);
         metrics.end_frame(Instant::now());
         let gauge = metrics
             .gauges()
@@ -798,7 +851,7 @@ mod tests {
         update(&mut cache, &world, ChunkDrawing::Cubes);
         let first = versions(&cache)[0];
 
-        // A world cannot drop chunks before M7: another one stands for it.
+        // Another world stands for this one with chunks dropped.
         let (empty, _, _) = self::world();
         update(&mut cache, &empty, ChunkDrawing::Cubes);
         assert!(cache.scene_chunks().is_empty());
@@ -846,7 +899,7 @@ mod tests {
         assert_eq!(update(&mut cache, &world, ChunkDrawing::Cubes), 2);
         assert_eq!(cache.scene_chunks().len(), 2);
 
-        // A world cannot drop chunks before M7: another one stands for it.
+        // Another world stands for this one with chunks dropped.
         let (mut other, red, _) = self::world();
         other.set_block(at(0, 0, 0), red).unwrap();
         update(&mut cache, &other, ChunkDrawing::Cubes);

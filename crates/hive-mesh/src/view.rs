@@ -26,8 +26,8 @@ impl<'a> ChunkView<'a> {
     /// The view of the chunk at `pos`, or `None` if `world` has no chunk
     /// there. `table` should come from `world`'s registry.
     ///
-    /// Six `BTreeMap` lookups: a cache that remeshes many chunks per frame is
-    /// the caller to measure (M7).
+    /// Six `BTreeMap` lookups, which a caller that asks for many chunks every
+    /// frame pays for.
     pub fn new(world: &'a World, table: &'a BlockTable, pos: ChunkPos) -> Option<Self> {
         let chunk = world.chunk(pos)?;
         let neighbours = Face::ALL.map(|face| world.chunk(neighbour_pos(pos, face)?));
