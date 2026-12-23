@@ -138,7 +138,9 @@ pub use world::{EditError, World};
 /// `name` is the texture's name, `namespace:name`, and `path` a string literal
 /// with the file's path from the directory of the crate's `Cargo.toml`. The
 /// bytes are embedded at compile time, so nothing is read at run time, and the
-/// definition keeps the file's full path for hot reload on desktop.
+/// definition of a debug build keeps the file's full path for hot reload on
+/// desktop. Without `debug_assertions` its path is `None`, so that a binary
+/// given to others does not carry the directories of the machine that built it.
 ///
 /// ```ignore
 /// let stone = setup.texture(&hive::texture!("game:stone", "assets/textures/stone.png"))?;
@@ -154,11 +156,15 @@ macro_rules! texture {
                 $path
             ))
             .to_vec(),
-            path: ::core::option::Option::Some(::std::string::String::from(::core::concat!(
-                ::core::env!("CARGO_MANIFEST_DIR"),
-                "/",
-                $path
-            ))),
+            path: if ::core::cfg!(debug_assertions) {
+                ::core::option::Option::Some(::std::string::String::from(::core::concat!(
+                    ::core::env!("CARGO_MANIFEST_DIR"),
+                    "/",
+                    $path
+                )))
+            } else {
+                ::core::option::Option::None
+            },
         }
     };
 }

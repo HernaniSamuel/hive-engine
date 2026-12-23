@@ -2,9 +2,9 @@
 //! swaps one for a new source (hot reload).
 //!
 //! Each shader is embedded in the binary with `include_str!`, so a build
-//! needs no file at run time and the web has the same sources. The path of
-//! each file is also listed, for a watcher on a machine that has the source
-//! tree ([`SHADER_FILES`]).
+//! needs no file at run time and the web has the same sources. A debug
+//! build also lists the path of each file, for a watcher on a machine that has
+//! the source tree ([`SHADER_FILES`]).
 //!
 //! The engine's shaders and their reload live here, not in `hive-assets`: each
 //! `.wgsl` file depends on the Rust layouts (vertices, uniforms, bindings)
@@ -35,8 +35,21 @@ pub struct ShaderFile {
     pub name: &'static str,
     /// Where the source file was when this crate was compiled: the absolute
     /// path in the source tree. It exists only on the machine that built it,
-    /// so a caller that watches it must expect it to be missing.
-    pub path: &'static str,
+    /// so a caller that watches it must expect it to be missing. `None` in a
+    /// build without `debug_assertions`, so that a binary given to others does
+    /// not carry the directories of the machine that built it.
+    pub path: Option<&'static str>,
+}
+
+/// The [`ShaderFile::path`] of a file of this crate, a literal from `/src/` on.
+macro_rules! source_path {
+    ($file:literal) => {
+        if cfg!(debug_assertions) {
+            Some(concat!(env!("CARGO_MANIFEST_DIR"), $file))
+        } else {
+            None
+        }
+    };
 }
 
 /// Every shader file of this crate, so a file watcher knows what to watch and
@@ -45,19 +58,19 @@ pub struct ShaderFile {
 pub const SHADER_FILES: &[ShaderFile] = &[
     ShaderFile {
         name: "cube",
-        path: concat!(env!("CARGO_MANIFEST_DIR"), "/src/cube.wgsl"),
+        path: source_path!("/src/cube.wgsl"),
     },
     ShaderFile {
         name: "mesh",
-        path: concat!(env!("CARGO_MANIFEST_DIR"), "/src/mesh.wgsl"),
+        path: source_path!("/src/mesh.wgsl"),
     },
     ShaderFile {
         name: "lines",
-        path: concat!(env!("CARGO_MANIFEST_DIR"), "/src/lines.wgsl"),
+        path: source_path!("/src/lines.wgsl"),
     },
     ShaderFile {
         name: "ui",
-        path: concat!(env!("CARGO_MANIFEST_DIR"), "/src/ui.wgsl"),
+        path: source_path!("/src/ui.wgsl"),
     },
 ];
 
@@ -366,7 +379,10 @@ mod tests {
                 .iter()
                 .find(|file| file.name == name)
                 .expect("listed");
-            assert_eq!(fs::read_to_string(file.path).expect("readable"), embedded);
+            assert_eq!(file.path.is_some(), cfg!(debug_assertions), "{name}");
+            if let Some(path) = file.path {
+                assert_eq!(fs::read_to_string(path).expect("readable"), embedded);
+            }
         }
     }
 

@@ -748,7 +748,10 @@ mod tests {
         let def = crate::texture!("game:manifest", "Cargo.toml");
         assert_eq!(def.name, "game:manifest");
         assert_eq!(def.png, include_bytes!("../Cargo.toml"));
-        let path = def.path.expect("the macro names the file");
-        assert_eq!(std::fs::read(path).unwrap(), def.png);
+        // Only a debug build names it.
+        assert_eq!(def.path.is_some(), cfg!(debug_assertions));
+        if let Some(path) = def.path {
+            assert_eq!(std::fs::read(path).unwrap(), def.png);
+        }
     }
 }

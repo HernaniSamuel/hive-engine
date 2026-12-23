@@ -80,8 +80,8 @@
 //!   shader with a new source while running (hot reload). The new source is
 //!   built inside a validation error scope and swapped in only if it made no
 //!   error, so a bad edit returns a [`ShaderError`] and the old shader keeps
-//!   drawing. [`SHADER_FILES`] lists the shaders' names and source paths for a
-//!   caller that watches them; the crate does not watch files itself.
+//!   drawing. [`SHADER_FILES`] lists the shaders' names and, in a debug build,
+//!   their source paths for a caller that watches them; the crate does not watch files itself.
 //! - Pure helpers, tested without a GPU: [`surface_formats`], [`clamp_size`],
 //!   [`surface_action`] and [`view_projection`].
 //!

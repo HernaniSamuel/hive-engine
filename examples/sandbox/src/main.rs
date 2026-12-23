@@ -1512,7 +1512,7 @@ mod tests {
     }
 
     /// The five textures, in the order of their ids, are 16×16 PNGs, each with
-    /// the path of its file for hot reload.
+    /// the path of its file for hot reload in a debug build.
     #[test]
     fn the_game_declares_five_textures() {
         let r = runner(30);
@@ -1538,8 +1538,10 @@ mod tests {
                 "{}",
                 texture.name
             );
-            let path = texture.path.as_deref().unwrap();
-            assert!(Path::new(path).is_file(), "{path}");
+            assert_eq!(texture.path.is_some(), cfg!(debug_assertions));
+            if let Some(path) = &texture.path {
+                assert!(Path::new(path).is_file(), "{path}");
+            }
         }
     }
 
