@@ -448,6 +448,18 @@ reaches the game. A changed parameter reaches the game through
 with `hive_diagnostics::Metrics`, and a screenshot records its ticks the same
 way.
 
+**Benchmark.** `hive::benchmark(game, &Benchmark)` (`client` feature, desktop
+only; `client/benchmark.rs`) is the window loop of `run` with vsync, hot reload
+and the panel off and no keyboard or mouse input to the game, in a window
+without decorations of `size` physical pixels. It closes by itself after
+`skip_ticks + ticks` ticks and returns a `BenchmarkReport` of the frames drawn
+after the skipped ticks (a frame's time is the gap to the next redraw): mean,
+median, 99th percentile, maximum, the frames over `budget` and the five slowest
+with their tick. Its `Display` is the report as text. A window that does not
+have the size when the skipped ticks end is `RunError::WindowSize`; one closed
+before the end, or hidden or resized while frames are measured, is
+`RunError::Interrupted`; on the web the call is `RunError::Unsupported`.
+
 **Hot reload** (desktop, debug builds by default). The engine's shaders are
 embedded in the binary with `include_str!`, so a build needs no file at run time
 and the web has the same sources. `hive_render::SHADER_FILES` also lists each
@@ -501,6 +513,8 @@ run their tests under Miri.
 
 - `hive::run` (`crates/hive/src/client.rs`): opens the window, starts the
   renderer and drives the loop; native and web alike.
+- `hive::benchmark` (`crates/hive/src/client/benchmark.rs`): a game run in a
+  window and reported frame by frame, for performance numbers.
 - `hive::Game` (`crates/hive/src/game.rs`): what a game implements, with
   `Setup`, `TickInput` and `Frame` (contract 6).
 - `hive::Runner` (`crates/hive/src/runner.rs`): the loop without a window,

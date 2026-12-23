@@ -26,8 +26,12 @@
 //! renderer's shader files and the files of the game's textures, and reloads
 //! one when it is saved; a failure is listed on the panel until that shader or
 //! texture loads again.
+//!
+//! [`benchmark`](benchmark()) is the same loop with frames measured and the
+//! window closed by itself ([`benchmark`](mod@benchmark), desktop only).
 
 mod app;
+mod benchmark;
 mod buttons;
 mod capture;
 mod chunks;
@@ -49,6 +53,7 @@ use hive_platform::window::winit::event_loop::{ControlFlow, EventLoop};
 use hive_platform::window::{run_event_loop, show_fatal_error};
 use hive_render::{RenderError, Renderer};
 
+pub use benchmark::{Benchmark, BenchmarkReport, SlowFrame, benchmark};
 pub use drawing::ChunkDrawing;
 pub use hive_render::Wireframe;
 pub use screenshot::{Image, Screenshot, ScreenshotError, screenshot};
@@ -86,7 +91,7 @@ impl Default for Config {
     }
 }
 
-/// Why [`run`] ended with an error.
+/// Why [`run`] or [`benchmark`](benchmark()) ended with an error.
 #[derive(Debug)]
 pub enum RunError {
     /// The game's `init` was refused ([`SetupError`]).
@@ -103,6 +108,18 @@ pub enum RunError {
     Window(Box<dyn Error + Send + Sync>),
     /// The GPU could not be set up, or was lost.
     Render(RenderError),
+    /// A benchmark was asked for on the web, where there is none.
+    Unsupported,
+    /// A benchmark's window did not have the size asked for when its skipped
+    /// ticks ended.
+    WindowSize {
+        /// [`Benchmark::size`].
+        wanted: (u32, u32),
+        /// The window's size then, in physical pixels.
+        actual: (u32, u32),
+    },
+    /// A benchmark's window was closed, hidden or resized before the end.
+    Interrupted,
 }
 
 impl fmt::Display for RunError {
@@ -114,6 +131,16 @@ impl fmt::Display for RunError {
             }
             Self::Window(e) => write!(f, "the window failed: {e}"),
             Self::Render(e) => write!(f, "the renderer failed: {e}"),
+            Self::Unsupported => write!(f, "benchmarks are not supported on the web"),
+            Self::WindowSize { wanted, actual } => write!(
+                f,
+                "the window is {}x{} pixels, not the {}x{} the benchmark needs",
+                actual.0, actual.1, wanted.0, wanted.1
+            ),
+            Self::Interrupted => write!(
+                f,
+                "the benchmark was interrupted: its window was closed, hidden or resized"
+            ),
         }
     }
 }
@@ -125,6 +152,7 @@ impl Error for RunError {
             Self::Texture { error, .. } => Some(error),
             Self::Window(e) => Some(e.as_ref()),
             Self::Render(e) => Some(e),
+            Self::Unsupported | Self::WindowSize { .. } | Self::Interrupted => None,
         }
     }
 }
@@ -165,6 +193,15 @@ enum UserEvent {
 /// the web the failure is reported in the page, after this has returned). The
 /// error is also shown with `hive_platform::window::show_fatal_error`.
 pub fn run<G: Game>(game: G, config: Config) -> Result<(), RunError> {
+    start(game, config, None)
+}
+
+/// [`run`], measured by `benchmark` when there is one.
+fn start<G: Game>(
+    game: G,
+    config: Config,
+    benchmark: Option<Rc<RefCell<benchmark::BenchmarkRun>>>,
+) -> Result<(), RunError> {
     hive_platform::init_logging();
 
     let runner = Runner::new(game, config.tick_rate).map_err(|e| fatal(RunError::Setup(e)))?;
@@ -178,7 +215,7 @@ pub fn run<G: Game>(game: G, config: Config) -> Result<(), RunError> {
     event_loop.set_control_flow(ControlFlow::Wait);
 
     let failure = Rc::new(RefCell::new(None));
-    let app = app::App::new(
+    let mut app = app::App::new(
         runner,
         textures,
         config.title,
@@ -187,6 +224,9 @@ pub fn run<G: Game>(game: G, config: Config) -> Result<(), RunError> {
         config.tick_rate,
         config.hot_reload,
     );
+    if let Some(benchmark) = benchmark {
+        app.measure(benchmark);
+    }
     run_event_loop(event_loop, app).map_err(|e| fatal(RunError::Window(Box::new(e))))?;
     // The binding ends the borrow before `failure` is dropped.
     let result = failure.borrow_mut().take();

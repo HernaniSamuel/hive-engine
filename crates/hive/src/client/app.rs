@@ -6,6 +6,9 @@
 //! [`CursorCapture`] decides to the window and sends mouse motion to the game
 //! only while the cursor is captured.
 //!
+//! A benchmark ([`super::benchmark`]) is the same loop with the panel and vsync
+//! off and no input to the game; [`BenchmarkRun`] says when it ends.
+//!
 //! With hot reload on it watches the files of the shaders and of the game's
 //! textures, and hands a saved one to the renderer before the next frame.
 
@@ -21,7 +24,7 @@ use hive_platform::IS_WEB;
 use hive_platform::time::Instant;
 use hive_platform::watch::{FileWatcher, read_bytes, read_to_string};
 use hive_platform::window::winit::application::ApplicationHandler;
-use hive_platform::window::winit::dpi::PhysicalSize;
+use hive_platform::window::winit::dpi::{PhysicalPosition, PhysicalSize};
 use hive_platform::window::winit::event::{
     DeviceEvent, DeviceId, ElementState, MouseButton, StartCause, WindowEvent,
 };
@@ -36,6 +39,7 @@ use hive_render::{
     CubeInstance, Presented, RenderError, RenderSettings, Renderer, SHADER_FILES, ShaderFile,
 };
 
+use super::benchmark::BenchmarkRun;
 use super::buttons::{button_from_key, button_from_mouse};
 use super::capture::{CursorCapture, Grab, hidden_from_egui};
 use super::chunks::ChunkCache;
@@ -242,6 +246,9 @@ pub(super) struct App<G: Game> {
     texture_watch: Option<TextureWatch>,
     /// The textures whose last reload failed, for the panel.
     texture_errors: ReloadFailures,
+    /// The benchmark this run is, if it is one; `benchmark` reads its report
+    /// after the loop.
+    benchmark: Option<Rc<RefCell<BenchmarkRun>>>,
 }
 
 impl<G: Game> App<G> {
@@ -289,6 +296,30 @@ impl<G: Game> App<G> {
             shader_errors: ReloadFailures::default(),
             texture_watch,
             texture_errors: ReloadFailures::default(),
+            benchmark: None,
+        }
+    }
+
+    /// Makes this run a benchmark, before the loop starts: vsync and the panel
+    /// off.
+    pub(super) fn measure(&mut self, run: Rc<RefCell<BenchmarkRun>>) {
+        self.render_settings.vsync = false;
+        self.panel.set_visible(false);
+        self.benchmark = Some(run);
+    }
+
+    /// Tells a benchmark, if this is one, the window's state after a change,
+    /// and ends the loop if that spoils it.
+    fn check_benchmark_window(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(run) = &self.benchmark else {
+            return;
+        };
+        let hidden = self.occluded || self.hidden;
+        let size = (self.size.width, self.size.height);
+        let result = run.borrow().window_changed(size, hidden);
+        if let Err(error) = result {
+            let message = error.to_string();
+            self.fail(event_loop, error, &message);
         }
     }
 
@@ -417,6 +448,25 @@ impl<G: Game> App<G> {
         }
         let total = self.runner.world().chunks_generated();
         record_chunks_generated(&mut self.metrics, generated, total);
+        // A frame with no renderer draws nothing, so it is not measured.
+        if let Some(run) = &self.benchmark
+            && self.renderer.is_some()
+        {
+            let size = (self.size.width, self.size.height);
+            let result = run.borrow_mut().frame(now, self.runner.tick(), size);
+            match result {
+                Ok(false) => {}
+                Ok(true) => {
+                    event_loop.exit();
+                    return;
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    self.fail(event_loop, error, &message);
+                    return;
+                }
+            }
+        }
         let stopwatch = Stopwatch::start();
         self.runner.present(&mut self.frame);
         self.metrics.record(PRESENT, stopwatch.elapsed());
@@ -463,6 +513,7 @@ impl<G: Game> App<G> {
             match result {
                 Ok(presented) => {
                     self.hidden = presented == Presented::Occluded;
+                    self.check_benchmark_window(event_loop);
                 }
                 Err(error) => {
                     let message = error.to_string();
@@ -670,7 +721,17 @@ impl<G: Game> ApplicationHandler<UserEvent> for App<G> {
         if self.window.is_some() {
             return;
         }
-        let window = match event_loop.create_window(window_attributes(&self.title)) {
+        let mut attributes = window_attributes(&self.title);
+        if let Some(run) = &self.benchmark {
+            let (width, height) = run.borrow().size();
+            // At the screen's origin and without a frame, so that a window the
+            // size of the screen is all on it.
+            attributes = attributes
+                .with_inner_size(PhysicalSize::new(width, height))
+                .with_position(PhysicalPosition::new(0, 0))
+                .with_decorations(false);
+        }
+        let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(error) => {
                 let message = format!("cannot create the window: {error}");
@@ -728,6 +789,15 @@ impl<G: Game> ApplicationHandler<UserEvent> for App<G> {
             return;
         }
         self.poll_pointer_lock();
+        // Nothing the user types or clicks changes a benchmark.
+        if self.benchmark.is_some()
+            && matches!(
+                event,
+                WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. }
+            )
+        {
+            return;
+        }
         // Escape while captured is the engine's: it releases the cursor and
         // reaches neither egui nor the game.
         if let WindowEvent::KeyboardInput {
@@ -747,16 +817,21 @@ impl<G: Game> ApplicationHandler<UserEvent> for App<G> {
         let consumed = self.feed_panel(&event);
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(size) => self.resize(size),
+            WindowEvent::Resized(size) => {
+                self.resize(size);
+                self.check_benchmark_window(event_loop);
+            }
             WindowEvent::ScaleFactorChanged { .. } => {
                 if let Some(window) = &self.window {
                     let size = window.inner_size();
                     self.resize(size);
+                    self.check_benchmark_window(event_loop);
                 }
             }
             WindowEvent::Occluded(occluded) => {
                 self.occluded = occluded;
                 self.refresh_sleep();
+                self.check_benchmark_window(event_loop);
             }
             WindowEvent::Focused(false) => {
                 if self.capture.on_focus_lost() {

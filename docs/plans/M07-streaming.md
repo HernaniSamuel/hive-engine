@@ -376,10 +376,38 @@ the workspace.
   - The docs of `hive-worldgen` now name ADR 0021, which supersedes 0018.
 
 ## 4. feat(hive): measure a run of a game as a benchmark
-- Status: todo
+- Status: done
 - Changes: `hive` client (`benchmark.rs`, `app.rs`); ARCHITECTURE.md.
 - Tests: the statistics of known frame times; skipped ticks are left out; the
   report's text.
+- Decisions:
+  - `client/benchmark.rs` holds `Benchmark`, `BenchmarkReport`, `SlowFrame`,
+    `benchmark` and `BenchmarkRun`, which decides what counts, what spoils a run
+    and when it ends. It takes the instant, the tick and the window's size, so
+    it is tested with no window. `run` and `benchmark` share `client::start`.
+  - A frame's time is the gap between the starts of two redraws, as the metric
+    `frame`, taken when the next one starts.
+  - A frame counts if more than `skip_ticks` ticks had run when it was drawn;
+    the run ends with the first counted frame drawn at
+    `skip_ticks + ticks` or later. A frame with no renderer is not measured.
+  - `SlowFrame::tick` is the simulation's tick after the frame's ticks, the
+    skipped ones included: `hive` knows nothing of what the game does with them.
+  - Percentiles, the median included, are by nearest rank, so each is a frame
+    that happened. A frame of exactly the budget is not over it. A run that ends
+    counts at least one frame, even with `ticks` 0; the all-zero report of no
+    frame is only `BenchmarkReport::new` on an empty slice. From the review.
+  - `size` is `(u32, u32)`, width then height. `WindowSize` carries `wanted` and
+    `actual`, so its message says which screen is too small.
+  - The window is put at (0, 0), so that one the size of the screen is all on
+    it.
+  - The keyboard and mouse do not reach the game, and the toggle key does not
+    show the panel: nothing touched during a run changes it.
+  - A window closed before the skipped ticks end is `Interrupted` too, since
+    there is no report; hidden or resized before then is allowed.
+  - `Interrupted` and `WindowSize` are shown and logged as `run`'s errors are.
+  - No automated test opens the window. The loop was run once by hand with a
+    temporary example at 1920x1080 on the development machine: it closed by
+    itself and printed its report.
 
 ## 5. feat(sandbox): record a flight and play it back
 - Status: todo

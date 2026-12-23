@@ -60,7 +60,9 @@
 //!   ([`ChunkDrawing`], which a [`Screenshot`] states too, as it does the
 //!   [`Wireframe`] of the renderer's debug view). Both decode the game's
 //!   textures right after `init` and fail with the name of one that cannot be
-//!   used ([`TextureError`]).
+//!   used ([`TextureError`]). [`benchmark`](benchmark()) (desktop only) is
+//!   `run` measured: it closes by itself and returns the frame times in a
+//!   [`BenchmarkReport`].
 //!
 //! # What it deliberately does not do
 //!
@@ -109,7 +111,8 @@ mod world;
 
 #[cfg(feature = "client")]
 pub use client::{
-    ChunkDrawing, Config, Image, RunError, Screenshot, ScreenshotError, Wireframe, run, screenshot,
+    Benchmark, BenchmarkReport, ChunkDrawing, Config, Image, RunError, Screenshot, ScreenshotError,
+    SlowFrame, Wireframe, benchmark, run, screenshot,
 };
 pub use clock::{FixedClock, TickRate};
 pub use collector::InputCollector;
