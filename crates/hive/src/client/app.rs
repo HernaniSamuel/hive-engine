@@ -44,10 +44,11 @@ use super::buttons::{button_from_key, button_from_mouse};
 use super::capture::{CursorCapture, Grab, hidden_from_egui};
 use super::chunks::ChunkCache;
 use super::debug::{
-    DebugPanel, FrameTimer, PanelFrame, is_toggle_key, key_to_egui, key_to_game, mouse_to_game,
-    record_chunks_generated, record_worldgen_time,
+    DebugPanel, Failed, FrameTimer, PanelFrame, is_toggle_key, key_to_egui, key_to_game,
+    mouse_to_game, record_chunks_generated, record_worldgen_time,
 };
 use super::drawing::ChunkSettings;
+use super::history::FrameSettings;
 use super::panel::{JOBS, PRESENT, RENDER, ReloadFailures, SIM};
 use super::scene::scene_of;
 use super::stats::FrameStats;
@@ -235,6 +236,8 @@ pub(super) struct App<G: Game> {
     render_settings: RenderSettings,
     /// How the chunks are drawn, which the panel edits and the cache reads.
     chunk_settings: ChunkSettings,
+    /// The frame budget, which the panel edits and its graph is held against.
+    frame_settings: FrameSettings,
     /// Whether the mouse is captured for mouse look (see [`super::capture`]).
     capture: CursorCapture,
     /// The shader files watched for hot reload; `None` when it is off.
@@ -291,6 +294,7 @@ impl<G: Game> App<G> {
             egui_state: None,
             render_settings: RenderSettings::default(),
             chunk_settings: ChunkSettings::default(),
+            frame_settings: FrameSettings::default(),
             capture: CursorCapture::new(),
             shader_watch: watching.then(ShaderWatch::new).flatten(),
             shader_errors: ReloadFailures::default(),
@@ -551,15 +555,21 @@ impl<G: Game> App<G> {
         let window = self.window.as_ref()?;
         let state = self.egui_state.as_mut()?;
         let input = state.take_egui_input(window);
-        let mut settings: [&mut dyn Settings; 2] =
-            [&mut self.render_settings, &mut self.chunk_settings];
+        let mut settings: [&mut dyn Settings; 3] = [
+            &mut self.render_settings,
+            &mut self.chunk_settings,
+            &mut self.frame_settings,
+        ];
         let mut frame = self.panel.run(
             input,
             &mut self.runner,
             &mut self.metrics,
+            self.timer.history(),
             &mut settings,
-            self.shader_errors.as_slice(),
-            self.texture_errors.as_slice(),
+            Failed {
+                shaders: self.shader_errors.as_slice(),
+                textures: self.texture_errors.as_slice(),
+            },
         );
         state.handle_platform_output(window, std::mem::take(&mut frame.platform_output));
         Some(frame)

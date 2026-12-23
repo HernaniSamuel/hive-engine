@@ -2,6 +2,7 @@
 //! egui and plain data.
 //!
 //! [`show`] takes an `egui::Context` and a [`PanelData`] (the metrics, the
+//! last frame times, drawn as a graph with the frame budget as a line, the
 //! settings, the parameter definitions and their values, the tick rate, the
 //! tick and the shaders and textures that failed to reload) and draws one
 //! window in the top-left corner. It owns nothing and reads no clock, so a test
@@ -12,9 +13,10 @@
 use std::time::Duration;
 
 use hive_diagnostics::{Metric, Metrics, Quality, Settings, SettingsVisitor};
-use hive_render::egui::{self, Align2, Color32, RichText};
+use hive_render::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, pos2, vec2};
 
 use super::drawing::{ChunkSettings, MAX_DEBUG_DRAWING_CHUNKS};
+use super::history::{FRAMES, FrameHistory};
 use crate::{ParamDef, Tick, TickRate};
 
 /// The time from the previous redraw's start to this one's: the frame rate is
@@ -65,10 +67,39 @@ const RELOAD_ERROR: Color32 = OVER_BUDGET;
 /// to frame do not make the window jitter.
 const MIN_WIDTH: f32 = 300.0;
 
+/// A bar's width in the frame graph, in points: all [`FRAMES`] bars then fill
+/// [`MIN_WIDTH`].
+const BAR_WIDTH: f32 = MIN_WIDTH / FRAMES as f32;
+
+/// The frame graph's height, in points: a millisecond is about 2 points of
+/// [`GRAPH_SCALE`].
+const GRAPH_HEIGHT: f32 = 64.0;
+
+/// The frame time that reaches the top of the graph, unless the budget is
+/// longer: two periods of a 60 Hz display, so that a frame that missed one
+/// vsync still shows its height. Fixed, so that the budget's line moves when
+/// the budget does.
+const GRAPH_SCALE: Duration = Duration::from_micros(33_400);
+
+/// How far over the budget a frame must be for its bar to be red: with vsync
+/// at 60 Hz, frame times vary around the budget itself.
+const BAR_MARGIN: Duration = Duration::from_millis(1);
+
+/// The frame graph's background.
+const GRAPH_BACKGROUND: Color32 = Color32::from_rgb(16, 16, 16);
+
+/// A bar of a frame that is not red.
+const BAR: Color32 = Color32::from_rgb(112, 160, 112);
+
+/// The budget's line, unlike both colors of the bars.
+const BUDGET_LINE: Color32 = Color32::from_rgb(255, 208, 64);
+
 /// Everything the panel shows and may change.
 pub(super) struct PanelData<'a, 's> {
     /// The loop's and the crates' timings of the last second.
     pub(super) metrics: &'a Metrics,
+    /// The last frame times, for the graph.
+    pub(super) history: &'a FrameHistory,
     /// The settings structs of every crate that has one, in display order.
     /// The panel changes them in place.
     pub(super) settings: &'a mut [&'s mut dyn Settings],
@@ -159,6 +190,7 @@ pub(super) fn show(ctx: &egui::Context, data: &mut PanelData<'_, '_>) {
                 ui.label("no frames yet");
             } else {
                 frame_summary(ui, data.metrics);
+                frame_graph(ui, data.history, budgets.of(FRAME));
                 ui.separator();
                 metrics_table(ui, data.metrics, &budgets);
             }
@@ -244,6 +276,32 @@ fn frame_summary(ui: &mut egui::Ui, metrics: &Metrics) {
     }
 }
 
+/// A bar per frame time of `history`, the newest at the right edge, and
+/// `budget` as a line across. A bar is red when over the budget by more than
+/// [`BAR_MARGIN`]. A time above the top of the graph is cut there. With no
+/// budget there is no line and no red bar.
+fn frame_graph(ui: &mut egui::Ui, history: &FrameHistory, budget: Option<Duration>) {
+    let (area, _) = ui.allocate_exact_size(vec2(MIN_WIDTH, GRAPH_HEIGHT), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(area, 0.0, GRAPH_BACKGROUND);
+    let full = GRAPH_SCALE.max(budget.unwrap_or_default());
+    let y = |time: Duration| {
+        let part = (time.as_secs_f32() / full.as_secs_f32()).min(1.0);
+        area.bottom() - part * area.height()
+    };
+    let times = history.times();
+    let first = FRAMES - times.len();
+    for (slot, time) in (first..).zip(times) {
+        let left = area.left() + slot as f32 * BAR_WIDTH;
+        let bar = Rect::from_min_max(pos2(left, y(time)), pos2(left + BAR_WIDTH, area.bottom()));
+        let over = budget.is_some_and(|budget| time > budget.saturating_add(BAR_MARGIN));
+        painter.rect_filled(bar, 0.0, if over { OVER_BUDGET } else { BAR });
+    }
+    if let Some(budget) = budget {
+        painter.hline(area.x_range(), y(budget), Stroke::new(1.0, BUDGET_LINE));
+    }
+}
+
 /// The width, in characters, of every number column of the metrics table:
 /// `999.999 ms` fits, the longest time under the largest budget the panel
 /// offers. A fixed width keeps the columns from changing size: egui sizes a
@@ -304,6 +362,14 @@ fn millis(time: Duration) -> String {
 struct Budgets(Vec<(Metric, Duration)>);
 
 impl Budgets {
+    /// The budget of `metric`, if a setting declares one.
+    fn of(&self, metric: Metric) -> Option<Duration> {
+        self.0
+            .iter()
+            .find(|&&(budgeted, _)| budgeted == metric)
+            .map(|&(_, limit)| limit)
+    }
+
     /// Whether `mean` exceeds the budget of `metric`, if it has one.
     fn over(&self, metric: Metric, mean: Duration) -> bool {
         self.0
@@ -393,6 +459,7 @@ mod tests {
     use hive_diagnostics::Instant;
     use hive_render::egui::{Event, PointerButton, Pos2, RawInput, Rect, Shape, Vec2};
 
+    use super::super::history::FrameSettings;
     use super::*;
 
     const SHADOWS: Metric = Metric::new("render.shadows");
@@ -518,6 +585,7 @@ mod tests {
             vec![],
             &mut PanelData {
                 metrics: &metrics,
+                history: &FrameHistory::default(),
                 settings: &mut [],
                 params: &[],
                 values: &mut [],
@@ -552,6 +620,7 @@ mod tests {
             vec![],
             &mut PanelData {
                 metrics: &metrics,
+                history: &FrameHistory::default(),
                 settings: &mut [],
                 params: &[],
                 values: &mut [],
@@ -581,6 +650,7 @@ mod tests {
             vec![],
             &mut PanelData {
                 metrics: &metrics,
+                history: &FrameHistory::default(),
                 settings: &mut [],
                 params: &[],
                 values: &mut [],
@@ -608,6 +678,7 @@ mod tests {
             vec![],
             &mut PanelData {
                 metrics: &metrics,
+                history: &FrameHistory::default(),
                 settings: &mut [],
                 params: &params,
                 values: &mut values,
@@ -636,6 +707,7 @@ mod tests {
             vec![],
             &mut PanelData {
                 metrics: &metrics,
+                history: &FrameHistory::default(),
                 settings: &mut [&mut settings],
                 params: &[],
                 values: &mut [],
@@ -676,6 +748,7 @@ mod tests {
             events,
             &mut PanelData {
                 metrics: &metrics,
+                history: &FrameHistory::default(),
                 settings: &mut [settings],
                 params: &[],
                 values: &mut [],
@@ -781,6 +854,7 @@ mod tests {
                 events,
                 &mut PanelData {
                     metrics: &metrics,
+                    history: &FrameHistory::default(),
                     settings: &mut [first, second],
                     params: &[],
                     values: &mut [],
@@ -825,6 +899,7 @@ mod tests {
                 vec![],
                 &mut PanelData {
                     metrics: &metrics,
+                    history: &FrameHistory::default(),
                     settings: &mut [&mut chunks, &mut after],
                     only_culling,
                     streamed: false,
@@ -881,6 +956,7 @@ mod tests {
             vec![],
             &mut PanelData {
                 metrics: &metrics,
+                history: &FrameHistory::default(),
                 settings: &mut [&mut over],
                 params: &[],
                 values: &mut [],
@@ -906,6 +982,7 @@ mod tests {
             vec![],
             &mut PanelData {
                 metrics: &metrics,
+                history: &FrameHistory::default(),
                 settings: &mut [&mut within],
                 params: &[],
                 values: &mut [],
@@ -921,6 +998,153 @@ mod tests {
         assert_ne!(color_of(&texts, "render.shadows"), OVER_BUDGET);
     }
 
+    /// What the frame graph drew: its area, its bars from left to right with
+    /// their colors, and the height of the budget's line.
+    struct Graph {
+        area: Rect,
+        bars: Vec<(Rect, Color32)>,
+        line: Option<f32>,
+    }
+
+    /// Adds what `shape` draws of the graph to `areas` and `graph`.
+    fn walk_graph(shape: &Shape, areas: &mut Vec<Rect>, graph: &mut Graph) {
+        match shape {
+            Shape::Rect(rect) if rect.fill == GRAPH_BACKGROUND => areas.push(rect.rect),
+            Shape::Rect(rect) if rect.fill == BAR || rect.fill == OVER_BUDGET => {
+                graph.bars.push((rect.rect, rect.fill));
+            }
+            Shape::LineSegment { points, stroke } if stroke.color == BUDGET_LINE => {
+                assert!(graph.line.replace(points[0].y).is_none(), "one line");
+            }
+            Shape::Vec(shapes) => shapes
+                .iter()
+                .for_each(|shape| walk_graph(shape, areas, graph)),
+            _ => {}
+        }
+    }
+    /// Runs the panel with `times` as the history and `settings` as its groups.
+    fn graph(times: &[Duration], settings: &mut [&mut dyn Settings]) -> Graph {
+        let metrics = metrics();
+        let mut history = FrameHistory::default();
+        for &time in times {
+            history.push(time);
+        }
+        let ctx = egui::Context::default();
+        // As the panel's own context: a window fading in would tint the shapes.
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let output = frame(
+            &ctx,
+            vec![],
+            &mut PanelData {
+                metrics: &metrics,
+                history: &history,
+                settings,
+                params: &[],
+                values: &mut [],
+                tick_rate: TickRate::DEFAULT,
+                only_culling: false,
+                streamed: false,
+                shader_errors: &[],
+                texture_errors: &[],
+                tick: Tick(0),
+            },
+        );
+        let mut areas = Vec::new();
+        let mut graph = Graph {
+            area: Rect::NOTHING,
+            bars: Vec::new(),
+            line: None,
+        };
+        for clipped in &output.shapes {
+            walk_graph(&clipped.shape, &mut areas, &mut graph);
+        }
+        assert_eq!(areas.len(), 1, "one graph");
+        graph.area = areas[0];
+        graph
+    }
+
+    /// How far up the graph `y` is, from 0 at the bottom to 1 at the top.
+    fn height_of(graph: &Graph, y: f32) -> f32 {
+        (graph.area.bottom() - y) / graph.area.height()
+    }
+
+    fn assert_near(got: f32, wanted: f32) {
+        assert!((got - wanted).abs() < 1e-3, "{got}, not {wanted}");
+    }
+
+    #[test]
+    fn a_bar_is_red_when_over_the_budget_by_more_than_a_millisecond() {
+        let us = Duration::from_micros;
+        let times = [us(8_350), us(17_700), us(17_701), us(100_000)];
+        let mut settings = FrameSettings::default();
+        let graph = graph(&times, &mut [&mut settings]);
+        let colors: Vec<_> = graph.bars.iter().map(|&(_, color)| color).collect();
+        assert_eq!(colors, [BAR, BAR, OVER_BUDGET, OVER_BUDGET]);
+        // A quarter of the scale, and one above it, cut at the top.
+        assert_near(height_of(&graph, graph.bars[0].0.top()), 0.25);
+        assert_near(height_of(&graph, graph.bars[3].0.top()), 1.0);
+        // The newest at the right edge, one beside the other.
+        assert_near(graph.bars[3].0.right(), graph.area.right());
+        assert_near(graph.bars[2].0.right(), graph.bars[3].0.left());
+    }
+
+    #[test]
+    fn a_full_history_fills_the_graph() {
+        let times = [Duration::from_millis(5); FRAMES];
+        let graph = graph(&times, &mut []);
+        assert_eq!(graph.bars.len(), 240);
+        assert_near(graph.bars[0].0.left(), graph.area.left());
+        assert_near(graph.bars[239].0.right(), graph.area.right());
+    }
+
+    #[test]
+    fn the_budget_line_follows_the_setting() {
+        let times = [Duration::from_millis(30)];
+        // The budget, the line's height and the color of a 30 ms bar.
+        for (budget, height, color) in [
+            (16_700, 0.5, OVER_BUDGET),
+            (8_350, 0.25, OVER_BUDGET),
+            (31_000, 31.0 / 33.4, BAR),
+            // Above the scale, which then grows to hold it.
+            (50_000, 1.0, BAR),
+        ] {
+            let mut settings = OneBudget(FRAME, Duration::from_micros(budget));
+            let graph = graph(&times, &mut [&mut settings]);
+            assert_near(height_of(&graph, graph.line.expect("a line")), height);
+            assert_eq!(graph.bars[0].1, color, "{budget} us");
+        }
+    }
+
+    #[test]
+    fn without_a_frame_budget_there_is_no_line_and_no_red_bar() {
+        let mut other = test_settings();
+        let graph = graph(&[Duration::from_millis(100)], &mut [&mut other]);
+        assert_eq!(graph.line, None);
+        assert_eq!(graph.bars[0].1, BAR);
+    }
+
+    #[test]
+    fn the_frame_group_budgets_the_frame_at_16_7_ms() {
+        let mut settings = FrameSettings::default();
+        let mut budgets = Budgets::default();
+        settings.visit(&mut budgets);
+        assert_eq!(settings.name(), "frame");
+        assert_eq!(budgets.0, [(FRAME, Duration::from_micros(16_700))]);
+    }
+
+    /// A group with one budget, `limit` on `metric`.
+    struct OneBudget(Metric, Duration);
+
+    impl Settings for OneBudget {
+        fn name(&self) -> &'static str {
+            "one"
+        }
+
+        fn visit(&mut self, visitor: &mut dyn SettingsVisitor) {
+            visitor.budget(self.0, &mut self.1);
+        }
+    }
+
     #[test]
     fn a_click_on_the_checkbox_changes_the_setting_and_nothing_else() {
         let metrics = Metrics::new();
@@ -932,6 +1156,7 @@ mod tests {
                 events,
                 &mut PanelData {
                     metrics: &metrics,
+                    history: &FrameHistory::default(),
                     settings: &mut [settings],
                     params: &[],
                     values: &mut [],
@@ -988,6 +1213,7 @@ mod tests {
                     vec![],
                     &mut PanelData {
                         metrics: &metrics,
+                        history: &FrameHistory::default(),
                         settings: &mut [&mut settings],
                         params: &[],
                         values: &mut [],
@@ -1017,6 +1243,7 @@ mod tests {
             vec![],
             &mut PanelData {
                 metrics,
+                history: &FrameHistory::default(),
                 settings: &mut [],
                 params: &[],
                 values: &mut [],

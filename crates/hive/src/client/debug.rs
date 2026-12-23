@@ -14,6 +14,7 @@ use hive_render::UiFrame;
 use hive_render::egui::{self, ClippedPrimitive, TexturesDelta};
 
 use super::drawing::only_culling;
+use super::history::FrameHistory;
 use super::panel::{
     self, FRAME, FRAME_WORK, PanelData, ReloadFailure, SIM_TICKS, UI, WORLDGEN, WORLDGEN_CHUNKS,
 };
@@ -85,6 +86,9 @@ pub(super) struct FrameTimer {
     previous: Option<Instant>,
     /// Where the open frame started.
     start: Option<Instant>,
+    /// Every `frame` time recorded, for the panel's graph. Here, so that the
+    /// graph and the metric cannot disagree.
+    history: FrameHistory,
 }
 
 impl FrameTimer {
@@ -93,11 +97,13 @@ impl FrameTimer {
     }
 
     /// Starts a frame at `now`: records `frame`, the time since the previous
-    /// frame started, unless there is none to measure from (this is the
+    /// frame started, in `metrics` and the history, unless there is none to measure from (this is the
     /// first, or the first since [`forget`](Self::forget)).
     pub(super) fn begin(&mut self, metrics: &mut Metrics, now: Instant) {
         if let Some(previous) = self.previous {
-            metrics.record(FRAME, now.saturating_duration_since(previous));
+            let time = now.saturating_duration_since(previous);
+            metrics.record(FRAME, time);
+            self.history.push(time);
         }
         self.start = Some(now);
     }
@@ -123,6 +129,19 @@ impl FrameTimer {
     pub(super) fn forget(&mut self) {
         self.previous = None;
     }
+
+    /// The last frame times.
+    pub(super) fn history(&self) -> &FrameHistory {
+        &self.history
+    }
+}
+
+/// The shaders and textures whose last reload failed, which the panel lists
+/// in red.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Failed<'a> {
+    pub(super) shaders: &'a [ReloadFailure],
+    pub(super) textures: &'a [ReloadFailure],
 }
 
 /// What the panel drew in one frame, ready for `render` to paint.
@@ -209,12 +228,12 @@ impl DebugPanel {
         self.ctx.memory_mut(egui::Memory::stop_text_input);
     }
 
-    /// Runs the panel for one frame on `input`: shows `metrics`, `settings`
+    /// Runs the panel for one frame on `input`: shows `metrics`, the frame
+    /// times of `history`, `settings`
     /// and the game's parameters, delivers a changed parameter to the game
     /// through `runner` (it reaches the next tick), and tessellates.
     ///
-    /// `shader_errors` and `texture_errors` are the shaders and textures whose
-    /// last reload failed, listed in red.
+    /// `failed` are the reloads listed in red.
     ///
     /// Records `ui`, the time of all that, in `metrics`; the panel itself
     /// reads the frames closed before this one.
@@ -223,19 +242,12 @@ impl DebugPanel {
         input: egui::RawInput,
         runner: &mut Runner<G>,
         metrics: &mut Metrics,
+        history: &FrameHistory,
         settings: &mut [&mut dyn Settings],
-        shader_errors: &[ReloadFailure],
-        texture_errors: &[ReloadFailure],
+        failed: Failed<'_>,
     ) -> PanelFrame {
         let stopwatch = Stopwatch::start();
-        let mut output = self.show(
-            input,
-            runner,
-            metrics,
-            settings,
-            shader_errors,
-            texture_errors,
-        );
+        let mut output = self.show(input, runner, metrics, history, settings, failed);
 
         let primitives = self
             .ctx
@@ -257,9 +269,9 @@ impl DebugPanel {
         input: egui::RawInput,
         runner: &mut Runner<G>,
         metrics: &Metrics,
+        history: &FrameHistory,
         settings: &mut [&mut dyn Settings],
-        shader_errors: &[ReloadFailure],
-        texture_errors: &[ReloadFailure],
+        failed: Failed<'_>,
     ) -> egui::FullOutput {
         let count = runner.simulation().params().len();
         self.before.clear();
@@ -269,6 +281,7 @@ impl DebugPanel {
 
         let mut data = PanelData {
             metrics,
+            history,
             settings,
             only_culling: only_culling(runner.world().inner()),
             streamed: runner.world().stream_center().is_some(),
@@ -276,8 +289,8 @@ impl DebugPanel {
             values: &mut self.after,
             tick_rate: self.tick_rate,
             tick: runner.tick(),
-            shader_errors,
-            texture_errors,
+            shader_errors: failed.shaders,
+            texture_errors: failed.textures,
         };
         let output = self
             .ctx
@@ -508,9 +521,9 @@ mod tests {
                 egui::RawInput::default(),
                 runner,
                 &Metrics::new(),
+                &FrameHistory::default(),
                 &mut [&mut chunks],
-                &[],
-                &[],
+                Failed::default(),
             );
             // Nothing paints it; clearing is what egui's debug check asks.
             output.textures_delta.clear();
@@ -585,6 +598,21 @@ mod tests {
         timer.begin(&mut metrics, start + Duration::from_mins(1));
         timer.end(&mut metrics, 0, true);
         assert_eq!(metrics.timing(FRAME).expect("gap").frames, 1);
+    }
+
+    #[test]
+    fn the_history_holds_the_frame_times_the_metric_records() {
+        let mut metrics = Metrics::new();
+        let mut timer = FrameTimer::new();
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        for (at, keep) in [(0, true), (16, true), (46, false), (900, true), (920, true)] {
+            timer.begin(&mut metrics, start + ms(at));
+            timer.end(&mut metrics, 0, keep);
+        }
+        // Not the first frame, nor the one after the forgotten gap.
+        let recorded: Vec<_> = timer.history().times().collect();
+        assert_eq!(recorded, [ms(16), ms(30), ms(20)]);
     }
 
     #[test]

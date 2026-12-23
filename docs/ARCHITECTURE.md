@@ -456,8 +456,8 @@ to the sRGB view and logs it. egui sends each texture change once, so every
 what they show on the panel they declare as plain data (parameters, ADR 0007).
 
 `hive` owns the egui context and the panel (`crates/hive/src/client/panel.rs`):
-a function of egui and plain data (the `Metrics` of the last second, the
-settings structs of the crates, the game's parameters and their values), shared
+a function of egui and plain data (the `Metrics` of the last second, the last
+240 frame times, the settings structs of the crates, the game's parameters and their values), shared
 by the window and by `screenshot`. In the window, every event goes to
 `egui_winit::State` first while the panel is shown; what egui consumes does not
 reach the game, except button releases (the collector ignores those of buttons
@@ -465,7 +465,11 @@ not held) and keys while no text field has the focus. Tab and the toggle key
 (`Backquote`, the key left of `1`) never reach egui, and the toggle key never
 reaches the game. A changed parameter reaches the game through
 `Runner::input_param` on the next tick; a changed setting is applied with
-`Renderer::apply_settings`. The loop records its own metrics (`frame`,
+`Renderer::apply_settings`. The panel graphs the frame times
+(`client/history.rs`, `FrameHistory`), a bar each, with the frame budget as a
+line: the budget of the metric `frame`, 16.7 ms by default, in the settings
+group `frame` (`FrameSettings`). A bar more than 1 ms over it is red, since
+vsync at 60 Hz varies around the budget itself. The loop records its own metrics (`frame`,
 `frame.work`, `sim`, `sim.ticks`, `worldgen.chunks`, `worldgen`, `chunks`,
 `jobs`, `jobs.in_flight`, `present`, `ui`, `render`)
 with `hive_diagnostics::Metrics`, and a screenshot records its ticks the same

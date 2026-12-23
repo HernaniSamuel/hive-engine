@@ -519,10 +519,40 @@ the workspace.
   - No constant was tuned: the benchmark passed with the Design's.
 
 ## 7. feat(hive): show frame times as a graph with a budget
-- Status: todo
+- Status: done
 - Changes: `hive` client (history, panel, settings group).
 - Tests: the history's length and order; which bars are red; the budget line
   follows the setting.
+- Decisions:
+  - `client/history.rs` holds `FrameHistory` and `FrameSettings`: the data of
+    the graph and what it is held against. The drawing is `frame_graph`, in
+    `panel.rs` with the rest of the panel.
+  - `FrameTimer` owns the history and pushes the same gap it records as
+    `frame`, so graph and metric cannot differ, in the window or a screenshot.
+    A gap it forgets (a hidden or sleeping loop) has no bar. It goes on filling
+    while the panel is hidden.
+  - The panel reads the budget from the visitor pass that already marks the
+    metrics table, not from `FrameSettings`: with no group budgeting `frame`
+    there is no line and no red bar. So the table's `frame` row is also red
+    when the mean of a second is over the budget, with no margin; a 60 Hz mean
+    (at most 16.68 ms, at 59.94 Hz) is under 16.7 ms.
+  - The graph is 300 by 64 points, a bar 1.25 points (240 fill the panel's
+    minimum width), the newest at the right edge; a history not yet full leaves
+    the left empty. It is between the frame summary and the table, and not
+    drawn while the panel says "no frames yet".
+  - The top is 33.4 ms, two periods of 60 Hz, so a missed vsync shows its
+    height. It is fixed, so that the line moves with the budget; only a longer
+    budget raises it, to itself. A longer frame is cut at the top.
+  - "Over it by more than 1 ms" is strict: a frame of exactly 17.7 ms is not
+    red.
+  - The default budget is 16 700 us, the value the sandbox's benchmark uses;
+    the two stay separate, since a benchmark's budget is its caller's and does
+    not follow the panel.
+  - `DebugPanel::run` takes the reload failures as one `Failed` struct: with the
+    history it would have had more arguments than clippy allows.
+  - The panel, not resizable and without scrolling, was already taller than a
+    720-point window; the graph pushes the settings and sliders further down,
+    so the `frame` group is off the `panel` screenshot. Left as it is.
 
 ## 8. feat(hive): show the state of the columns on the panel
 - Status: todo

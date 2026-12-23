@@ -22,9 +22,10 @@ use hive_render::{CubeInstance, Offscreen, RenderError, RenderSettings, Wirefram
 
 use super::chunks::ChunkCache;
 use super::debug::{
-    DebugPanel, FrameTimer, PanelFrame, record_chunks_generated, record_worldgen_time,
+    DebugPanel, Failed, FrameTimer, PanelFrame, record_chunks_generated, record_worldgen_time,
 };
 use super::drawing::{ChunkDrawing, ChunkSettings};
+use super::history::FrameSettings;
 use super::panel::{PRESENT, RENDER, SIM};
 use super::scene::scene_of;
 use super::textures;
@@ -257,6 +258,7 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
     let max_texture_side = offscreen.max_texture_side();
     let renders = if spec.debug_panel { PANEL_RENDERS } else { 1 };
     let mut frame = Frame::default();
+    let mut frame_settings = FrameSettings::default();
     let mut instances: Vec<CubeInstance> = Vec::new();
     let mut chunk_settings = ChunkSettings::drawing(spec.chunk_drawing);
     // The cache meshes in the first render and not in the later ones of a
@@ -271,8 +273,17 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
             // A second between runs, as a clock would give egui.
             let input = raw_input(width, height, max_texture_side, f64::from(render));
             // A screenshot has no hot reload, so nothing has failed to.
-            let mut groups: [&mut dyn Settings; 2] = [&mut settings, &mut chunk_settings];
-            panel.run(input, &mut runner, &mut metrics, &mut groups, &[], &[])
+            let mut groups: [&mut dyn Settings; 3] =
+                [&mut settings, &mut chunk_settings, &mut frame_settings];
+            let history = timer.history();
+            panel.run(
+                input,
+                &mut runner,
+                &mut metrics,
+                history,
+                &mut groups,
+                Failed::default(),
+            )
         });
         chunk_cache.finish(runner.world(), chunk_settings, &mut metrics);
         let chunks = chunk_cache.scene_chunks();
