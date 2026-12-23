@@ -250,13 +250,26 @@ Dependencies: none.
   - The description of `hive-physics` in `Cargo.toml` names boxes too.
 
 ## 2. feat(hive): let games move boxes
-- Status: todo
+- Status: done
 - Changes: `hive` (`world.rs`, `simulation.rs`, `lib.rs`); ARCHITECTURE.md,
   "Simulation and presentation" (`World::move_box`).
 - Tests: in a streamed world a box stops at a chunk that is not loaded; the moves
   and contacts are those of the latest tick only; it builds without `client`. Until
   step 3 reads the two lists they carry an `allow(dead_code)`, which step 3 narrows
   to builds without `client`, as the other accessors of `World` do.
+- Decisions:
+  - A move is kept as `MoveRecord { from, to, size }` in `world.rs`, read by
+    `World::moves` and `World::contacts`: `Moved` is what the game gets and has
+    neither the start nor the size.
+  - A move that starts in a block or in a chunk not loaded is recorded, with
+    `to` equal to `from`: only `Invalid` ones are left out, as the design says,
+    and a body that is held should still be seen.
+  - Contacts are not deduplicated between the moves of a tick: a block that
+    stopped two boxes is there twice and is drawn twice in the same place.
+  - The `allow(dead_code)` is on `MoveRecord` too, whose fields only the tests
+    read until step 3.
+  - `Simulation::step` clears the lists right before `Game::tick`, so they
+    outlive the tick for the frames drawn until the next one.
 
 ## 3. feat(hive): show collision boxes
 - Status: todo

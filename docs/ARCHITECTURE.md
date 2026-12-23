@@ -224,6 +224,16 @@ not trail the view by a tick; the box is the block grown by 0.002 on every
 side. `Frame::crosshair` (a color) asks for the cross in the middle. Both are
 `None` by default.
 
+A game moves a player, or any upright box, with `World::move_box(&BoxMove) ->
+Moved` (ADR 0026): the box goes along y, x and z until a block or a chunk that
+is not loaded stops it, and the result says which axes were stopped, whether it
+stands on a block and how it started; one that does not start free does not
+move. The walk through the blocks is `hive-physics`'s; gravity, speeds and the
+body's state are the game's. The world keeps the moves of the latest tick
+(where each box was and ended, and its size; none for an invalid request) and
+the blocks that stopped them, for the engine's debug view; `Simulation::step`
+clears them before `Game::tick`.
+
 A game gets **terrain** by asking for it in `tick` (ADR 0025):
 `World::stream(&WorldGenDef, &StreamArea)`, where the definition is the seed and
 the terrain's settings, blocks included, and the area a centre and a radius in
@@ -262,8 +272,8 @@ for callers that need a tick count regardless of the tick rate (screenshots).
 `hive` has a Cargo feature `client`, on by default: it adds `hive::run`, which
 opens the window (`hive-platform`), starts the renderer (`hive-render`) and
 runs a `Runner` frame by frame, for desktop and web alike. Without it `hive`
-depends on glam (ADR 0010), `hive-jobs` (ADR 0020), `hive-physics` (ADR 0022),
-`hive-world` (ADR 0013) and `hive-worldgen` (ADR 0025) and no other crate, so a
+depends on glam (ADR 0010), `hive-jobs` (ADR 0020), `hive-physics` (ADR 0022,
+0026), `hive-world` (ADR 0013) and `hive-worldgen` (ADR 0025) and no other crate, so a
 dedicated server can use the simulation and `Runner`. The gate `headless` in `scripts/check.sh` builds `hive` that way and
 fails if winit or wgpu show up in its dependency tree, or if its direct normal
 dependencies are anything but those five.
@@ -664,7 +674,8 @@ run their tests under Miri.
   `cargo bench -p hive-physics` times it.
 - `hive_physics::move_box` (`crates/hive-physics/src/boxes.rs`): an upright
   box moved along y, x and z as far as the blocks and the loaded chunks let it,
-  never into one (ADR 0026); gravity and walking are the game's. The same
+  never into one (ADR 0026), which games call as `World::move_box`
+  (`crates/hive/src/world.rs`); gravity and walking are the game's. The same
   `cargo bench` times it.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
   and the model for the next ones; it declares four blocks and their five
