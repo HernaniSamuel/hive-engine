@@ -13,7 +13,7 @@ use hive::{
     World, WorldPos,
 };
 
-use super::Blocks;
+use super::{Blocks, player};
 
 /// How far from the camera a block can be broken, copied or built on, in blocks
 /// along the view (the M8 plan's value).
@@ -149,11 +149,20 @@ impl Editing {
     }
 
     /// Does what the buttons ask on this tick, seen from `eye` along `forward`.
+    /// `body` is where the feet of a walking player are: no block is placed in
+    /// it. Without one, none is placed in the cell of `eye`.
     ///
     /// A press acts on its own tick, so a tap shorter than a tick counts. While
     /// held, breaking and placing act again every `period` ticks; the others act
     /// on the press alone.
-    pub(super) fn tick(&mut self, input: &TickInput, eye: Vec3, forward: Vec3, world: &mut World) {
+    pub(super) fn tick(
+        &mut self,
+        input: &TickInput,
+        eye: Vec3,
+        forward: Vec3,
+        body: Option<Vec3>,
+        world: &mut World,
+    ) {
         for (index, (_, _, act)) in BINDINGS.into_iter().enumerate() {
             let action = self.actions[index];
             let due = if input.pressed(action) {
@@ -170,14 +179,14 @@ impl Editing {
                 false
             };
             if due {
-                self.apply(act, eye, forward, world);
+                self.apply(act, eye, forward, body, world);
             }
         }
     }
 
     /// One action, seen from `eye` along `forward`. Nothing happens if it needs
     /// a block and none is within reach.
-    fn apply(&mut self, act: Act, eye: Vec3, forward: Vec3, world: &mut World) {
+    fn apply(&mut self, act: Act, eye: Vec3, forward: Vec3, body: Option<Vec3>, world: &mut World) {
         let target = || {
             world.raycast(&Ray {
                 origin: eye,
@@ -198,12 +207,16 @@ impl Editing {
             }
             Act::Break => target().map(|hit| (hit.block, BlockId::AIR)),
             Act::Place => {
-                // No block in the camera's own cell. With the camera inside a
-                // block there is no cell before it, so nothing is placed.
+                // No block in the player: in the body if it walks, else in
+                // the camera's own cell. With the camera inside a block there
+                // is no cell before it, so nothing is placed.
                 let camera = WorldPos::from(eye.floor().as_i64vec3());
                 target()
                     .and_then(|hit| hit.before)
-                    .filter(|&cell| cell != camera)
+                    .filter(|&cell| match body {
+                        Some(feet) => !player::overlaps(feet, cell),
+                        None => cell != camera,
+                    })
                     .map(|cell| (cell, self.chosen))
             }
         };
@@ -263,7 +276,8 @@ impl Step {
             .find(|&(_, button, _)| button == self.button);
         debug_assert!(bound.is_some(), "{:?} does nothing", self.button);
         if let Some((_, _, act)) = bound {
-            editing.apply(act, self.eye, forward, world);
+            // The scene flies.
+            editing.apply(act, self.eye, forward, None, world);
         }
     }
 }
@@ -302,13 +316,14 @@ pub(super) const SCENE_STEPS: [Step; 12] = [
 ];
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use hive::math::Vec2;
     use hive::{PresentInput, Runner, TickRate};
 
     use super::*;
     use crate::flight::Flight;
-    use crate::{Sandbox, WorldKind, looking};
+    use crate::player::Body;
+    use crate::{MAX_PITCH, Mode, Sandbox, WorldKind, looking};
 
     /// The floor block under the test views: (4 + 16) is even, so stone.
     const FLOOR: WorldPos = WorldPos::new(4, 0, 16);
@@ -474,6 +489,72 @@ mod tests {
         assert_eq!(r.world().block(FLOOR), BlockId::AIR);
     }
 
+    /// A runner of the shapes with the player walking, its feet at `feet`,
+    /// looking straight down.
+    fn standing_at(feet: Vec3) -> Runner<Sandbox> {
+        let mut game = Sandbox::new(WorldKind::Shapes);
+        let body = Body::at(feet);
+        (game.mode, game.body) = (Mode::Walking, Some(body));
+        (game.position, game.previous_position) = (body.eyes(), body.eyes());
+        (game.yaw, game.pitch) = (0.0, -MAX_PITCH);
+        let mut r = Runner::new(game, TickRate::DEFAULT).unwrap();
+        r.step();
+        r
+    }
+
+    #[test]
+    fn a_block_cannot_be_placed_in_the_body_and_can_below_it_in_a_jump() {
+        let mut r = standing_at(Vec3::new(4.5, 1.0, 16.5));
+        tap(&mut r, Button::MouseRight);
+        assert_eq!(r.world().block(ABOVE), BlockId::AIR);
+
+        r.input_button(Button::Space, true, false);
+        r.step();
+        r.input_button(Button::Space, false, false);
+        // Up to where the feet are over the cell on the floor.
+        for _ in 0..6 {
+            r.step();
+        }
+        let feet = |r: &Runner<Sandbox>| r.simulation().game().body.unwrap().position.y;
+        assert!(feet(&r) > 2.1, "{}", feet(&r));
+        tap(&mut r, Button::MouseRight);
+        assert_eq!(r.world().block(ABOVE), blocks(&r).stone);
+        for _ in 0..30 {
+            r.step();
+        }
+        assert_eq!(feet(&r).to_bits(), 2.0_f32.to_bits(), "stands on it");
+    }
+
+    /// A body over two columns keeps both clear, the camera's cell or not.
+    #[test]
+    fn no_block_is_placed_in_any_cell_of_the_body() {
+        // The camera is in column 4; the body reaches into column 5.
+        let mut r = standing_at(Vec3::new(4.9, 1.0, 16.5));
+        let beside = WorldPos::new(5, 1, 16);
+        let eye = r.simulation().game().position;
+        let aim = Vec3::new(5.1, 1.0, 16.5);
+        let pitch_and_yaw = looking(eye, aim);
+        // Turned by the mouse from straight down, `yaw` 0, to `aim`.
+        let sensitivity = r.simulation().game().sensitivity;
+        r.input_look(Vec2::new(
+            (0.0 - pitch_and_yaw.0).rem_euclid(std::f32::consts::TAU) / sensitivity,
+            (-MAX_PITCH - pitch_and_yaw.1) / sensitivity,
+        ));
+        r.step();
+        let frame = frame_of(&r);
+        let hit = r
+            .world()
+            .raycast(&Ray {
+                origin: eye,
+                direction: frame.camera.forward(),
+                reach: REACH,
+            })
+            .unwrap();
+        assert_eq!(hit.before, Some(beside), "the aim");
+        tap(&mut r, Button::MouseRight);
+        assert_eq!(r.world().block(beside), BlockId::AIR);
+    }
+
     #[test]
     fn nothing_happens_beyond_the_reach() {
         // The floor's top is 8.2 blocks below.
@@ -493,7 +574,7 @@ mod tests {
     }
 
     /// A flight of one pose, at `eye`, looking down.
-    fn hovering(eye: Vec3) -> Flight {
+    pub(crate) fn hovering(eye: Vec3) -> Flight {
         // The layout of a flight file (`flight.rs`): magic, version 1, 30 Hz,
         // one pose of position, yaw and pitch.
         let mut bytes = b"HVFL\x01\0\x1e\0\x01\0\0\0".to_vec();

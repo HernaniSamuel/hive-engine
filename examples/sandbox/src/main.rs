@@ -33,17 +33,27 @@
 //! and resumes the turning, and I switches interpolation off and on: both are
 //! actions, applied on a tick (ADR 0004, 0005).
 //!
-//! The camera flies with W/A/S/D along the view, Space and Left Shift up and
-//! down, Left Control four times faster; the mouse turns it once the window has
-//! captured it (a left click; ADR 0009). The tick turns first and then moves,
-//! both in the game's state; `present` shows the latest orientation plus the
-//! motion still pending through the same clamp, so the view follows the mouse
-//! before the next tick has seen it, and interpolates only the position.
+//! The player walks or flies (`player.rs`, ADR 0026). In the window the
+//! terrain waits at the start view until the ground under it has loaded, then
+//! puts the player on it: W/A/S/D walk, Space jumps (held, it keeps jumping)
+//! and Left Shift runs. G switches between walking and flying: flying leaves
+//! the body behind, still falling and standing by its own rules, and G again
+//! brings it to the camera. Flying, W/A/S/D go along the view, Space and Left
+//! Shift up and down, Left Control four times faster. `--world shapes`,
+//! `--record`, `--benchmark` and every screenshot start flying.
 //!
-//! The saturation and the value of the color, the flying speed and the mouse
-//! sensitivity are parameters (`sandbox:saturation`, `sandbox:value`,
-//! `sandbox:speed`, `sandbox:sensitivity`, ADR 0007): the debug panel shows a
-//! slider for each, and a change reaches the game on the next tick.
+//! The mouse turns the view once the window has captured it (a left click; ADR
+//! 0009). The tick turns first and then moves, both in the game's state;
+//! `present` shows the latest orientation plus the motion still pending through
+//! the same clamp, so the view follows the mouse before the next tick has seen
+//! it, and interpolates only the position.
+//!
+//! The saturation and the value of the color, the flying speed, the mouse
+//! sensitivity and how the body moves are parameters (`sandbox:saturation`,
+//! `sandbox:value`, `sandbox:speed`, `sandbox:sensitivity`,
+//! `sandbox:walk_speed`, `sandbox:jump_height`, `sandbox:gravity`, ADR 0007):
+//! the debug panel shows a slider for each, and a change reaches the game on
+//! the next tick.
 //!
 //! The player edits the world (ADR 0022, `editing.rs`): a crosshair, a black
 //! outline around the block under it, up to 8 m away, and a small cube in the
@@ -51,7 +61,8 @@
 //! button breaks the block and the right one places the chosen block against
 //! it, on the press and then 5 times a second while held; keys 1 to 4 choose
 //! stone, dirt, brick or grass, and the middle button copies the targeted
-//! block. No block is placed in the cell the camera is in. While a flight plays
+//! block. No block is placed in the body while walking, nor in the cell the
+//! camera is in while flying. While a flight plays
 //! there is no editing, outline, crosshair or cube. What the player changed in
 //! the terrain stays when its chunk unloads and returns, until a slider of the
 //! terrain is moved (ADR 0025).
@@ -59,7 +70,7 @@
 //! F plays the recorded flight of the terrain (`flight.rs`,
 //! `assets/flights/default.flight`) and stops it, leaving the camera there; it
 //! repeats from the start, and while it plays the movement keys and the mouse
-//! do nothing. `--record <file>` lets R start and stop a recording, at most
+//! do nothing; the player flies when it stops. `--record <file>` lets R start and stop a recording, at most
 //! 90 s, on a red background; the file is written when the window closes.
 //! `--benchmark` flies the recorded flight once with `hive::benchmark` in a
 //! 1920×1080 window and prints the report: run it in release. `--benchmark
@@ -91,6 +102,7 @@
 
 mod editing;
 mod flight;
+mod player;
 mod shapes;
 mod terrain;
 
@@ -103,7 +115,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use hive::math::{Quat, Vec3};
+use hive::math::{Quat, Vec2, Vec3};
 use hive::{
     ActionId, Benchmark, BlockDef, BlockId, BlockTextures, Button, Camera, ChunkDrawing, Color,
     Config, Frame, Game, Look, ParamId, PresentInput, Screenshot, Setup, SetupError, TickInput,
@@ -112,6 +124,7 @@ use hive::{
 
 use editing::{Editing, SCENE_STEPS, Step};
 use flight::{Flight, HOLD_TICKS, Pilot, Pose, Recording};
+use player::{Body, GRAVITY, Gait, JUMP_HEIGHT, Stride, WALK_SPEED};
 use shapes::shapes;
 use terrain::{MOUNTAINS, TerrainWorld};
 
@@ -178,6 +191,8 @@ struct Actions {
     flight: ActionId,
     /// Starts and stops a recording.
     record: ActionId,
+    /// Switches between walking and flying.
+    walk: ActionId,
 }
 
 /// The parameters the game declares in `init`.
@@ -187,6 +202,9 @@ struct Params {
     value: ParamId,
     speed: ParamId,
     sensitivity: ParamId,
+    walk_speed: ParamId,
+    jump_height: ParamId,
+    gravity: ParamId,
 }
 
 /// The blocks the game declares in `init`, in this order, so their ids are 1 to
@@ -281,6 +299,18 @@ struct Start {
     speed: f32,
 }
 
+/// How the player moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// The camera flies free; a body left behind stands by itself.
+    Flying,
+    /// The camera waits for the ground under it to load, to put the body on
+    /// it.
+    Landing,
+    /// The camera is at the body's eyes.
+    Walking,
+}
+
 /// The state that only one of the worlds has.
 #[derive(Debug)]
 enum Scenery {
@@ -311,6 +341,11 @@ struct Sandbox {
     position: Vec3,
     /// `position` of the tick before, what the presentation interpolates from.
     previous_position: Vec3,
+    mode: Mode,
+    /// The player's body; `None` until it has landed or walked.
+    body: Option<Body>,
+    /// How the body moves, as of the last tick that changed it.
+    gait: Gait,
     /// Heading in radians, about +Y; positive turns left, as in glam.
     yaw: f32,
     /// Elevation in radians, about the camera's X; positive looks up. Always
@@ -347,6 +382,9 @@ impl Sandbox {
         Self {
             position: start.position,
             previous_position: start.position,
+            mode: Mode::Flying,
+            body: None,
+            gait: Gait::default(),
             yaw,
             pitch,
             speed: start.speed,
@@ -378,6 +416,22 @@ impl Sandbox {
             editing: None,
             script: &[],
         }
+    }
+
+    /// The game as the window starts it: the terrain lands the player, the
+    /// shapes fly.
+    fn in_window(world: WorldKind) -> Self {
+        let game = Self::new(world);
+        match world {
+            WorldKind::Terrain => game.landing(),
+            WorldKind::Shapes => game,
+        }
+    }
+
+    /// The game with the player waiting to be put on the ground.
+    fn landing(mut self) -> Self {
+        self.mode = Mode::Landing;
+        self
     }
 
     /// The game as the scene `editing` runs it: its next ticks each move the
@@ -438,6 +492,7 @@ impl Game for Sandbox {
             fast: setup.action("sandbox:fast", Button::LeftControl)?,
             flight: setup.action("sandbox:flight", Button::F)?,
             record: setup.action("sandbox:record", Button::R)?,
+            walk: setup.action("sandbox:walk", Button::G)?,
         });
         self.params = Some(Params {
             saturation: setup.param("sandbox:saturation", 0.0..=1.0, DEFAULT_SATURATION)?,
@@ -445,6 +500,17 @@ impl Game for Sandbox {
             // `self.speed` is still the world's default: no tick has run.
             speed: setup.param("sandbox:speed", 1.0..=50.0, self.speed)?,
             sensitivity: setup.param("sandbox:sensitivity", 0.0001..=0.01, DEFAULT_SENSITIVITY)?,
+            walk_speed: setup.param(
+                "sandbox:walk_speed",
+                WALK_SPEED.0..=WALK_SPEED.1,
+                WALK_SPEED.2,
+            )?,
+            jump_height: setup.param(
+                "sandbox:jump_height",
+                JUMP_HEIGHT.0..=JUMP_HEIGHT.1,
+                JUMP_HEIGHT.2,
+            )?,
+            gravity: setup.param("sandbox:gravity", GRAVITY.0..=GRAVITY.1, GRAVITY.2)?,
         });
         if let Scenery::Terrain(terrain) = &mut self.scenery {
             terrain.declare(setup)?;
@@ -511,22 +577,7 @@ impl Game for Sandbox {
                 self.interpolate = !self.interpolate;
             }
         }
-        // `param` is `Some` on the first tick (the defaults) and on the tick
-        // that follows a change; the game keeps the value in between.
-        if let Some(params) = self.params {
-            if let Some(saturation) = input.param(params.saturation) {
-                self.saturation = saturation;
-            }
-            if let Some(value) = input.param(params.value) {
-                self.value = value;
-            }
-            if let Some(speed) = input.param(params.speed) {
-                self.speed = speed;
-            }
-            if let Some(sensitivity) = input.param(params.sensitivity) {
-                self.sensitivity = sensitivity;
-            }
-        }
+        self.read_params(input);
         if !self.paused {
             self.hue = (self.hue + 1) % self.turn;
         }
@@ -535,12 +586,15 @@ impl Game for Sandbox {
                 .tick(input.pressed(actions.flight), input.pressed(actions.record))
         });
         if let Some(flown) = flown {
+            // The player flies when the flight stops.
+            self.mode = Mode::Flying;
             self.fly_to(flown.pose);
             if flown.cut {
                 self.previous_position = self.position;
             }
+            self.stand(world);
         } else {
-            self.steer(input);
+            self.play(input, world);
             self.pilot.record(Pose {
                 position: self.position,
                 yaw: self.yaw,
@@ -603,6 +657,100 @@ impl Game for Sandbox {
 }
 
 impl Sandbox {
+    /// Takes the parameters that changed. `param` is `Some` on the first tick
+    /// (the defaults) and on the tick that follows a change; the game keeps the
+    /// value in between.
+    fn read_params(&mut self, input: &TickInput) {
+        let Some(params) = self.params else {
+            return;
+        };
+        for (value, id) in [
+            (&mut self.saturation, params.saturation),
+            (&mut self.value, params.value),
+            (&mut self.speed, params.speed),
+            (&mut self.sensitivity, params.sensitivity),
+            (&mut self.gait.walk_speed, params.walk_speed),
+            (&mut self.gait.jump_height, params.jump_height),
+            (&mut self.gait.gravity, params.gravity),
+        ] {
+            if let Some(changed) = input.param(id) {
+                *value = changed;
+            }
+        }
+    }
+
+    /// The player's tick: G, then what the mode in force does. Only while no
+    /// flight plays.
+    fn play(&mut self, input: &TickInput, world: &mut World) {
+        if let Some(actions) = self.actions
+            && input.pressed(actions.walk)
+        {
+            self.mode = match self.mode {
+                Mode::Walking | Mode::Landing => Mode::Flying,
+                Mode::Flying => {
+                    self.body = Some(player::fit(self.position, world));
+                    Mode::Walking
+                }
+            };
+        }
+        match self.mode {
+            Mode::Flying => {
+                self.steer(input);
+                self.stand(world);
+            }
+            Mode::Walking => self.stroll(input, world),
+            Mode::Landing => {
+                self.turn(input);
+                if let Some(body) = player::land(self.position, world) {
+                    self.body = Some(body);
+                    self.mode = Mode::Walking;
+                    // A cut: the ground is far below the start view.
+                    (self.position, self.previous_position) = (body.eyes(), body.eyes());
+                    self.pitch = 0.0;
+                }
+            }
+        }
+    }
+
+    /// The player's tick of walking: turns by the mouse, then moves the body by
+    /// the keys and takes the camera to its eyes.
+    fn stroll(&mut self, input: &TickInput, world: &mut World) {
+        self.turn(input);
+        let (Some(actions), Some(body)) = (self.actions, self.body) else {
+            return;
+        };
+        // The yaw alone: looking up or down does not slow the body.
+        let wish = planar_wish(input, actions, orientation(self.yaw, 0.0));
+        let stride = Stride {
+            direction: Vec2::new(wish.x, wish.z).normalize_or_zero(),
+            run: input.down(actions.down),
+            // `pressed` too, so that a tap shorter than a tick jumps.
+            jump: input.down(actions.up) || input.pressed(actions.up),
+        };
+        let body = player::walk(body, stride, self.gait, self.dt(), world);
+        self.body = Some(body);
+        self.position = body.eyes();
+    }
+
+    /// The tick of a body nobody is moving, if there is one: it stops, and
+    /// falls if its ground is broken.
+    fn stand(&mut self, world: &mut World) {
+        if let Some(body) = self.body {
+            let body = player::walk(body, Stride::default(), self.gait, self.dt(), world);
+            self.body = Some(body);
+        }
+    }
+
+    /// The seconds one tick lasts.
+    fn dt(&self) -> f32 {
+        1.0 / self.tick_hz as f32
+    }
+
+    /// Turns the view by the tick's mouse motion.
+    fn turn(&mut self, input: &TickInput) {
+        (self.yaw, self.pitch) = turned(self.yaw, self.pitch, input.look, self.sensitivity);
+    }
+
     /// The tick's edits: the script's in the scene `editing`, else the
     /// player's, who has none while a flight plays.
     fn edit(&mut self, input: &TickInput, world: &mut World) {
@@ -618,7 +766,12 @@ impl Sandbox {
             step.apply(editing, forward, world);
         } else if !self.pilot.flying() {
             let forward = orientation(self.yaw, self.pitch) * Vec3::NEG_Z;
-            editing.tick(input, self.position, forward, world);
+            // Walking, the body is kept clear; flying, the camera's cell.
+            let body = self
+                .body
+                .filter(|_| self.mode == Mode::Walking)
+                .map(|body| body.position);
+            editing.tick(input, self.position, forward, body, world);
         }
     }
 
@@ -626,7 +779,7 @@ impl Sandbox {
     fn steer(&mut self, input: &TickInput) {
         // Turn before moving: the keys act on the view the mouse has just
         // produced, as the player sees it.
-        (self.yaw, self.pitch) = turned(self.yaw, self.pitch, input.look, self.sensitivity);
+        self.turn(input);
         if let Some(actions) = self.actions {
             let wish = wish_direction(input, actions, orientation(self.yaw, self.pitch));
             let fast = if input.down(actions.fast) {
@@ -668,18 +821,25 @@ fn turned(yaw: f32, pitch: f32, look: Look, sensitivity: f32) -> (f32, f32) {
 }
 
 /// The direction the held movement keys ask for, as a unit vector, or zero:
-/// W/S along the full view, A/D along the camera's X, Space and Left Shift
-/// along world Y. The sum is normalized so a diagonal is no faster, and
-/// opposite keys cancel exactly into no movement.
+/// [`planar_wish`], and Space and Left Shift along world Y. The sum is
+/// normalized so a diagonal is no faster.
 fn wish_direction(input: &TickInput, actions: Actions, rotation: Quat) -> Vec3 {
-    let axis = |plus: ActionId, minus: ActionId, direction: Vec3| {
-        let sign = f32::from(u8::from(input.down(plus))) - f32::from(u8::from(input.down(minus)));
-        direction * sign
-    };
-    (axis(actions.forward, actions.back, rotation * Vec3::NEG_Z)
-        + axis(actions.right, actions.left, rotation * Vec3::X)
-        + axis(actions.up, actions.down, Vec3::Y))
-    .normalize_or_zero()
+    (planar_wish(input, actions, rotation) + held(input, actions.up, actions.down, Vec3::Y))
+        .normalize_or_zero()
+}
+
+/// What W/S, along the full view, and A/D, along the camera's X, ask for, not
+/// normalized. Opposite keys cancel exactly into no movement.
+fn planar_wish(input: &TickInput, actions: Actions, rotation: Quat) -> Vec3 {
+    held(input, actions.forward, actions.back, rotation * Vec3::NEG_Z)
+        + held(input, actions.right, actions.left, rotation * Vec3::X)
+}
+
+/// `direction` while `plus` is held, its opposite while `minus` is, and zero
+/// with both or neither.
+fn held(input: &TickInput, plus: ActionId, minus: ActionId, direction: Vec3) -> Vec3 {
+    let sign = f32::from(u8::from(input.down(plus))) - f32::from(u8::from(input.down(minus)));
+    direction * sign
 }
 
 /// The color at `turn`, a fraction of a full turn of the hue, with this
@@ -1030,7 +1190,9 @@ fn record(path: &Path) -> Result<(), Box<dyn Error>> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     match parse_command(std::env::args().skip(1))? {
-        Command::Run(tick_rate, world) => hive::run(Sandbox::new(world), window(tick_rate))?,
+        Command::Run(tick_rate, world) => {
+            hive::run(Sandbox::in_window(world), window(tick_rate))?;
+        }
         Command::Benchmark { vertical } => {
             let flight = if vertical {
                 Flight::vertical()
@@ -1055,7 +1217,6 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 #[cfg(test)]
 mod tests {
-    use hive::math::Vec2;
     use hive::{Runner, Simulation};
 
     use super::*;
@@ -1452,6 +1613,19 @@ mod tests {
         }
     }
 
+    /// The window's terrain waits to land; everything else starts flying.
+    #[test]
+    fn only_the_window_of_the_terrain_starts_landing() {
+        assert_eq!(Sandbox::in_window(WorldKind::Terrain).mode, Mode::Landing);
+        assert_eq!(Sandbox::in_window(WorldKind::Shapes).mode, Mode::Flying);
+        let flying = |game: Sandbox| assert_eq!((game.mode, game.body), (Mode::Flying, None));
+        for scene in Scene::ALL {
+            flying(scene.game());
+        }
+        flying(Sandbox::new(WorldKind::Terrain).benchmarking(Flight::embedded()));
+        flying(Sandbox::new(WorldKind::Terrain).recording_into(Recording::default()));
+    }
+
     #[test]
     fn scene_names_round_trip() {
         for scene in Scene::ALL {
@@ -1472,12 +1646,15 @@ mod tests {
     fn the_game_declares_its_parameters_with_their_ranges_and_defaults() {
         let r = runner(30);
         let params = r.simulation().params();
-        assert_eq!(params.len(), 4);
+        assert_eq!(params.len(), 7);
         for (def, name, range, default) in [
             (&params[0], "sandbox:saturation", (0.0, 1.0), 0.6),
             (&params[1], "sandbox:value", (0.0, 1.0), 0.8),
             (&params[2], "sandbox:speed", (1.0, 50.0), 10.0),
             (&params[3], "sandbox:sensitivity", (0.0001, 0.01), 0.002),
+            (&params[4], "sandbox:walk_speed", (1.0, 20.0), 4.5),
+            (&params[5], "sandbox:jump_height", (0.0, 10.0), 1.25),
+            (&params[6], "sandbox:gravity", (1.0, 100.0), 32.0),
         ] {
             assert_eq!(def.name, name);
             assert_eq!((def.min, def.max, def.default), (range.0, range.1, default));

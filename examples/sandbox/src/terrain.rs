@@ -182,7 +182,7 @@ impl TerrainWorld {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use hive::math::Vec2;
     use hive::{BlockId, Camera, Runner, TickRate};
 
@@ -231,7 +231,7 @@ mod tests {
         terrain_of(r).def(r.simulation().game().blocks.unwrap())
     }
 
-    fn id_of(r: &Runner<Sandbox>, name: &str) -> ParamId {
+    pub(crate) fn id_of(r: &Runner<Sandbox>, name: &str) -> ParamId {
         let params = r.simulation().params();
         let params_of = terrain_of(r).params.unwrap();
         let ids = [
@@ -259,12 +259,15 @@ mod tests {
     fn the_terrain_world_declares_its_parameters_after_the_others() {
         let r = runner();
         let params = r.simulation().params();
-        assert_eq!(params.len(), 10);
+        assert_eq!(params.len(), 13);
         for (def, (name, min, max, default)) in params.iter().zip([
             ("sandbox:saturation", 0.0, 1.0, 0.6),
             ("sandbox:value", 0.0, 1.0, 0.8),
             ("sandbox:speed", 1.0, 50.0, 25.0),
             ("sandbox:sensitivity", 0.0001, 0.01, 0.002),
+            ("sandbox:walk_speed", 1.0, 20.0, 4.5),
+            ("sandbox:jump_height", 0.0, 10.0, 1.25),
+            ("sandbox:gravity", 1.0, 100.0, 32.0),
             ("sandbox:seed", 0.0, 999.0, 7.0),
             ("sandbox:amplitude", 0.0, 512.0, 56.0),
             ("sandbox:wavelength", 32.0, 2048.0, 160.0),

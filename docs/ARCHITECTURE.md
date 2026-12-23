@@ -697,6 +697,10 @@ run their tests under Miri.
   `wireframe`, `xray`). `editing.rs` breaks and places blocks in both worlds:
   the buttons and their repeat, the chosen block, the outline, crosshair and
   cube a frame gets, and the fixed edits of `--screenshot editing`.
+  `player.rs` walks and jumps the player's body with `World::move_box`
+  (`walk`, a function of the body, the input and the tick), lands it on the
+  ground and brings it to the camera; the window's terrain starts by landing,
+  and G switches between walking and flying.
   `flight.rs` plays, records and reads camera flights;
   the one in `assets/flights/default.flight` is what F plays and `--benchmark`
   flies, the engine's frame-time benchmark, and `--benchmark vertical` flies

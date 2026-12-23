@@ -3,8 +3,8 @@
 A Rust voxel engine for native and web games, aiming at shaderpack-level
 graphics as built-in features, with every subsystem optimizable on its own.
 
-Early development: a sandbox to fly over generated, textured terrain and to
-break and place its blocks, on desktop and in the browser. See [docs/ROADMAP.md](docs/ROADMAP.md).
+Early development: a sandbox to walk and fly over generated, textured terrain
+and to break and place its blocks, on desktop and in the browser. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Prerequisites
 
@@ -27,8 +27,19 @@ floor, a staircase and a sphere, textured: stone, dirt, brick and grass). The
 debug panel's `chunk borders` toggle shows or hides the chunks' edges, and
 `textures` off shows each block type in a flat color. P pauses and resumes the
 hue; I turns interpolation between ticks off and on. A left click captures the
-mouse: move it to look, W/A/S/D to fly, Space and Left Shift to go up and down,
-Left Control to fly four times faster, Escape to release the mouse.
+mouse: move it to look, Escape to release it.
+
+In the terrain you wait at the start view until the ground under it has loaded,
+and are then put on it: W/A/S/D walk, Space jumps (held, it keeps jumping, which
+climbs the hills; a step of one block needs a jump) and Left Shift runs. G
+switches between walking and flying. Flying leaves your body behind, standing
+where it was, and G again brings it to the camera. Flying, W/A/S/D go where you
+look, Space and Left Shift go up and down and Left Control is four times faster.
+The shapes world starts flying. The panel has sliders for the walking speed
+(`sandbox:walk_speed`), the jump height (`sandbox:jump_height`) and the gravity
+(`sandbox:gravity`), `sandbox:speed` being the flying speed, and its `physics`
+group has `collision boxes`, which draws your body's box in yellow and the
+blocks that stop it in red.
 
 A crosshair marks the middle of the picture, and the block under it, up to 8 m
 away, has a black outline. The left button breaks it and the right one places a
@@ -53,7 +64,8 @@ cargo run -p sandbox -- --tick-rate 2   # 2 ticks/s: the steps show
 ```
 
 In the terrain, on desktop and in the browser, F plays a recorded flight, a
-minute long and repeating, and stops it, leaving the camera where it is. While
+minute long and repeating, and stops it, leaving the camera where it is, and
+you flying. While
 it plays, the movement keys and the mouse do nothing, and there is no editing,
 outline, crosshair or cube. These are desktop
 only, each alone on the command line:

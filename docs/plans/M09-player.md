@@ -299,7 +299,7 @@ Dependencies: none.
     floor is blue, apart from both line colors.
 
 ## 4. feat(sandbox): walk on the terrain
-- Status: todo
+- Status: done
 - Changes: sandbox (`player.rs`, `main.rs`, `editing.rs`); README; ARCHITECTURE.md,
   the sandbox's entry.
 - Tests: `walk` gives the same body for the same arguments; a jump reaches 1.25 m
@@ -309,6 +309,42 @@ Dependencies: none.
   rock; a body in flight mode falls when its ground is broken; terrain raised over
   the body lifts it out; a block cannot be placed in the body, and can below it in
   a jump; a flight played while walking ends flying.
+- Decisions:
+  - `player.rs` holds what only needs the body and the world (`walk`, `land`,
+    `fit`, `overlaps`, the body's constants and slider ranges); `main.rs` holds
+    the modes, the camera and reading the keys, as the design places them.
+  - The three sliders are declared after `sandbox:sensitivity`, so before the
+    terrain's. Parameters are read by one loop, `Sandbox::read_params`, which
+    also keeps `tick` under clippy's line limit.
+  - A jump is `down` or `pressed` of `up`, so a tap shorter than a tick jumps;
+    one in the air does nothing and is not remembered.
+  - `wish_direction` was split: `planar_wish` (W/S and A/D, not normalized) is
+    shared with walking, which passes the yaw alone and normalizes x and z, so
+    Space does not shorten the direction.
+  - G toggles before the tick's mode acts, so the body it makes walks, with the
+    keys held, on that same tick. `Landing` does not walk on the tick that
+    lands. The tick that starts a flight ignores G.
+  - On the tick a landing succeeds the pitch is set after the mouse has turned
+    it, so it is exactly 0.
+  - `Editing` takes the body as `Option<Vec3>`, its feet, `Some` only while
+    walking: flying with a body left behind keeps the camera's cell rule, and
+    can bury that body, which `walk` then lifts.
+  - `fit` checks the cells the body's box really overlaps (`cells`, edges in
+    `f64`, which `overlaps` also uses), not the column assumed from the 0.301
+    margin: far from the origin `f32` can lose the margin.
+  - On flat ground at rest a tick's fall can round to nothing where `f32` is
+    coarse (small gravity, high tick rate): the engine still says `on_ground`,
+    and the speed builds until a move reaches the floor and is zeroed. Nothing
+    special is done for it.
+  - A landing never happens where the ground is farther below the camera than
+    what is loaded or than the 1024 of a ray (tall amplitude at a short view
+    distance): the camera waits, and G flies.
+  - Tests of the body run the sandbox inside a test game, `Built`, which writes
+    its own blocks in the shapes world (a `World` exists only inside a tick),
+    so they go through the game's modes and keys.
+  - The minute of walking holds W, jumps in spells of 3 s and runs in spells of
+    5 s, turns 0.7 rad after a tick that moved under 0.02 m and 1.7 rad every
+    10 s. Measured: 255 m and 18 jumps that ended higher.
 
 ## 5. feat(sandbox): add the collision scene
 - Status: todo
