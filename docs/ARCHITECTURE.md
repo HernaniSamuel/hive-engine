@@ -73,7 +73,10 @@ Each is defined (in code, with docs) by the milestone listed.
    a chunk that has non-air blocks, while one already emptied stays). Every
    chunk carries a version from one counter of the world, so a reader that kept
    the version it saw learns which chunks changed (ADR 0013; events for single
-   blocks come with the first consumer). Chunks are shared without copying
+   blocks come with the first consumer). Each border of a chunk, the layer of
+   blocks touching one of its `Face`s, carries the version of its last change
+   too (`Chunk::border_version`, M8, ADR 0023): all of a chunk that the mesh of
+   the neighbour there reads. Chunks are shared without copying
    (`World::share_chunk`, M7): what was given never changes, since a write to a
    shared chunk goes to a new one. A whole chunk can be taken out and put back
    (`remove_chunk`, `restore_chunk`), each a change with a version of its own,
@@ -286,8 +289,10 @@ each chunk's geometry in the mode of `ChunkDrawing` (`client/drawing.rs`):
 mesh of `hive-mesh`'s mesher of that name; the default is the culling one). It
 builds a chunk only when it has to: the chunk's version changed (the world's),
 the mode changed, `remesh every frame` is on, or (in the mesh modes, which read
-the six face neighbours) a neighbour's version changed or a neighbour appeared
-or disappeared. In a world of more than `MAX_DEBUG_DRAWING_CHUNKS` (8) chunks it
+the six face neighbours) the version of a neighbour's border that touches it
+changed, a neighbour appearing or disappearing with blocks there included (ADR
+0023). So one block rebuilds at most 4 chunks in the mesh modes, its own and,
+in a corner, three neighbours. In a world of more than `MAX_DEBUG_DRAWING_CHUNKS` (8) chunks it
 builds culling meshes whatever the mode says, since `cubes` and `naive` draw
 every face and a large world would not fit in memory; the panel then says so
 under the group `chunks`, and the setting keeps the choice for a smaller world.

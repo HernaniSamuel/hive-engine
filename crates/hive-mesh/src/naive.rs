@@ -1,9 +1,8 @@
 //! The naive mesher: six faces for every block that is not air.
 
-use hive_world::BlockId;
+use hive_world::{BlockId, Face};
 
 use crate::Mesher;
-use crate::face::Face;
 use crate::mesh::ChunkMesh;
 use crate::view::ChunkView;
 

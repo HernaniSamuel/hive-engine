@@ -94,7 +94,7 @@ impl BlockTextures {
     }
 
     /// The six textures in the order +X, −X, +Y, −Y, +Z, −Z: that of
-    /// `hive_mesh::Face::ALL`, so `Face::index` indexes the array.
+    /// [`Face::ALL`](crate::Face::ALL), so `Face::index` indexes the array.
     pub const fn by_face(&self) -> [TextureId; 6] {
         [
             self.pos_x, self.neg_x, self.pos_y, self.neg_y, self.pos_z, self.neg_z,

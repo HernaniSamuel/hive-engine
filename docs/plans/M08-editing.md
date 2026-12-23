@@ -155,7 +155,7 @@ benchmark, `criterion` (ADR 0015), both in the workspace. HIVE crates name each
 other by `path`, so the root `Cargo.toml` does not change.
 
 ## 1. feat(world): give each border of a chunk its own version
-- Status: todo
+- Status: done
 - Changes: `hive-world` (`face.rs`, `chunk.rs`, `world.rs`); `hive-mesh`
   (re-export); `hive` (`seen_versions`); ARCHITECTURE.md (contract 1, when a
   chunk is remeshed).
@@ -163,6 +163,28 @@ other by `path`, so the root `Cargo.toml` does not change.
   and 3 borders; replacing and restoring stamp six; writing the same block
   stamps none; an edit rebuilds 1 to 4 chunks and every cached mesh equals a
   fresh one, a neighbour that appears and disappears included.
+- Decisions:
+  - `Face::opposite` is new and public: `seen_versions` needs the neighbour's
+    face that touches the chunk, and `index ^ 1` belongs beside the order it
+    relies on.
+  - `Face`'s methods are `#[inline]`: the mesher now calls them across crates,
+    once per face of every block. `cargo bench -p hive-mesh` culling cases,
+    before and after on the development machine: empty 12.8 to 13.6 µs, solid
+    372 to 379 µs, checker 991 to 1000 µs, terrain 265 to 268 µs, noise 984 to
+    1006 µs.
+  - `hive-mesh/src/face.rs` stays, with the corner table and its winding test;
+    the tests of `Face` itself moved with it to `hive-world`.
+  - `Chunk` keeps `borders: [u64; 6]` indexed by `Face::index`. `set_version`
+    stamps the chunk alone, `stamp_borders` the layers holding one block (only
+    for a write that changed it) and `stamp_whole` everything.
+  - In a batch a border is stamped even if a later write puts the old block
+    back, as the chunk's version already is.
+  - The existing test of a changed neighbour now writes on the facing border: a
+    write inside the neighbour no longer rebuilds the chunk.
+  - The mesh test is in `client/chunks.rs`, on the in-place cache in the
+    culling mode, with a full chunk and its six full neighbours: 4 rebuilds need
+    three neighbours that exist, and breaking a block there changes the meshes.
+    Streamed meshing shares `seen_versions`; step 2 tests it.
 
 ## 2. feat(hive): mesh edited chunks in the frame that shows them
 - Status: todo
