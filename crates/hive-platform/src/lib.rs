@@ -14,6 +14,8 @@
 //! - With the feature `audio` (the module `audio`): the sound output, which
 //!   asks a callback for samples, on native and web (ADR 0028), and says when
 //!   the device is gone.
+//! - With the same feature (the module `microphone`): the capture from the
+//!   default microphone, as mono samples, on native and web (ADR 0029).
 //! - With the feature `window` (the module `window`): the winit window, the event
 //!   loop, a way to run an async function to completion, a way to show a
 //!   fatal error to the user, and `pointer_lock_lost`, which tells the web's
@@ -32,6 +34,8 @@
 //! - It does not touch the GPU: that is `hive-render`.
 //! - It does not mix sounds: that is `hive-audio`, which `hive` joins to the
 //!   output.
+//! - It keeps and logs no sample of the microphone, and does not decide when
+//!   it is on: that is `hive`'s, by the player's setting.
 //! - It does not load assets: reading and watching files is all it offers
 //!   (decoding them is `hive-assets`).
 //!
@@ -39,11 +43,14 @@
 //!
 //! - It depends on no other HIVE crate.
 //! - The `window` and `audio` features are off by default, so a headless build
-//!   (a dedicated server, ADR 0004) never compiles winit or cpal.
+//!   (a dedicated server, ADR 0004) never compiles winit or cpal, nor the web
+//!   bindings.
 //! - [`init_logging`] may be called any number of times, from any thread.
 
 #[cfg(feature = "audio")]
 pub mod audio;
+#[cfg(feature = "audio")]
+pub mod microphone;
 pub mod watch;
 #[cfg(feature = "window")]
 pub mod window;

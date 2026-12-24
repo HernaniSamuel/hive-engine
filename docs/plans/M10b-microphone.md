@@ -328,12 +328,54 @@ Dependencies:
     outside what is measured.
 
 ## 5. feat(platform): capture the microphone
-- Status: todo
+- Status: done
 - Changes: `hive-platform` (`microphone.rs`, `microphone.js`, `audio.rs`, crate docs,
   `Cargo.toml`), `Cargo.toml`; ARCHITECTURE.md, crate map and "Where to start reading".
 - Tests: averaging channels and converting `i16`; errors map to their kinds. No test
   opens a real microphone: a gate must not record whoever runs it. The web part is only
   compiled by the gate; the owner's check covers it.
+- Decisions:
+  - Dependency: `js-sys` 0.3.107 (web only), for the sample arrays, the `Blob`'s parts and
+    reading what the browser throws. The new `web-sys` features are in the workspace's list,
+    as the older ones; the feature `audio` of `hive-platform` enables `js-sys`,
+    `wasm-bindgen`, `wasm-bindgen-futures` and `web-sys`. No new package in the lock file.
+  - `Microphone` wraps a private `imp::Microphone`, one inline module per platform in
+    `microphone.rs`, so the public items and their docs exist once.
+  - `audio.rs` shares `default_host` (moved out of `AudioOutput::open`, so that neither
+    device calls the panicking `cpal::default_host`), `is_written`, `choose_config` and
+    `is_loss` with the capture.
+  - cpal errors: `DeviceNotAvailable` and `HostUnavailable` are `NoDevice`,
+    `PermissionDenied` is `NotAllowed`, `UnsupportedConfig` is `NoFormat`, the rest `Device`
+    with cpal's words. A device unplugged while it captures is not always `NoDevice`: on
+    Windows cpal gives `StreamInvalidated`, so `Device`, when another default microphone
+    exists (from the review). It is a loss either way. `StreamInvalidated` is left as
+    `Device`, since it does not say that there is no microphone. Browser errors,
+    by `DOMException` name: `NotAllowedError` and `SecurityError` are `NotAllowed`,
+    `NotFoundError` and `OverconstrainedError` (the constraints are not mandatory, so only
+    with no device) are `NoDevice`, the rest `Device`.
+  - A loss is not logged by the platform, since `hive` logs why it turns the setting off; the
+    first one is kept. The errors a stream survives are logged once per kind.
+  - On native the state is `Open` as soon as the stream has started: the call is synchronous
+    and there is nothing to wait for. A failure to open is kept and given as `Failed`.
+  - Native mono: the mean of each whole frame, through a buffer sized by the first call that
+    has one, as the output's `i16` buffer; an incomplete frame is dropped, an empty block is
+    not given. `i16` is scaled by cpal's conversion (32768).
+  - On the web the channels are averaged in `microphone.js`, not by the node's down-mixing,
+    so it needs no node options. It posts a copy of its block and reuses it.
+  - `getUserMedia` is called inside `open`; the context is created only once it is granted,
+    so a refusal creates none. `make` is called when the graph is about to be built.
+  - `Opening` and `Open` follow the context's state both ways: a context the browser
+    suspends later is `Opening` again. The first failure stays.
+  - A failure on the web, while opening or capturing, releases the device at once, without
+    waiting for the drop. What the browser holds is in one struct that the drop, the task and
+    the handlers of a failure use (the handlers weakly, to make no cycle); after each wait
+    the task goes no further if it was released. The release leaves those two handlers'
+    closures to be dropped with the struct, so none is dropped while it runs (from the
+    review).
+  - A track that ends and a processor error are `Device`, with words of ours. The `Blob`
+    is `text/javascript` and its URL is revoked once loaded.
+  - A test checks that the script registers the name Rust asks for; `dom_error` is built for
+    tests on native too, as `is_browser_key` is, so the web mapping is tested.
 
 ## 6. feat(hive): echo the player's voice
 - Status: todo

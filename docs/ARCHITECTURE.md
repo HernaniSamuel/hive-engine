@@ -31,7 +31,7 @@ A crate is created by the milestone that first needs it, not before.
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | skeleton |
 | 2 Systems | `hive-audio` | mixing sounds placed around a listener, muffled behind blocks, with reverb from the surroundings | skeleton |
 | 2 Systems | `hive-persistence` | saving and loading worlds | planned (M11) |
-| 3 Presentation | `hive-platform` | window, events, sound output, time, logging, file access and watching, native/web differences | skeleton |
+| 3 Presentation | `hive-platform` | window, events, sound output, microphone, time, logging, file access and watching, native/web differences | skeleton |
 | 3 Presentation | `hive-render` | wgpu device, surface, render graph, passes, materials | skeleton |
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
 | 5 Games | `examples/sandbox` | test game, native and web | skeleton |
@@ -203,8 +203,9 @@ capture's thread through a ring of atomics that neither side waits on
 (`Voices::microphone` gives a `MicrophoneJack`, whose `connect` gives the
 `MicrophoneFeed` that writes), reads it at a speed corrected by at most 0.5 %
 to join the two devices' clocks, gives it to the reverb and nothing else, and
-measures its loudness (`Voices::take_loudness`). Nothing captures a microphone
-yet.
+measures its loudness (`Voices::take_loudness`). `hive-platform` captures the
+samples (`microphone::Microphone`: `cpal` on native, `getUserMedia` and an
+`AudioWorklet` in a browser); nothing in the client opens it yet.
 
 A game declares **textures** in `init` with `Setup::texture(&TextureDef)` (a
 name, the bytes of a PNG and, optionally, the path they came from, ADR 0016;
@@ -743,6 +744,11 @@ run their tests under Miri.
   feature `audio`): the default sound device, which asks a callback for
   interleaved `f32` samples, on native and web (ADR 0028), and says when it is
   lost. `hive`'s `client/audio.rs` opens it.
+- `hive_platform::microphone::Microphone`
+  (`crates/hive-platform/src/microphone.rs`, feature `audio`): the capture from
+  the default microphone as mono samples, on native and web (ADR 0029). Its
+  state says whether it is opening, open or failed; dropping it releases the
+  device. On the web it runs `microphone.js`, an `AudioWorklet` processor.
 - `hive_physics::raycast` (`crates/hive-physics/src/raycast.rs`): the first
   block a ray meets, up to the first chunk the caller says is not loaded (ADR
   0022), which games call as `World::raycast` (`crates/hive/src/world.rs`);

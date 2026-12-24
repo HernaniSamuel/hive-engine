@@ -1176,6 +1176,7 @@ dependencies = [
  "console_log",
  "cpal",
  "env_logger",
+ "js-sys",
  "log",
  "pollster",
  "wasm-bindgen",

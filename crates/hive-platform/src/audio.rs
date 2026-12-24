@@ -74,12 +74,7 @@ impl AudioOutput {
     where
         F: FnMut(&mut [f32], usize) + Send + 'static,
     {
-        // Not `cpal::default_host`, which panics where there is no sound
-        // system, such as a browser without Web Audio.
-        let host = cpal::ALL_HOSTS
-            .iter()
-            .find_map(|&id| cpal::host_from_id(id).ok())
-            .ok_or(AudioError::NoDevice)?;
+        let host = default_host().ok_or(AudioError::NoDevice)?;
         let device = host.default_output_device().ok_or(AudioError::NoDevice)?;
         let default = device.default_output_config();
         let config = match default {
@@ -130,6 +125,14 @@ impl AudioOutput {
     pub fn take_longest_fill(&self) -> Duration {
         self.status.take_longest()
     }
+}
+
+/// The sound system, if there is one. Not `cpal::default_host`, which panics
+/// where there is none, such as a browser without Web Audio.
+pub(crate) fn default_host() -> Option<cpal::Host> {
+    cpal::ALL_HOSTS
+        .iter()
+        .find_map(|&id| cpal::host_from_id(id).ok())
 }
 
 /// What the device's threads tell the owner of the output.
@@ -185,7 +188,7 @@ impl Status {
 /// Whether the stream is dead after it reports an error of this kind. All are
 /// losses but these three, which leave it running: on Windows any other error
 /// ends the thread that fills the stream.
-fn is_loss(kind: ErrorKind) -> bool {
+pub(crate) fn is_loss(kind: ErrorKind) -> bool {
     !matches!(
         kind,
         ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied
@@ -193,7 +196,7 @@ fn is_loss(kind: ErrorKind) -> bool {
 }
 
 /// Whether this module can write samples of this format.
-fn is_written(format: SampleFormat) -> bool {
+pub(crate) fn is_written(format: SampleFormat) -> bool {
     matches!(format, SampleFormat::F32 | SampleFormat::I16)
 }
 
@@ -202,7 +205,7 @@ fn is_written(format: SampleFormat) -> bool {
 /// channels, so that a stereo device does not lose its two sides, else the
 /// first with either; at the default's sample rate if it can, else at 48 or
 /// 44.1 kHz, else at its highest.
-fn choose_config(
+pub(crate) fn choose_config(
     default: Option<SupportedStreamConfig>,
     ranges: impl IntoIterator<Item = SupportedStreamConfigRange>,
 ) -> Option<SupportedStreamConfig> {
