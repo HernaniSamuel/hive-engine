@@ -1040,6 +1040,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hive-audio"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "glam",
+ "hive-assets",
+ "hive-diagnostics",
+]
+
+[[package]]
 name = "hive-diagnostics"
 version = "0.1.0"
 dependencies = [

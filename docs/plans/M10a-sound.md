@@ -262,7 +262,7 @@ Dependencies:
     content too; `game.rs`, not in the step's list, names them in `init`'s docs.
 
 ## 3. feat(audio): mix sounds
-- Status: todo
+- Status: done
 - Changes: `hive-audio`, new (`voices.rs`, `mixer.rs`, crate docs, benchmark), without the
   reverb: `RoomSound` is defined here and `update` stores it, unused until step 4; ARCHITECTURE.md, crate map and "Where to start reading".
 - Tests: those of "Done when" but the reverb's; behind and ahead are centred; pitch 2
@@ -271,6 +271,41 @@ Dependencies:
   bright first block; the 65th sound is not played; a jump in a target makes no step
   between samples above what a 10 ms ramp gives; output stays within ±1 with 64 loud
   voices; 1, 2 and 6 channels.
+- Decisions:
+  - Beside `voices.rs` and `mixer.rs`: `shared.rs` (the slots, atomics and the start message both
+    halves use), `settings.rs` (`AudioSettings`, which `play` and `update` take) and
+    `metrics.rs` (`AUDIO`, `AUDIO_MIX`, `AUDIO_VOICES`, as the other crates keep their names;
+    `hive` records them in step 6).
+  - The volume choice is an enum `Volume` with `factor()`, listed as `off`, `25%` to `100%`; an
+    index out of range is 100 %, the default (contract 4).
+  - `Voices::play` returns whether the sound was started, so that the limits can be tested, and
+    `Voices::playing` counts the busy slots, for the gauge `audio.voices`.
+  - `play` ignores numbers that are not finite and clamps volume and pitch to the Game API's
+    ranges again, so that no caller of this crate can make the output NaN or a voice that never
+    ends. A camera rotation of zero or not finite counts as none and a position not finite as
+    the origin, as `view_projection` does.
+  - `occluded` is asked only for a sound that is in range, has a free slot and with occlusion on.
+  - `play` stores the master volume too, so that a sound started before the first `update`
+    follows the settings. `render` takes the volume with no ramp when no voice was under way,
+    so a stale one is not faded out of at the start of the next sound. Step 4 must count a
+    sounding reverb as under way.
+  - A ramp ends on its target when within 1e-4 of a gain (-80 dB) or 1 Hz of a cutoff, which also
+    keeps gains from becoming denormals, or when a step no longer moves the `f32`. From the
+    review: at 96 kHz and above a ramp stops moving farther off than those thresholds, and the
+    low-pass's coefficient, an exponential computed only while the cutoff moves, would be paid
+    on every sample. The test covers 48 to 384 kHz.
+  - The low-pass's state under 1e-15 becomes 0, the plan's threshold for the reverb.
+  - A voice ends at the clip's last sample, interpolating towards 0 past it; what is left in its
+    low-pass is dropped, since a sound's file ends near silence.
+  - `render` mixes 128 frames at a time in stack buffers, so it allocates nothing for any
+    number of channels; the limiter is applied to each side before the mean of one channel.
+  - `channel(0)` is taken as 1 Hz: no panic and no division by 0.
+  - `RoomSound` is in `voices.rs`; `send`, `wet` and `decay` are stored and not yet read.
+  - Tests of what is heard are in `tests/mixer.rs`, through the public API; those of the stored
+    targets are unit tests. "No bright first block" compares with the clear sound's first block,
+    since a low-pass starting from silence overshoots its own steady level.
+  - The benchmark's voices play 44.1 kHz clips with every gain and cutoff ramping, the most a
+    voice does; it measures 296 µs for 480 frames without the reverb.
 
 ## 4. feat(audio): add reverb from the surroundings
 - Status: todo
