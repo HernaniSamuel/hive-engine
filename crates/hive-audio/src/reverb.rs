@@ -8,7 +8,7 @@
 use std::f32::consts::TAU;
 
 use crate::mixer::{GAIN_SNAP, SILENCE, approach};
-use crate::room::{MAX_DECAY, MIN_DECAY};
+use crate::room::{MAX_DECAY, MAX_WET, MIN_DECAY};
 
 const LINES: usize = 8;
 
@@ -96,12 +96,12 @@ impl Reverb {
     }
 
     /// Sets where the wet level and the decay time, in seconds, are to go. A
-    /// wet level is taken within 0 to 1 and a decay time within what
-    /// [`Room`](crate::Room) gives, so that the network is always stable; a
-    /// number that is not finite counts as the smallest.
+    /// wet level is taken within 0 to 2, outside the loop, and a decay time
+    /// within 0.1 to 3 s, so that the network is always stable; a number that
+    /// is not finite counts as the smallest.
     pub(crate) fn set_targets(&mut self, wet: f32, decay: f32) {
         self.wet_target = if wet.is_finite() {
-            wet.clamp(0.0, 1.0)
+            wet.clamp(0.0, MAX_WET)
         } else {
             0.0
         };
@@ -213,8 +213,10 @@ mod tests {
             .collect()
     }
 
-    /// The seconds at which Schroeder's backward integral of the energy of
-    /// the answer to an impulse is 60 dB under its start.
+    /// The seconds from the first echo to where Schroeder's backward integral
+    /// of the energy of the answer to an impulse is 60 dB under its start. The
+    /// silence before the first echo, the shortest line's, is no part of the
+    /// decay, and would be a fifth of one of 0.1 s.
     fn measured_decay(rate: f32, decay: f32) -> f32 {
         let mut reverb = Reverb::new(rate);
         reverb.set_targets(1.0, decay);
@@ -227,10 +229,11 @@ mod tests {
             .map(|(&l, &r)| f64::from(l).powi(2) + f64::from(r).powi(2))
             .collect();
         let total: f64 = energy.iter().sum();
+        let onset = energy.iter().position(|&energy| energy > 0.0).unwrap();
         let mut remaining = total;
         for (i, energy) in energy.iter().enumerate() {
             if remaining < total * 1e-6 {
-                return i as f32 / rate;
+                return (i - onset) as f32 / rate;
             }
             remaining -= energy;
         }
@@ -240,7 +243,7 @@ mod tests {
     #[test]
     fn the_decay_is_the_time_asked() {
         for rate in [44_100.0, 48_000.0] {
-            for decay in [0.3, 1.0, 3.0] {
+            for decay in [0.1, 0.3, 1.0, 3.0] {
                 let got = measured_decay(rate, decay);
                 assert!(
                     (got / decay - 1.0).abs() < 0.2,
@@ -264,6 +267,22 @@ mod tests {
         // Full after a few decay times, and no fuller after that.
         assert!(energies[29] > 0.0);
         assert!(energies[29] < 1.2 * energies[9], "{energies:?}");
+    }
+
+    #[test]
+    fn a_wet_level_of_2_is_twice_the_echo_and_stays_bounded() {
+        let mut once = Reverb::new(48_000.0);
+        let mut twice = Reverb::new(48_000.0);
+        once.set_targets(1.0, MAX_DECAY);
+        twice.set_targets(MAX_WET, MAX_DECAY);
+        let input = noise(48_000);
+        for _ in 0..10 {
+            let (left, _) = echoes(&mut once, &input);
+            let (loud, right) = echoes(&mut twice, &input);
+            assert!(loud.iter().chain(&right).all(|x| x.abs() < 100.0));
+            // Only the level out differs: the loop is the same.
+            assert!(left.iter().zip(&loud).all(|(a, b)| 2.0 * a == *b));
+        }
     }
 
     #[test]
@@ -310,7 +329,7 @@ mod tests {
             (9.0, 1e9),
         ] {
             reverb.set_targets(wet, decay);
-            assert!((0.0..=1.0).contains(&reverb.wet_target));
+            assert!((0.0..=MAX_WET).contains(&reverb.wet_target));
             assert!(
                 reverb
                     .lines

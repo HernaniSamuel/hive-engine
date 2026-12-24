@@ -4,6 +4,10 @@
 #![allow(clippy::float_cmp)]
 
 use std::f32::consts::{PI, TAU};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec3};
 use hive_assets::SoundClip;
@@ -472,4 +476,99 @@ fn a_longer_decay_time_rings_longer() {
     };
     let (short, long) = (late(0.3), late(3.0));
     assert!(long > 1e-4 && long > 100.0 * short, "{long} {short}");
+}
+
+/// A voice of 10 ms blocks at 44.1 kHz, echoed for a second in `room`: the
+/// loudest sample of each side.
+fn voice_in(settings: AudioSettings, room: RoomSound) -> (f32, f32) {
+    let (mut voices, mut mixer) = channel(RATE);
+    let mut feed = voices.microphone().connect(44_100);
+    voices.update(&HERE, &settings, room, |_| false);
+    let (mut left, mut right) = (0.0_f32, 0.0_f32);
+    for block in 0..100 {
+        let samples: Vec<f32> = (block * 441..(block + 1) * 441)
+            .map(|i| 0.5 * (TAU * 440.0 * i as f32 / 44_100.0).sin())
+            .collect();
+        feed.write(&samples);
+        let (l, r) = stereo(&mut mixer, 480);
+        (left, right) = (left.max(peak(&l)), right.max(peak(&r)));
+    }
+    (left, right)
+}
+
+#[test]
+fn a_voice_is_heard_only_as_the_echo_of_a_wet_room() {
+    let wet = RoomSound {
+        wet: 0.5,
+        decay: 1.0,
+    };
+    let settings = AudioSettings::default();
+    let (left, right) = voice_in(settings, wet);
+    assert!(left > 0.05 && right > 0.05, "{left} {right}");
+
+    let dry = RoomSound { wet: 0.0, ..wet };
+    assert_eq!(voice_in(settings, dry), (0.0, 0.0));
+    let off = AudioSettings {
+        reverb: false,
+        ..settings
+    };
+    assert_eq!(voice_in(off, wet), (0.0, 0.0));
+}
+
+#[test]
+fn the_voice_is_not_heard_before_its_first_echo() {
+    let (mut voices, mut mixer) = channel(RATE);
+    let mut feed = voices.microphone().connect(RATE);
+    let room = RoomSound {
+        wet: 1.0,
+        decay: 1.0,
+    };
+    voices.update(&HERE, &AudioSettings::default(), room, |_| false);
+    // The mixer sees the jack, then enough to start on.
+    stereo(&mut mixer, 480);
+    for _ in 0..10 {
+        feed.write(&[0.5; 480]);
+    }
+    // The shortest line of the reverb is 1031 samples: nothing is direct.
+    let (left, right) = stereo(&mut mixer, 1000);
+    assert_eq!((peak(&left), peak(&right)), (0.0, 0.0));
+    let (left, _) = stereo(&mut mixer, 1000);
+    assert!(peak(&left) > 0.0);
+}
+
+#[test]
+fn a_feed_on_another_thread_is_echoed() {
+    let (mut voices, mut mixer) = channel(RATE);
+    let jack = voices.microphone();
+    let room = RoomSound {
+        wet: 1.0,
+        decay: 1.0,
+    };
+    voices.update(&HERE, &AudioSettings::default(), room, |_| false);
+    let stop = Arc::new(AtomicBool::new(false));
+    let capture = thread::spawn({
+        let stop = Arc::clone(&stop);
+        move || {
+            let mut feed = jack.connect(RATE);
+            while !stop.load(Ordering::Relaxed) {
+                feed.write(&[0.5; 480]);
+                thread::yield_now();
+            }
+        }
+    });
+    let mut loudest = 0.0_f32;
+    let started = Instant::now();
+    // Until heard, however the two are scheduled, then a while more.
+    while loudest == 0.0 && started.elapsed() < Duration::from_secs(10) {
+        loudest = loudest.max(peak(&stereo(&mut mixer, 480).0));
+        thread::yield_now();
+    }
+    for _ in 0..200 {
+        let (left, right) = stereo(&mut mixer, 480);
+        loudest = loudest.max(peak(&left)).max(peak(&right));
+    }
+    stop.store(true, Ordering::Relaxed);
+    capture.join().expect("the capture");
+    assert!(loudest > 0.0 && loudest <= 1.0, "{loudest}");
+    assert!((voices.take_loudness().expect("measured") - 0.5).abs() < 1e-4);
 }

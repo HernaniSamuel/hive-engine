@@ -7,6 +7,7 @@ use std::sync::mpsc::Receiver;
 
 use hive_assets::SoundClip;
 
+use crate::microphone::Reader;
 use crate::reverb::Reverb;
 use crate::shared::{SLOTS, Shared, Start, Targets};
 
@@ -39,17 +40,21 @@ pub struct Mixer {
     voices: [Option<Voice>; SLOTS],
     smoothing: Smoothing,
     reverb: Reverb,
+    /// The player's voice.
+    microphone: Reader,
     /// The master volume now.
     volume: f32,
 }
 
 impl Mixer {
     pub(crate) fn new(shared: Arc<Shared>, starts: Receiver<Start>, rate: u32) -> Self {
+        let smoothing = Smoothing::new(rate as f32);
         Self {
             shared,
             starts,
             voices: std::array::from_fn(|_| None),
-            smoothing: Smoothing::new(rate as f32),
+            smoothing,
+            microphone: Reader::new(rate as f32, smoothing.step),
             reverb: Reverb::new(rate as f32),
             volume: 0.0,
         }
@@ -57,7 +62,8 @@ impl Mixer {
 
     /// Fills `out` with the next frames of `channels` interleaved samples each:
     /// the sounds under way and the echoes of the reverb, which go on after
-    /// the last of them has ended.
+    /// the last of them has ended. The player's voice goes into the reverb
+    /// only, so it is heard as echoes alone (ADR 0029).
     ///
     /// The first channel is the left and the second the right. One channel gets
     /// the mean of the two, and channels past the second get silence, as do the
@@ -83,6 +89,8 @@ impl Mixer {
         if silent {
             self.volume = volume;
         }
+        self.microphone
+            .begin(&self.shared.microphone, out.len() / channels);
 
         for block in out.chunks_mut(channels.saturating_mul(BLOCK)) {
             let mut left = [0.0; BLOCK];
@@ -101,6 +109,8 @@ impl Mixer {
                     slot.busy.store(false, Ordering::Release);
                 }
             }
+            self.microphone
+                .mix(&self.shared.microphone, &mut send[..frames]);
             self.reverb
                 .process(&send[..frames], &mut left[..frames], &mut right[..frames]);
             let mut interleaved = block.chunks_exact_mut(channels);

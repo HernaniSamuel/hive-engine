@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use hive_assets::SoundClip;
 
+use crate::microphone::Capture;
+
 /// How many sounds can be under way at once (the plan of M10a).
 pub(crate) const SLOTS: usize = 64;
 
@@ -78,6 +80,7 @@ pub(crate) struct Shared {
     pub(crate) wet: SharedF32,
     /// The decay time of the reverb, in seconds.
     pub(crate) decay: SharedF32,
+    pub(crate) microphone: Capture,
 }
 
 impl Default for Shared {
@@ -87,6 +90,7 @@ impl Default for Shared {
             volume: SharedF32::default(),
             wet: SharedF32::default(),
             decay: SharedF32::default(),
+            microphone: Capture::default(),
         }
     }
 }

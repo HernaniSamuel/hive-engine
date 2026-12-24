@@ -5,6 +5,9 @@
 //! every slot taken, by clips of 44.1 kHz so that they are resampled, and with
 //! every gain and cutoff on its way to a new target, the most work a voice
 //! does, and with the reverb on, its wet level and decay on their way too. M10a asks for under 1 ms.
+//!
+//! `mix/64_voices_and_microphone` is the same with a voice being echoed, fed
+//! at 44.1 kHz so that it is resampled. M10b asks for under 1 ms.
 
 // The criterion macros generate undocumented public items.
 #![allow(missing_docs)]
@@ -17,14 +20,52 @@ use std::hint::black_box;
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use glam::{Quat, Vec3};
 use hive_assets::SoundClip;
-use hive_audio::{AudioSettings, Hearing, Mixer, RoomSound, channel};
+use hive_audio::{AudioSettings, Hearing, MicrophoneFeed, Mixer, RoomSound, Voices, channel};
 
 const RATE: u32 = 48_000;
 const FRAMES: usize = 480;
 
+/// The rate of the microphone, and the samples of 10 ms of it.
+const CAPTURE_RATE: u32 = 44_100;
+const CAPTURE_BLOCK: usize = 441;
+
 /// A mixer with 64 voices whose targets have just changed.
 fn mixer(clip: &SoundClip) -> Mixer {
+    let (voices, mixer) = channel(RATE);
+    crowd(clip, voices, mixer)
+}
+
+/// A mixer as [`mixer`] gives, with a voice already being echoed and enough of
+/// it waiting for the buffer measured.
+fn mixer_with_microphone(clip: &SoundClip) -> (Mixer, MicrophoneFeed) {
     let (mut voices, mut mixer) = channel(RATE);
+    let mut feed = voices.microphone().connect(CAPTURE_RATE);
+    let block: Vec<f32> = (0..CAPTURE_BLOCK)
+        .map(|i| (i * 737 % 2000) as f32 / 4000.0 - 0.25)
+        .collect();
+    let hearing = Hearing {
+        position: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+    };
+    let room = RoomSound {
+        wet: 0.5,
+        decay: 3.0,
+    };
+    voices.update(&hearing, &AudioSettings::default(), room, |_| false);
+    let mut out = [0.0; FRAMES * 2];
+    let mut heard = false;
+    for _ in 0..20 {
+        feed.write(&block);
+        mixer.render(&mut out, 2);
+        heard |= out.iter().any(|&x| x != 0.0);
+    }
+    assert!(heard, "the voice does not sound");
+    feed.write(&block);
+    (crowd(clip, voices, mixer), feed)
+}
+
+/// Fills every slot of the mixer and changes every target.
+fn crowd(clip: &SoundClip, mut voices: Voices, mut mixer: Mixer) -> Mixer {
     let settings = AudioSettings::default();
     let mut hearing = Hearing {
         position: Vec3::ZERO,
@@ -60,6 +101,13 @@ fn bench_mix(c: &mut Criterion) {
         b.iter_batched_ref(
             || mixer(&clip),
             |mixer| mixer.render(black_box(&mut out), 2),
+            BatchSize::SmallInput,
+        );
+    });
+    group.bench_function("64_voices_and_microphone", |b| {
+        b.iter_batched_ref(
+            || mixer_with_microphone(&clip),
+            |(mixer, _feed)| mixer.render(black_box(&mut out), 2),
             BatchSize::SmallInput,
         );
     });

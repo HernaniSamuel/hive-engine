@@ -35,6 +35,18 @@ coordinate in a format (M9 physics, M11 saves, M12 the module API, phase 4 the
 network) weighs this, and its planner records how it keeps larger scales
 possible.
 
+**Intention: games set the engine's values, while they run.** Sound, lighting,
+physics and the rest have good defaults, and a game may change them at any
+moment to look, sound and feel as it wants: from M12 on, from its WebAssembly
+module, with as much freedom as possible. Today most can be changed only on the
+debug panel. Each milestone that adds a value worth tuning makes it a setting
+with a default and a range, not a constant buried in the code, and its planner
+records which values a game may set, how the Game API would reach them, and
+which stay out and why: what is the player's alone (the microphone is off until
+the player turns it on, ADR 0029), and what the simulation's determinism
+depends on (ADR 0004), which may change only through the tick. M12 gives the
+API its form.
+
 ## Phase 0 — Foundation
 
 - [x] **M0 Window.** Workspace with `hive`, `hive-platform`, `hive-render`, `examples/sandbox`; a test that checks the layer rule of ARCHITECTURE.md; the main loop with a fixed simulation tick apart from frames, and input turned into commands (ADR 0004).
@@ -70,7 +82,7 @@ possible.
   *You see:* walk and jump on the terrain without falling through; collision boxes in a debug view.
 - [x] **M10a Sound.** `hive-audio`: footsteps, blocks broken and placed; sounds placed in the world, muffled behind blocks; reverb from the surroundings (how enclosed the listener is, from raycasts).
   *You hear:* positional sound that follows the camera, desktop and web; your steps echoing in a cave and not in the open.
-- [ ] **M10b Microphone.** Microphone capture, off by default, played back as the echo only, with its loudness given to the game per tick like any other input.
+- [x] **M10b Microphone.** Microphone capture, off by default, played back as the echo only, with its loudness given to the game per tick like any other input.
   *You hear:* your own voice echoing in a closed room or cave, desktop and web.
 - [ ] **M11 Saves.** `hive-persistence`: a versioned format, every field encoded explicitly, little-endian, with the block name table (ADR 0004).
   *You see:* edits still there after a restart.
@@ -122,5 +134,6 @@ Built on the rules of ADR 0004, followed since M0.
 *You see:* two windows, one on desktop and one in a browser, editing the
 same world, each seeing the other's changes.
 
-Later phases (modding beyond M12, portals across dimensions, tools) are added
+Later phases (modding beyond M12, portals across dimensions, tools, cancelling
+the echo of speakers in the microphone, ADR 0029) are added
 when phase 1 is done.

@@ -6,8 +6,8 @@ use glam::Vec2;
 use hive_jobs::Jobs;
 
 use crate::{
-    Button, FixedClock, Frame, Game, InputCollector, ParamId, PresentInput, SetupError, Simulation,
-    SoundPlay, Tick, TickRate, World,
+    Button, FixedClock, Frame, Game, InputCollector, Loudness, ParamId, PresentInput, SetupError,
+    Simulation, SoundPlay, Tick, TickRate, World,
 };
 
 /// Runs a [`Game`] frame by frame: the headless half of the main loop.
@@ -61,6 +61,19 @@ impl<G: Game> Runner<G> {
     /// cursor (ADR 0009).
     pub fn input_look(&mut self, delta: Vec2) {
         self.collector.look(delta);
+    }
+
+    /// Forwards how loud the player's voice is to the [`InputCollector`], which
+    /// gives it to the next tick as [`TickInput::voice`] (see
+    /// [`InputCollector::voice`]). With no report, ticks repeat the last one,
+    /// and the next tick takes the highest report, so one [`Loudness::ZERO`]
+    /// does not end a voice still waiting for its tick. When the voice stops
+    /// being measured, report zero in every frame for as long as nothing
+    /// measures it.
+    ///
+    /// [`TickInput::voice`]: crate::TickInput::voice
+    pub fn input_voice(&mut self, loudness: Loudness) {
+        self.collector.voice(loudness);
     }
 
     /// Sets a parameter, as a tool does: clamped to its range, and delivered
@@ -347,6 +360,28 @@ mod tests {
         assert_eq!(runner.simulation().game().presented_look.get(), Look::ZERO);
         runner.frame(TICK_30);
         assert_eq!(runner.simulation().game().inputs[0].look, Look::ZERO);
+    }
+
+    #[test]
+    fn every_tick_of_a_frame_gets_the_same_voice() {
+        let (mut runner, _) = runner();
+        runner.input_voice(Loudness::new(0.3));
+        assert_eq!(runner.frame(TICK_30 * 3), 3);
+        // A frame that owes no tick keeps the report for the next one.
+        runner.input_voice(Loudness::new(0.8));
+        assert_eq!(runner.frame(Duration::from_millis(10)), 0);
+        runner.input_voice(Loudness::ZERO);
+        runner.frame(TICK_30);
+
+        let voices: Vec<Loudness> = runner
+            .simulation()
+            .game()
+            .inputs
+            .iter()
+            .map(|input| input.voice)
+            .collect();
+        let (first, later) = (Loudness::new(0.3), Loudness::new(0.8));
+        assert_eq!(voices, [first, first, first, later]);
     }
 
     #[test]

@@ -122,6 +122,8 @@ pub(crate) fn present_mode(vsync: bool) -> wgpu::PresentMode {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::RangeInclusive;
+
     use super::*;
 
     /// Records the fields it is shown.
@@ -152,6 +154,10 @@ mod tests {
             selected: &mut usize,
         ) {
             self.choices.push((label, options, *selected));
+        }
+
+        fn slider(&mut self, _: &'static str, _: RangeInclusive<f32>, _: f32, _: &mut f32) {
+            self.others += 1;
         }
     }
 
@@ -192,6 +198,7 @@ mod tests {
             fn choice(&mut self, _: &'static str, _: &'static [&'static str], index: &mut usize) {
                 *index = 99;
             }
+            fn slider(&mut self, _: &'static str, _: RangeInclusive<f32>, _: f32, _: &mut f32) {}
         }
         for (index, name) in Wireframe::NAMES.iter().enumerate() {
             assert_eq!(Wireframe::from_index(index).index(), index, "{name}");
@@ -220,6 +227,7 @@ mod tests {
             fn choice(&mut self, _: &'static str, _: &'static [&'static str], index: &mut usize) {
                 *index = self.0;
             }
+            fn slider(&mut self, _: &'static str, _: RangeInclusive<f32>, _: f32, _: &mut f32) {}
         }
         let mut settings = RenderSettings::default();
         settings.visit(&mut Pick(1));
@@ -245,6 +253,7 @@ mod tests {
             fn quality(&mut self, _: &'static str, _: &mut hive_diagnostics::Quality) {}
             fn budget(&mut self, _: hive_diagnostics::Metric, _: &mut std::time::Duration) {}
             fn choice(&mut self, _: &'static str, _: &'static [&'static str], _: &mut usize) {}
+            fn slider(&mut self, _: &'static str, _: RangeInclusive<f32>, _: f32, _: &mut f32) {}
         }
         let mut settings = RenderSettings::default();
         let before = settings;

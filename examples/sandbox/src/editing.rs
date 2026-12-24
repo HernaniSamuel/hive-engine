@@ -1,6 +1,6 @@
 //! Breaking and placing blocks (ADR 0022): the buttons and their repeat, the
-//! chosen block, what a frame shows of them, and the fixed edits of the scene
-//! `editing`.
+//! shout that breaks (ADR 0029), the chosen block, what a frame shows of them,
+//! and the fixed edits of the scene `editing`.
 //!
 //! An edit is made in `tick`, along the view the camera has after it has moved,
 //! with a raycast of its own. The outline `present` asks for is found by the
@@ -9,7 +9,7 @@
 
 use hive::math::Vec3;
 use hive::{
-    ActionId, BlockId, Button, Color, Cube, Frame, Ray, RayHit, Setup, SetupError, Target,
+    ActionId, BlockId, Button, Color, Cube, Frame, ParamId, Ray, RayHit, Setup, SetupError, Target,
     TickInput, World, WorldPos,
 };
 
@@ -23,6 +23,11 @@ const REACH: f32 = 8.0;
 /// A held button acts again every `1 / REPEATS_PER_SECOND` of a second (the M8
 /// plan's value).
 const REPEATS_PER_SECOND: u32 = 5;
+
+/// The range and default of `sandbox:shout`, the loudness of the voice that
+/// breaks the targeted block, in percent as the metric `audio.voice` shows it
+/// (the M10b plan's values).
+const SHOUT: (f32, f32, f32) = (1.0, 100.0, 20.0);
 
 /// The colors of the outline and of the crosshair (the M8 plan's: black, and
 /// white with the dark edge the renderer gives it).
@@ -131,19 +136,28 @@ pub(super) struct Editing {
     actions: [ActionId; ACTS],
     /// The block the right button places.
     chosen: BlockId,
-    /// Ticks between two edits of a held button.
+    /// Ticks between two edits of a held button, and of quiet between two
+    /// shouts: a fifth of a second.
     period: u32,
+    /// The parameter `sandbox:shout`.
+    shout_param: ParamId,
+    /// The loudness that counts as a shout, in percent: the last value of
+    /// `shout_param`.
+    shout: f32,
+    /// The ticks of quiet still owed before the next shout counts; 0 when a
+    /// shout would break.
+    hush: u32,
     /// For each entry of `BINDINGS`, the ticks until a held button acts again;
     /// only the entries that repeat use theirs.
     wait: [u32; ACTS],
 }
 
 impl Editing {
-    /// Declares the buttons, with stone chosen.
+    /// Declares the buttons and `sandbox:shout`, with stone chosen.
     ///
     /// # Errors
     ///
-    /// Those of [`Setup::action`].
+    /// Those of [`Setup::action`] and [`Setup::param`].
     pub(super) fn declare(
         setup: &mut Setup,
         blocks: Blocks,
@@ -161,17 +175,51 @@ impl Editing {
             chosen: blocks.stone,
             // At least 1: below 5 Hz a held button acts on every tick.
             period: (setup.tick_rate().hz() / REPEATS_PER_SECOND).max(1),
+            shout_param: setup.param("sandbox:shout", SHOUT.0..=SHOUT.1, SHOUT.2)?,
+            shout: SHOUT.2,
+            hush: 0,
             wait: [0; ACTS],
         })
     }
 
-    /// Does what the buttons ask on this tick, seen from `eye` along `forward`.
+    /// Takes `sandbox:shout` if it changed. For every tick, also those in
+    /// which nothing is edited: a change is given only once.
+    pub(super) fn read_params(&mut self, input: &TickInput) {
+        if let Some(shout) = input.param(self.shout_param) {
+            self.shout = shout;
+        }
+    }
+
+    /// Whether the voice of this tick is a new shout. One counts when it
+    /// reaches the threshold, and the next only after `period` ticks in a row
+    /// under half of it, so that neither a long shout nor the dips within a
+    /// word break more than one block.
+    fn shouted(&mut self, input: &TickInput) -> bool {
+        let voice = input.voice.get();
+        let threshold = self.shout / 100.0;
+        if self.hush > 0 {
+            self.hush = if voice < threshold / 2.0 {
+                self.hush - 1
+            } else {
+                self.period
+            };
+            false
+        } else if voice >= threshold {
+            self.hush = self.period;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Does what the buttons and the voice ask on this tick, seen from `eye` along `forward`.
     /// `body` is where the feet of a walking player are: no block is placed in
     /// it. Without one, none is placed in the cell of `eye`.
     ///
     /// A press acts on its own tick, so a tap shorter than a tick counts. While
     /// held, breaking and placing act again every `period` ticks; the others act
-    /// on the press alone.
+    /// on the press alone. A shout breaks as the left button does, once
+    /// (`shouted`); with the button on the same tick, one block is broken.
     pub(super) fn tick(
         &mut self,
         input: &TickInput,
@@ -180,6 +228,7 @@ impl Editing {
         body: Option<Vec3>,
         world: &mut World,
     ) {
+        let shouted = self.shouted(input);
         for (index, (_, _, act)) in BINDINGS.into_iter().enumerate() {
             let action = self.actions[index];
             let due = if input.pressed(action) {
@@ -195,7 +244,7 @@ impl Editing {
             } else {
                 false
             };
-            if due {
+            if due || (shouted && act == Act::Break) {
                 self.apply(act, eye, forward, body, world);
             }
         }
@@ -335,7 +384,7 @@ pub(super) const SCENE_STEPS: [Step; 12] = [
 #[cfg(test)]
 pub(crate) mod tests {
     use hive::math::Vec2;
-    use hive::{PresentInput, Runner, TickRate};
+    use hive::{Loudness, PresentInput, Runner, TickRate};
 
     use super::*;
     use crate::flight::Flight;
@@ -590,6 +639,90 @@ pub(crate) mod tests {
         assert_eq!(r.world().block(FLOOR), BlockId::AIR);
     }
 
+    /// Runs `ticks` ticks with the voice at `percent`.
+    fn say(r: &mut Runner<Sandbox>, percent: f32, ticks: u32) {
+        r.input_voice(Loudness::new(percent / 100.0));
+        for _ in 0..ticks {
+            r.step();
+        }
+    }
+
+    /// A runner that looks straight down a column of six blocks on the floor.
+    fn over_a_column(hz: u32) -> Runner<Sandbox> {
+        let mut r = runner_at(hz, Vec3::new(4.5, 7.5, 16.5), TOP);
+        for _ in 0..6 {
+            tap(&mut r, Button::MouseRight);
+        }
+        assert_eq!(height(&r), 6);
+        r
+    }
+
+    #[test]
+    fn a_shout_breaks_one_block_until_a_pause() {
+        for hz in [30, 60] {
+            // 0.2 s of ticks.
+            let pause = hz / 5;
+            let mut r = over_a_column(hz);
+            say(&mut r, 80.0, 1);
+            assert_eq!(height(&r), 5, "at once, {hz} Hz");
+            say(&mut r, 80.0, 3 * hz);
+            assert_eq!(height(&r), 5, "however long, {hz} Hz");
+
+            // One tick short of the pause.
+            say(&mut r, 0.0, pause - 1);
+            say(&mut r, 80.0, 1);
+            assert_eq!(height(&r), 5, "a short dip, {hz} Hz");
+            // Half of the threshold is not under it, and the ticks of quiet
+            // start over after it.
+            say(&mut r, 0.0, pause - 1);
+            say(&mut r, 10.0, 1);
+            say(&mut r, 0.0, pause - 1);
+            say(&mut r, 80.0, 1);
+            assert_eq!(height(&r), 5, "not in a row, {hz} Hz");
+            say(&mut r, 10.0, 2 * pause);
+            say(&mut r, 80.0, 1);
+            assert_eq!(height(&r), 5, "not quiet enough, {hz} Hz");
+
+            say(&mut r, 9.0, pause);
+            assert_eq!(height(&r), 5, "quiet breaks nothing, {hz} Hz");
+            say(&mut r, 80.0, 1);
+            assert_eq!(height(&r), 4, "after the pause, {hz} Hz");
+        }
+    }
+
+    #[test]
+    fn a_shout_needs_the_loudness_of_the_slider() {
+        let mut r = over_a_column(30);
+        say(&mut r, 19.0, 30);
+        assert_eq!(height(&r), 6, "under the default");
+        say(&mut r, 20.0, 1);
+        assert_eq!(height(&r), 5, "at the default");
+
+        let shout = r.simulation().game().editing.as_ref().unwrap().shout_param;
+        let def = &r.simulation().params()[shout.index()];
+        assert_eq!(def.name, "sandbox:shout");
+        assert_eq!((def.min, def.max, def.default), (1.0, 100.0, 20.0));
+        r.input_param(shout, 60.0);
+        // Half of the new threshold is 30: this is quiet enough.
+        say(&mut r, 29.0, 6);
+        say(&mut r, 59.0, 30);
+        assert_eq!(height(&r), 5, "under the slider");
+        say(&mut r, 60.0, 1);
+        assert_eq!(height(&r), 4, "at the slider");
+        r.input_param(shout, 1.0);
+        say(&mut r, 0.0, 6);
+        say(&mut r, 1.0, 1);
+        assert_eq!(height(&r), 3, "lowered");
+    }
+
+    #[test]
+    fn a_shout_and_the_left_button_on_one_tick_break_one_block() {
+        let mut r = over_a_column(30);
+        r.input_voice(Loudness::new(0.8));
+        tap(&mut r, Button::MouseLeft);
+        assert_eq!(height(&r), 5);
+    }
+
     /// A flight of one pose, at `eye`, looking down.
     pub(crate) fn hovering(eye: Vec3) -> Flight {
         // The layout of a flight file (`flight.rs`): magic, version 1, 30 Hz,
@@ -622,11 +755,18 @@ pub(crate) mod tests {
         tap(&mut r, Button::F);
         r.input_button(Button::MouseLeft, true, false);
         r.input_button(Button::Digit3, true, false);
+        // A slider moved while the flight plays is kept; a shout does nothing.
+        let shout = r.simulation().game().editing.as_ref().unwrap().shout_param;
+        r.input_param(shout, 90.0);
+        r.input_voice(Loudness::new(1.0));
         for _ in 0..13 {
             r.step();
         }
         assert_eq!(r.world().block(FLOOR), stone);
         assert_eq!(chosen(&r), stone);
+        let kept = r.simulation().game().editing.as_ref().unwrap().shout;
+        assert_eq!(kept.to_bits(), 90.0_f32.to_bits());
+        r.input_voice(Loudness::ZERO);
         let hidden = frame_of(&r);
         assert_eq!((hidden.target, hidden.crosshair), (None, None));
         assert!(hidden.cubes.is_empty());

@@ -1,13 +1,13 @@
-//! Turns button and parameter events into the per-tick input the simulation receives.
+//! Turns button, mouse, voice and parameter events into the per-tick input the simulation receives.
 
 use std::collections::HashMap;
 
 use glam::Vec2;
 
 use crate::param::{MAX_PARAMS, ParamChanges, ParamDef, ParamId};
-use crate::{ActionDef, ActionId, ActionSet, Button, Look, Tick, TickInput};
+use crate::{ActionDef, ActionId, ActionSet, Button, Look, Loudness, Tick, TickInput};
 
-/// Collects button and parameter events between ticks and hands them out as a
+/// Collects button, mouse, voice and parameter events between ticks and hands them out as a
 /// [`TickInput`].
 ///
 /// It is built from the actions and parameters a game declared, so it knows
@@ -35,6 +35,10 @@ pub struct InputCollector {
     changed: u32,
     /// Mouse motion summed since the last `take`.
     look: Vec2,
+    /// The highest loudness reported since the last `take`; `None` if none was.
+    heard: Option<Loudness>,
+    /// What the last `take` gave, which the next repeats if nothing is heard.
+    voice: Loudness,
 }
 
 impl InputCollector {
@@ -67,6 +71,8 @@ impl InputCollector {
             // 32 parameters would overflow the shift, hence the wide type.
             changed: ((1_u64 << params.len()) - 1) as u32,
             look: Vec2::ZERO,
+            heard: None,
+            voice: Loudness::ZERO,
         }
     }
 
@@ -115,6 +121,14 @@ impl InputCollector {
         Look::new(self.look)
     }
 
+    /// Records how loud the player's voice was. The next [`take`](Self::take)
+    /// gives the highest loudness reported since the previous one.
+    pub fn voice(&mut self, loudness: Loudness) {
+        if self.heard.is_none_or(|heard| loudness.get() > heard.get()) {
+            self.heard = Some(loudness);
+        }
+    }
+
     /// The window lost the keyboard: every held action is released, and the
     /// pending mouse motion is dropped.
     ///
@@ -122,7 +136,8 @@ impl InputCollector {
     /// stay down for ever. The next [`take`](Self::take) shows those actions as
     /// `released` and none as `down`. The motion goes too, since the engine
     /// releases the cursor on the same event and the view must not turn on
-    /// what was in flight.
+    /// what was in flight. The voice is left alone: the microphone keeps
+    /// hearing a window that is visible but not focused.
     pub fn focus_lost(&mut self) {
         self.look = Vec2::ZERO;
         for index in 0..=u8::MAX {
@@ -171,6 +186,8 @@ impl InputCollector {
     /// changed since the previous call carry their value (the first call: all
     /// of them). The mouse motion summed since then goes in
     /// [`TickInput::look`], and the sum starts again from zero.
+    /// [`TickInput::voice`] is the highest loudness reported since then, or
+    /// what the previous call gave if none was.
     pub fn take(&mut self, tick: Tick) -> TickInput {
         let mut params = ParamChanges::new();
         let changed = std::mem::take(&mut self.changed);
@@ -180,6 +197,9 @@ impl InputCollector {
                 params.set(ParamId::new(index as u8), value);
             }
         }
+        if let Some(heard) = self.heard.take() {
+            self.voice = heard;
+        }
         TickInput {
             tick,
             down: self.down,
@@ -187,6 +207,7 @@ impl InputCollector {
             released: std::mem::take(&mut self.released),
             params,
             look: Look::new(std::mem::take(&mut self.look)),
+            voice: self.voice,
         }
     }
 }
@@ -331,6 +352,47 @@ mod tests {
         input.look(Vec2::new(2.0, f32::INFINITY));
         input.look(Vec2::new(f32::NEG_INFINITY, 0.0));
         assert_eq!(input.take(Tick(0)).look.delta(), Vec2::new(1.0, 1.0));
+    }
+
+    #[test]
+    fn the_voice_is_zero_until_something_is_reported() {
+        let (mut input, _, _) = collector();
+        assert_eq!(input.take(Tick(0)).voice, Loudness::ZERO);
+        assert_eq!(input.take(Tick(1)).voice, Loudness::ZERO);
+    }
+
+    #[test]
+    fn a_take_gives_the_highest_loudness_reported_since_the_last() {
+        let (mut input, _, _) = collector();
+        for value in [0.2, 0.7, 0.4] {
+            input.voice(Loudness::new(value));
+        }
+        assert_eq!(input.take(Tick(0)).voice, Loudness::new(0.7));
+        // What was taken does not hold up a quieter report.
+        input.voice(Loudness::new(0.1));
+        assert_eq!(input.take(Tick(1)).voice, Loudness::new(0.1));
+    }
+
+    #[test]
+    fn a_take_with_no_report_repeats_the_voice_until_a_zero_arrives() {
+        let (mut input, _, _) = collector();
+        input.voice(Loudness::new(0.6));
+        for tick in 0..3 {
+            assert_eq!(input.take(Tick(tick)).voice, Loudness::new(0.6));
+        }
+        input.voice(Loudness::ZERO);
+        assert_eq!(input.take(Tick(3)).voice, Loudness::ZERO);
+        assert_eq!(input.take(Tick(4)).voice, Loudness::ZERO);
+    }
+
+    #[test]
+    fn focus_lost_leaves_the_voice_alone() {
+        let (mut input, _, _) = collector();
+        input.voice(Loudness::new(0.5));
+        input.focus_lost();
+        assert_eq!(input.take(Tick(0)).voice, Loudness::new(0.5));
+        input.focus_lost();
+        assert_eq!(input.take(Tick(1)).voice, Loudness::new(0.5));
     }
 
     fn param_def(name: &str, min: f32, max: f32, default: f32) -> ParamDef {

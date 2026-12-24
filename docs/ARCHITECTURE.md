@@ -31,7 +31,7 @@ A crate is created by the milestone that first needs it, not before.
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | skeleton |
 | 2 Systems | `hive-audio` | mixing sounds placed around a listener, muffled behind blocks, with reverb from the surroundings | skeleton |
 | 2 Systems | `hive-persistence` | saving and loading worlds | planned (M11) |
-| 3 Presentation | `hive-platform` | window, events, sound output, time, logging, file access and watching, native/web differences | skeleton |
+| 3 Presentation | `hive-platform` | window, events, sound output, microphone, time, logging, file access and watching, native/web differences | skeleton |
 | 3 Presentation | `hive-render` | wgpu device, surface, render graph, passes, materials | skeleton |
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
 | 5 Games | `examples/sandbox` | test game, native and web | skeleton |
@@ -102,10 +102,13 @@ Each is defined (in code, with docs) by the milestone listed.
    gathered by `hive`. The pattern lives in `hive-diagnostics`, the one layer
    every crate sees: a struct implements `Settings` and lists its fields (a
    toggle, a `Quality`, one of a fixed list of options as an index, a time
-   budget keyed by the `Metric` it limits) to a `SettingsVisitor`, which the
-   debug panel implements, so no crate knows the UI. A struct with such a
-   choice maps an index out of range, which a visitor may write, to its
-   default.
+   budget keyed by the `Metric` it limits, a number in a range with its
+   default) to a `SettingsVisitor`, which the debug panel implements, so no
+   crate knows the UI. A visitor may write any value: a struct with a choice
+   maps an index out of range to its default, and one with a number clamps it
+   to the range and takes one that is not finite as the default. The panel
+   draws such a number as a slider, and under a group that has one a button
+   that writes the default of each of its sliders.
 5. **Metrics** (`hive-diagnostics`, M1). Every system reports its time per frame
    under a stable name (`mesh`, `render.shadows`, ...): a `Metric` constant,
    checked at compile time, recorded into the `Metrics` that the caller passes
@@ -184,9 +187,33 @@ world as `&mut hive::World`, `present` (which takes `&self` and a
 `PresentInput`) describes the current frame, interpolated
 by the fraction of a tick that has passed. `hive::FixedClock` turns frame
 times into tick counts. `hive::Runner` is the loop without a window: it takes
-frame times, button events and mouse motion (`InputCollector` folds them into
-one `TickInput` per tick), runs the ticks the clock owes, and fills the
-`Frame` to draw.
+frame times, button events, mouse motion and the loudness of the player's
+voice (`InputCollector` folds them into one `TickInput` per tick), runs the
+ticks the clock owes, and fills the `Frame` to draw.
+
+The voice reaches a game as `TickInput::voice`, a `hive::Loudness` from 0 to 1
+(ADR 0029), reported with `Runner::input_voice`; a game never gets the samples.
+A tick gets the highest loudness reported since the previous tick's input was
+taken, or that tick's again when nothing was reported, so the ticks of one
+frame agree; losing the focus does not change it.
+
+The samples themselves go only to the mixer. `hive-audio` takes them from the
+capture's thread through a ring of atomics that neither side waits on
+(`Voices::microphone` gives a `MicrophoneJack`, whose `connect` gives the
+`MicrophoneFeed` that writes), reads it at a speed corrected by at most 0.5 %
+to join the two devices' clocks, gives it to the reverb and nothing else, and
+measures its loudness (`Voices::take_loudness`). `hive-platform` captures the
+samples (`microphone::Microphone`: `cpal` on native, `getUserMedia` and an
+`AudioWorklet` in a browser).
+
+The client joins them (`hive`, `client/audio.rs`). Before the ticks of each
+frame it opens the microphone while the `audio` setting `microphone` is on (off
+at every start), the loop is awake and the sound output is open, and reports
+the loudness: zero until the open microphone has measured one. Falling asleep
+or hidden releases the device at once. A refused or lost microphone, an output
+that will never open and an output lost while the setting is on turn the
+setting off, so that only the player turns it on again. The gauge `audio.voice`
+is the loudness in percent. Screenshots and benchmarks open no microphone.
 
 A game declares **textures** in `init` with `Setup::texture(&TextureDef)` (a
 name, the bytes of a PNG and, optionally, the path they came from, ADR 0016;
@@ -716,13 +743,24 @@ run their tests under Miri.
   says how each is heard, and `Mixer::render` (`mixer.rs`), which fills the
   device's buffers without locking or allocating. The reverb is a feedback
   delay network (`reverb.rs`), and `Room` (`room.rs`) gives its wet level and
-  decay time from rays the caller casts; `cargo bench -p hive-audio` times a
+  decay time from rays the caller casts and the echo settings of `AudioSettings`.
+  The player's voice comes in by `microphone.rs` (ADR 0029): the ring, the
+  capture's end and the mixer's reader of it; `cargo bench -p hive-audio` times a
   buffer. `hive` drives it from `crates/hive/src/client/audio.rs`, which also
   says when a sound is behind blocks (`occluded`).
 - `hive_platform::audio::AudioOutput` (`crates/hive-platform/src/audio.rs`,
   feature `audio`): the default sound device, which asks a callback for
   interleaved `f32` samples, on native and web (ADR 0028), and says when it is
-  lost. `hive`'s `client/audio.rs` opens it.
+  lost. A default device that cannot be activated (cpal issue 1402, on Windows)
+  is opened by its id from the host's list, and the output then watches the
+  default itself. `hive`'s `client/audio.rs` opens it.
+- `hive_platform::microphone::Microphone`
+  (`crates/hive-platform/src/microphone.rs`, feature `audio`): the capture from
+  the default microphone as mono samples, on native and web (ADR 0029), opened
+  by id in the same case, and then not following the default but checking that
+  its device is still there. Its
+  state says whether it is opening, open or failed; dropping it releases the
+  device. On the web it runs `microphone.js`, an `AudioWorklet` processor.
 - `hive_physics::raycast` (`crates/hive-physics/src/raycast.rs`): the first
   block a ray meets, up to the first chunk the caller says is not loaded (ADR
   0022), which games call as `World::raycast` (`crates/hive/src/world.rs`);
@@ -741,7 +779,7 @@ run their tests under Miri.
   of test shapes itself, `shapes.rs` (`--screenshot chunk`, `panel`,
   `wireframe`, `xray`; `collision` shows the player's collision box against
   the stairs). `editing.rs` breaks and places blocks in both worlds:
-  the buttons and their repeat, the chosen block, the outline, crosshair and
+  the buttons and their repeat, the shout that breaks (`TickInput::voice`), the chosen block, the outline, crosshair and
   cube a frame gets, and the fixed edits of `--screenshot editing`.
   `sounds.rs` declares its sounds (`assets/sounds/`, written by
   `scripts/make-sounds.mjs`) and asks for them: the steps and landings of the

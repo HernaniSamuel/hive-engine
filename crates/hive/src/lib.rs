@@ -13,7 +13,8 @@
 //!   with the coordinate and handle types it uses ([`WorldPos`], [`ChunkPos`],
 //!   [`LocalPos`], [`BlockId`], [`CHUNK_SIZE`]), [`TickInput`] (what the
 //!   simulation receives each tick, ADR 0005, 0007; its [`Look`] is the mouse
-//!   motion, ADR 0009), [`Ray`] and [`RayHit`] (the block a ray meets,
+//!   motion, ADR 0009, and its [`Loudness`] the player's voice, ADR 0029),
+//!   [`Ray`] and [`RayHit`] (the block a ray meets,
 //!   [`World::raycast`], ADR 0022), [`BoxMove`], [`Moved`] and [`MoveStart`]
 //!   (an upright box moved as far as the blocks let it, [`World::move_box`],
 //!   ADR 0026), [`PresentInput`] (what [`Game::present`] receives: the
@@ -24,10 +25,11 @@
 //! - The **fixed-tick simulation**: [`TickRate`], [`FixedClock`] (turns elapsed
 //!   time into a number of ticks, and the interpolation factor between ticks)
 //!   and [`Simulation`] (a game plus its tick counter).
-//! - **Input as commands**: [`InputCollector`] folds button events and
-//!   parameter changes into one [`TickInput`] per tick, and [`Runner`] is the
-//!   loop without a window: it takes frame times, button events, mouse motion
-//!   and parameter changes, runs the ticks they owe (or exactly one, with
+//! - **Input as commands**: [`InputCollector`] folds button events, mouse
+//!   motion, the loudness of the voice and parameter changes into one
+//!   [`TickInput`] per tick, and [`Runner`] is the loop without a window: it
+//!   takes frame times, button events, mouse motion, loudness and parameter
+//!   changes, runs the ticks they owe (or exactly one, with
 //!   [`Runner::step`]), and produces the [`Frame`] to draw.
 //! - **Blocks** (ADR 0012): the engine ships none except `hive:air`; a game
 //!   declares each with [`Setup::block`] and a [`BlockDef`] (name, debug color
@@ -146,7 +148,7 @@ pub use hive_assets::{SoundError, TextureError};
 pub use hive_physics::{BoxMove, MoveStart, Moved, Ray, RayHit};
 pub use hive_world::{BlockId, BlockTextures, CHUNK_SIZE, ChunkPos, LocalPos, TextureId, WorldPos};
 pub use hive_worldgen::{TerrainDef, WorldGenDef};
-pub use input::{ActionId, ActionSet, Button, Look, PresentInput, Tick, TickInput};
+pub use input::{ActionId, ActionSet, Button, Look, Loudness, PresentInput, Tick, TickInput};
 pub use param::{ParamChanges, ParamDef, ParamId};
 pub use runner::Runner;
 pub use setup::{ActionDef, BlockDef, Setup, SetupError, TextureDef};

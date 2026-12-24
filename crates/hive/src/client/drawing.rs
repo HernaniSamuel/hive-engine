@@ -110,6 +110,7 @@ impl Settings for ChunkSettings {
 mod tests {
     use super::*;
     use hive_diagnostics::Quality;
+    use std::ops::RangeInclusive;
     use std::time::Duration;
 
     const ALL: [ChunkDrawing; 3] = [
@@ -150,6 +151,10 @@ mod tests {
             if let Some(write) = self.write {
                 *selected = write;
             }
+        }
+
+        fn slider(&mut self, _: &'static str, _: RangeInclusive<f32>, _: f32, _: &mut f32) {
+            self.others += 1;
         }
     }
 

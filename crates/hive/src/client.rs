@@ -56,6 +56,7 @@ mod buttons;
 mod capture;
 mod chunks;
 mod debug;
+mod devices;
 mod drawing;
 mod history;
 mod map;
