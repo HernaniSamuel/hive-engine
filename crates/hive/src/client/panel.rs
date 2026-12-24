@@ -11,6 +11,7 @@
 //! and [`screenshot`](super::screenshot) share it (ADR 0006). The loop's own
 //! metric names are here too, because the panel is their reader.
 
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use hive_diagnostics::{Metric, Metrics, Quality, Settings, SettingsVisitor};
@@ -102,6 +103,9 @@ const BAR: Color32 = Color32::from_rgb(112, 160, 112);
 
 /// The budget's line, unlike both colors of the bars.
 const BUDGET_LINE: Color32 = Color32::from_rgb(255, 208, 64);
+
+/// The button that puts a group's sliders back to their defaults.
+const RESET: &str = "reset to default";
 
 /// Everything the panel shows and may change.
 pub(super) struct PanelData<'a, 's> {
@@ -238,7 +242,7 @@ fn contents(ui: &mut egui::Ui, data: &mut PanelData<'_, '_>, budgets: &Budgets) 
                     // Widgets are keyed by label (a combo box by its
                     // label alone), so the group's name keeps two
                     // groups' same label apart.
-                    ui.push_id(group.name(), |ui| group.visit(&mut PanelVisitor { ui }));
+                    ui.push_id(group.name(), |ui| settings_group(ui, &mut **group));
                     if group.name() != ChunkSettings::NAME {
                         continue;
                     }
@@ -263,6 +267,17 @@ fn contents(ui: &mut egui::Ui, data: &mut PanelData<'_, '_>, budgets: &Budgets) 
     }
     failures(ui, "Shaders", data.shader_errors);
     failures(ui, "Textures", data.texture_errors);
+}
+
+/// The widgets of one group's fields, and under them, if it has a slider,
+/// `reset to default`, which writes the default of each of its sliders and
+/// nothing else.
+fn settings_group(ui: &mut egui::Ui, group: &mut dyn Settings) {
+    let mut visitor = PanelVisitor { ui, sliders: false };
+    group.visit(&mut visitor);
+    if visitor.sliders && visitor.ui.button(RESET).clicked() {
+        group.visit(&mut ResetSliders);
+    }
 }
 
 /// The section `title` with the failed reloads of one kind of asset, shown only
@@ -416,11 +431,32 @@ impl SettingsVisitor for Budgets {
     }
 
     fn choice(&mut self, _: &'static str, _: &'static [&'static str], _: &mut usize) {}
+
+    fn slider(&mut self, _: &'static str, _: RangeInclusive<f32>, _: f32, _: &mut f32) {}
+}
+
+/// Writes its default into each slider and leaves every other field as it is.
+struct ResetSliders;
+
+impl SettingsVisitor for ResetSliders {
+    fn toggle(&mut self, _: &'static str, _: &mut bool) {}
+
+    fn quality(&mut self, _: &'static str, _: &mut Quality) {}
+
+    fn budget(&mut self, _: Metric, _: &mut Duration) {}
+
+    fn choice(&mut self, _: &'static str, _: &'static [&'static str], _: &mut usize) {}
+
+    fn slider(&mut self, _: &'static str, _: RangeInclusive<f32>, default: f32, value: &mut f32) {
+        *value = default;
+    }
 }
 
 /// Draws each settings field as the widget of its kind.
 struct PanelVisitor<'a> {
     ui: &'a mut egui::Ui,
+    /// Whether a slider was drawn: the group then gets the button that resets.
+    sliders: bool,
 }
 
 impl SettingsVisitor for PanelVisitor<'_> {
@@ -479,6 +515,16 @@ impl SettingsVisitor for PanelVisitor<'_> {
                 *value = time;
             }
         });
+    }
+
+    fn slider(&mut self, label: &'static str, range: RangeInclusive<f32>, _: f32, value: &mut f32) {
+        self.sliders = true;
+        // Only an edit writes: a value set in code outside the range stays.
+        self.ui.add(
+            egui::Slider::new(value, range)
+                .clamping(egui::SliderClamping::Edits)
+                .text(label),
+        );
     }
 }
 
@@ -853,6 +899,159 @@ mod tests {
         settings_frame(&ctx, vec![Event::PointerMoved(at)], &mut settings);
         settings_frame(&ctx, click_at(at), &mut settings);
         assert_eq!(settings.mode, 1);
+    }
+
+    /// A group of a toggle and one or two sliders, all from 0 to 10.
+    struct SliderSettings {
+        name: &'static str,
+        labels: &'static [&'static str],
+        toggle: bool,
+        values: [f32; 2],
+    }
+
+    impl SliderSettings {
+        /// The defaults of the sliders, in order.
+        const DEFAULTS: [f32; 2] = [2.5, 7.5];
+
+        fn new(name: &'static str, labels: &'static [&'static str]) -> Self {
+            Self {
+                name,
+                labels,
+                toggle: true,
+                values: Self::DEFAULTS,
+            }
+        }
+    }
+
+    impl Settings for SliderSettings {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+
+        fn visit(&mut self, visitor: &mut dyn SettingsVisitor) {
+            visitor.toggle("on", &mut self.toggle);
+            for ((label, value), default) in
+                self.labels.iter().zip(&mut self.values).zip(Self::DEFAULTS)
+            {
+                visitor.slider(label, 0.0..=10.0, default, value);
+            }
+        }
+    }
+
+    /// The values as bits: what was written, exactly.
+    fn bits(values: [f32; 2]) -> [u32; 2] {
+        values.map(f32::to_bits)
+    }
+
+    /// Runs the panel for one frame with `groups` as its settings.
+    fn groups_frame(
+        ctx: &egui::Context,
+        events: Vec<Event>,
+        groups: &mut [&mut dyn Settings],
+    ) -> Vec<(String, Pos2, Color32)> {
+        let metrics = Metrics::new();
+        drawn(&frame(
+            ctx,
+            events,
+            &mut PanelData {
+                metrics: &metrics,
+                history: &FrameHistory::default(),
+                settings: groups,
+                params: &[],
+                values: &mut [],
+                tick_rate: TickRate::DEFAULT,
+                only_culling: false,
+                streamed: false,
+                shader_errors: &[],
+                texture_errors: &[],
+                tick: Tick(0),
+            },
+        ))
+    }
+
+    /// Where the `nth` text `wanted` was drawn.
+    fn position(texts: &[(String, Pos2, Color32)], wanted: &str, nth: usize) -> Pos2 {
+        texts
+            .iter()
+            .filter(|(text, ..)| text == wanted)
+            .nth(nth)
+            .unwrap_or_else(|| panic!("no {wanted} number {nth} in {texts:?}"))
+            .1
+    }
+
+    #[test]
+    fn a_slider_shows_its_label_and_value_and_a_press_on_its_rail_writes_it() {
+        let ctx = egui::Context::default();
+        let mut settings = SliderSettings::new("echo", &["near", "far"]);
+        let texts = groups_frame(&ctx, vec![], &mut [&mut settings]);
+        assert!(has(&texts, "near") && has(&texts, "far"), "{texts:?}");
+        assert!(has(&texts, "2.50") || has(&texts, "2.5"), "{texts:?}");
+        assert!(has(&texts, "7.50") || has(&texts, "7.5"), "{texts:?}");
+        // The rail starts where the group's widgets do, level with its label:
+        // its left end is the range's start.
+        let at = pos2(
+            position(&texts, "echo", 0).x + 2.0,
+            position(&texts, "near", 0).y + 6.0,
+        );
+        groups_frame(&ctx, vec![Event::PointerMoved(at)], &mut [&mut settings]);
+        // Held for a frame: a slider reads the pointer while it is down.
+        for event in click_at(at) {
+            groups_frame(&ctx, vec![event], &mut [&mut settings]);
+        }
+        assert_eq!(bits(settings.values), bits([0.0, 7.5]));
+    }
+
+    #[test]
+    fn drawing_leaves_a_value_outside_the_range_as_it_is() {
+        let ctx = egui::Context::default();
+        let mut settings = SliderSettings::new("echo", &["near", "far"]);
+        settings.values = [25.0, -3.0];
+        for _ in 0..3 {
+            groups_frame(&ctx, vec![], &mut [&mut settings]);
+        }
+        assert_eq!(bits(settings.values), bits([25.0, -3.0]));
+    }
+
+    #[test]
+    fn reset_restores_the_sliders_of_its_group_and_nothing_else() {
+        let ctx = egui::Context::default();
+        let mut first = SliderSettings::new("first", &["near", "far"]);
+        let mut second = SliderSettings::new("second", &["low"]);
+        for settings in [&mut first, &mut second] {
+            settings.toggle = false;
+            settings.values = [1.0, 9.0];
+        }
+        let texts = groups_frame(&ctx, vec![], &mut [&mut first, &mut second]);
+        let buttons = texts.iter().filter(|(text, ..)| text == RESET).count();
+        assert_eq!(buttons, 2, "one button per group: {texts:?}");
+        let at = position(&texts, RESET, 0) + Vec2::new(4.0, 4.0);
+        groups_frame(
+            &ctx,
+            vec![Event::PointerMoved(at)],
+            &mut [&mut first, &mut second],
+        );
+        groups_frame(&ctx, click_at(at), &mut [&mut first, &mut second]);
+        assert_eq!(bits(first.values), bits(SliderSettings::DEFAULTS));
+        assert!(!first.toggle, "a toggle is not reset");
+        // `second` lists one slider, so its other number is never touched.
+        assert_eq!(bits(second.values), bits([1.0, 9.0]));
+        assert!(!second.toggle);
+    }
+
+    #[test]
+    fn a_group_without_sliders_has_no_reset_button() {
+        let ctx = egui::Context::default();
+        let mut plain = test_settings();
+        let texts = groups_frame(&ctx, vec![], &mut [&mut plain]);
+        assert!(has(&texts, "enabled"), "{texts:?}");
+        assert!(!has(&texts, RESET), "{texts:?}");
+        // With a group that has a slider beside it, only that one has it.
+        let ctx = egui::Context::default();
+        let mut sliders = SliderSettings::new("echo", &["near"]);
+        let texts = groups_frame(&ctx, vec![], &mut [&mut plain, &mut sliders]);
+        let buttons: Vec<_> = texts.iter().filter(|(text, ..)| text == RESET).collect();
+        assert_eq!(buttons.len(), 1, "{texts:?}");
+        assert!(buttons[0].1.y > position(&texts, "near", 0).y);
     }
 
     /// A second group with a `mode` choice, like `TestSettings`'.

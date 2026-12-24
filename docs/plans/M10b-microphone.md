@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0029 (builds on 0003, 0004, 0005, 0027, 0028)
 Implementer model: sonnet
+Base: 2a30e2cbf9094faf5a09a97bb9d8570e1e88e2fd
 Goal: microphone capture, off by default, played back as the echo only, with its loudness given to the game per tick like any other input.
 
 You hear and see (`cargo run -p sandbox`, and in a browser; with headphones):
@@ -199,12 +200,26 @@ Dependencies:
   `wasm-bindgen-futures` and `web-sys` too.
 
 ## 1. feat(diagnostics): add sliders to the settings
-- Status: todo
+- Status: done
 - Changes: `hive-diagnostics` (`settings.rs`), `hive` (`client/panel.rs`) and every
   visitor in tests; ARCHITECTURE.md, contract 4.
 - Tests: a slider is listed in order and its change lands; the panel draws it, and
   `reset to default` restores the sliders of its group and neither its toggles nor
   another group; a group without sliders has no button.
+- Decisions:
+  - The panel's slider writes only what the user edits (`SliderClamping::Edits`): a value
+    set in code outside the range is left to the struct to clamp, as the panel leaves a
+    budget or a choice index it did not touch.
+  - `reset to default` is a second visit of the group with a visitor that writes only the
+    sliders (`ResetSliders`), so `Settings` needs no method of its own and the struct's
+    clamping applies to what is written.
+  - The button is right under the group's fields, above the notes about the chunks, and
+    inside the group's `push_id`, so two groups' buttons are apart.
+  - `slider` has no default body: a visitor that ignored sliders without saying so would
+    hide a field.
+  - The panel's tests use a group of their own (`SliderSettings`): a slider added to
+    `TestSettings` would give every older test a reset button. A test also checks that a
+    press on the rail writes the value and that drawing alone rewrites nothing.
 
 ## 2. feat(audio): tune the echo on the panel
 - Status: todo

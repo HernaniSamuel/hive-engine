@@ -96,6 +96,7 @@ impl Volume {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::RangeInclusive;
     use std::time::Duration;
 
     use hive_diagnostics::{Metric, Quality};
@@ -130,6 +131,10 @@ mod tests {
         ) {
             self.seen.push(format!("{label} {}", options[*selected]));
             *selected = self.write.unwrap_or(*selected);
+        }
+
+        fn slider(&mut self, label: &'static str, _: RangeInclusive<f32>, _: f32, _: &mut f32) {
+            self.seen.push(label.to_owned());
         }
     }
 

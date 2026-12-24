@@ -1,6 +1,7 @@
 //! The quality-settings pattern (contract 4): what a crate's settings struct
 //! says about itself, without knowing who draws it.
 
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use crate::Metric;
@@ -89,6 +90,22 @@ pub trait SettingsVisitor {
         options: &'static [&'static str],
         selected: &mut usize,
     );
+
+    /// A number that is picked from `range`, such as a level or a time.
+    /// `default` is the value the struct starts with: a panel writes it back
+    /// when asked to reset.
+    ///
+    /// A visitor may write any `f32`, so the struct must clamp it to `range`
+    /// and take a number that is not finite (NaN or infinite) as `default`. A
+    /// panel writes only what its user edits, so it may be handed a value
+    /// outside the range (set in code) and leaves it as it is.
+    fn slider(
+        &mut self,
+        label: &'static str,
+        range: RangeInclusive<f32>,
+        default: f32,
+        value: &mut f32,
+    );
 }
 
 #[cfg(test)]
@@ -100,11 +117,15 @@ mod tests {
     /// A fixed list of two, as a settings struct would map from an enum.
     const MODES: &[&str] = &["fast", "fine"];
 
+    const GAIN_RANGE: RangeInclusive<f32> = 0.0..=2.0;
+    const GAIN_DEFAULT: f32 = 1.0;
+
     /// One field of each kind, in an order that is not alphabetical.
     struct TestSettings {
         enabled: bool,
         quality: Quality,
         mode: usize,
+        gain: f32,
         budget: Duration,
     }
 
@@ -125,6 +146,13 @@ mod tests {
             visitor.toggle("enabled", &mut self.enabled);
             visitor.quality("quality", &mut self.quality);
             visitor.choice("mode", MODES, &mut self.mode);
+            visitor.slider("gain", GAIN_RANGE, GAIN_DEFAULT, &mut self.gain);
+            // What the contract asks of a struct with a slider.
+            self.gain = if self.gain.is_finite() {
+                self.gain.clamp(*GAIN_RANGE.start(), *GAIN_RANGE.end())
+            } else {
+                GAIN_DEFAULT
+            };
             visitor.budget(SHADOWS, &mut self.budget);
         }
     }
@@ -134,6 +162,7 @@ mod tests {
         Toggle(&'static str, bool),
         Quality(&'static str, Quality),
         Choice(&'static str, &'static [&'static str], usize),
+        Slider(&'static str, RangeInclusive<f32>, f32, f32),
         Budget(Metric, Duration),
     }
 
@@ -168,6 +197,18 @@ mod tests {
             self.seen.push(Seen::Budget(metric, *value));
             *value *= 2;
         }
+
+        fn slider(
+            &mut self,
+            label: &'static str,
+            range: RangeInclusive<f32>,
+            default: f32,
+            value: &mut f32,
+        ) {
+            self.seen
+                .push(Seen::Slider(label, range.clone(), default, *value));
+            *value = *range.end();
+        }
     }
 
     fn settings() -> TestSettings {
@@ -175,6 +216,7 @@ mod tests {
             enabled: false,
             quality: Quality::Low,
             mode: 0,
+            gain: 0.5,
             budget: Duration::from_millis(2),
         }
     }
@@ -190,6 +232,7 @@ mod tests {
                 Seen::Toggle("enabled", false),
                 Seen::Quality("quality", Quality::Low),
                 Seen::Choice("mode", MODES, 0),
+                Seen::Slider("gain", GAIN_RANGE, GAIN_DEFAULT, 0.5),
                 Seen::Budget(SHADOWS, Duration::from_millis(2)),
             ]
         );
@@ -204,6 +247,7 @@ mod tests {
         assert_eq!(settings.quality, Quality::Ultra);
         assert_eq!(settings.mode, 1);
         assert_eq!(settings.mode(), "fine");
+        assert_eq!(settings.gain.to_bits(), 2.0_f32.to_bits());
         assert_eq!(settings.budget, Duration::from_millis(4));
     }
 
@@ -212,6 +256,34 @@ mod tests {
         let mut settings = settings();
         settings.mode = usize::MAX;
         assert_eq!(settings.mode(), "fast");
+    }
+
+    /// Writes `.0` to every slider, as a visitor may.
+    struct Wild(f32);
+
+    impl SettingsVisitor for Wild {
+        fn toggle(&mut self, _: &'static str, _: &mut bool) {}
+        fn quality(&mut self, _: &'static str, _: &mut Quality) {}
+        fn budget(&mut self, _: Metric, _: &mut Duration) {}
+        fn choice(&mut self, _: &'static str, _: &'static [&'static str], _: &mut usize) {}
+        fn slider(&mut self, _: &'static str, _: RangeInclusive<f32>, _: f32, value: &mut f32) {
+            *value = self.0;
+        }
+    }
+
+    #[test]
+    fn a_wild_number_is_clamped_and_one_not_finite_reads_as_the_default() {
+        for (written, kept) in [
+            (7.0, 2.0),
+            (-7.0, 0.0),
+            (f32::NAN, GAIN_DEFAULT),
+            (f32::INFINITY, GAIN_DEFAULT),
+            (f32::NEG_INFINITY, GAIN_DEFAULT),
+        ] {
+            let mut settings = settings();
+            settings.visit(&mut Wild(written));
+            assert_eq!(settings.gain.to_bits(), kept.to_bits(), "{written}");
+        }
     }
 
     #[test]
@@ -226,6 +298,7 @@ mod tests {
                 Seen::Toggle("enabled", true),
                 Seen::Quality("quality", Quality::Ultra),
                 Seen::Choice("mode", MODES, 1),
+                Seen::Slider("gain", GAIN_RANGE, GAIN_DEFAULT, 2.0),
                 Seen::Budget(SHADOWS, Duration::from_millis(4)),
             ]
         );

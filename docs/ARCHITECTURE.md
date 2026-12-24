@@ -102,10 +102,13 @@ Each is defined (in code, with docs) by the milestone listed.
    gathered by `hive`. The pattern lives in `hive-diagnostics`, the one layer
    every crate sees: a struct implements `Settings` and lists its fields (a
    toggle, a `Quality`, one of a fixed list of options as an index, a time
-   budget keyed by the `Metric` it limits) to a `SettingsVisitor`, which the
-   debug panel implements, so no crate knows the UI. A struct with such a
-   choice maps an index out of range, which a visitor may write, to its
-   default.
+   budget keyed by the `Metric` it limits, a number in a range with its
+   default) to a `SettingsVisitor`, which the debug panel implements, so no
+   crate knows the UI. A visitor may write any value: a struct with a choice
+   maps an index out of range to its default, and one with a number clamps it
+   to the range and takes one that is not finite as the default. The panel
+   draws such a number as a slider, and under a group that has one a button
+   that writes the default of each of its sliders.
 5. **Metrics** (`hive-diagnostics`, M1). Every system reports its time per frame
    under a stable name (`mesh`, `render.shadows`, ...): a `Metric` constant,
    checked at compile time, recorded into the `Metrics` that the caller passes

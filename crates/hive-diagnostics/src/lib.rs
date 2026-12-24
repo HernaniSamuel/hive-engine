@@ -18,7 +18,7 @@
 //!   [`Metrics::gauges`] give the mean and maximum of each name over the last
 //!   second ([`TimingStats`], [`GaugeStats`]).
 //! - [`Settings`], [`SettingsVisitor`] and [`Quality`]: the pattern a crate
-//!   follows to expose its quality levels and time budgets. The crate's
+//!   follows to expose its quality levels, numbers and time budgets. The crate's
 //!   settings struct lists its fields to a visitor; whoever draws them (the
 //!   debug panel) implements the visitor, so no crate knows the UI.
 //!
