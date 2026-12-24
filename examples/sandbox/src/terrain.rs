@@ -259,7 +259,7 @@ pub(crate) mod tests {
     fn the_terrain_world_declares_its_parameters_after_the_others() {
         let r = runner();
         let params = r.simulation().params();
-        assert_eq!(params.len(), 13);
+        assert_eq!(params.len(), 14);
         for (def, (name, min, max, default)) in params.iter().zip([
             ("sandbox:saturation", 0.0, 1.0, 0.6),
             ("sandbox:value", 0.0, 1.0, 0.8),
@@ -274,6 +274,7 @@ pub(crate) mod tests {
             ("sandbox:octaves", 1.0, 8.0, 5.0),
             ("sandbox:roughness", 0.0, 1.0, 0.5),
             ("sandbox:view_distance", 4.0, 16.0, 12.0),
+            ("sandbox:shout", 1.0, 100.0, 20.0),
         ]) {
             assert_eq!(def.name, name);
             assert_eq!((def.min, def.max, def.default), (min, max, default));

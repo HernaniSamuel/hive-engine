@@ -416,11 +416,33 @@ Dependencies:
   - README is left to step 7, as in step 2.
 
 ## 7. feat(sandbox): break the targeted block with a shout
-- Status: todo
+- Status: done
 - Changes: `examples/sandbox` (`editing.rs`, `main.rs`), `README.md`.
 - Tests: one shout breaks one block however long; a second one after a pause breaks
   another, and a short dip does not; under the threshold nothing breaks; the threshold
   follows the slider; the same at 30 and 60 Hz.
+- Decisions:
+  - The whole shout is in `Editing` (`editing.rs`), which declares `sandbox:shout` itself, as
+    the terrain declares its sliders, and breaks through the left button's `apply`. The
+    slider is thus listed last in the panel's `Game` group, after the terrain's, and the
+    tests of the declared parameters (`main.rs`, `terrain.rs`) gained it.
+  - The slider is in percent (1 to 100, default 20), the unit of the gauge `audio.voice`,
+    so a player reads one against the other. A voice counts at the threshold itself.
+  - `Editing::read_params` is called on every tick, beside the game's own: a change of a
+    parameter is given once, and nothing is edited while a flight plays.
+  - "The voice has stayed under half" is strictly under half; a tick at half or more, a
+    new shout included, starts the count again.
+  - A shout with no block within reach is spent as any other: looking at a block while
+    still shouting breaks nothing.
+  - A shout and the left button on the same tick break one block, not two; the button's
+    repeat is not touched by a shout.
+  - While a flight plays the count does not advance, and a voice still loud when it stops
+    breaks only if a shout was not already spent.
+  - The tests look down a column of placed blocks, so that each break is counted.
+  - `terrain.rs` and one line of ARCHITECTURE.md ("Where to start reading") changed beyond
+    the files the step lists: a parameter count, and what `editing.rs` does.
+  - The new slider is below the edge of the pictures of `panel` and `streaming`; in `sound`
+    it shows under `Game`.
 
 ## 8. fix(audio): set the echo chosen by ear
 - Status: todo

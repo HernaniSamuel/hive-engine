@@ -775,7 +775,7 @@ run their tests under Miri.
   of test shapes itself, `shapes.rs` (`--screenshot chunk`, `panel`,
   `wireframe`, `xray`; `collision` shows the player's collision box against
   the stairs). `editing.rs` breaks and places blocks in both worlds:
-  the buttons and their repeat, the chosen block, the outline, crosshair and
+  the buttons and their repeat, the shout that breaks (`TickInput::voice`), the chosen block, the outline, crosshair and
   cube a frame gets, and the fixed edits of `--screenshot editing`.
   `sounds.rs` declares its sounds (`assets/sounds/`, written by
   `scripts/make-sounds.mjs`) and asks for them: the steps and landings of the

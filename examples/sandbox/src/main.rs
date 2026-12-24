@@ -62,7 +62,10 @@
 //! it, on the press and then 5 times a second while held; keys 1 to 4 choose
 //! stone, dirt, brick or grass, and the middle button copies the targeted
 //! block. No block is placed in the body while walking, nor in the cell the
-//! camera is in while flying. While a flight plays there is no editing,
+//! camera is in while flying. A shout breaks the targeted block too, once (ADR
+//! 0029): the player's voice, if the engine's setting `microphone` is on,
+//! reaching `sandbox:shout` percent, and again only after 0.2 s under half of
+//! it. While a flight plays there is no editing,
 //! outline, crosshair or cube. What the player changed in the terrain stays
 //! when its chunk unloads and returns, until a slider of the terrain is moved
 //! (ADR 0025).
@@ -626,6 +629,9 @@ impl Game for Sandbox {
             }
         }
         self.read_params(input);
+        if let Some(editing) = &mut self.editing {
+            editing.read_params(input);
+        }
         if !self.paused {
             self.hue = (self.hue + 1) % self.turn;
         }
@@ -1778,7 +1784,7 @@ mod tests {
     fn the_game_declares_its_parameters_with_their_ranges_and_defaults() {
         let r = runner(30);
         let params = r.simulation().params();
-        assert_eq!(params.len(), 7);
+        assert_eq!(params.len(), 8);
         for (def, name, range, default) in [
             (&params[0], "sandbox:saturation", (0.0, 1.0), 0.6),
             (&params[1], "sandbox:value", (0.0, 1.0), 0.8),
@@ -1787,6 +1793,7 @@ mod tests {
             (&params[4], "sandbox:walk_speed", (1.0, 20.0), 4.5),
             (&params[5], "sandbox:jump_height", (0.0, 10.0), 1.25),
             (&params[6], "sandbox:gravity", (1.0, 100.0), 32.0),
+            (&params[7], "sandbox:shout", (1.0, 100.0), 20.0),
         ] {
             assert_eq!(def.name, name);
             assert_eq!((def.min, def.max, def.default), (range.0, range.1, default));

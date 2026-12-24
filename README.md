@@ -4,8 +4,8 @@ A Rust voxel engine for native and web games, aiming at shaderpack-level
 graphics as built-in features, with every subsystem optimizable on its own.
 
 Early development: a sandbox to walk and fly over generated, textured terrain
-and to break and place its blocks, with positional sound, on desktop and in
-the browser. See
+and to break and place its blocks, with positional sound and the echo of your
+own voice, on desktop and in the browser. See
 [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Prerequisites
@@ -59,9 +59,24 @@ and grass, a louder one when you land from 2 m or more, and each block you break
 or place, from where it is. Sounds behind blocks are dull, and inside a hill
 they echo. T makes the targeted block tick once a second, until T again or the
 block is gone: walk around it, and put a wall between. The panel's `audio` group
-has `volume`, `reverb` and `occlusion`. In a browser, sound starts with the
+has `volume`, `reverb` and `occlusion`, and three sliders for the echo:
+`echo level`, `echo shortest (s)`, the decay time in the smallest closed space,
+and `echo per metre (s)`, what each metre of the space adds to it.
+`reset to default` puts the three back. In a browser, sound starts with the
 first click or key. The sandbox's sounds are written by
 `node scripts/make-sounds.mjs`.
+
+Wear headphones for the microphone: speakers feed the echo back into it, and in
+a large closed place it may howl. `microphone`, in the same group, is off at
+each start. Turn it on (a browser asks for permission) and speak in a closed
+room: you hear the echo of your voice, never the voice itself, so in the open
+there is nothing to hear. The game is told only how loud you are (the metric
+`audio.voice`), and your voice is neither kept nor sent anywhere.
+`microphone gain` (50% to 400%) is for a quiet or loud microphone. A voice as
+loud as `sandbox:shout` (20% at the start) breaks the targeted block, once: stay
+under half of that for a moment before the next shout. The setting turns itself
+off if the microphone is refused or unplugged, and the microphone is released
+while the window is minimized or the tab hidden.
 
 The key left of `1` hides and shows the debug panel, which scrolls when it is
 taller than the window. In the terrain it comes with a map of the chunks around
