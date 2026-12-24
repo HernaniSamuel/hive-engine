@@ -122,5 +122,6 @@ Built on the rules of ADR 0004, followed since M0.
 *You see:* two windows, one on desktop and one in a browser, editing the
 same world, each seeing the other's changes.
 
-Later phases (modding beyond M12, portals across dimensions, tools) are added
+Later phases (modding beyond M12, portals across dimensions, tools, cancelling
+the echo of speakers in the microphone, ADR 0029) are added
 when phase 1 is done.

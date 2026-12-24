@@ -1,0 +1,270 @@
+# Plan: M10b Microphone
+
+Status: Approved
+ADRs: 0029 (builds on 0003, 0004, 0005, 0027, 0028)
+Implementer model: sonnet
+Goal: microphone capture, off by default, played back as the echo only, with its loudness given to the game per tick like any other input.
+
+You hear and see (`cargo run -p sandbox`, and in a browser; with headphones):
+- The panel's group `audio` has three new sliders for the echo and `reset to default`:
+  dig a room by hand, walk in it, and move them until the echo is right (issue #35).
+- `microphone` in the same group, off. Turn it on (the browser asks for permission)
+  and speak in a closed room: your voice echoes. In the open you hear nothing.
+- The number `audio.voice` moves as you speak. Shout, and the targeted block breaks.
+- The agents check the panel with a new scene, `sound`: the shapes under a picture tall
+  enough for the whole panel, whose `audio` group is below the edge of `panel`. That one
+  and `streaming` change only by the metric `audio.voice`; no other picture changes.
+
+Done when:
+- The gate passes; the reference images are unchanged.
+- Tests that render the mixer: a voice is heard with a wet room and is exact silence
+  with a dry one or `reverb` off; a 440 Hz voice captured at 44.1 kHz and at 48 kHz
+  leaves the ring at 440 Hz within 1 %; with a capture clock 0.1 % fast and 0.1 % slow, 60
+  simulated seconds have no gap after the start, and the delay stays bounded.
+- `cargo bench -p hive-audio`: `mix/64_voices_and_microphone`, 480 stereo frames at
+  48 kHz, under 1 ms on the development machine; `mix/64_voices` before and after.
+- Manual, by the owner, on desktop and in a browser: everything above; the voice's echo
+  has no clicks or gaps over a minute; the system's or browser's microphone indicator
+  goes off when the setting does and when the window is minimized or the tab hidden;
+  refusing the permission turns the setting back off and the game goes on; unplugging
+  the microphone, or a headset that is also the output, does the same while
+  it captures, and no other microphone opens by itself then.
+- The owner has chosen the three echo values by ear; they are the defaults in the code.
+
+Out of scope:
+- Echo cancelling of our own: a later phase (ROADMAP). Until then, headphones.
+- How much each block absorbs sound: later, from the comment on #35.
+- Voice chat, choosing the input device, saving settings: no milestone yet.
+- Issues #32, #33 and #34: separate fixes.
+
+Defaults taken without asking:
+- The setting is off again at each start, and goes off if the microphone is refused or
+  lost, or if the sound output is lost while it is on (changing the default output does
+  that on Windows): the player turns it on again, so that no other microphone goes live
+  unasked. Minimizing or hiding leaves the setting on, and the microphone opens again
+  after: the system's default one, which may be another if it was changed meanwhile. A browser that does not remember the permission may then ask again; accepted,
+  since releasing the device matters more.
+- A Bluetooth headset may change its profile when its microphone opens, which could lose
+  the output and so turn the setting off each time. Not verified; if the owner's does,
+  it becomes an issue.
+- An unfocused but visible window keeps capturing, as it keeps playing sound.
+- The browser is asked to cancel echo, with no promise that it does (ADR 0029), so
+  headphones are advised on the web too; its noise suppression and automatic gain are off,
+  since they would change the loudness and the echo.
+- `microphone gain`: 50, 100, 200 or 400 %, because microphones differ a lot. It scales
+  the echo and the loudness alike.
+- Channels of a stereo microphone are averaged.
+- Benchmarks and screenshots never open a microphone.
+
+## Design
+
+**`hive-diagnostics`** (contract 4). `SettingsVisitor` gains `slider(&mut self, label:
+&'static str, range: RangeInclusive<f32>, default: f32, value: &mut f32)`. A visitor may
+write any `f32`, so the struct clamps to the range and takes a number not finite as the
+default. The panel draws a slider, and `reset to default` under a group that has at least
+one; it writes the default of every slider of that group and touches nothing else.
+
+**`hive-audio`, the echo.** `AudioSettings` gains, and loses `Eq` for:
+
+| Field | Label | Range | Default | Now |
+|---|---|---|---|---|
+| `echo_level` | `echo level` | 0 to 2 | 1.0 | `MAX_WET` 0.5 |
+| `echo_shortest` | `echo shortest (s)` | 0.1 to 3 | 0.8 | `MIN_DECAY` 0.3 |
+| `echo_per_metre` | `echo per metre (s)` | 0 to 1 | 0.3 | `SECONDS_PER_METRE` 0.2 |
+
+The defaults are the milder proposal of #35, about -22 dB in dug tunnels against -38 to
+-49 dB now. `Room::sound(&self, &AudioSettings)` uses them; `MAX_DECAY` stays 3 s. The
+reverb accepts a wet level up to 2 and a decay time from 0.1 s: the wet level is outside
+its loop, so the network stays stable.
+
+**`hive-audio`, the voice** (`microphone.rs`). The shared state gains a ring of 32,768
+samples (`f32` in atomics, allocated once by `channel`).
+
+```rust
+impl Voices {
+    /// Where to plug a microphone in; what an older one feeds is no longer heard.
+    pub fn microphone(&mut self) -> MicrophoneJack;
+    /// The highest loudness since the last call; `None` if nothing was measured.
+    pub fn take_loudness(&mut self) -> Option<f32>;
+}
+pub struct MicrophoneJack { /* Send + 'static; holds the shared state */ }
+impl MicrophoneJack { pub fn connect(self, rate: u32) -> MicrophoneFeed; }
+pub struct MicrophoneFeed { /* Send + 'static; goes to the capture's thread */ }
+impl MicrophoneFeed { pub fn write(&mut self, samples: &[f32]); } // mono
+```
+
+`Voices::microphone` needs no rate, because the capture knows it only later, on the web
+after a promise. The jack it returns is owned and goes into the closure that `hive` gives
+to `Microphone::open`: `move |rate| { let mut feed = jack.connect(rate); move |s: &[f32]|
+feed.write(s) }`.
+
+- `write` neither allocates, locks nor panics. Each sample, times the gain, is clamped to
+  ±1, and one that is not finite becomes 0. It stores the samples, then the count written
+  (release; the mixer reads it with acquire): a `usize` that wraps, harmless since only
+  wrapping differences are used and the ring's length is a power of two. It never waits: a
+  mixer that stopped reading loses the oldest. Dropping the feed ends the voice. A
+  generation number, raised by each `microphone`, silences an older feed, forgets its
+  loudness and tells the mixer to start over.
+- *Loudness*: the RMS of each 10 ms, the highest kept in an atomic until taken.
+- *The mixer's reader* interpolates linearly at a fractional position. All in samples of
+  the microphone: `fill` is what waits at the start of a `render`, `target` = the largest
+  `render` so far + the largest `write` so far + a margin, at most half the ring. It
+  starts once `fill >= target`. Its step is `rate / output rate * (1 + c)`, with `c = 0.01
+  * (mean fill - target) / target` clamped to ±0.005. The mean is an exponential average
+  with a time constant of 1 s that begins at `target`, so `c` begins at 0. If the ring
+  runs dry it holds the last sample while a gain falls to 0 over the 10 ms ramp, the
+  margin (5 ms at first) grows by 10 ms up to 100 ms, and it waits for `target` again. If
+  `fill` passes `2 * target` + 100 ms (a slow frame on the web), at most three quarters of
+  the ring, it reads on while the gain falls to 0 over the ramp, then jumps to `target`
+  and rises again. A start rises from 0 in the same way.
+- The voice is added to `send`, the reverb's input, and to nothing else.
+- `AudioSettings` gains `microphone: bool` (off) and `microphone_gain: MicrophoneGain`
+  (default 100 %); `Voices::update` passes the gain on. The metric `audio.voice` is a
+  gauge: the loudness in percent.
+
+**`hive-platform`, `microphone.rs`** (feature `audio`).
+
+```rust
+pub enum MicrophoneState { Opening, Open, Failed(MicrophoneError) } // Failed: also lost
+pub enum MicrophoneError { NoDevice, NotAllowed, NoFormat, Unsupported, Device(String) }
+impl Microphone {
+    /// `make` gets the sample rate, in Hz, and gives what takes mono samples.
+    pub fn open<F>(make: impl FnOnce(u32) -> F + 'static) -> Self
+    where F: FnMut(&[f32]) + Send + 'static;
+    pub fn state(&self) -> MicrophoneState;
+    pub fn resume(&self);
+}
+```
+
+It never blocks for a permission: failures show in `state`. Dropping it stops the capture
+and releases the device, also while the browser is still asking.
+- *Native*: errors of the running stream are judged by the output's `is_loss`, so a glitch
+  or a changed device that keeps running is no failure. cpal's default input device, `f32`
+  or `i16`, chosen as the output's configuration is (`choose_config`, shared); the first
+  call sizes the mixing buffer. Opening may take tens of milliseconds, once, when the
+  player turns it on.
+- *Web*: `getUserMedia` (`echoCancellation` on; `noiseSuppression` and `autoGainControl`
+  off), an `AudioContext` of its own at its default rate (Firefox refuses to join another
+  one), and `microphone.js`, an `AudioWorkletProcessor` that posts 1024 mono samples at
+  a time, embedded with `include_str!` and loaded from a `Blob` URL. Its silent output is
+  connected to the destination, without which some browsers do not run it. A track that
+  ends is `Failed`; no `mediaDevices` (a page not served securely) is `Unsupported`.
+  `resume()` is called once the context is built, and `Microphone::resume`, which does
+  nothing on native, calls it again from each later press (`Audio::press`). The state is
+  `Opening` until the context says it is running, never `Open` with nothing coming in.
+  Dropping stops the tracks, closes the context and clears the handlers.
+
+**`hive`, Game API** (headless too), `input.rs`:
+
+```rust
+pub struct Loudness(u32);                 // the bits of an f32, so `TickInput` stays `Eq`
+impl Loudness { pub const ZERO: Self; pub fn new(f32) -> Self; pub const fn get(self) -> f32; }
+pub struct TickInput { /* ... */ pub voice: Loudness }
+impl Runner { pub fn input_voice(&mut self, loudness: Loudness); }
+```
+
+`new` clamps to 0..=1 and takes NaN as 0. `InputCollector::take` gives the highest
+loudness reported since the previous take, or the previous tick's again if none was, so
+several ticks in one frame agree. Losing the focus leaves it alone.
+
+**`hive`, `client/audio.rs`.** `Audio::listen(now, &mut AudioSettings, &mut Runner)` runs
+in each frame before the ticks and opens or closes the microphone: open while the setting
+is on, the loop is awake and the output is open. No frame runs while the loop sleeps, so
+`Audio::set_awake(false)` itself drops the `Microphone`, and the next `listen` opens
+another. `Failed`, an output that will never open, or an output lost with the setting on,
+whichever is seen first, logs why once and sets `microphone` to off. An output not open
+yet only waits. Before it opens a microphone it
+checks the output's `is_lost`, which `Audio::frame` would see only later. It reports zero
+in each frame until the open microphone's first `Some` from `take_loudness`, so what was
+said before minimizing reaches at most the ticks of the first frame that runs any; from then on it reports
+what `take_loudness` gives, and
+nothing for `None`. `Audio::frame` records `audio.voice`, 0 in a screenshot. No sample is
+logged or kept.
+
+**Sandbox.** `editing.rs`: a voice at or above `sandbox:shout` (a slider, 1 to 100 %,
+default 20) breaks the targeted block through the same path as the left button. It acts
+once, and again only after the voice has stayed under half of that for 0.2 s: `(hz /
+5).max(1)` ticks in a row, the `period` that a held button already uses. It works wherever
+the left button would. README: the sliders, the microphone, headphones.
+
+**Larger scales, portals:** nothing here has a position; the echo is that of the room the
+listener is in.
+
+Dependencies:
+- `js-sys` 0.3.107, web only, in `hive-platform`: the arrays of samples. Already in the
+  lock file through `web-sys`.
+- `web-sys`: more features (media devices, streams, audio context and worklet, message
+  port, blob, URL). The calls above were compiled for `wasm32-unknown-unknown` while
+  planning, not run. The feature `audio` of `hive-platform` now needs `wasm-bindgen`,
+  `wasm-bindgen-futures` and `web-sys` too.
+
+## 1. feat(diagnostics): add sliders to the settings
+- Status: todo
+- Changes: `hive-diagnostics` (`settings.rs`), `hive` (`client/panel.rs`) and every
+  visitor in tests; ARCHITECTURE.md, contract 4.
+- Tests: a slider is listed in order and its change lands; the panel draws it, and
+  `reset to default` restores the sliders of its group and neither its toggles nor
+  another group; a group without sliders has no button.
+
+## 2. feat(audio): tune the echo on the panel
+- Status: todo
+- Changes: `hive-audio` (`settings.rs`, `room.rs`, `reverb.rs`), `hive`
+  (`client/audio.rs`), the sandbox (`main.rs`: the scene `sound`: the picture of
+  `panel` at 1280 by about 1600, as tall as it takes to show the `audio` group) and the list of scenes in
+  CLAUDE.md. The body cites #35. Look at the scene `sound`.
+- Tests: the three values reach `RoomSound`; wild values are clamped; the reverb's decay is
+  still the time asked, now for 0.1 s too, and it is bounded at a wet level of 2.
+
+## 3. feat(hive): give games the loudness of the voice
+- Status: todo
+- Changes: `hive` (`input.rs`, `collector.rs`, `runner.rs`, `lib.rs`); ARCHITECTURE.md,
+  "Simulation and presentation".
+- Tests: the highest of several reports; the same value for ticks with no report between;
+  zero at the start and one tick after a report of zero; clamping and NaN; `TickInput` is
+  `Eq`; it builds without `client`.
+
+## 4. feat(audio): echo a voice fed from another thread
+- Status: todo
+- Changes: `hive-audio` (`microphone.rs`, `shared.rs`, `voices.rs`, `mixer.rs`,
+  `settings.rs`, `metrics.rs`, the benchmark, crate docs); ARCHITECTURE.md, "Simulation and
+  presentation" and "Where to start reading". The two new settings are not
+  listed to the visitor yet.
+- Tests: those of "Done when"; running dry and recovering, and a backlog that jumps, with
+  no step above what the ramp allows; an older feed is not heard; the loudness of a sine
+  is its RMS and a short peak is not lost; samples not finite; feed and mixer on two
+  threads. The benchmark fills the ring past `target` and asserts that the voice sounds
+  before it measures, and keeps feeding it.
+
+## 5. feat(platform): capture the microphone
+- Status: todo
+- Changes: `hive-platform` (`microphone.rs`, `microphone.js`, `audio.rs`, crate docs,
+  `Cargo.toml`), `Cargo.toml`; ARCHITECTURE.md, crate map and "Where to start reading".
+- Tests: averaging channels and converting `i16`; errors map to their kinds. No test
+  opens a real microphone: a gate must not record whoever runs it. The web part is only
+  compiled by the gate; the owner's check covers it.
+
+## 6. feat(hive): echo the player's voice
+- Status: todo
+- Changes: `hive` (`client/audio.rs`, `client/app.rs`), `hive-audio` (`settings.rs`: the
+  settings are listed); ARCHITECTURE.md, "Simulation and presentation". Look at the scene
+  `sound`.
+- Tests: with a fake microphone and output in `Audio` (no device): `set_awake(false)`
+  drops the microphone with no `listen` after it, and waking opens another; the ticks of the
+  second frame after waking get zero, also when the microphone opens at once and has
+  measured nothing; an output lost while asleep opens no microphone; a failure and a
+  lost output each turn the setting off, in either order; a benchmark never opens; the
+  group lists the new fields.
+
+## 7. feat(sandbox): break the targeted block with a shout
+- Status: todo
+- Changes: `examples/sandbox` (`editing.rs`, `main.rs`), `README.md`.
+- Tests: one shout breaks one block however long; a second one after a pause breaks
+  another, and a short dip does not; under the threshold nothing breaks; the threshold
+  follows the slider; the same at 30 and 60 Hz.
+
+## 8. fix(audio): set the echo chosen by ear
+- Status: todo
+- Changes: the three defaults in `hive-audio`, `settings.rs`, with the values the owner
+  gives after the manual check. Closes #35. Skipped, with a note in the final commit, if
+  the owner keeps the defaults.
+- Tests: those of step 2 that name a default.
