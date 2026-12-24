@@ -5,6 +5,13 @@
 //! format, hands the callback `f32` buffers whatever the device takes, and
 //! tells the caller when the device is gone. It knows nothing of sounds: what
 //! fills the buffers is `hive-audio`'s mixer, joined by `hive`.
+//!
+//! The default device is opened as `cpal` gives it, which follows the system's
+//! default. When that cannot be activated, the same endpoint is opened by its id
+//! from the host's list, and this module watches the default itself. That works
+//! around <https://github.com/RustAudio/cpal/issues/1402>: on Windows, `cpal`'s
+//! own device notifications can leave its default device impossible to activate
+//! for the rest of the process, as after headphones are unplugged.
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -48,10 +55,23 @@ impl From<cpal::Error> for AudioError {
     }
 }
 
+/// How often a stream opened by a device's id is checked: whether the default
+/// output is still that device, and whether the microphone is still there. Both
+/// are asked on the main thread, only for such a stream. Over 1000 queries each
+/// (Windows 10, release build, 5 devices), the default output's id took 1.9 ms
+/// on average and 4.1 ms at worst, and finding an id among the active devices
+/// 1.1 ms and 1.5 ms. Once a second the two are 0.3 % of the thread's time and
+/// at most a third of one frame at 60 Hz, and a change is seen within that
+/// second.
+const CHECK_EVERY: Duration = Duration::from_secs(1);
+
 /// An open sound output. Dropping it closes the device.
 pub struct AudioOutput {
     stream: cpal::Stream,
     status: Arc<Status>,
+    /// Set for a stream opened by the device's id, on which `cpal` does not
+    /// report that the default moved.
+    follow: Option<Watch>,
 }
 
 impl AudioOutput {
@@ -63,6 +83,9 @@ impl AudioOutput {
     /// The device's default configuration is used if it takes `f32` or `i16`,
     /// and otherwise one it supports with either, with the default's number of
     /// channels if there is one.
+    ///
+    /// A default device that cannot be activated is opened by its id instead
+    /// (see the module's docs).
     ///
     /// # Errors
     ///
@@ -76,7 +99,13 @@ impl AudioOutput {
     {
         let host = default_host().ok_or(AudioError::NoDevice)?;
         let device = host.default_output_device().ok_or(AudioError::NoDevice)?;
-        let default = device.default_output_config();
+        let (device, default, by_id) = or_by_id(
+            "sound output",
+            device,
+            DeviceTrait::default_output_config,
+            |device| device.id().ok(),
+            || host.devices().ok(),
+        );
         let config = match default {
             Ok(config) if is_written(config.sample_format()) => config,
             default => {
@@ -93,7 +122,12 @@ impl AudioOutput {
             _ => build(&device, config, &status, i16_callback(fill))?,
         };
         stream.play()?;
-        Ok(Self { stream, status })
+        let follow = by_id.map(|id| Watch::new(id, Instant::now()));
+        Ok(Self {
+            stream,
+            status,
+            follow,
+        })
     }
 
     /// Starts or pauses the output; the sounds under way wait. On the web,
@@ -116,7 +150,19 @@ impl AudioOutput {
     /// Whether the stream died, as when the device is unplugged, the default
     /// device changes or the system's sound service stops: the output stays
     /// silent, and the caller opens another.
+    ///
+    /// For an output opened by its id, this is also where the default device is
+    /// asked for, about once a second: call it regularly.
     pub fn is_lost(&self) -> bool {
+        if let Some(follow) = &self.follow
+            && !self.status.lost.load(Ordering::Relaxed)
+            && follow.gone(Instant::now(), |opened| {
+                default_output_id().as_ref() == Some(opened)
+            })
+        {
+            log::info!("sound output: the default device is no longer the one opened");
+            self.status.lost.store(true, Ordering::Relaxed);
+        }
         self.status.lost.load(Ordering::Relaxed)
     }
 
@@ -133,6 +179,83 @@ pub(crate) fn default_host() -> Option<cpal::Host> {
     cpal::ALL_HOSTS
         .iter()
         .find_map(|&id| cpal::host_from_id(id).ok())
+}
+
+/// The device to open for the `default` one, with its default configuration:
+/// `default` itself if `config` gives one, and otherwise the device of `listed`
+/// with the same id, whose id is then returned too. `config` is asked of no other
+/// device, since asking may activate it. When that fails as well,
+/// `default` and its error are what comes back. `what` names the stream in the
+/// log.
+///
+/// The second way is for <https://github.com/RustAudio/cpal/issues/1402> (see
+/// the module's docs); it can go when that is fixed.
+pub(crate) fn or_by_id<D, C, E: fmt::Display, I: PartialEq, L: IntoIterator<Item = D>>(
+    what: &str,
+    default: D,
+    config: impl Fn(&D) -> Result<C, E>,
+    id: impl Fn(&D) -> Option<I>,
+    listed: impl FnOnce() -> Option<L>,
+) -> (D, Result<C, E>, Option<I>) {
+    let error = match config(&default) {
+        Ok(config) => return (default, Ok(config), None),
+        Err(error) => error,
+    };
+    if let Some(wanted) = id(&default)
+        && let Some(all) = listed()
+        && let Some((device, config)) = all
+            .into_iter()
+            .filter(|device| id(device).as_ref() == Some(&wanted))
+            .find_map(|device| config(&device).ok().map(|config| (device, config)))
+    {
+        log::info!("{what}: opening the default device by its id, since: {error}");
+        return (device, Ok(config), Some(wanted));
+    }
+    (default, Err(error), None)
+}
+
+/// The id of the system's default output at this moment.
+fn default_output_id() -> Option<cpal::DeviceId> {
+    default_host()?.default_output_device()?.id().ok()
+}
+
+/// Whether the device of this id is among the active ones. Listing them
+/// activates none, unlike `cpal`'s lists of one direction. Native only: the
+/// web's microphone is not `cpal`'s.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_listed(id: &cpal::DeviceId) -> bool {
+    default_host()
+        .and_then(|host| host.devices().ok())
+        .is_some_and(|mut all| all.any(|device| device.id().is_ok_and(|other| other == *id)))
+}
+
+/// Checks on the device a stream was opened on by its id, at most once every
+/// [`CHECK_EVERY`]: `cpal` watches nothing for such a stream.
+pub(crate) struct Watch<I = cpal::DeviceId> {
+    opened: I,
+    /// When the device was last checked. A `Mutex` keeps the owner as shareable
+    /// as its stream.
+    checked: Mutex<Instant>,
+}
+
+impl<I> Watch<I> {
+    pub(crate) fn new(opened: I, now: Instant) -> Self {
+        Self {
+            opened,
+            checked: Mutex::new(now),
+        }
+    }
+
+    /// Whether `holds` is false of the opened device. It is asked only when
+    /// [`CHECK_EVERY`] has passed since it last was; in between the answer is no.
+    pub(crate) fn gone(&self, now: Instant, holds: impl FnOnce(&I) -> bool) -> bool {
+        let mut checked = self.checked.lock().unwrap_or_else(PoisonError::into_inner);
+        if now.duration_since(*checked) < CHECK_EVERY {
+            return false;
+        }
+        *checked = now;
+        !holds(&self.opened)
+    }
 }
 
 /// What the device's threads tell the owner of the output.
@@ -467,6 +590,86 @@ mod tests {
         status.record_fill(Duration::from_micros(10));
         assert_eq!(status.take_longest(), Duration::from_micros(80));
         assert_eq!(status.take_longest(), Duration::ZERO);
+    }
+
+    /// A device for [`or_by_id`]: its id, and whether it can be activated.
+    type Fake = (u8, bool);
+
+    fn pick(default: Fake, listed: &[Fake]) -> (Fake, Result<u8, &'static str>, Option<u8>) {
+        or_by_id(
+            "test",
+            default,
+            |&(id, works)| works.then_some(id).ok_or("cannot be activated"),
+            |&(id, _)| Some(id),
+            || Some(listed.to_vec()),
+        )
+    }
+
+    #[test]
+    fn a_default_that_can_be_activated_is_opened_without_listing_the_devices() {
+        let picked = or_by_id(
+            "test",
+            1,
+            |&id| Ok::<_, &str>(id),
+            |&id| Some(id),
+            || -> Option<[u8; 0]> { panic!("the devices were listed") },
+        );
+        assert_eq!(picked, (1, Ok(1), None));
+    }
+
+    #[test]
+    fn a_default_that_cannot_be_activated_is_opened_by_its_id() {
+        let picked = pick((2, false), &[(1, true), (2, true)]);
+        assert_eq!(picked, ((2, true), Ok(2), Some(2)));
+    }
+
+    #[test]
+    fn with_no_working_device_of_its_id_the_defaults_error_is_kept() {
+        for listed in [&[][..], &[(1, true)], &[(2, false)]] {
+            let picked = pick((2, false), listed);
+            assert_eq!(picked, ((2, false), Err("cannot be activated"), None));
+        }
+    }
+
+    /// The fallback and the listing on the machine's own devices: the default is
+    /// made to fail once. No stream is opened.
+    #[cfg(windows)]
+    #[test]
+    fn the_default_output_is_found_in_the_list_by_its_id() {
+        let Some(host) = default_host() else { return };
+        let Some(device) = host.default_output_device() else {
+            return;
+        };
+        let wanted = device.id().ok();
+        let failed = std::cell::Cell::new(false);
+        let (_, config, by_id) = or_by_id(
+            "test",
+            device,
+            |device| {
+                if failed.replace(true) {
+                    device.default_output_config()
+                } else {
+                    Err(cpal::Error::new(ErrorKind::BackendError))
+                }
+            },
+            |device| device.id().ok(),
+            || host.devices().ok(),
+        );
+        assert!(config.is_ok(), "{config:?}");
+        assert_eq!(by_id, wanted);
+        assert!(by_id.is_some_and(|id| is_listed(&id)));
+    }
+
+    #[test]
+    fn the_opened_device_is_checked_once_an_interval() {
+        let start = Instant::now();
+        let watch = Watch::new(1, start);
+        let soon = start + CHECK_EVERY / 2;
+        assert!(!watch.gone(soon, |_| panic!("checked too soon")));
+        let later = start + CHECK_EVERY;
+        assert!(!watch.gone(later, |&opened| opened == 1));
+        assert!(!watch.gone(later + CHECK_EVERY / 2, |_| panic!("checked too soon")));
+        assert!(watch.gone(later + CHECK_EVERY, |&opened| opened == 2));
     }
 
     /// A machine that runs the tests may or may not have a sound device; both

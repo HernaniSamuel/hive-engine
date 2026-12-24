@@ -9,6 +9,13 @@
 //! Opening never waits for a permission, so a failure, a refusal among them,
 //! shows later in [`Microphone::state`]. Dropping the microphone releases the
 //! device, also while a browser is still asking the player.
+//!
+//! On native a default microphone that cannot be activated is opened by its id,
+//! as the output is (the docs of [`audio`](crate::audio)). Such a capture does
+//! not follow the default: it stays on its device, so that no other microphone
+//! goes live unasked (ADR 0029). `cpal` may not say that this device went, so
+//! [`Microphone::state`] checks about once a second that it is still among the
+//! active ones, and fails with [`MicrophoneError::NoDevice`] if not.
 
 use std::fmt;
 
@@ -78,7 +85,8 @@ impl Microphone {
         Self(imp::Microphone::open(make))
     }
 
-    /// Where the capture stands now.
+    /// Where the capture stands now. Call it regularly: for a capture opened by
+    /// its device's id, this is also where the device is checked for.
     pub fn state(&self) -> MicrophoneState {
         self.0.state()
     }
@@ -119,12 +127,17 @@ mod imp {
     use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample, SupportedStreamConfig};
 
     use super::{MicrophoneError, MicrophoneState};
-    use crate::audio::{choose_config, default_host, is_loss, is_written};
+    use crate::audio::{
+        Watch, choose_config, default_host, is_listed, is_loss, is_written, or_by_id,
+    };
+    use crate::time::Instant;
 
     pub(super) struct Microphone {
         /// The running stream, held to be closed on drop, or why there is none.
         stream: Result<cpal::Stream, MicrophoneError>,
         errors: Arc<Errors>,
+        /// Set for a capture opened by the device's id.
+        watch: Option<Watch>,
     }
 
     impl Microphone {
@@ -133,11 +146,21 @@ mod imp {
             F: FnMut(&[f32]) + Send + 'static,
         {
             let errors = Arc::new(Errors::default());
-            let stream = start(make, &errors);
-            Self { stream, errors }
+            let (stream, watch) = match start(make, &errors) {
+                Ok((stream, by_id)) => (Ok(stream), by_id.map(|id| Watch::new(id, Instant::now()))),
+                Err(error) => (Err(error), None),
+            };
+            Self {
+                stream,
+                errors,
+                watch,
+            }
         }
 
         pub(super) fn state(&self) -> MicrophoneState {
+            if let Some(watch) = &self.watch {
+                check_listed(watch, &self.errors, Instant::now(), is_listed);
+            }
             match (&self.stream, self.errors.lost.get()) {
                 (Err(error), _) | (Ok(_), Some(error)) => MicrophoneState::Failed(error.clone()),
                 (Ok(_), None) => MicrophoneState::Open,
@@ -149,11 +172,28 @@ mod imp {
         pub(super) fn resume(&self) {}
     }
 
-    /// Opens the default input device and starts it.
+    /// Loses the capture whose device is no longer `listed`. Without this a
+    /// capture could stay open and silent: the thread of `cpal`'s stream waits
+    /// for the device's event and learns of a loss only if one more arrives.
+    fn check_listed<I>(
+        watch: &Watch<I>,
+        errors: &Errors,
+        now: Instant,
+        listed: impl FnOnce(&I) -> bool,
+    ) {
+        if errors.lost.get().is_none() && watch.gone(now, listed) {
+            log::info!("microphone: the device opened is no longer there");
+            // A loss the stream reported meanwhile stays.
+            let _ = errors.lost.set(MicrophoneError::NoDevice);
+        }
+    }
+
+    /// Opens the default input device and starts it. The id comes back too if
+    /// the device was opened by it.
     fn start<F>(
         make: impl FnOnce(u32) -> F,
         errors: &Arc<Errors>,
-    ) -> Result<cpal::Stream, MicrophoneError>
+    ) -> Result<(cpal::Stream, Option<cpal::DeviceId>), MicrophoneError>
     where
         F: FnMut(&[f32]) + Send + 'static,
     {
@@ -161,7 +201,16 @@ mod imp {
         let device = host
             .default_input_device()
             .ok_or(MicrophoneError::NoDevice)?;
-        let config = match device.default_input_config() {
+        // By id, `cpal` watches no default, and the capture moves to no other
+        // device.
+        let (device, default, by_id) = or_by_id(
+            "microphone",
+            device,
+            DeviceTrait::default_input_config,
+            |device| device.id().ok(),
+            || host.devices().ok(),
+        );
+        let config = match default {
             Ok(config) if is_written(config.sample_format()) => config,
             default => {
                 let ranges = device.supported_input_configs()?;
@@ -176,7 +225,7 @@ mod imp {
             _ => build::<i16>(&device, config, errors, take)?,
         };
         stream.play()?;
-        Ok(stream)
+        Ok((stream, by_id))
     }
 
     /// Builds the stream that gives `take` what the device captures.
@@ -339,6 +388,21 @@ mod imp {
                 MicrophoneError::from(busy),
                 MicrophoneError::Device("in use".into())
             );
+        }
+
+        #[test]
+        fn a_capture_whose_device_is_no_longer_listed_is_lost() {
+            let start = Instant::now();
+            let watch = Watch::new(1, start);
+            let errors = Errors::default();
+            let second = std::time::Duration::from_secs(1);
+            check_listed(&watch, &errors, start + second, |_| true);
+            assert_eq!(errors.lost.get(), None);
+            check_listed(&watch, &errors, start + second * 2, |_| false);
+            assert_eq!(errors.lost.get(), Some(&MicrophoneError::NoDevice));
+            check_listed(&watch, &errors, start + second * 3, |_| {
+                panic!("a lost capture was checked")
+            });
         }
 
         #[test]

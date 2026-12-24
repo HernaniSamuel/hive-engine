@@ -751,10 +751,14 @@ run their tests under Miri.
 - `hive_platform::audio::AudioOutput` (`crates/hive-platform/src/audio.rs`,
   feature `audio`): the default sound device, which asks a callback for
   interleaved `f32` samples, on native and web (ADR 0028), and says when it is
-  lost. `hive`'s `client/audio.rs` opens it.
+  lost. A default device that cannot be activated (cpal issue 1402, on Windows)
+  is opened by its id from the host's list, and the output then watches the
+  default itself. `hive`'s `client/audio.rs` opens it.
 - `hive_platform::microphone::Microphone`
   (`crates/hive-platform/src/microphone.rs`, feature `audio`): the capture from
-  the default microphone as mono samples, on native and web (ADR 0029). Its
+  the default microphone as mono samples, on native and web (ADR 0029), opened
+  by id in the same case, and then not following the default but checking that
+  its device is still there. Its
   state says whether it is opening, open or failed; dropping it releases the
   device. On the web it runs `microphone.js`, an `AudioWorklet` processor.
 - `hive_physics::raycast` (`crates/hive-physics/src/raycast.rs`): the first
