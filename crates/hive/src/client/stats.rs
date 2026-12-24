@@ -1,4 +1,8 @@
 //! The once-a-second line of the log: ticks, frames and the worst frame.
+//!
+//! At level `debug`, so off unless asked for (`RUST_LOG=hive=debug`): the write
+//! to stderr happens inside a frame, and now and then took 16.5 ms of one of
+//! `--benchmark` on Windows (issue #28).
 
 use std::time::Duration;
 

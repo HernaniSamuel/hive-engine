@@ -551,7 +551,8 @@ impl<G: Game> App<G> {
             &mut self.metrics,
         );
         if let Some(report) = self.stats.record(now, ticks) {
-            log::info!(
+            // Off by default: see `stats`.
+            log::debug!(
                 "{:.2} s: {} ticks, {} frames, at most {} ticks in one frame",
                 report.seconds,
                 report.ticks,
