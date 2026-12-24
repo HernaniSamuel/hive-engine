@@ -525,7 +525,8 @@ impl<G: Game> App<G> {
             && self.renderer.is_some()
         {
             let size = (self.size.width, self.size.height);
-            let result = run.borrow_mut().frame(now, self.runner.tick(), size);
+            let tick = self.runner.tick();
+            let result = run.borrow_mut().frame(now, tick, size, &self.metrics);
             match result {
                 Ok(false) => {}
                 Ok(true) => {

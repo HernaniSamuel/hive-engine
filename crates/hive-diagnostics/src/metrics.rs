@@ -252,6 +252,16 @@ impl Metrics {
             .filter_map(|series| Some((series.metric, timing_stats(series)?)))
     }
 
+    /// The time of every timing metric recorded in the newest closed frame, in
+    /// name order: what that one frame spent, where [`TimingStats::last`] may
+    /// be of an older one.
+    pub fn last_frame(&self) -> impl Iterator<Item = (Metric, Duration)> + '_ {
+        self.timings.series.iter().filter_map(|series| {
+            let &(frame, time) = series.samples.back()?;
+            (frame + 1 == self.open_frame).then_some((series.metric, time))
+        })
+    }
+
     /// The statistics of every gauge that has a frame in the window, in name
     /// order.
     pub fn gauges(&self) -> impl Iterator<Item = (Metric, GaugeStats)> + '_ {
@@ -302,6 +312,25 @@ mod tests {
     fn frame(metrics: &mut Metrics, base: Instant, at: Duration, time: Duration) {
         metrics.record(A, time);
         metrics.end_frame(base + at);
+    }
+
+    #[test]
+    fn the_last_frame_has_only_what_was_recorded_in_it() {
+        let base = Instant::now();
+        let mut metrics = Metrics::new();
+        assert_eq!(metrics.last_frame().count(), 0);
+        metrics.record(A, ms(1));
+        metrics.record(B, ms(2));
+        metrics.end_frame(base);
+        assert!(metrics.last_frame().eq([(A, ms(1)), (B, ms(2))]));
+        metrics.record(B, ms(3));
+        metrics.end_frame(base + ms(10));
+        // The open frame does not count.
+        metrics.record(B, ms(4));
+        assert!(metrics.last_frame().eq([(B, ms(3))]));
+        metrics.end_frame(base + ms(20));
+        metrics.end_frame(base + ms(30));
+        assert_eq!(metrics.last_frame().count(), 0);
     }
 
     #[test]

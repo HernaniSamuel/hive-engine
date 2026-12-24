@@ -563,6 +563,21 @@ mod tests {
     }
 
     #[test]
+    fn a_streamed_world_is_loaded_whole_however_few_ticks_ran() {
+        let after = |ticks| Screenshot {
+            width: 128,
+            height: 128,
+            ..spec(ticks, 30)
+        };
+        // The only tick asks for the terrain, and what is generated enters the
+        // world at the start of a later one: on any machine, all that is drawn
+        // was waited for.
+        let first = shoot(Streaming, &after(1)).unwrap();
+        assert!(drawn_pixels(&first) > 0);
+        assert_eq!(first, shoot(Streaming, &after(12)).unwrap());
+    }
+
+    #[test]
     fn the_color_is_the_one_after_exactly_the_ticks_asked_at_any_rate() {
         // 1 Hz is the case a clock-driven loop gets wrong: a tick is longer
         // than the 250 ms a frame is clamped to.

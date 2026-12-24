@@ -14,9 +14,11 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
 
+use hive_diagnostics::Metrics;
 use hive_platform::IS_WEB;
 use hive_platform::time::Instant;
 
+use super::panel::FRAME;
 use super::{Config, RunError, fatal, start};
 use crate::{Game, Tick, TickRate};
 
@@ -67,13 +69,21 @@ pub struct BenchmarkReport {
 }
 
 /// One of the slowest frames of a [`BenchmarkReport`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SlowFrame {
     /// How many ticks the simulation had run when the frame was drawn, the
     /// skipped ones included.
     pub tick: Tick,
     /// How long the frame took.
     pub time: Duration,
+    /// The timing metrics recorded in the frame, by name, longest first: which
+    /// part of the engine held its time.
+    ///
+    /// They overlap and do not add up to `time`: `frame.work` holds all the
+    /// loop did (what `time` has beyond it passed outside the frame's work),
+    /// `render` holds the `render.*`, and `worldgen`, `audio.mix` and, in a
+    /// streamed world, `mesh` are work of other threads.
+    pub timings: Vec<(&'static str, Duration)>,
 }
 
 impl BenchmarkReport {
@@ -135,6 +145,10 @@ impl fmt::Display for BenchmarkReport {
         write!(f, "slowest:")?;
         for frame in &self.slowest {
             write!(f, "\n  {} at tick {}", Millis(frame.time), frame.tick.0)?;
+            for (index, (name, time)) in frame.timings.iter().enumerate() {
+                let before = if index == 0 { ": " } else { ", " };
+                write!(f, "{before}{name} {}", Millis(*time))?;
+            }
         }
         Ok(())
     }
@@ -182,7 +196,8 @@ impl BenchmarkRun {
     /// the run is over.
     ///
     /// This is when the frame before it ends, so its time is counted now,
-    /// if it was drawn after more than the skipped ticks.
+    /// if it was drawn after more than the skipped ticks. `metrics` must have
+    /// that frame as the last one closed.
     ///
     /// # Errors
     ///
@@ -193,6 +208,7 @@ impl BenchmarkRun {
         now: Instant,
         tick: Tick,
         window: (u32, u32),
+        metrics: &Metrics,
     ) -> Result<bool, RunError> {
         if self.finished {
             return Ok(true);
@@ -200,9 +216,18 @@ impl BenchmarkRun {
         if let Some((started, ran)) = self.previous.replace((now, tick))
             && ran.0 > self.skip_ticks
         {
+            // Without `frame`, which is recorded in the frame after the one it
+            // measures: here it would be the time of the frame before.
+            let mut timings: Vec<_> = metrics
+                .last_frame()
+                .filter(|&(metric, _)| metric != FRAME)
+                .map(|(metric, time)| (metric.name(), time))
+                .collect();
+            timings.sort_by_key(|&(_, time)| std::cmp::Reverse(time));
             self.frames.push(SlowFrame {
                 tick: ran,
                 time: now.saturating_duration_since(started),
+                timings,
             });
             if ran.0 >= self.end_tick {
                 self.finished = true;
@@ -278,6 +303,8 @@ pub fn benchmark<G: Game>(game: G, benchmark: &Benchmark) -> Result<BenchmarkRep
 
 #[cfg(test)]
 mod tests {
+    use hive_diagnostics::Metric;
+
     use super::*;
 
     const SIZE: (u32, u32) = (1920, 1080);
@@ -304,6 +331,7 @@ mod tests {
             .map(|(time, tick)| SlowFrame {
                 tick: Tick(tick),
                 time: ms(time),
+                timings: Vec::new(),
             })
             .collect()
     }
@@ -366,12 +394,15 @@ mod tests {
             (5, 7),
         ];
         for (tick, takes) in script {
-            assert!(!run.frame(now, Tick(tick), SIZE).unwrap(), "tick {tick}");
+            assert!(
+                !run.frame(now, Tick(tick), SIZE, &Metrics::new()).unwrap(),
+                "tick {tick}"
+            );
             assert_eq!(run.report(), None);
             now += ms(takes);
         }
         // The next frame's start ends the last frame counted.
-        assert!(run.frame(now, Tick(6), SIZE).unwrap());
+        assert!(run.frame(now, Tick(6), SIZE, &Metrics::new()).unwrap());
         let report = run.report().expect("the run is over");
         assert_eq!(report.frames, 4);
         assert_eq!(report.max, ms(7));
@@ -379,9 +410,40 @@ mod tests {
         assert_eq!(report.slowest[0].tick, Tick(5));
 
         // What comes after the end changes nothing.
-        assert!(run.frame(now + ms(900), Tick(9), (1, 1)).unwrap());
+        assert!(
+            run.frame(now + ms(900), Tick(9), (1, 1), &Metrics::new())
+                .unwrap()
+        );
         assert!(run.window_changed((1, 1), true).is_ok());
         assert_eq!(run.report(), Some(report));
+    }
+
+    #[test]
+    fn a_frame_is_given_its_own_timings_longest_first() {
+        const SIM: Metric = Metric::new("sim");
+        const MESH: Metric = Metric::new("mesh");
+        let mut run = BenchmarkRun::new(&spec(0, 2));
+        let mut metrics = Metrics::new();
+        let start = Instant::now();
+        assert!(!run.frame(start, Tick(1), SIZE, &metrics).unwrap());
+        metrics.record(MESH, ms(1));
+        metrics.record(SIM, ms(3));
+        metrics.end_frame(start + ms(4));
+
+        // The loop records `frame` before it hands the frame over.
+        metrics.record(FRAME, ms(5));
+        let second = start + ms(5);
+        assert!(!run.frame(second, Tick(2), SIZE, &metrics).unwrap());
+        metrics.record(MESH, ms(6));
+        metrics.end_frame(second + ms(6));
+
+        metrics.record(FRAME, ms(7));
+        assert!(run.frame(second + ms(7), Tick(3), SIZE, &metrics).unwrap());
+        let report = run.report().expect("the run is over");
+        assert_eq!(report.slowest[0].time, ms(7));
+        // Neither `sim`, of the frame before, nor `frame`.
+        assert_eq!(report.slowest[0].timings, [("mesh", ms(6))]);
+        assert_eq!(report.slowest[1].timings, [("sim", ms(3)), ("mesh", ms(1))]);
     }
 
     #[test]
@@ -390,9 +452,9 @@ mod tests {
         let now = Instant::now();
         let small = (1280, 720);
         // Before that the window may be anything, hidden too.
-        assert!(!run.frame(now, Tick(1), small).unwrap());
+        assert!(!run.frame(now, Tick(1), small, &Metrics::new()).unwrap());
         assert!(run.window_changed((0, 0), true).is_ok());
-        match run.frame(now + ms(5), Tick(2), small) {
+        match run.frame(now + ms(5), Tick(2), small, &Metrics::new()) {
             Err(RunError::WindowSize { wanted, actual }) => {
                 assert_eq!((wanted, actual), (SIZE, small));
             }
@@ -404,7 +466,10 @@ mod tests {
     #[test]
     fn a_window_hidden_or_resized_while_measuring_interrupts() {
         let mut run = BenchmarkRun::new(&spec(2, 3));
-        assert!(!run.frame(Instant::now(), Tick(2), SIZE).unwrap());
+        assert!(
+            !run.frame(Instant::now(), Tick(2), SIZE, &Metrics::new())
+                .unwrap()
+        );
         assert!(run.window_changed(SIZE, false).is_ok());
         for (window, hidden) in [(SIZE, true), ((1920, 1079), false), ((0, 0), false)] {
             assert!(matches!(
@@ -417,7 +482,9 @@ mod tests {
     #[test]
     fn the_reports_text() {
         let budget = Duration::from_micros(16_700);
-        let report = BenchmarkReport::new(&frames([4, 20, 5]), budget);
+        let mut frames = frames([4, 20, 5]);
+        frames[1].timings = vec![("frame.work", ms(19)), ("mesh", ms(12))];
+        let report = BenchmarkReport::new(&frames, budget);
         assert_eq!(
             report.to_string(),
             "frames: 3\n\
@@ -427,7 +494,7 @@ mod tests {
              maximum: 20.00 ms\n\
              over 16.70 ms: 1\n\
              slowest:\n  \
-             20.00 ms at tick 2\n  \
+             20.00 ms at tick 2: frame.work 19.00 ms, mesh 12.00 ms\n  \
              5.00 ms at tick 3\n  \
              4.00 ms at tick 1"
         );

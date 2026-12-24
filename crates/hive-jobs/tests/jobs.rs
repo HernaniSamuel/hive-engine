@@ -234,6 +234,30 @@ fn dropping_an_inline_pool_drops_the_queued_jobs_unrun() {
 }
 
 #[test]
+fn dropping_a_group_that_is_not_the_last_handle_leaves_its_queued_jobs_to_run() {
+    for jobs in pools() {
+        let ran = Arc::new(AtomicUsize::new(0));
+        let mut dropped = jobs.group();
+        for _ in 0..3 {
+            let ran = Arc::clone(&ran);
+            dropped.submit(move || ran.fetch_add(1, Ordering::SeqCst));
+        }
+        drop(dropped);
+
+        // Jobs start in the order they were submitted, but on threads a later
+        // one may end first, so the count is waited for.
+        let mut other = jobs.group();
+        other.submit(|| 7);
+        assert_eq!(drain(&mut other), [7], "only its own result");
+        let start = Instant::now();
+        while ran.load(Ordering::SeqCst) < 3 {
+            assert!(start.elapsed() < HANG, "a job of the dropped group is lost");
+            thread::yield_now();
+        }
+    }
+}
+
+#[test]
 fn a_group_keeps_the_pool_alive() {
     for jobs in pools() {
         let mut group = jobs.group();

@@ -210,10 +210,10 @@ The client joins them (`hive`, `client/audio.rs`). Before the ticks of each
 frame it opens the microphone while the `audio` setting `microphone` is on (off
 at every start), the loop is awake and the sound output is open, and reports
 the loudness: zero until the open microphone has measured one. Falling asleep
-or hidden releases the device at once. A refused or lost microphone, an output
-that will never open and an output lost while the setting is on turn the
-setting off, so that only the player turns it on again. The gauge `audio.voice`
-is the loudness in percent. Screenshots and benchmarks open no microphone.
+or hidden releases the device at once. A refused or lost microphone (one lost
+just before the release included), an output that will never open and an output
+lost while the setting is on turn the setting off, so that only the player turns
+it on again. The gauge `audio.voice` is the loudness in percent. Screenshots and benchmarks open no microphone.
 
 A game declares **textures** in `init` with `Setup::texture(&TextureDef)` (a
 name, the bytes of a PNG and, optionally, the path they came from, ADR 0016;
@@ -637,7 +637,7 @@ without decorations of `size` physical pixels. It closes by itself after
 `skip_ticks + ticks` ticks and returns a `BenchmarkReport` of the frames drawn
 after the skipped ticks (a frame's time is the gap to the next redraw): mean,
 median, 99th percentile, maximum, the frames over `budget` and the five slowest
-with their tick. Its `Display` is the report as text. A window that does not
+with their tick and the timing metrics recorded in them. Its `Display` is the report as text. A window that does not
 have the size when the skipped ticks end is `RunError::WindowSize`; one closed
 before the end, or hidden or resized while frames are measured, is
 `RunError::Interrupted`; on the web the call is `RunError::Unsupported`.
