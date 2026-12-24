@@ -33,11 +33,16 @@ pub struct AudioSettings {
     /// The seconds the echo lasts per metre of mean distance to the blocks
     /// around, 0 to 1.
     pub echo_per_metre: f32,
+    /// Whether the player lets the microphone be captured and echoed
+    /// (ADR 0029). Only whoever opens the device reads it.
+    pub microphone: bool,
+    /// What the microphone's samples are multiplied by.
+    pub microphone_gain: MicrophoneGain,
 }
 
 impl Default for AudioSettings {
-    /// Everything on, at full volume, with the echo of issue #35's milder
-    /// proposal.
+    /// Every sound on, at full volume, with the echo of issue #35's milder
+    /// proposal, and the microphone off at 100 % of gain.
     fn default() -> Self {
         Self {
             volume: Volume::Full,
@@ -46,6 +51,8 @@ impl Default for AudioSettings {
             echo_level: LEVEL,
             echo_shortest: SHORTEST,
             echo_per_metre: PER_METRE,
+            microphone: false,
+            microphone_gain: MicrophoneGain::Full,
         }
     }
 }
@@ -159,6 +166,33 @@ impl Volume {
             2 => Self::Half,
             3 => Self::ThreeQuarters,
             _ => Self::Full,
+        }
+    }
+}
+
+/// How much louder or quieter the microphone is taken, as microphones differ a
+/// lot: it scales the echo and the loudness alike.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MicrophoneGain {
+    /// 50 %.
+    Half,
+    /// 100 %.
+    #[default]
+    Full,
+    /// 200 %.
+    Double,
+    /// 400 %.
+    Quadruple,
+}
+
+impl MicrophoneGain {
+    /// What the microphone's samples are multiplied by.
+    pub const fn factor(self) -> f32 {
+        match self {
+            Self::Half => 0.5,
+            Self::Full => 1.0,
+            Self::Double => 2.0,
+            Self::Quadruple => 4.0,
         }
     }
 }

@@ -198,6 +198,14 @@ taken, or that tick's again when nothing was reported, so the ticks of one
 frame agree; losing the focus does not change it. Nothing in the client reports
 one yet, so it is zero there.
 
+The samples themselves go only to the mixer. `hive-audio` takes them from the
+capture's thread through a ring of atomics that neither side waits on
+(`Voices::microphone` gives a `MicrophoneJack`, whose `connect` gives the
+`MicrophoneFeed` that writes), reads it at a speed corrected by at most 0.5 %
+to join the two devices' clocks, gives it to the reverb and nothing else, and
+measures its loudness (`Voices::take_loudness`). Nothing captures a microphone
+yet.
+
 A game declares **textures** in `init` with `Setup::texture(&TextureDef)` (a
 name, the bytes of a PNG and, optionally, the path they came from, ADR 0016;
 `hive::texture!(name, path)` embeds a file of the game's crate) and gets a
@@ -726,7 +734,9 @@ run their tests under Miri.
   says how each is heard, and `Mixer::render` (`mixer.rs`), which fills the
   device's buffers without locking or allocating. The reverb is a feedback
   delay network (`reverb.rs`), and `Room` (`room.rs`) gives its wet level and
-  decay time from rays the caller casts and the echo settings of `AudioSettings`; `cargo bench -p hive-audio` times a
+  decay time from rays the caller casts and the echo settings of `AudioSettings`.
+  The player's voice comes in by `microphone.rs` (ADR 0029): the ring, the
+  capture's end and the mixer's reader of it; `cargo bench -p hive-audio` times a
   buffer. `hive` drives it from `crates/hive/src/client/audio.rs`, which also
   says when a sound is behind blocks (`occluded`).
 - `hive_platform::audio::AudioOutput` (`crates/hive-platform/src/audio.rs`,

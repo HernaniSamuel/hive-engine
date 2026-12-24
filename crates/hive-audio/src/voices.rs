@@ -9,6 +9,7 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use glam::{Quat, Vec3};
 use hive_assets::SoundClip;
 
+use crate::microphone::MicrophoneJack;
 use crate::mixer::Mixer;
 use crate::settings::AudioSettings;
 use crate::shared::{SLOTS, Shared, Start, Targets};
@@ -172,8 +173,21 @@ impl Voices {
         true
     }
 
-    /// Tells the mixer how every sound under way is heard now, with the volume
-    /// and the reverb. Call it once a frame. `occluded` is as in
+    /// Where to plug a microphone in; what an older one feeds is no longer
+    /// heard, and its loudness is forgotten.
+    pub fn microphone(&mut self) -> MicrophoneJack {
+        MicrophoneJack::plug(&self.shared)
+    }
+
+    /// The highest loudness of the microphone since the last call, from 0 to
+    /// 1: the RMS of 10 ms of its samples, after the gain. `None` if nothing
+    /// was measured.
+    pub fn take_loudness(&mut self) -> Option<f32> {
+        self.shared.microphone.take_loudness()
+    }
+
+    /// Tells the mixer how every sound under way is heard now, with the volume,
+    /// the reverb and the microphone's gain. Call it once a frame. `occluded` is as in
     /// [`Voices::play`], asked once for each sound under way.
     pub fn update(
         &mut self,
@@ -187,6 +201,9 @@ impl Voices {
             .wet
             .store(if settings.reverb { room.wet } else { 0.0 });
         self.shared.decay.store(room.decay);
+        self.shared
+            .microphone
+            .set_gain(settings.microphone_gain.factor());
         for (slot, source) in self.shared.slots.iter().zip(&self.sources) {
             // A slot the mixer frees right after this gets targets nobody
             // reads: the next sound stores its own.
@@ -245,7 +262,7 @@ fn targets(view: Vec3, volume: f32, muffled: bool) -> Targets {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::Volume;
+    use crate::settings::{MicrophoneGain, Volume};
 
     const HERE: Hearing = Hearing {
         position: Vec3::ZERO,
@@ -297,6 +314,22 @@ mod tests {
         settings.reverb = false;
         voices.update(&HERE, &settings, room, |_| false);
         assert!(close(voices.shared.wet.load(), 0.0));
+    }
+
+    #[test]
+    fn update_passes_the_microphones_gain_on() {
+        let (mut voices, _mixer) = channel(48_000);
+        let settings = AudioSettings {
+            microphone_gain: MicrophoneGain::Quadruple,
+            ..AudioSettings::default()
+        };
+        let mut feed = voices.microphone().connect(48_000);
+        // The gain is 100 % before the first update.
+        feed.write(&[0.1; 480]);
+        assert!(close(voices.take_loudness().unwrap(), 0.1));
+        voices.update(&HERE, &settings, RoomSound::default(), |_| false);
+        feed.write(&[0.1; 480]);
+        assert!(close(voices.take_loudness().unwrap(), 0.4));
     }
 
     #[test]

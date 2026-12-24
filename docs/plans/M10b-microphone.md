@@ -274,7 +274,7 @@ Dependencies:
     `client` is the gate `headless`.
 
 ## 4. feat(audio): echo a voice fed from another thread
-- Status: todo
+- Status: done
 - Changes: `hive-audio` (`microphone.rs`, `shared.rs`, `voices.rs`, `mixer.rs`,
   `settings.rs`, `metrics.rs`, the benchmark, crate docs); ARCHITECTURE.md, "Simulation and
   presentation" and "Where to start reading". The two new settings are not
@@ -284,6 +284,48 @@ Dependencies:
   is its RMS and a short peak is not lost; samples not finite; feed and mixer on two
   threads. The benchmark fills the ring past `target` and asserts that the voice sounds
   before it measures, and keeps feeding it.
+- Decisions:
+  - `cargo bench -p hive-audio`, development machine: `mix/64_voices` 389 and 390 µs before
+    this step (two runs of 70ff430), 383 µs after; `mix/64_voices_and_microphone` 385 µs.
+    The voice's cost is within the noise between runs, and both are under 1 ms.
+  - `microphone.rs` holds the whole voice: the shared state (`Capture`, a field of
+    `Shared`), the jack, the feed and the mixer's `Reader`, so the two sides of the ring
+    are read in one place.
+  - The voice goes into `send` with a gain of 1, as a sound of volume 1 at the ears does,
+    and follows the master volume through the reverb, as any echo.
+  - "The 10 ms ramp" is the mixer's own (`approach`, a time constant of 10 ms), so a fade
+    to exact 0 takes some 90 ms. A linear ramp of 10 ms would be a second kind of ramp.
+  - The reader reads only with 2 samples or more waiting and no more than the ring holds,
+    else it holds the last one: one rule for a dry ring, a lapped one and a count read
+    out of order. More than the ring holds while playing is a backlog.
+  - A start reads from exactly `target` behind the writer, skipping any excess, as the
+    jump of a backlog does; the mean then starts true and the correction at 0.
+  - A dropped feed fades out while it reads on; a replaced one holds its last sample, since
+    what follows in the ring is the newer feed's. Neither grows the margin. A new
+    generation also resets the margin and the largest `render`.
+  - The margin grows only when the ring runs dry while playing.
+  - `write` stores the rate with the samples, not `connect`: a jack that was replaced
+    before it connected then changes nothing.
+  - The check of the generation is at the start of `write`: a `write` under way on another
+    thread while `Voices::microphone` is called may still land. It costs at most one block
+    of the old feed, clamped like any; `hive` drops the old capture before the next.
+  - The loudness is an atomic of the float's bits plus 1, 0 for none: `fetch_max` and
+    `swap`, with no loop of our own. Its window is `rate / 100` samples and carries over
+    from one `write` to the next; a window not finished is not reported.
+  - The gain is 100 % until the first `Voices::update`.
+  - `target` is at least 2 samples, what interpolation needs.
+  - `MicrophoneGain` has only `factor()`: the names and the index the panel needs come in
+    step 6 with the listing, or they would be dead code now.
+  - `Debug` of the shared state leaves the samples out: they are the player's voice.
+  - The reader's tests are in `microphone.rs` and look at what it adds to `send`: in the
+    mixer's output only the echoes are heard, whose tails would hide a gap or a click.
+    `tests/mixer.rs` has what is heard through the public API.
+  - The bound on a step is the sine's slope at the fastest speed plus the ramp's step. A
+    backlog is written in blocks of 480, as a slow frame finds it: one long `write` would
+    raise the target instead.
+  - The benchmark feeds its voice at 44.1 kHz, so it is resampled, asserts it is heard
+    before the 64 sounds start, and writes one more block in the setup of each iteration,
+    outside what is measured.
 
 ## 5. feat(platform): capture the microphone
 - Status: todo
