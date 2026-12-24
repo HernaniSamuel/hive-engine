@@ -6,8 +6,8 @@ use std::time::Duration;
 use hive_jobs::Jobs;
 
 use crate::{
-    ActionDef, Frame, Game, ParamDef, PresentInput, Setup, SetupError, TextureDef, Tick, TickInput,
-    TickRate, World,
+    ActionDef, Frame, Game, ParamDef, PresentInput, Setup, SetupError, SoundDef, SoundPlay,
+    TextureDef, Tick, TickInput, TickRate, World,
 };
 
 /// A [`Game`] after `init`, with the [`World`] its blocks live in, advancing
@@ -21,6 +21,7 @@ pub struct Simulation<G: Game> {
     actions: Vec<ActionDef>,
     params: Vec<ParamDef>,
     textures: Vec<TextureDef>,
+    sounds: Vec<SoundDef>,
     world: World,
     /// The pool that generates the world's terrain.
     jobs: Jobs,
@@ -35,6 +36,7 @@ impl<G: Game + fmt::Debug> fmt::Debug for Simulation<G> {
             .field("actions", &self.actions)
             .field("params", &self.params)
             .field("textures", &self.textures)
+            .field("sounds", &self.sounds)
             .field("world", &self.world)
             .finish_non_exhaustive()
     }
@@ -42,8 +44,8 @@ impl<G: Game + fmt::Debug> fmt::Debug for Simulation<G> {
 
 impl<G: Game> Simulation<G> {
     /// Runs [`Game::init`] with a [`Setup`] for `rate`, keeps the actions,
-    /// parameters and textures it declared, and makes the empty [`World`] of
-    /// the blocks it declared (ADR 0013).
+    /// parameters, textures and sounds it declared, and makes the empty
+    /// [`World`] of the blocks it declared (ADR 0013).
     ///
     /// # Errors
     ///
@@ -64,7 +66,8 @@ impl<G: Game> Simulation<G> {
             actions: declared.actions,
             params: declared.params,
             textures: declared.textures,
-            world: World::new(declared.blocks, &jobs),
+            world: World::new(declared.blocks, &jobs).with_sounds(declared.sounds.len()),
+            sounds: declared.sounds,
             jobs,
         })
     }
@@ -136,6 +139,20 @@ impl<G: Game> Simulation<G> {
     /// [`TextureId`]: crate::TextureId
     pub fn textures(&self) -> &[TextureDef] {
         &self.textures
+    }
+
+    /// The sounds the game declared, in the order of their [`SoundId`]s, with
+    /// their files as declared: not decoded, and not checked.
+    ///
+    /// [`SoundId`]: crate::SoundId
+    pub fn sounds(&self) -> &[SoundDef] {
+        &self.sounds
+    }
+
+    /// Moves the sounds the game asked for to the end of `out`; see
+    /// [`Runner::take_sounds`](crate::Runner::take_sounds).
+    pub(crate) fn take_sounds(&mut self, out: &mut Vec<SoundPlay>) {
+        self.world.take_sounds(out);
     }
 
     /// The world, read-only: what the game wrote in its ticks so far.

@@ -213,6 +213,17 @@ registry and versions stay behind it for engine systems, which `hive` reaches
 through a `pub(crate)` accessor. `Simulation::world()` and `Runner::world()`
 read it from outside.
 
+A game declares **sounds** in `init` with `Setup::sound(&SoundDef)` (a name and
+the bytes of a WAV file, ADR 0027; `hive::sound!(name, path)` embeds one) and
+gets a `SoundId` for each, from 0, at most 1024, with their own names.
+`Simulation::sounds()` gives the definitions. In `tick` it asks with
+`World::play_sound(&SoundPlay)` for one to be played once at a position, with a
+volume (clamped to 0..=4) and a pitch (0.25..=4); `PlayError` for an unknown
+sound or a number that is not finite. The call only records the request. Whoever
+runs the loop takes them with `Runner::take_sounds`, in any build; they wait
+through any number of ticks, at most 256, and further ones are dropped. A game
+cannot read them back. The client does not decode or play them yet.
+
 A game finds the block a player looks at with `World::raycast(&Ray) ->
 Option<RayHit>` (ADR 0022): the first block that is not air, its distance and
 the block crossed just before it, where a new block goes. The ray ends, with no

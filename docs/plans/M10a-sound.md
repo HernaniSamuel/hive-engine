@@ -234,12 +234,32 @@ Dependencies:
     one cannot reserve gigabytes; a test checks that such a file is refused.
 
 ## 2. feat(hive): let games declare and play sounds
-- Status: todo
+- Status: done
 - Changes: `hive` (`sound.rs`, `setup.rs`, `world.rs`, `simulation.rs`, `runner.rs`,
   `lib.rs`); ARCHITECTURE.md, "Simulation and presentation".
 - Tests: ids in order; every setup error; unknown and not finite requests are refused;
   volume and pitch are clamped; requests of several ticks are taken once, in order; the
   257th is dropped; it builds without `client`, and `headless` passes.
+- Decisions:
+  - `RunError::Sound` and the re-export of `SoundError` are left to step 6, which decodes the
+    files and lists `client.rs` and the test of a broken WAV. Until then the client neither
+    decodes sounds nor takes requests, which stop at 256.
+  - `sound.rs` also holds the waiting requests (`SoundRequests`, `pub(crate)`), with the
+    checks, the clamps and the cap, so `World` only delegates and the rules are tested
+    where they are.
+  - `Setup` keeps the sounds and checks their names itself, with `hive_world::is_valid_name`
+    and a `hive:` prefix test: the registry of `hive-world` is for what the world stores.
+    The order of the checks is that of textures.
+  - `World::new` keeps its signature; the simulation adds the number of declared sounds
+    with `with_sounds`, so that the existing callers, none of which has sounds, are not touched.
+  - `NotFinite` covers the volume and the pitch too, not only the position: an infinite one
+    is refused, not clamped. An unknown id is reported before a number that is not finite.
+  - A request is checked before the cap, so a full list still returns errors.
+  - `SoundId::index()` and `Simulation::sounds()` are public, as `TextureId::index` and
+    `textures()` are: the sandbox's tests of step 7 need to tell sounds apart and decode
+    every file.
+  - `SetupError::DuplicateName` and `ReservedNamespace` now say that sounds are a kind of
+    content too; `game.rs`, not in the step's list, names them in `init`'s docs.
 
 ## 3. feat(audio): mix sounds
 - Status: todo
