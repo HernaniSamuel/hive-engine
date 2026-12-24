@@ -35,6 +35,18 @@ coordinate in a format (M9 physics, M11 saves, M12 the module API, phase 4 the
 network) weighs this, and its planner records how it keeps larger scales
 possible.
 
+**Intention: games set the engine's values, while they run.** Sound, lighting,
+physics and the rest have good defaults, and a game may change them at any
+moment to look, sound and feel as it wants: from M12 on, from its WebAssembly
+module, with as much freedom as possible. Today most can be changed only on the
+debug panel. Each milestone that adds a value worth tuning makes it a setting
+with a default and a range, not a constant buried in the code, and its planner
+records which values a game may set, how the Game API would reach them, and
+which stay out and why: what is the player's alone (the microphone is off until
+the player turns it on, ADR 0029), and what the simulation's determinism
+depends on (ADR 0004), which may change only through the tick. M12 gives the
+API its form.
+
 ## Phase 0 — Foundation
 
 - [x] **M0 Window.** Workspace with `hive`, `hive-platform`, `hive-render`, `examples/sandbox`; a test that checks the layer rule of ARCHITECTURE.md; the main loop with a fixed simulation tick apart from frames, and input turned into commands (ADR 0004).
