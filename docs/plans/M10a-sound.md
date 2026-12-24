@@ -1,0 +1,274 @@
+# Plan: M10a Sound
+
+Status: Approved
+ADRs: 0027, 0028 (build on 0003, 0004, 0012, 0013, 0016, 0017, 0022)
+Implementer model: sonnet
+Goal: positional sound that follows the camera, on desktop and web: footsteps, blocks broken and placed, muffled behind blocks, with reverb from the surroundings.
+
+You hear (`cargo run -p sandbox`, and in a browser after the first click):
+- Steps as you walk, quicker when you run, different on stone, dirt, brick and grass;
+  a louder one when you land from a height.
+- A block breaking or being placed, from where it is: turn, and it moves around you.
+- T makes the targeted block tick once a second, until T again: walk around it to hear
+  direction and distance, and put a wall between to hear it go dull.
+- Dig into a hill: your steps start to echo, and stop when you come out.
+- The panel's new group `audio`: `volume`, `reverb`, `occlusion`.
+
+No picture changes except `panel` and `streaming`, by the new group and metrics.
+
+Done when:
+- The gate passes; the reference images are unchanged.
+- Tests that render the mixer and measure it: a sound on the right is louder on the
+  right; twice as far is half as loud, within 5 %; a muffled one loses more at
+  5 kHz than at 200 Hz; the reverb's decay is the time asked, within 20 %: an impulse
+  into the network, its whole band, and the time at which Schroeder's backward integral
+  of the output's energy crosses -60 dB. (Simulated for the review: 0.29, 0.86 and 2.56 s
+  for 0.3, 1 and 3; the low-pass in the loop makes it a little short.)
+- `cargo bench -p hive-audio`: `mix/64_voices`, 480 samples (10 ms) at 48 kHz with
+  reverb, under 1 ms on the development machine.
+- Manual, by the owner, on desktop and in a browser: everything under "You hear"; no
+  clicks or gaps while walking; sound survives switching the output device (desktop),
+  minimizing and restoring; `audio` on the panel has a mean under 0.2 ms walking on the
+  terrain, desktop, release build; a machine or browser with no sound output runs.
+
+Out of scope:
+- Microphone, its echo and its loudness for the game: M10b.
+- Sounds that loop, stop or move, music and ambience: no milestone yet (ADR 0027).
+- Compressed formats, hot reload of sounds: when a game has sounds that need them.
+- How much each block absorbs sound; sound bending around corners; delay between the
+  ears, Doppler: no milestone yet.
+- Mixing off the main thread on the web: only if glitches are heard (ADR 0028).
+
+Defaults taken without asking:
+- 64 sounds at once; one more is not played. Heard up to 48 m.
+- Volume 100 %, reverb and occlusion on. The volume is not saved (settings are not).
+- T for the beacon, a test tool of the sandbox that the roadmap does not name.
+- Sound pauses with the simulation, when the window is minimized or hidden.
+- Benchmarks and screenshots open no sound output.
+- `hound` reads the WAV files: no dependencies, and it handles their many headers.
+
+## Design
+
+**`hive-assets`, `sound.rs`.** `SoundClip { samples: Arc<[f32]>, rate: u32 }` with
+`from_wav(&[u8]) -> Result<SoundClip, SoundError>`: PCM, 16 bits, one channel, 8000 to
+96 000 Hz, at least one sample; samples are divided by 32 768.
+
+**`hive`, Game API** (headless too), `sound.rs`:
+
+```rust
+pub struct SoundDef { pub name: String, pub wav: Vec<u8> }
+pub struct SoundId(u16);                    // declaration order, at most 1024
+pub struct SoundPlay {
+    pub sound: SoundId,
+    pub position: Vec3,
+    pub volume: f32,                        // clamped to 0..=4; scales the file
+    pub pitch: f32,                         // clamped to 0.25..=4; 2 is an octave up
+}
+pub enum PlayError { UnknownSound(SoundId), NotFinite }
+impl Setup { pub fn sound(&mut self, def: &SoundDef) -> Result<SoundId, SetupError>; }
+impl World { pub fn play_sound(&mut self, play: &SoundPlay) -> Result<(), PlayError>; }
+```
+
+`SetupError` gains `TooManySounds`; the other errors are those of textures. `World`
+keeps at most 256 requests; a further one is dropped and `play_sound` still returns `Ok`.
+`Runner::take_sounds(&mut self, out: &mut Vec<SoundPlay>)`, public and in every build,
+appends them to `out` and forgets them, for the client, tests of games (the sandbox's) and later a server; a game
+has no way to read them in `tick`. Unlike the moves, a tick does not
+clear them, since a frame can run several ticks. `RunError` gains
+`Sound { name, error }`, found before the window opens; `screenshot` does not decode
+sounds. `hive::sound!(name, path)` is `texture!` without the path.
+
+**`hive-audio`** (layer 2; depends on `hive-assets`, `hive-diagnostics`, glam).
+`channel(rate: u32) -> (Voices, Mixer)`: `Voices` stays on the main thread, `Mixer`
+goes to the device. They share, in an `Arc`:
+- 64 slots of atomics: `busy`, and the targets `left`, `right`, `cutoff` and `send`,
+  `f32` as bits. `Voices` claims a slot that is not busy, stores its targets, sets
+  `busy` (release), then queues the start; the mixer clears it when the sound ends.
+- the targets of the master volume and of the reverb's wet level and decay time.
+
+A start (slot, `SoundClip`, samples to advance per output sample) goes through a
+`std::sync::mpsc::sync_channel` of 64, sent with `try_send`; if that fails the slot is
+freed. The clips also live in the app's list, which outlives the mixer's copies, so the
+mixer never frees one. Relaxed atomics are enough for the targets: one read half
+updated lasts one block, and the ramp hides it.
+
+*`Voices`* (main thread):
+- `play(&SoundClip, position, volume, pitch, &Hearing, &AudioSettings, occluded)` ignores a
+  sound beyond 48 m. It computes the targets, occlusion included, before it queues the
+  start, so a sound behind a wall is dull from its first sample.
+- `update(&Hearing, &AudioSettings, RoomSound, occluded)`, once a frame, stores new targets
+  for every busy slot, the volume and the reverb (wet 0 with `reverb` off).
+- `Hearing` is the camera's position and rotation, `RoomSound` the wet level and decay time
+  `Room` gives, and `occluded` an `impl FnMut(Vec3) -> bool`.
+
+With `v` the source in the camera's axes and `d` its distance:
+- gain `g = volume * max(0, 1 - (d / 48)²) / max(d, 1)`;
+- pan `p = v.x / max(d, 1)`, `left = g cos((p + 1) π/4)`, `right = g sin((p + 1) π/4)`;
+- `send = g`, which occlusion leaves alone: the room still carries the sound;
+- occluded: `left` and `right` × 0.4 and `cutoff` 800 Hz; else `cutoff` 20 kHz.
+
+"Twice as far is half as loud" is tested from 1 to 2 m, where the first factor
+matters by 0.13 %.
+
+*`Room`* (main thread) keeps the distance hit, or none, of 32 directions spread evenly
+over the sphere (a Fibonacci lattice). `probe(cast: impl FnMut(Vec3) -> Option<f32>)`
+refreshes the next 4, once a frame. With `f` the fraction that hit within 32 m and `m`
+their mean distance: wet `0.5 * clamp((f - 0.55) / 0.4, 0, 1)`, decay time `clamp(0.2 *
+m, 0.3, 3.0)` seconds. In the open the ground alone gives `f` near 0.5, so nothing is
+heard. With no hit at all (open sky, chunks not loaded, directions not cast yet) wet is
+0 and the decay time 0.3, never 0/0. `m` stands for the volume over the surface of
+Sabine's formula. The constants are starting points the owner tunes by ear.
+
+*`Mixer::render(&mut self, out: &mut [f32], channels: usize)`* fills interleaved
+samples. Per voice: linear interpolation at an `f64` position; a one-pole low-pass (`a =
+1 - exp(-2π cutoff / rate)`). Gains, cutoffs and the volume approach their targets with
+a time constant of 10 ms (a new voice starts at them), the wet level and the gains of
+the reverb's lines with one of 100 ms, so nothing jumps. The reverb is a feedback delay
+network: 8 lines of 1031, 1327, 1523, 1801, 2053, 2311, 2617 and 2903 samples at 48 kHz,
+scaled to the rate; feedback `x_i - (2/8) Σx`; each line with gain `10^(-3 length /
+(decay * rate))` and a 5 kHz low-pass. Its input is the sum of each voice's sample ×
+`send`, taken before the voice's low-pass, and enters every line × `1/√8`. Each side
+adds wet × 0.5 × the sum of its lines, even ones left and odd ones right, to the dry
+sound, before the volume. Values under 1e-15 become 0 (denormals are slow), and a silent
+network is skipped; one that starts from silence takes the wet level and line gains at
+their targets, with no ramp. The sum times the volume passes unchanged up to 0.8 and bends
+smoothly towards 1 above it (`0.8 + 0.2 tanh((x - 0.8) / 0.2)`). One channel gets the
+mean of the two; channels past the second get silence. `render` neither allocates, locks
+nor panics.
+
+*`AudioSettings`* (group `audio`): `volume`, a choice of off, 25, 50, 75 and 100 %;
+`reverb` and `occlusion`, toggles. Metrics: `audio`, the frame's time for all of this on
+the main thread; `audio.mix`, the longest `render` since the last frame; the gauge
+`audio.voices`.
+
+**`hive-platform`, `audio.rs`** (feature `audio`).
+
+```rust
+impl AudioOutput {
+    /// Opens the default device; `make` gets its sample rate and gives what fills
+    /// a buffer of interleaved samples, for a number of channels.
+    pub fn open<F>(make: impl FnOnce(u32) -> F) -> Result<Self, AudioError>
+    where F: FnMut(&mut [f32], usize) + Send + 'static;
+    pub fn set_playing(&self, playing: bool);
+    pub fn is_lost(&self) -> bool;          // the device went away: open again
+    pub fn take_longest_fill(&self) -> Duration;
+}
+```
+
+It takes the device's default configuration if that is `f32`, else the first `f32` or
+`i16` one, converting through a buffer that grows only at the first call. cpal's
+`DeviceNotAvailable` and `StreamInvalidated` set the lost flag (on Windows a change of
+the default device arrives so); its other errors are logged once each. On the web
+`set_playing(true)` also resumes a context the browser suspended.
+
+**`hive`, `client/audio.rs`.** Owns the clips, the output, `Voices` and `Room`.
+- Opens when the renderer is ready (opening took 32 ms on the development machine); on
+  the web (`IS_WEB`) at the first key or mouse press instead, and each later press
+  calls `set_playing(true)` again while the window is awake.
+- Failing to open is logged once and the game runs in silence. A lost output is opened
+  again, with a new mixer, at most once a second and 5 times in a row, then given up
+  with a log line; the count starts again once an output has lasted 10 s. Sounds under
+  way are lost.
+- Each frame, after `present`: probe the room, take the requests and start them, update
+  the voices. Requests are taken and discarded while there is no output.
+- `occluded`: rays go from the camera to the source and to the centres of the faces of the
+  source's cell that are turned to the camera (at most 3); the source is muffled if every
+  one is blocked. One is blocked when, with a reach 0.05 short of its point, it hits a
+  block other than the source's own. The faces keep a block broken in view clear: the ray
+  to the middle of its hole often crosses the block beside it. The 0.05 does the same for
+  the ground under a footstep. A camera inside a block hears everything muffled, on purpose.
+- Plays while the loop is neither asleep nor hidden.
+
+**Sandbox.** `scripts/make-sounds.mjs` (Node, which the gate needs already) writes
+`examples/sandbox/assets/sounds/`: per material two steps (0.2 s) and a break (0.35 s),
+12 files at 44.1 kHz, at most 31 KB each, from filtered noise and short decaying tones
+with a fixed seed, so running it again gives the same bytes. `.gitattributes` marks
+`*.wav` binary. `sounds.rs`:
+- *Steps*: walking on the ground adds the horizontal distance moved; at 2.2 m it
+  subtracts 2.2, so nothing is lost at any tick rate, and plays a step of the block
+  under the feet (the one under the middle, else the first that is not air under the
+  box), at the feet, volume 0.5. The two files alternate and the pitch varies within ±10
+  % by a counter kept in the state, not by a clock.
+- *Landing*: touching the ground `h` below the highest point since leaving it plays a
+  step and starts the distance again, if `h` is at least 0.5 m: at volume 0.5 below 2 m
+  (a jump on flat ground is 1.25), and `min(0.4 + h / 10, 1)` from there. Heights,
+  unlike the last tick's speed, do not depend on the tick rate. Standing still, flying
+  and a playing flight make no steps.
+- *Break* plays the broken block's sound at its centre; *place* the placed block's, at
+  pitch 1.4.
+- *Beacon*: T (`sandbox:beacon`) puts it at the targeted block, or takes it away if
+  there is one. At once, and then every second, it plays the break sound of the block
+  there now, at its centre and volume 1; it goes when a loaded chunk has air there
+  (broken, or the terrain changed), and is silent while its chunk is not
+  loaded (`World::is_loaded`, which games have since M7). Only
+  one at a time. Without it nothing in the sandbox would be heard from behind a wall: a
+  player breaks only what is in view.
+
+Web: the same code; `cpal` with its feature `wasm-bindgen`.
+
+Dependencies:
+- `cpal` 0.18.2, feature `wasm-bindgen`, used by `hive-platform` (feature `audio`): the
+  sound device, native and web (built for `wasm32-unknown-unknown` while planning).
+- `hound` 3.5.1, used by `hive-assets`: reads WAV; pure Rust, no dependencies.
+
+## 1. feat(assets): decode sounds
+- Status: todo
+- Changes: `hive-assets` (`sound.rs`, crate docs), `Cargo.toml`; ARCHITECTURE.md, crate map.
+- Tests: samples and rate come back from a WAV written in the test; stereo, 8 and 24 bits,
+  float, an empty file, a cut one and rates out of range are refused, each with its error.
+
+## 2. feat(hive): let games declare and play sounds
+- Status: todo
+- Changes: `hive` (`sound.rs`, `setup.rs`, `world.rs`, `simulation.rs`, `runner.rs`,
+  `lib.rs`); ARCHITECTURE.md, "Simulation and presentation".
+- Tests: ids in order; every setup error; unknown and not finite requests are refused;
+  volume and pitch are clamped; requests of several ticks are taken once, in order; the
+  257th is dropped; it builds without `client`, and `headless` passes.
+
+## 3. feat(audio): mix sounds
+- Status: todo
+- Changes: `hive-audio`, new (`voices.rs`, `mixer.rs`, crate docs, benchmark), without the
+  reverb: `RoomSound` is defined here and `update` stores it, unused until step 4; ARCHITECTURE.md, crate map and "Where to start reading".
+- Tests: those of "Done when" but the reverb's; behind and ahead are centred; pitch 2
+  ends in half the time and doubles the frequency; a clip of another rate keeps its
+  frequency; a slot is free again after its sound; a sound that starts occluded has no
+  bright first block; the 65th sound is not played; a jump in a target makes no step
+  between samples above what a 10 ms ramp gives; output stays within ±1 with 64 loud
+  voices; 1, 2 and 6 channels.
+
+## 4. feat(audio): add reverb from the surroundings
+- Status: todo
+- Changes: `hive-audio` (`reverb.rs`, `room.rs`, `mixer.rs`, crate docs, the full `mix/64_voices` benchmark).
+- Tests: the decay of "Done when" at 0.3, 1 and 3 s and at 44.1 and 48 kHz; it is stable
+  for 30 s of loud noise at the longest decay; it reaches exact silence; a closed box
+  gives wet 0.5, a flat floor 0, an open sky 0 with finite numbers throughout; a larger
+  room decays longer; 8 calls of `probe` refresh all.
+
+## 5. feat(platform): open the sound output
+- Status: todo
+- Changes: `hive-platform` (`audio.rs`, feature `audio`, crate docs), `Cargo.toml`; `hive`'s
+  feature `client` turns `audio` on, so that the gate compiles and tests it from here;
+  README (the ALSA headers).
+- Tests: the choice of configuration and the conversion to `i16`, as pure functions; opening
+  on a machine with no device is an error, not a panic (the test accepts either result).
+
+## 6. feat(hive): play the sounds of the game
+- Status: todo
+- Changes: `hive` (`client/audio.rs`, `app.rs`, `client.rs`, the panel's groups);
+  ARCHITECTURE.md, a paragraph on sound; the scenes `panel` and `streaming` are looked at.
+- Tests: a broken WAV stops `run`, naming it; `occluded` for a wall between, open air, the
+  ground under a step, a block just placed, and a hole in a floor 5 m away and in a wall
+  seen at an angle, both clear; when to open, retry and give up, as a state
+  machine with no device; a benchmark opens nothing.
+
+## 7. feat(sandbox): footsteps and the sounds of blocks
+- Status: todo
+- Changes (its tests read `Runner::take_sounds`): sandbox (`sounds.rs`, `player.rs`,
+  `editing.rs`, `main.rs`, assets), `scripts/make-sounds.mjs`, `.gitattributes`; README;
+  ARCHITECTURE.md, the sandbox's entry.
+- Tests: every file decodes; 23 m of walking make 10 steps, at 30 and 240 Hz; none while
+  flying, standing or in the air; the sound is that of the block under the feet, also at
+  an edge; a jump on flat ground plays one ordinary step on landing, a fall of 5 m one
+  louder; breaking and placing play the right sound at the block's centre, and a click
+  on nothing plays none; the beacon plays once a second at 30 and 240 Hz, stops with T
+  and with its block.
