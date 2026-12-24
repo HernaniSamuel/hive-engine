@@ -427,7 +427,7 @@ Dependencies:
     those of a screenshot `run_ticks`.
 
 ## 7. feat(sandbox): footsteps and the sounds of blocks
-- Status: todo
+- Status: done
 - Changes (its tests read `Runner::take_sounds`): sandbox (`sounds.rs`, `player.rs`,
   `editing.rs`, `main.rs`, assets), `scripts/make-sounds.mjs`, `.gitattributes`; README;
   ARCHITECTURE.md, the sandbox's entry.
@@ -437,3 +437,32 @@ Dependencies:
   louder; breaking and placing play the right sound at the block's centre, and a click
   on nothing plays none; the beacon plays once a second at 30 and 240 Hz, stops with T
   and with its block.
+- Decisions:
+  - `sounds.rs` has `Materials` (the twelve ids by block, `Copy`, which `Editing` holds to
+    sound its edits) and `Sounds` (the walk, the count of steps, the beacon and T's action).
+    `editing::target` is the raycast that editing and the beacon share, and
+    `player::ground` the block under the feet, beside the body's cells that it uses.
+  - "Every file decodes" is a test of `crates/hive/tests/assets.rs`, not of the sandbox: a
+    game depends on `hive` alone, the dev-dependencies included (the layers test), and
+    `hive` exports no decoder. It decodes every WAV file under an `assets/` directory;
+    the sandbox's test checks the twelve names and their order.
+  - Sounds are named `sandbox:<block>_step1`, `_step2` and `_break`. Break and place are at
+    volume 1, and breaking at pitch 1.
+  - The block under the feet is looked for 0.01 below them; at an edge, the cells under the
+    box are taken by x and then z.
+  - A step's pitch is `1 + 0.1 * ((7n mod 11) / 5 - 1)` for the `n`th step: eleven values
+    over the plan's range, and 11 is odd, so each of the two files gets all of them.
+  - At 2.2 m the walked distance takes the remainder, the plan's subtraction for any tick
+    shorter than two strides: at a very low tick rate the plain difference would grow and
+    play steps while standing. A landing under 0.5 m does not start the distance again.
+  - From the review: every tick that does not end walking (flying, waiting to land, a flight
+    playing) forgets the walk, its distance and height, in one place in `tick`. Without it a
+    stale height or distance would sound when the player walks again. (A body left behind is
+    silent anyway: `stand` does not go through `Sounds::walk`.)
+  - The beacon's second is the tick rate in ticks. Its time goes on while its chunk is not
+    loaded. It keeps sounding while a flight plays, which only ignores T. T with no target
+    places nothing.
+  - The script's peaks are 0.6 of full scale for steps and 0.8 for breaks, each file fading
+    out over 10 ms; the materials' bands, decays and tones were chosen as plausible numbers,
+    nobody having listened to them yet.
+  - The sounds' tests use the harness of `player.rs`'s tests, made `pub(crate)`.

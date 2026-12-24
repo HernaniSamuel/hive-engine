@@ -215,6 +215,22 @@ fn cells(position: Vec3) -> [RangeInclusive<i64>; 3] {
     ]
 }
 
+/// The block that a body standing with its feet at `position` is on: the one
+/// under its middle, or else, at an edge, the first that is not air under its
+/// box, by x and then z. `None` if there is only air.
+pub(super) fn ground(position: Vec3, world: &World) -> Option<BlockId> {
+    // A hundredth down: the feet of a body on a block are on the boundary
+    // between two cells.
+    let y = (position.y - 0.01).floor() as i64;
+    let middle = (position.x.floor() as i64, position.z.floor() as i64);
+    let [xs, _, zs] = cells(position);
+    let around = xs.flat_map(|x| zs.clone().map(move |z| (x, z)));
+    std::iter::once(middle)
+        .chain(around)
+        .map(|(x, z)| world.block(WorldPos::new(x, y, z)))
+        .find(|&block| block != BlockId::AIR)
+}
+
 /// Whether the body with its feet at `position` overlaps the cell `block`.
 pub(super) fn overlaps(position: Vec3, block: WorldPos) -> bool {
     let [x, y, z] = cells(position);
@@ -233,7 +249,7 @@ fn is_clear(position: Vec3, world: &World) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::f32::consts::{FRAC_PI_2, TAU};
 
     use hive::{Button, Frame, Game, PresentInput, Runner, Setup, SetupError, TickInput, TickRate};
@@ -251,15 +267,15 @@ mod tests {
     const EAST: f32 = -FRAC_PI_2;
 
     /// A box of blocks, as inclusive ranges of x, y and z, made stone or air.
-    type Fill = ([RangeInclusive<i64>; 3], bool);
+    pub(crate) type Fill = ([RangeInclusive<i64>; 3], bool);
 
     /// A floor under the tests' own blocks, far from the shapes: its top is at
     /// y = 1.
-    const FLOOR: Fill = ([100..=140, 0..=0, 100..=110], true);
+    pub(crate) const FLOOR: Fill = ([100..=140, 0..=0, 100..=110], true);
 
     /// The sandbox's game in the shapes world, with blocks of a test's own.
     #[derive(Debug)]
-    struct Built {
+    pub(crate) struct Built {
         game: Sandbox,
         /// Written before the game's tick of this number, the first being 1.
         fills: Vec<(u32, Fill)>,
@@ -321,7 +337,7 @@ mod tests {
     }
 
     /// The player walking on `fills`, its feet at `feet`, looking east.
-    fn walking(hz: u32, feet: Vec3, fills: &[Fill]) -> Runner<Built> {
+    pub(crate) fn walking(hz: u32, feet: Vec3, fills: &[Fill]) -> Runner<Built> {
         let mut game = Sandbox::new(WorldKind::Shapes);
         let body = Body::at(feet);
         (game.mode, game.body) = (Mode::Walking, Some(body));
@@ -335,7 +351,7 @@ mod tests {
     }
 
     /// The player flying at `camera`, with no body, looking east.
-    fn flying(camera: Vec3, fills: &[Fill]) -> Runner<Built> {
+    pub(crate) fn flying(camera: Vec3, fills: &[Fill]) -> Runner<Built> {
         let mut game = Sandbox::new(WorldKind::Shapes);
         (game.position, game.previous_position) = (camera, camera);
         (game.yaw, game.pitch) = (EAST, 0.0);
@@ -344,26 +360,26 @@ mod tests {
         r
     }
 
-    fn game(r: &Runner<Built>) -> &Sandbox {
+    pub(crate) fn game(r: &Runner<Built>) -> &Sandbox {
         &r.simulation().game().game
     }
 
-    fn body(r: &Runner<Built>) -> Body {
+    pub(crate) fn body(r: &Runner<Built>) -> Body {
         game(r).body.unwrap()
     }
 
-    fn hold(r: &mut Runner<Built>, button: Button, down: bool) {
+    pub(crate) fn hold(r: &mut Runner<Built>, button: Button, down: bool) {
         r.input_button(button, down, false);
     }
 
     /// Presses and releases `button` within one tick, and runs it.
-    fn tap(r: &mut Runner<Built>, button: Button) {
+    pub(crate) fn tap(r: &mut Runner<Built>, button: Button) {
         hold(r, button, true);
         hold(r, button, false);
         r.step();
     }
 
-    fn step(r: &mut Runner<Built>, ticks: u32) {
+    pub(crate) fn step(r: &mut Runner<Built>, ticks: u32) {
         for _ in 0..ticks {
             r.step();
         }

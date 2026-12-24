@@ -6,3 +6,6 @@
 
 # The recorded camera flights of the sandbox (little-endian numbers).
 *.flight binary
+
+# Sounds (ADR 0027), written by scripts/make-sounds.mjs.
+*.wav binary

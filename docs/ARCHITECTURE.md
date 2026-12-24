@@ -743,6 +743,9 @@ run their tests under Miri.
   the stairs). `editing.rs` breaks and places blocks in both worlds:
   the buttons and their repeat, the chosen block, the outline, crosshair and
   cube a frame gets, and the fixed edits of `--screenshot editing`.
+  `sounds.rs` declares its sounds (`assets/sounds/`, written by
+  `scripts/make-sounds.mjs`) and asks for them: the steps and landings of the
+  walking player, the blocks broken and placed, and the beacon of T.
   `player.rs` walks and jumps the player's body with `World::move_box`
   (`walk`, a function of the body, the input and the tick), lands it on the
   ground and brings it to the camera; the window's terrain starts by landing,
