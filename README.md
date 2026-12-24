@@ -4,7 +4,8 @@ A Rust voxel engine for native and web games, aiming at shaderpack-level
 graphics as built-in features, with every subsystem optimizable on its own.
 
 Early development: a sandbox to walk and fly over generated, textured terrain
-and to break and place its blocks, on desktop and in the browser. See
+and to break and place its blocks, with positional sound, on desktop and in
+the browser. See
 [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Prerequisites
@@ -15,6 +16,9 @@ Windows, lavapipe on Linux); without one the tests fail by design.
 The quality gate also needs [Node](https://nodejs.org) 18 or later on `PATH`:
 its `worldgen-wasm` gate runs the world generator compiled to WebAssembly and
 compares its chunks with native's.
+
+On Linux, building needs the ALSA headers and `pkg-config`, for the sound
+output (`sudo apt install libasound2-dev pkg-config` on Debian and Ubuntu).
 
 ## Running the sandbox
 
@@ -49,6 +53,15 @@ dirt, brick or grass, the middle button copies the targeted block, and a small
 cube in the lower right shows the choice. Edits are kept when their part of the
 terrain unloads and returns, but not saved; moving a slider of the terrain
 discards them.
+
+You hear your steps, quicker when you run and different on stone, dirt, brick
+and grass, a louder one when you land from 2 m or more, and each block you break
+or place, from where it is. Sounds behind blocks are dull, and inside a hill
+they echo. T makes the targeted block tick once a second, until T again or the
+block is gone: walk around it, and put a wall between. The panel's `audio` group
+has `volume`, `reverb` and `occlusion`. In a browser, sound starts with the
+first click or key. The sandbox's sounds are written by
+`node scripts/make-sounds.mjs`.
 
 The key left of `1` hides and shows the debug panel, which scrolls when it is
 taller than the window. In the terrain it comes with a map of the chunks around

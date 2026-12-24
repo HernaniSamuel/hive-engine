@@ -67,6 +67,14 @@
 //! when its chunk unloads and returns, until a slider of the terrain is moved
 //! (ADR 0025).
 //!
+//! The game is heard (ADR 0027, `sounds.rs`): a step every 2.2 m walked, of
+//! the block under the feet, a louder one on landing from 2 m or more, the
+//! breaking or the placing of a block from where it is, and a beacon: T
+//! (`sandbox:beacon`) makes the targeted block sound once a second, until T
+//! again or the block is gone. Flying and a playing flight make no steps. The
+//! sounds are the WAV files in `assets/sounds/`, written by
+//! `scripts/make-sounds.mjs`.
+//!
 //! F plays the recorded flight of the terrain (`flight.rs`,
 //! `assets/flights/default.flight`) and stops it, leaving the camera there; it
 //! repeats from the start, and while it plays the movement keys and the mouse
@@ -107,6 +115,7 @@ mod editing;
 mod flight;
 mod player;
 mod shapes;
+mod sounds;
 mod terrain;
 
 use std::error::Error;
@@ -129,6 +138,7 @@ use editing::{Editing, SCENE_STEPS, Step};
 use flight::{Flight, HOLD_TICKS, Pilot, Pose, Recording};
 use player::{Body, GRAVITY, Gait, JUMP_HEIGHT, Stride, WALK_SPEED};
 use shapes::shapes;
+use sounds::{Materials, Sounds};
 use terrain::{MOUNTAINS, TerrainWorld};
 
 /// Seconds the hue takes to turn once, at any tick rate.
@@ -384,6 +394,8 @@ struct Sandbox {
     pilot: Pilot,
     /// The player's editing; `None` before `init`.
     editing: Option<Editing>,
+    /// The footsteps and the beacon; `None` before `init`.
+    sounds: Option<Sounds>,
     /// What is left of the edits of the scene `editing`, one a tick; empty in
     /// the window and in the other scenes.
     script: &'static [Step],
@@ -430,6 +442,7 @@ impl Sandbox {
                 WorldKind::Shapes => None,
             }),
             editing: None,
+            sounds: None,
             script: &[],
         }
     }
@@ -582,7 +595,9 @@ impl Game for Sandbox {
             )?,
         };
         self.blocks = Some(blocks);
-        self.editing = Some(Editing::declare(setup, blocks)?);
+        let materials = Materials::declare(setup, blocks)?;
+        self.editing = Some(Editing::declare(setup, blocks, materials)?);
+        self.sounds = Some(Sounds::declare(setup, materials)?);
         Ok(())
     }
 
@@ -632,6 +647,13 @@ impl Game for Sandbox {
                 pitch: self.pitch,
             });
         }
+        // A walk left off is forgotten, or its distance and height would sound
+        // when the player walks again.
+        if self.mode != Mode::Walking
+            && let Some(sounds) = &mut self.sounds
+        {
+            sounds.rest();
+        }
         // After the camera has moved, so the terrain is streamed around where
         // the camera now is.
         if let Some(blocks) = self.blocks
@@ -642,6 +664,9 @@ impl Game for Sandbox {
         // After the camera has moved and the terrain has been asked for, since
         // the first request removes what was written before it.
         self.edit(input, world);
+        // After the edits, so that a beacon whose block was broken goes on the
+        // same tick.
+        self.beacon(input, world);
     }
 
     fn present(&self, input: &PresentInput, frame: &mut Frame) {
@@ -758,9 +783,12 @@ impl Sandbox {
             // `pressed` too, so that a tap shorter than a tick jumps.
             jump: input.down(actions.up) || input.pressed(actions.up),
         };
-        let body = player::walk(body, stride, self.gait, self.dt(), world);
-        self.body = Some(body);
-        self.position = body.eyes();
+        let after = player::walk(body, stride, self.gait, self.dt(), world);
+        if let Some(sounds) = &mut self.sounds {
+            sounds.walk(body, after, world);
+        }
+        self.body = Some(after);
+        self.position = after.eyes();
     }
 
     /// The tick of a body nobody is moving, if there is one: it stops, and
@@ -770,6 +798,22 @@ impl Sandbox {
             let body = player::walk(body, self.push, self.gait, self.dt(), world);
             self.body = Some(body);
         }
+    }
+
+    /// The beacon's tick: T puts it on the targeted block or takes it away,
+    /// except while a flight plays, when there is no target either.
+    fn beacon(&mut self, input: &TickInput, world: &mut World) {
+        let Some(sounds) = &mut self.sounds else {
+            return;
+        };
+        let pressed = input.pressed(sounds.beacon_action) && !self.pilot.flying();
+        let target = if pressed {
+            let forward = orientation(self.yaw, self.pitch) * Vec3::NEG_Z;
+            editing::target(world, self.position, forward).map(|hit| hit.block)
+        } else {
+            None
+        };
+        sounds.beacon(pressed, target, world);
     }
 
     /// The seconds one tick lasts.

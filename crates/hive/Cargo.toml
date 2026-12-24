@@ -10,12 +10,13 @@ workspace = true
 
 [features]
 default = ["client"]
-# The window, the GPU and the app loop that opens them (`hive::run`). Off for a
-# headless build, such as a dedicated server (ADR 0004); the gate `headless`
-# checks that it then pulls in neither winit nor wgpu.
+# The window, the GPU, the sound output and the app loop that opens them
+# (`hive::run`). Off for a headless build, such as a dedicated server (ADR
+# 0004); the gate `headless` checks that it then pulls in neither winit nor wgpu.
 client = [
     "dep:egui-winit",
     "dep:hive-assets",
+    "dep:hive-audio",
     "dep:hive-diagnostics",
     "dep:hive-mesh",
     "dep:hive-platform",
@@ -28,11 +29,12 @@ client = [
 egui-winit = { workspace = true, optional = true }
 glam.workspace = true
 hive-assets = { path = "../hive-assets", optional = true }
+hive-audio = { path = "../hive-audio", optional = true }
 hive-diagnostics = { path = "../hive-diagnostics", optional = true }
 hive-jobs = { path = "../hive-jobs" }
 hive-mesh = { path = "../hive-mesh", optional = true }
 hive-physics = { path = "../hive-physics" }
-hive-platform = { path = "../hive-platform", features = ["window"], optional = true }
+hive-platform = { path = "../hive-platform", features = ["audio", "window"], optional = true }
 hive-render = { path = "../hive-render", optional = true }
 hive-world = { path = "../hive-world" }
 hive-worldgen = { path = "../hive-worldgen" }

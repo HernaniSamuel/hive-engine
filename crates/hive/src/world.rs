@@ -1,6 +1,7 @@
 //! The world as a game sees it: blocks read and written by position, rays
-//! cast and boxes moved through them, and terrain streamed around a centre, in
-//! [`Game::tick`](crate::Game::tick) only (ADR 0013, 0022, 0025, 0026).
+//! cast and boxes moved through them, terrain streamed around a centre and
+//! sounds asked for, in [`Game::tick`](crate::Game::tick) only (ADR 0013,
+//! 0022, 0025, 0026, 0027).
 
 use std::fmt;
 use std::time::Duration;
@@ -11,6 +12,7 @@ use hive_physics::{BoxMove, MoveStart, Moved, Ray, RayHit};
 use hive_world::{BlockId, BlockRegistry, ChunkPos, WorldError, WorldPos};
 use hive_worldgen::WorldGenDef;
 
+use crate::sound::{PlayError, SoundPlay, SoundRequests};
 use crate::streaming::{ChunkStatus, Slice, StreamArea, StreamError, Streaming};
 
 /// Why [`World::set_block`] or [`World::set_blocks`] refused a write.
@@ -79,6 +81,8 @@ pub struct World {
     /// The blocks that stopped them, in the same order; one that stopped
     /// several is there as many times.
     contacts: Vec<WorldPos>,
+    /// The sounds asked for and not yet taken, of any number of ticks.
+    sounds: SoundRequests,
 }
 
 impl World {
@@ -91,7 +95,20 @@ impl World {
             streaming: Streaming::new(jobs),
             moves: Vec::new(),
             contacts: Vec::new(),
+            sounds: SoundRequests::default(),
         }
+    }
+
+    /// The same world for a game that declared `declared` sounds, the only
+    /// ones [`play_sound`](Self::play_sound) takes; without this, none.
+    pub(crate) fn with_sounds(mut self, declared: usize) -> Self {
+        self.sounds = SoundRequests::new(declared);
+        self
+    }
+
+    /// Moves the sounds asked for to the end of `out`, oldest first.
+    pub(crate) fn take_sounds(&mut self, out: &mut Vec<SoundPlay>) {
+        self.sounds.take(out);
     }
 
     /// The world `hive-world` stores, for engine systems inside this crate
@@ -300,6 +317,23 @@ impl World {
             });
         }
         moved
+    }
+
+    /// Asks for a sound to be played once, at a place in the world (ADR
+    /// 0027). How it is heard there is the engine's work; nothing comes back.
+    ///
+    /// The call only records the request, which whoever runs the loop takes
+    /// ([`Runner::take_sounds`](crate::Runner::take_sounds)). The volume and
+    /// the pitch are clamped ([`SoundPlay`]). At most 256 requests wait; a
+    /// further one is dropped, and that is no error.
+    ///
+    /// # Errors
+    ///
+    /// [`PlayError::UnknownSound`] if the sound is past the ones this game
+    /// declared, and [`PlayError::NotFinite`] if the position, the volume or
+    /// the pitch is NaN or infinite; nothing is recorded.
+    pub fn play_sound(&mut self, play: &SoundPlay) -> Result<(), PlayError> {
+        self.sounds.push(play)
     }
 
     /// Writes one block.

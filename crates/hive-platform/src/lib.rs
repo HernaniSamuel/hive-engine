@@ -11,6 +11,9 @@
 //!   that differ (the code above this crate has no `cfg` of its own).
 //! - [`init_logging`]: sends the `log` facade to stderr (native) or the
 //!   browser console (web), and on the web turns panics into console errors.
+//! - With the feature `audio` (the module `audio`): the sound output, which
+//!   asks a callback for samples, on native and web (ADR 0028), and says when
+//!   the device is gone.
 //! - With the feature `window` (the module `window`): the winit window, the event
 //!   loop, a way to run an async function to completion, a way to show a
 //!   fatal error to the user, and `pointer_lock_lost`, which tells the web's
@@ -27,16 +30,20 @@
 //!   mapping to game actions belongs to `hive`, because actions are Game API
 //!   (ADR 0005) and this crate sits below it.
 //! - It does not touch the GPU: that is `hive-render`.
+//! - It does not mix sounds: that is `hive-audio`, which `hive` joins to the
+//!   output.
 //! - It does not load assets: reading and watching files is all it offers
 //!   (decoding them is `hive-assets`).
 //!
 //! # Invariants
 //!
 //! - It depends on no other HIVE crate.
-//! - The `window` feature is off by default, so a headless build (a dedicated
-//!   server, ADR 0004) never compiles winit.
+//! - The `window` and `audio` features are off by default, so a headless build
+//!   (a dedicated server, ADR 0004) never compiles winit or cpal.
 //! - [`init_logging`] may be called any number of times, from any thread.
 
+#[cfg(feature = "audio")]
+pub mod audio;
 pub mod watch;
 #[cfg(feature = "window")]
 pub mod window;

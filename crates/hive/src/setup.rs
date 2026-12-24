@@ -1,5 +1,5 @@
 //! What a game declares before its first tick: its actions, parameters,
-//! textures and blocks.
+//! textures, blocks and sounds.
 
 use std::fmt;
 use std::ops::RangeInclusive;
@@ -11,6 +11,7 @@ use hive_world::{
 
 use crate::input::{ActionId, Button, MAX_ACTIONS};
 use crate::param::{MAX_PARAMS, ParamDef, ParamId};
+use crate::sound::{MAX_SOUNDS, SoundDef, SoundId};
 use crate::{Color, TickRate};
 
 /// An action as declared: its name and the button it is bound to by default.
@@ -88,10 +89,11 @@ pub enum SetupError {
     /// `[a-z0-9_]`.
     InvalidName(String),
     /// A declaration of this kind has the name already: actions and parameters
-    /// share one namespace; blocks and textures each have their own (ADR
-    /// 0012).
+    /// share one namespace; blocks, textures and sounds each have their own
+    /// (ADR 0012, 0027).
     DuplicateName(String),
-    /// The block's name is in the `hive` namespace, which is the engine's.
+    /// The name of a block, a texture or a sound is in the `hive` namespace,
+    /// which is the engine's.
     ReservedNamespace(String),
     /// The default button is already the default of another action.
     DuplicateButton(Button),
@@ -106,6 +108,8 @@ pub enum SetupError {
     TooManyBlocks,
     /// More than 256 textures.
     TooManyTextures,
+    /// More than 1024 sounds.
+    TooManySounds,
     /// The block with this name has a face with a texture that was not
     /// declared.
     UnknownTexture(String),
@@ -123,7 +127,7 @@ impl fmt::Display for SetupError {
                 write!(
                     f,
                     "{name:?} is declared twice (actions and parameters share names, \
-                     blocks and textures each have their own)"
+                     blocks, textures and sounds each have their own)"
                 )
             }
             Self::ReservedNamespace(name) => {
@@ -152,6 +156,9 @@ impl fmt::Display for SetupError {
             Self::TooManyTextures => {
                 write!(f, "more than {MAX_TEXTURES} textures declared")
             }
+            Self::TooManySounds => {
+                write!(f, "more than {MAX_SOUNDS} sounds declared")
+            }
             Self::UnknownTexture(name) => {
                 write!(f, "block {name:?} names a texture that was not declared")
             }
@@ -162,7 +169,8 @@ impl fmt::Display for SetupError {
 impl std::error::Error for SetupError {}
 
 /// The engine's side of [`Game::init`](crate::Game::init): where a game
-/// declares its actions, parameters and blocks and learns the tick rate.
+/// declares its actions, parameters, textures, blocks and sounds and learns
+/// the tick rate.
 #[derive(Debug)]
 pub struct Setup {
     tick_rate: TickRate,
@@ -172,6 +180,9 @@ pub struct Setup {
     /// holds their names, and this their pictures, which it does not know of.
     textures: Vec<TextureDef>,
     blocks: RegistryBuilder,
+    /// The sounds by [`SoundId`]. The world stores nothing about sounds, so
+    /// their names are here and not in the registry of `hive-world`.
+    sounds: Vec<SoundDef>,
 }
 
 impl Setup {
@@ -182,6 +193,7 @@ impl Setup {
             params: Vec::new(),
             textures: Vec::new(),
             blocks: RegistryBuilder::new(),
+            sounds: Vec::new(),
         }
     }
 
@@ -290,6 +302,40 @@ impl Setup {
         Ok(id)
     }
 
+    /// Declares a sound (ADR 0027) and returns its handle, for
+    /// [`World::play_sound`](crate::World::play_sound).
+    ///
+    /// Handles come in declaration order, from 0. Sounds have their own
+    /// names: one may share its name with anything of another kind. The file
+    /// is not decoded here (see [`SoundDef`]).
+    ///
+    /// # Errors
+    ///
+    /// [`SetupError::InvalidName`] if the name is malformed,
+    /// [`SetupError::ReservedNamespace`] if it is in the `hive` namespace,
+    /// [`SetupError::DuplicateName`] if a sound has it already,
+    /// [`SetupError::TooManySounds`] past 1024 sounds. They are checked in
+    /// that order.
+    pub fn sound(&mut self, def: &SoundDef) -> Result<SoundId, SetupError> {
+        let name = def.name.as_str();
+        if !is_valid_name(name) {
+            return Err(SetupError::InvalidName(name.to_owned()));
+        }
+        // `is_valid_name` guarantees the one `:`.
+        if name.starts_with("hive:") {
+            return Err(SetupError::ReservedNamespace(name.to_owned()));
+        }
+        if self.sounds.iter().any(|sound| sound.name == name) {
+            return Err(SetupError::DuplicateName(name.to_owned()));
+        }
+        let index = u16::try_from(self.sounds.len())
+            .ok()
+            .filter(|&index| usize::from(index) < MAX_SOUNDS)
+            .ok_or(SetupError::TooManySounds)?;
+        self.sounds.push(def.clone());
+        Ok(SoundId::new(index))
+    }
+
     /// Declares a block (ADR 0012) and returns its handle.
     ///
     /// Ids come in declaration order, from 1: 0 is `hive:air`, which every
@@ -329,6 +375,7 @@ impl Setup {
             params: self.params,
             textures: self.textures,
             blocks: self.blocks.build(),
+            sounds: self.sounds,
         }
     }
 }
@@ -339,6 +386,7 @@ pub(crate) struct Declared {
     pub(crate) params: Vec<ParamDef>,
     pub(crate) textures: Vec<TextureDef>,
     pub(crate) blocks: BlockRegistry,
+    pub(crate) sounds: Vec<SoundDef>,
 }
 
 /// The registry's refusal of a block or a texture, as a game sees it.
@@ -740,6 +788,74 @@ mod tests {
         );
         let duplicate = message(SetupError::DuplicateName("game:stone".to_owned()));
         assert!(duplicate.contains("textures"), "{duplicate}");
+    }
+
+    fn sound(name: &str) -> SoundDef {
+        SoundDef {
+            name: name.to_owned(),
+            // `Setup` never looks at the file.
+            wav: name.as_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn sound_ids_come_in_declaration_order_and_the_definitions_are_kept() {
+        let mut s = setup();
+        let defs = [sound("game:step"), sound("game:break")];
+        let a = s.sound(&defs[0]).unwrap();
+        let b = s.sound(&defs[1]).unwrap();
+        assert_eq!((a.index(), b.index()), (0, 1));
+        assert_eq!(s.into_parts().sounds, defs);
+    }
+
+    #[test]
+    fn a_refused_sound_is_not_declared() {
+        let mut s = setup();
+        s.sound(&sound("game:step")).unwrap();
+        for (name, error) in [
+            ("step", SetupError::InvalidName("step".to_owned())),
+            ("game:a:b", SetupError::InvalidName("game:a:b".to_owned())),
+            (
+                "hive:step",
+                SetupError::ReservedNamespace("hive:step".to_owned()),
+            ),
+            (
+                "game:step",
+                SetupError::DuplicateName("game:step".to_owned()),
+            ),
+        ] {
+            assert_eq!(s.sound(&sound(name)), Err(error), "{name:?}");
+        }
+        assert_eq!(s.sound(&sound("game:break")).unwrap().index(), 1);
+        assert_eq!(s.into_parts().sounds.len(), 2);
+    }
+
+    #[test]
+    fn a_sound_may_share_its_name_with_any_other_kind() {
+        let mut s = setup();
+        s.action("game:a", Button::Space).unwrap();
+        s.param("game:p", 0.0..=1.0, 0.5).unwrap();
+        s.block(&BlockDef::new("game:b")).unwrap();
+        s.texture(&texture("game:t")).unwrap();
+        for name in ["game:a", "game:p", "game:b", "game:t"] {
+            assert!(s.sound(&sound(name)).is_ok(), "{name:?}");
+        }
+        assert!(s.texture(&texture("game:a")).is_ok());
+        assert!(s.block(&BlockDef::new("game:t")).is_ok());
+    }
+
+    #[test]
+    fn the_1025th_sound_is_refused() {
+        let mut s = setup();
+        for i in 0..MAX_SOUNDS {
+            s.sound(&sound(&format!("t:s{i}"))).unwrap();
+        }
+        assert_eq!(s.sound(&sound("t:extra")), Err(SetupError::TooManySounds));
+        assert_eq!(
+            SetupError::TooManySounds.to_string(),
+            "more than 1024 sounds declared"
+        );
+        assert_eq!(s.into_parts().sounds.len(), MAX_SOUNDS);
     }
 
     #[test]

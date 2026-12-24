@@ -1,0 +1,26 @@
+[package]
+name = "hive-audio"
+description = "HIVE systems layer: mixes the sounds being played, placed around a listener"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+# No libtest benchmarks here, so that `cargo bench` hands criterion's flags to
+# criterion alone (as in `hive-mesh`).
+bench = false
+
+[lints]
+workspace = true
+
+[dependencies]
+glam.workspace = true
+hive-assets = { path = "../hive-assets" }
+hive-diagnostics = { path = "../hive-diagnostics" }
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "mix"
+harness = false

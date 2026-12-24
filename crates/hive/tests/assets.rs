@@ -75,3 +75,27 @@ fn a_file_over_the_limit_is_named() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].contains("over.ogg"), "{found:?}");
 }
+
+/// Every WAV file among the assets is a sound the engine can play, so that a
+/// game finds out here and not when it starts. A game cannot check its own
+/// files: the decoder is below it (ARCHITECTURE.md, the dependency rule).
+#[cfg(feature = "client")]
+#[test]
+fn every_sound_of_the_workspace_decodes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    find_assets(&root, false, &mut files);
+    let sounds: Vec<&PathBuf> = files
+        .iter()
+        .map(|(path, _)| path)
+        .filter(|path| path.extension().is_some_and(|extension| extension == "wav"))
+        .collect();
+    // The sandbox's twelve: the search must not pass by finding nothing.
+    assert!(sounds.len() >= 12, "{sounds:?}");
+    for path in sounds {
+        let bytes = std::fs::read(path).expect("an asset is readable");
+        if let Err(error) = hive_assets::SoundClip::from_wav(&bytes) {
+            panic!("{}: {error}", path.display());
+        }
+    }
+}

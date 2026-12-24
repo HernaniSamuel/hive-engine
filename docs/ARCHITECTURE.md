@@ -24,14 +24,14 @@ A crate is created by the milestone that first needs it, not before.
 | 0 Foundation | `hive-diagnostics` | metric names, the stopwatch, per-frame statistics, settings types | skeleton |
 | 0 Foundation | `hive-jobs` | background work on threads (native) or time-sliced (web) | skeleton |
 | 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | skeleton |
-| 1 Data | `hive-assets` | decoding textures, their mip levels and texture arrays; block models later | skeleton |
+| 1 Data | `hive-assets` | decoding textures, their mip levels and texture arrays, and sounds; block models later | skeleton |
 | 2 Systems | `hive-worldgen` | terrain, biomes, structures | skeleton |
 | 2 Systems | `hive-mesh` | chunk → GPU-ready geometry | skeleton |
 | 2 Systems | `hive-lighting` | CPU light propagation (block light, skylight) | planned (phase 3) |
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | skeleton |
-| 2 Systems | `hive-audio` | sound playback, 3D positioning, voxel occlusion | planned (M10) |
+| 2 Systems | `hive-audio` | mixing sounds placed around a listener, muffled behind blocks, with reverb from the surroundings | skeleton |
 | 2 Systems | `hive-persistence` | saving and loading worlds | planned (M11) |
-| 3 Presentation | `hive-platform` | window, events, time, logging, file access and watching, native/web differences | skeleton |
+| 3 Presentation | `hive-platform` | window, events, sound output, time, logging, file access and watching, native/web differences | skeleton |
 | 3 Presentation | `hive-render` | wgpu device, surface, render graph, passes, materials | skeleton |
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
 | 5 Games | `examples/sandbox` | test game, native and web | skeleton |
@@ -212,6 +212,28 @@ or a position not loaded), usable only in `tick`; chunks,
 registry and versions stay behind it for engine systems, which `hive` reaches
 through a `pub(crate)` accessor. `Simulation::world()` and `Runner::world()`
 read it from outside.
+
+A game declares **sounds** in `init` with `Setup::sound(&SoundDef)` (a name and
+the bytes of a WAV file, ADR 0027; `hive::sound!(name, path)` embeds one) and
+gets a `SoundId` for each, from 0, at most 1024, with their own names.
+`Simulation::sounds()` gives the definitions. In `tick` it asks with
+`World::play_sound(&SoundPlay)` for one to be played once at a position, with a
+volume (clamped to 0..=4) and a pitch (0.25..=4); `PlayError` for an unknown
+sound or a number that is not finite. The call only records the request. Whoever
+runs the loop takes them with `Runner::take_sounds`, in any build; they wait
+through any number of ticks, at most 256, and further ones are dropped. A game
+cannot read them back.
+
+The client decodes the files after the textures and stops with `RunError::Sound`,
+naming the sound, when one cannot be used; `screenshot` decodes none, and neither
+it nor a benchmark opens a sound output. What is heard is presentation
+(`client/audio.rs`): after `present`, each frame takes the requests, casts rays
+from the frame's camera for muffling and for the reverb (`hive-physics`) and
+gives `hive-audio` (the mixer, ADR 0028) the results as numbers, while
+`hive-platform` owns the device the mixer fills. The output opens when the
+renderer is ready, on the web at the first press; it is opened again if lost and
+paused while the window is minimized or hidden. With no device the game runs in
+silence.
 
 A game finds the block a player looks at with `World::raycast(&Ray) ->
 Option<RayHit>` (ADR 0022): the first block that is not air, its distance and
@@ -689,6 +711,18 @@ run their tests under Miri.
   (`crates/hive-worldgen/tests/fingerprint/mod.rs`), by
   `tests/determinism.rs` and by the gate `worldgen-wasm`
   (`scripts/wasm-fingerprint.mjs`).
+- `hive_audio::channel` (`crates/hive-audio/src/voices.rs`): the two halves of
+  the mixer (ADR 0028), `Voices` on the main thread, which starts sounds and
+  says how each is heard, and `Mixer::render` (`mixer.rs`), which fills the
+  device's buffers without locking or allocating. The reverb is a feedback
+  delay network (`reverb.rs`), and `Room` (`room.rs`) gives its wet level and
+  decay time from rays the caller casts; `cargo bench -p hive-audio` times a
+  buffer. `hive` drives it from `crates/hive/src/client/audio.rs`, which also
+  says when a sound is behind blocks (`occluded`).
+- `hive_platform::audio::AudioOutput` (`crates/hive-platform/src/audio.rs`,
+  feature `audio`): the default sound device, which asks a callback for
+  interleaved `f32` samples, on native and web (ADR 0028), and says when it is
+  lost. `hive`'s `client/audio.rs` opens it.
 - `hive_physics::raycast` (`crates/hive-physics/src/raycast.rs`): the first
   block a ray meets, up to the first chunk the caller says is not loaded (ADR
   0022), which games call as `World::raycast` (`crates/hive/src/world.rs`);
@@ -709,6 +743,9 @@ run their tests under Miri.
   the stairs). `editing.rs` breaks and places blocks in both worlds:
   the buttons and their repeat, the chosen block, the outline, crosshair and
   cube a frame gets, and the fixed edits of `--screenshot editing`.
+  `sounds.rs` declares its sounds (`assets/sounds/`, written by
+  `scripts/make-sounds.mjs`) and asks for them: the steps and landings of the
+  walking player, the blocks broken and placed, and the beacon of T.
   `player.rs` walks and jumps the player's body with `World::move_box`
   (`walk`, a function of the body, the input and the tick), lands it on the
   ground and brings it to the camera; the window's terrain starts by landing,

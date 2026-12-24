@@ -1,11 +1,11 @@
 //! `hive-assets`, the data layer that turns the bytes of a game's asset files
-//! into what the engine draws from. Today that is block textures: PNGs
-//! declared by the game (ADR 0016).
+//! into what the engine draws and plays from: block textures, PNGs declared by
+//! the game (ADR 0016), and sounds, WAV files (ADR 0027).
 //!
-//! This crate is layer 1. It depends on no HIVE crate, only on `png`, and
-//! builds for native and web alike. It implements no contract of
-//! `docs/ARCHITECTURE.md`; it is data that `hive-render` (layer 3) uploads and
-//! `hive` (layer 4) fills.
+//! This crate is layer 1. It depends on no HIVE crate, only on `png` and
+//! `hound`, and builds for native and web alike. It implements no contract of
+//! `docs/ARCHITECTURE.md`; it is data that the layers above fill and use:
+//! `hive-render` uploads the textures.
 //!
 //! # What it does
 //!
@@ -16,6 +16,9 @@
 //!   each with its mip levels down to 1x1, averaged in linear light on the CPU.
 //!   One layer can be replaced, for hot reload.
 //! - [`TextureError`]: why a picture or an array was refused.
+//! - [`SoundClip`]: one mono sound, decoded from the bytes of a WAV file of
+//!   16-bit PCM ([`SoundClip::from_wav`]) or taken as 16-bit samples
+//!   ([`SoundClip::from_pcm16`]). [`SoundError`] says why one was refused.
 //!
 //! # What it deliberately does not do
 //!
@@ -27,7 +30,11 @@
 //! - It has no shaders: they stay in `hive-render`, beside the Rust layouts
 //!   each one depends on.
 //! - No transparency, mixed sizes, color profiles (a PNG is read as sRGB,
-//!   whatever it names) or formats other than PNG.
+//!   whatever it names) or picture formats other than PNG.
+//! - It plays no sound and resamples none: whoever mixes does (`hive-audio`,
+//!   ADR 0028).
+//! - No sound of more than one channel, of samples other than 16-bit PCM, or
+//!   compressed.
 //!
 //! # Invariants
 //!
@@ -36,11 +43,15 @@
 //! - All layers of a [`TextureArray`] have one side, there are at most
 //!   [`MAX_LAYERS`] of them, and mip level `n` of a layer holds
 //!   `(side >> n)^2` RGBA8 sRGB pixels, rows top to bottom.
+//! - A [`SoundClip`] has at least one sample, each in `-1.0..1.0`, and a rate
+//!   in [`MIN_RATE`]`..=`[`MAX_RATE`].
 
 mod array;
 mod error;
 mod image;
+mod sound;
 
 pub use array::{MAX_LAYERS, TextureArray};
 pub use error::TextureError;
 pub use image::{MAX_SIDE, TextureImage};
+pub use sound::{MAX_RATE, MIN_RATE, SoundClip, SoundError};

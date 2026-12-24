@@ -7,8 +7,9 @@
 //! # What it does
 //!
 //! - The **Game API**: the [`Game`] trait, [`Setup`] (where a game declares its
-//!   actions, parameters, textures and blocks), [`World`] (the blocks, which
-//!   the engine owns and a game reads and writes in [`Game::tick`], ADR 0013),
+//!   actions, parameters, textures, blocks and sounds), [`World`] (the blocks,
+//!   which the engine owns and a game reads and writes in [`Game::tick`], ADR
+//!   0013),
 //!   with the coordinate and handle types it uses ([`WorldPos`], [`ChunkPos`],
 //!   [`LocalPos`], [`BlockId`], [`CHUNK_SIZE`]), [`TickInput`] (what the
 //!   simulation receives each tick, ADR 0005, 0007; its [`Look`] is the mouse
@@ -49,6 +50,15 @@
 //!   [`TextureId`] and names it per face in [`BlockDef::textures`]
 //!   ([`BlockTextures`]). [`Simulation::textures`] gives the definitions. Only
 //!   the client decodes them.
+//! - **Sounds** (ADR 0027): a game declares each with [`Setup::sound`] and a
+//!   [`SoundDef`] (name and WAV bytes, built by [`sound!`]), gets its
+//!   [`SoundId`] and, in a tick, asks with [`World::play_sound`] and a
+//!   [`SoundPlay`] for it to be played somewhere ([`PlayError`] says why not).
+//!   The requests wait until [`Runner::take_sounds`] takes them;
+//!   [`Simulation::sounds`] gives the definitions. Only the client decodes
+//!   them, and it plays them as heard from the frame's camera: placed left and
+//!   right, fainter with distance, muffled behind blocks, with reverb from the
+//!   surroundings (`hive-audio`, ADR 0028).
 //! - **Parameters** (ADR 0007): `f32` values with a range that a game declares
 //!   with [`Setup::param`] and tools change; a change reaches the game as
 //!   [`TickInput::param`] on the next tick.
@@ -103,8 +113,8 @@
 //!   radians; a camera with the identity rotation looks along −Z (ADR 0010).
 //! - A game has at most 256 actions and 32 parameters, all declared in
 //!   [`Game::init`]; actions and parameters share one namespace of names,
-//!   blocks and textures each have their own, with the `hive` namespace
-//!   reserved for the engine (ADR 0012).
+//!   blocks, textures and sounds each have their own, with the `hive`
+//!   namespace reserved for the engine (ADR 0012). At most 1024 sounds.
 
 #[cfg(feature = "client")]
 mod client;
@@ -117,6 +127,7 @@ mod param;
 mod runner;
 mod setup;
 mod simulation;
+mod sound;
 mod streaming;
 mod world;
 
@@ -131,7 +142,7 @@ pub use frame::{Camera, Color, Cube, Frame, Target};
 pub use game::Game;
 pub use glam as math;
 #[cfg(feature = "client")]
-pub use hive_assets::TextureError;
+pub use hive_assets::{SoundError, TextureError};
 pub use hive_physics::{BoxMove, MoveStart, Moved, Ray, RayHit};
 pub use hive_world::{BlockId, BlockTextures, CHUNK_SIZE, ChunkPos, LocalPos, TextureId, WorldPos};
 pub use hive_worldgen::{TerrainDef, WorldGenDef};
@@ -140,6 +151,7 @@ pub use param::{ParamChanges, ParamDef, ParamId};
 pub use runner::Runner;
 pub use setup::{ActionDef, BlockDef, Setup, SetupError, TextureDef};
 pub use simulation::Simulation;
+pub use sound::{PlayError, SoundDef, SoundId, SoundPlay};
 pub use streaming::{StreamArea, StreamError};
 pub use world::{EditError, World};
 
@@ -175,6 +187,30 @@ macro_rules! texture {
             } else {
                 ::core::option::Option::None
             },
+        }
+    };
+}
+
+/// The [`SoundDef`] of a WAV file of the calling crate (ADR 0027).
+///
+/// `name` is the sound's name, `namespace:name`, and `path` a string literal
+/// with the file's path from the directory of the crate's `Cargo.toml`. The
+/// bytes are embedded at compile time, so nothing is read at run time.
+///
+/// ```ignore
+/// let step = setup.sound(&hive::sound!("game:step", "assets/sounds/step.wav"))?;
+/// ```
+#[macro_export]
+macro_rules! sound {
+    ($name:expr, $path:literal) => {
+        $crate::SoundDef {
+            name: ::std::string::String::from($name),
+            wav: ::core::include_bytes!(::core::concat!(
+                ::core::env!("CARGO_MANIFEST_DIR"),
+                "/",
+                $path
+            ))
+            .to_vec(),
         }
     };
 }

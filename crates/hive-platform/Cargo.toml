@@ -9,10 +9,13 @@ rust-version.workspace = true
 workspace = true
 
 [features]
+# The sound output (ADR 0028). Off for a headless build.
+audio = ["dep:cpal"]
 # The window and the event loop. Off for a headless build (a dedicated server).
 window = ["dep:winit", "dep:pollster", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys"]
 
 [dependencies]
+cpal = { workspace = true, optional = true }
 log.workspace = true
 web-time.workspace = true
 winit = { workspace = true, optional = true }

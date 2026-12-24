@@ -9,10 +9,11 @@
 
 use hive::math::Vec3;
 use hive::{
-    ActionId, BlockId, Button, Color, Cube, Frame, Ray, Setup, SetupError, Target, TickInput,
-    World, WorldPos,
+    ActionId, BlockId, Button, Color, Cube, Frame, Ray, RayHit, Setup, SetupError, Target,
+    TickInput, World, WorldPos,
 };
 
+use super::sounds::Materials;
 use super::{Blocks, player};
 
 /// How far from the camera a block can be broken, copied or built on, in blocks
@@ -111,10 +112,21 @@ const BINDINGS: [(&str, Button, Act); ACTS] = [
     ("sandbox:place", Button::MouseRight, Act::Place),
 ];
 
+/// The block the player looks at from `eye` along `forward`, within reach.
+pub(super) fn target(world: &World, eye: Vec3, forward: Vec3) -> Option<RayHit> {
+    world.raycast(&Ray {
+        origin: eye,
+        direction: forward,
+        reach: REACH,
+    })
+}
+
 /// The player's editing: declared in `init`, after the blocks.
 #[derive(Debug)]
 pub(super) struct Editing {
     blocks: Blocks,
+    /// What breaking and placing sound like.
+    materials: Materials,
     /// The action of each entry of `BINDINGS`.
     actions: [ActionId; ACTS],
     /// The block the right button places.
@@ -132,13 +144,18 @@ impl Editing {
     /// # Errors
     ///
     /// Those of [`Setup::action`].
-    pub(super) fn declare(setup: &mut Setup, blocks: Blocks) -> Result<Self, SetupError> {
+    pub(super) fn declare(
+        setup: &mut Setup,
+        blocks: Blocks,
+        materials: Materials,
+    ) -> Result<Self, SetupError> {
         let mut actions = Vec::with_capacity(ACTS);
         for (name, button, _) in BINDINGS {
             actions.push(setup.action(name, button)?);
         }
         Ok(Self {
             blocks,
+            materials,
             // One action per binding was pushed.
             actions: std::array::from_fn(|i| actions[i]),
             chosen: blocks.stone,
@@ -187,13 +204,7 @@ impl Editing {
     /// One action, seen from `eye` along `forward`. Nothing happens if it needs
     /// a block and none is within reach.
     fn apply(&mut self, act: Act, eye: Vec3, forward: Vec3, body: Option<Vec3>, world: &mut World) {
-        let target = || {
-            world.raycast(&Ray {
-                origin: eye,
-                direction: forward,
-                reach: REACH,
-            })
-        };
+        let target = || target(world, eye, forward);
         let edit = match act {
             Act::Choose(choice) => {
                 self.chosen = choice.block(self.blocks);
@@ -223,8 +234,14 @@ impl Editing {
         if let Some((pos, block)) = edit {
             // The ray ends where the world is not loaded, so both blocks of a
             // hit can be written, and every block named here is declared.
+            let old = world.block(pos);
             let written = world.set_block(pos, block);
             debug_assert!(written.is_ok(), "{written:?}");
+            if block == BlockId::AIR {
+                self.materials.broke(pos, old, world);
+            } else {
+                self.materials.placed(pos, block, world);
+            }
         }
     }
 

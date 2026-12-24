@@ -11,9 +11,10 @@ use crate::{Frame, PresentInput, Setup, SetupError, TickInput, World};
 pub trait Game: 'static {
     /// Called once, before the first tick: declares the game's actions
     /// ([`Setup::action`]), parameters ([`Setup::param`]), textures
-    /// ([`Setup::texture`]) and blocks ([`Setup::block`]) and keeps the
-    /// [`ActionId`](crate::ActionId)s, [`ParamId`](crate::ParamId)s,
-    /// [`TextureId`](crate::TextureId)s and [`BlockId`](crate::BlockId)s.
+    /// ([`Setup::texture`]), blocks ([`Setup::block`]) and sounds
+    /// ([`Setup::sound`]) and keeps the [`ActionId`](crate::ActionId)s,
+    /// [`ParamId`](crate::ParamId)s, [`TextureId`](crate::TextureId)s,
+    /// [`BlockId`](crate::BlockId)s and [`SoundId`](crate::SoundId)s.
     ///
     /// # Errors
     ///

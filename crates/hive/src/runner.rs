@@ -7,7 +7,7 @@ use hive_jobs::Jobs;
 
 use crate::{
     Button, FixedClock, Frame, Game, InputCollector, ParamId, PresentInput, SetupError, Simulation,
-    Tick, TickRate, World,
+    SoundPlay, Tick, TickRate, World,
 };
 
 /// Runs a [`Game`] frame by frame: the headless half of the main loop.
@@ -135,6 +135,16 @@ impl<G: Game> Runner<G> {
         self.simulation.finish_loading();
     }
 
+    /// Appends the sounds the game asked for ([`World::play_sound`]) since the
+    /// last call to `out`, oldest first, and forgets them.
+    ///
+    /// For whoever plays them or sends them on, and for the tests of games: a
+    /// game cannot read them. They stay until taken, through any number of
+    /// ticks, up to 256; more are dropped, so call it at least once a frame.
+    pub fn take_sounds(&mut self, out: &mut Vec<SoundPlay>) {
+        self.simulation.take_sounds(out);
+    }
+
     /// Fills `frame` with how the game looks now: resets it to the default
     /// ([`Frame::reset`], which keeps the allocation of its cubes), then asks
     /// the game with a [`PresentInput`]: the clock's interpolation factor and
@@ -162,6 +172,12 @@ impl<G: Game> Runner<G> {
         self.simulation.textures()
     }
 
+    /// The sounds the game declared, for the client to decode.
+    #[cfg(feature = "client")]
+    pub(crate) fn sounds(&self) -> &[crate::SoundDef] {
+        self.simulation.sounds()
+    }
+
     /// The number of ticks run so far.
     pub fn tick(&self) -> Tick {
         self.simulation.tick()
@@ -181,7 +197,7 @@ impl<G: Game> Runner<G> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ActionId, BlockDef, BlockId, Look, Setup, TickInput, WorldPos};
+    use crate::{ActionId, BlockDef, BlockId, Look, Setup, SoundDef, SoundId, TickInput, WorldPos};
     use std::cell::Cell;
 
     /// Records every input it ticks with, and the look it is presented with
@@ -527,5 +543,62 @@ mod tests {
             [[stone, dirt, BlockId::AIR]]
         );
         assert_eq!(runner.world().block(EMPTY_AT), BlockId::AIR);
+    }
+
+    /// Asks for one sound a tick, at the tick's number along x.
+    #[derive(Debug, Default)]
+    struct Clicker {
+        click: Option<SoundId>,
+    }
+
+    impl Game for Clicker {
+        fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
+            self.click = Some(setup.sound(&SoundDef {
+                name: "test:click".to_owned(),
+                wav: Vec::new(),
+            })?);
+            Ok(())
+        }
+
+        fn tick(&mut self, input: &TickInput, world: &mut World) {
+            world
+                .play_sound(&click(self.click.unwrap(), input.tick.0))
+                .unwrap();
+        }
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+    }
+
+    fn click(sound: SoundId, tick: u64) -> SoundPlay {
+        SoundPlay {
+            sound,
+            position: crate::math::Vec3::new(tick as f32, 0.0, 0.0),
+            volume: 1.0,
+            pitch: 1.0,
+        }
+    }
+
+    #[test]
+    fn the_sounds_of_several_ticks_are_taken_once_in_order() {
+        let mut runner = Runner::new(Clicker::default(), TickRate::DEFAULT).unwrap();
+        let sound = runner.simulation().game().click.unwrap();
+        assert_eq!(
+            runner.simulation().sounds()[sound.index()].name,
+            "test:click"
+        );
+
+        assert_eq!(runner.frame(TICK_30 * 3), 3);
+        runner.step();
+        // What `out` holds already stays in front.
+        let mut out = vec![click(sound, 99)];
+        runner.take_sounds(&mut out);
+        assert_eq!(out, [99, 0, 1, 2, 3].map(|tick| click(sound, tick)));
+
+        out.clear();
+        runner.take_sounds(&mut out);
+        assert_eq!(out, []);
+        runner.step();
+        runner.take_sounds(&mut out);
+        assert_eq!(out, [click(sound, 4)]);
     }
 }

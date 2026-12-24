@@ -35,6 +35,11 @@
 //! before any window or device ([`textures`]); [`app`] keeps it and hands it to
 //! the renderer when that arrives.
 //!
+//! The game's sounds are decoded right after its textures and played from the
+//! frame's camera ([`audio`]): each frame the app takes what the ticks asked
+//! for, casts the rays for muffling and reverb and drives `hive-audio`'s mixer,
+//! which fills `hive-platform`'s device. The panel's group `audio` sets it.
+//!
 //! With [`Config::hot_reload`] (on in debug builds) [`app`] also watches the
 //! renderer's shader files and the files of the game's textures, and reloads
 //! one when it is saved; a failure is listed on the panel until that shader or
@@ -44,6 +49,7 @@
 //! window closed by itself ([`benchmark`](mod@benchmark), desktop only).
 
 mod app;
+mod audio;
 mod benchmark;
 mod bodies;
 mod buttons;
@@ -65,7 +71,7 @@ use std::error::Error;
 use std::fmt;
 use std::rc::Rc;
 
-use hive_assets::TextureError;
+use hive_assets::{SoundError, TextureError};
 use hive_platform::window::winit::event_loop::{ControlFlow, EventLoop};
 use hive_platform::window::{run_event_loop, show_fatal_error};
 use hive_render::{RenderError, Renderer};
@@ -123,6 +129,14 @@ pub enum RunError {
         /// What is wrong with it.
         error: TextureError,
     },
+    /// A sound the game declared cannot be used: not a WAV file that can be
+    /// played.
+    Sound {
+        /// The sound's name, as declared.
+        name: String,
+        /// What is wrong with it.
+        error: SoundError,
+    },
     /// The event loop or the window could not be created or ended abnormally.
     Window(Box<dyn Error + Send + Sync>),
     /// The GPU could not be set up, or was lost.
@@ -148,6 +162,9 @@ impl fmt::Display for RunError {
             Self::Texture { name, error } => {
                 write!(f, "the texture {name:?} cannot be used: {error}")
             }
+            Self::Sound { name, error } => {
+                write!(f, "the sound {name:?} cannot be used: {error}")
+            }
             Self::Window(e) => write!(f, "the window failed: {e}"),
             Self::Render(e) => write!(f, "the renderer failed: {e}"),
             Self::Unsupported => write!(f, "benchmarks are not supported on the web"),
@@ -169,6 +186,7 @@ impl Error for RunError {
         match self {
             Self::Setup(e) => Some(e),
             Self::Texture { error, .. } => Some(error),
+            Self::Sound { error, .. } => Some(error),
             Self::Window(e) => Some(e.as_ref()),
             Self::Render(e) => Some(e),
             Self::Unsupported | Self::WindowSize { .. } | Self::Interrupted => None,
@@ -194,7 +212,10 @@ enum UserEvent {
 /// captures the mouse for looking around (that click does not reach the
 /// game); Escape while it is captured releases it and never reaches the
 /// game. A shader or texture that fails to hot reload is listed on the panel
-/// and logged, so with the panel hidden the log still has it. While the
+/// and logged, so with the panel hidden the log still has it. The sounds the
+/// game asks for are heard from the camera of the frame; on the web only from
+/// the first key or mouse press, and a machine with no sound output runs in
+/// silence. While the
 /// window is minimized or hidden the loop sleeps and the simulation pauses;
 /// a long stall drops time instead of catching up (see
 /// [`FixedClock`](crate::FixedClock)).
@@ -206,7 +227,8 @@ enum UserEvent {
 /// # Errors
 ///
 /// [`RunError::Setup`] if the game's `init` fails, [`RunError::Texture`] if a
-/// texture it declared cannot be used (before any window opens),
+/// texture it declared cannot be used, [`RunError::Sound`] if a sound cannot
+/// (both before any window opens),
 /// [`RunError::Window`] if the event loop or the window cannot be made,
 /// [`RunError::Render`] if the GPU cannot be set up or is lost (native only: on
 /// the web the failure is reported in the page, after this has returned). The
@@ -226,6 +248,8 @@ fn start<G: Game>(
     let runner = Runner::new(game, config.tick_rate).map_err(|e| fatal(RunError::Setup(e)))?;
     let textures = textures::decode(runner.textures())
         .map_err(|(name, error)| fatal(RunError::Texture { name, error }))?;
+    let sounds = audio::decode(runner.sounds())
+        .map_err(|(name, error)| fatal(RunError::Sound { name, error }))?;
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .map_err(|e| fatal(RunError::Window(Box::new(e))))?;
@@ -236,7 +260,7 @@ fn start<G: Game>(
     let failure = Rc::new(RefCell::new(None));
     let mut app = app::App::new(
         runner,
-        textures,
+        app::Assets { textures, sounds },
         config.title,
         event_loop.create_proxy(),
         Rc::clone(&failure),
@@ -261,7 +285,7 @@ fn fatal(error: RunError) -> RunError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Frame, PresentInput, Setup, TextureDef, TickInput, World};
+    use crate::{Frame, PresentInput, Setup, SoundDef, TextureDef, TickInput, World};
 
     struct BrokenTexture;
 
@@ -290,6 +314,39 @@ mod tests {
                 assert!(matches!(error, TextureError::Decode(_)), "{error:?}");
             }
             other => panic!("expected Texture, got {other:?}"),
+        }
+    }
+
+    struct BrokenSound;
+
+    impl Game for BrokenSound {
+        fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
+            setup.sound(&SoundDef {
+                name: "test:broken".to_owned(),
+                wav: b"not a sound".to_vec(),
+            })?;
+            Ok(())
+        }
+
+        fn tick(&mut self, _: &TickInput, _: &mut World) {}
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+    }
+
+    #[test]
+    fn run_stops_at_an_unusable_sound_before_any_window() {
+        match run(BrokenSound, Config::default()) {
+            Err(error @ RunError::Sound { .. }) => {
+                assert!(error.to_string().contains("test:broken"), "{error}");
+                assert!(matches!(
+                    error,
+                    RunError::Sound {
+                        error: SoundError::Decode(_),
+                        ..
+                    }
+                ));
+            }
+            other => panic!("expected Sound, got {other:?}"),
         }
     }
 }
