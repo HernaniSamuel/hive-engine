@@ -30,7 +30,7 @@ A crate is created by the milestone that first needs it, not before.
 | 2 Systems | `hive-lighting` | CPU light propagation (block light, skylight) | planned (phase 3) |
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | skeleton |
 | 2 Systems | `hive-audio` | mixing sounds placed around a listener, muffled behind blocks, with reverb from the surroundings | skeleton |
-| 2 Systems | `hive-persistence` | saving and loading worlds | planned (M11) |
+| 2 Systems | `hive-persistence` | the versioned save format: edited chunks, parameters and the game's state as files, and back | skeleton |
 | 3 Presentation | `hive-platform` | window, events, sound output, microphone, time, logging, file access and watching, native/web differences | skeleton |
 | 3 Presentation | `hive-render` | wgpu device, surface, render graph, passes, materials | skeleton |
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
@@ -172,6 +172,19 @@ Every milestone builds for `wasm32-unknown-unknown`. On the web there are no
 threads by default, no `std::fs`, no `std::time::Instant`, and GPU setup is
 async. Code that differs per platform lives in `hive-platform` or `hive-jobs`,
 behind `cfg(target_arch = "wasm32")`, never scattered through systems.
+
+### Saves
+
+A world is saved as a set of small files (ADRs 0030, 0031): `world.hive` for
+the parameters and the game's own state, and one file per region of 16³ chunks
+that has edits, for each terrain. `hive-persistence` turns edits into these
+files and back and does no input or output, so a build without a window uses it
+as any other does. Every file stands alone, with its format version, the block
+names its chunks use and a checksum per record, so any subset of a save's files
+opens. Blocks are names on disk, never run-time ids, and released versions of
+the format stay readable, which a committed save of each version
+(`crates/hive-persistence/tests/saves/`) checks. Storing the files is not this
+crate's: `hive` does not call it yet (M11).
 
 ### Simulation and presentation
 
@@ -713,6 +726,9 @@ run their tests under Miri.
 - `hive_jobs::Jobs` (`crates/hive-jobs/src/pool.rs`): the pool that runs
   background work, and its `JobGroup` (`group.rs`), through which a system
   submits jobs and takes their results (contract 2).
+- `hive_persistence::Save` (`crates/hive-persistence/src/save.rs`): a world's
+  edits in memory and the files it writes and opens; the format is in the
+  crate's docs, and `cargo bench -p hive-persistence` times it.
 - `hive::screenshot` (`crates/hive/src/client/screenshot.rs`): a game rendered
   to an image, with or without the panel; how agents see a step's result.
 - `hive_render::Renderer::reload_shader` and `SHADER_FILES`

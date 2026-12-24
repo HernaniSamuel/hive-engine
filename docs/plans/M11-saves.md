@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0030, 0031, 0032 (build on 0003, 0004, 0007, 0013, 0019, 0024, 0025)
 Implementer model: sonnet
+Base: 1e66a5af4170216e8263a9ad51703bd37b1f59de
 Goal: `hive-persistence`: a versioned format, every field encoded explicitly, little-endian, with the block names; edits, the player and the sliders still there after a restart, on desktop and web.
 
 You see (`cargo run -p sandbox`, and in a browser):
@@ -224,7 +225,7 @@ Dependencies: no new crate. `web-sys`: the features `IdbDatabase`, `IdbFactory`,
 and the declared lock were compiled for `wasm32-unknown-unknown` while planning, not run.
 
 ## 1. feat(persistence): add the save format
-- Status: todo
+- Status: done
 - Changes: `crates/hive-persistence` (new, with its benchmark), `Cargo.toml`;
   ARCHITECTURE.md, crate map, "Cross-cutting rules" and "Where to start reading".
 - Tests: chunks of one block, terrain, random blocks and air come back equal and compact;
@@ -234,6 +235,45 @@ and the declared lock were compiled for `wasm32-unknown-unknown` while planning,
   a save's files opens; each kind of damage listed is refused. The save
   committed in `tests/saves/v1/`, with a region of terrain 0 and one of another, opens with
   the content expected, and is written again byte for byte.
+- Decisions:
+  - Modules of the crate: `format` (header, records, CRC, primitives), `chunk` (`CHUNK` record,
+    `EncodedChunk`), `terrain`, `save` (memory and writing), `load` (reading and checks),
+    `error`. CRC-32 is a table of the crate's own: no new dependency, and no file needs more.
+  - Root `Cargo.toml` is unchanged (path crates are not listed there, `crates/*` is a member);
+    only `Cargo.lock` changes. `.gitattributes` marks `*.hive` binary, so the committed save is
+    never converted.
+  - `Save::open` reads files in name order, so the error of a bad save does not depend on the
+    listing. A `.hive` file with another name, a name twice, or a `world.hive` under a region's
+    name is `Damaged` (the name disagrees with the content). Version 0 is `Damaged`.
+  - Also `Damaged`, as the plan's list does not say: a region outside the range of `ChunkPos`, a
+    run of length 0 or past 32 768, a palette index outside the palette or `NAMES`, a varint
+    that does not fit 32 bits. Accepted, being harmless and never written: a region with no
+    chunks, a palette naming one block twice, adjacent runs of one block, a longer varint.
+  - Setting and parameter values are compared by bits, so `NaN` equals itself (else two equal
+    terrain records would "differ"). `-0.0` and `0.0` are therefore two terrains; clamped
+    slider values do not give `-0.0`. Non-finite parameters are kept: clamping is `hive`'s.
+  - Regions of one terrain id must agree in generator too, since it is kept from the first edit.
+  - Two ids with equal records (only a hand-made save) give the lower one. A file holding id
+    `u32::MAX` makes `terrain` take the lowest free id instead of overflowing.
+  - `block_names` is the union of the regions' `NAMES`, not the block settings of terrain
+    records: no chunk is made of those, so `hive` need not add a magenta block for them.
+  - `set_state`: the first call always marks `world.hive`, so a game with no bytes and no
+    parameters still gets one; later calls only on a difference. `set_chunk` marks a region
+    only when the record's bytes differ.
+  - Caller errors panic, documented: a chunk block or a `decode` name the registry lacks (as
+    `World::restore_chunk` does), an unknown `TerrainId`, repeated or invalid names given to
+    `terrain` or `set_state`, and lengths past the format's `u16` and `u32`.
+  - `set_chunk` reads `Chunk::blocks` by each `LocalPos` into the file's order, so it does not
+    rely on the iterator's order; a uniform chunk or `None` is one run without the array.
+  - `decode` fills with the block of the longest run, writes the others and compacts.
+  - Tests build bad files with a second writer of the format written from the plan's table
+    (`tests/common`), which also checks the crate's bytes against the layout. The committed
+    save is checked by writing it from the same calls and, in a unit test that marks every
+    file changed, by opening it and writing it again.
+  - Benchmark chunks (`hive-worldgen` is the same layer): surface is stone, 3 of dirt and 1 of
+    grass under a height of two triangle waves (periods 62 and 46), about 1.9 KB a region of one
+    chunk; random is four kinds by xorshift. Development machine: encode 27 us, decode 25 us,
+    `save/100_chunks` 2.5 ms, `open/10000_chunks` 46 ms; random 228 and 167 us.
 
 ## 2. feat(worldgen): give the generator a version
 - Status: todo

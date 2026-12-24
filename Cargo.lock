@@ -1160,6 +1160,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hive-persistence"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "hive-world",
+]
+
+[[package]]
 name = "hive-physics"
 version = "0.1.0"
 dependencies = [

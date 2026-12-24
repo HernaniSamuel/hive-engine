@@ -9,3 +9,6 @@
 
 # Sounds (ADR 0027), written by scripts/make-sounds.mjs.
 *.wav binary
+
+# Saves of the format committed as tests (ADR 0030): bytes, never converted.
+*.hive binary
