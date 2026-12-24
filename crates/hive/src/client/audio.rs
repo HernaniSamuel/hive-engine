@@ -1,22 +1,29 @@
-//! The sounds of the game, heard from the frame's camera (ADR 0027, ADR 0028):
-//! joins `hive-audio`'s mixer to `hive-platform`'s device and casts the rays
-//! both need.
+//! The sounds of the game, heard from the frame's camera (ADR 0027, ADR 0028),
+//! and the player's voice (ADR 0029): joins `hive-audio`'s mixer to
+//! `hive-platform`'s devices and casts the rays it needs.
 //!
-//! [`Audio`] owns the decoded clips, the output, the [`Voices`] and the
-//! [`Room`]. Once a frame it takes the requests the ticks made, starts them and
-//! says how every sound under way is heard now. When to open the device, to try
-//! again and to give up is decided by [`Schedule`], which touches no device.
+//! [`Audio`] owns the decoded clips, the output, the [`Voices`], the [`Room`]
+//! and the microphone. Before the ticks of a frame, [`Audio::listen`] opens or
+//! closes the microphone and reports how loud the voice is; after them,
+//! [`Audio::frame`] takes the requests the ticks made, starts them and says how
+//! every sound under way is heard now. When to open the output, to try again
+//! and to give up is decided by [`Schedule`], which touches no device. The
+//! devices are behind [`Devices`], so that tests open none.
 
+use std::fmt;
 use std::time::Duration;
 
 use hive_assets::{SoundClip, SoundError};
-use hive_audio::{AUDIO, AUDIO_MIX, AUDIO_VOICES, AudioSettings, Hearing, Room, Voices};
+use hive_audio::{
+    AUDIO, AUDIO_MIX, AUDIO_VOICE, AUDIO_VOICES, AudioSettings, Hearing, Room, Voices,
+};
 use hive_diagnostics::{Metrics, Stopwatch};
-use hive_platform::audio::AudioOutput;
+use hive_platform::microphone::MicrophoneState;
 use hive_platform::time::Instant;
 
+use super::devices::{CaptureDevice, Devices, OutputDevice, Platform};
 use crate::math::Vec3;
-use crate::{Camera, Game, Ray, Runner, SoundDef, SoundPlay, World, WorldPos};
+use crate::{Camera, Game, Loudness, Ray, Runner, SoundDef, SoundPlay, World, WorldPos};
 
 /// The least time between two attempts to open the output (the plan of M10a).
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);
@@ -126,6 +133,11 @@ impl Schedule {
         self.phase = Phase::Silent;
     }
 
+    /// Whether it is never to be opened again.
+    fn is_silent(&self) -> bool {
+        self.phase == Phase::Silent
+    }
+
     /// Whether to open it now. The caller then says [`opened`](Self::opened) or
     /// [`failed`](Self::failed).
     fn due(&self, now: Instant) -> bool {
@@ -178,22 +190,37 @@ impl Schedule {
 }
 
 /// An open output and the main thread's half of the mixer that fills it.
-struct Output {
-    device: AudioOutput,
+struct Output<O> {
+    device: O,
     voices: Voices,
 }
 
+/// An open microphone.
+struct Capture<C> {
+    device: C,
+    /// Whether a loudness of this capture was measured yet.
+    heard: bool,
+}
+
 /// The sound of a run of the game.
-pub(super) struct Audio {
+pub(super) struct Audio<D: Devices = Platform> {
+    devices: D,
+    // Before `output`: the device is released before the mixer it feeds goes.
+    microphone: Option<Capture<D::Capture>>,
     // Before `clips`: the mixer is dropped with the output, while the list
     // still holds every clip, so its thread frees none.
-    output: Option<Output>,
+    output: Option<Output<D::Output>>,
     /// By the index of their [`SoundId`](crate::SoundId).
     clips: Vec<SoundClip>,
     room: Room,
     schedule: Schedule,
     /// Whether the loop is neither asleep nor hidden.
     awake: bool,
+    /// An output was lost while the microphone was on, and
+    /// [`listen`](Audio::listen) has yet to turn it off.
+    lost_with_microphone: bool,
+    /// The loudness last reported to the game, for the metric.
+    voice: Loudness,
     /// The requests of the frame, kept for their allocation.
     requests: Vec<SoundPlay>,
     /// A failure to open was logged.
@@ -202,21 +229,34 @@ pub(super) struct Audio {
 
 impl Audio {
     /// The sound of a game with these clips. No output is opened until
-    /// [`start`](Self::start) or [`press`](Self::press).
+    /// [`start`](Self::start) or [`press`](Self::press), and no microphone
+    /// without an output.
     pub(super) fn new(clips: Vec<SoundClip>) -> Self {
+        Self::with_devices(clips, Platform)
+    }
+}
+
+impl<D: Devices> Audio<D> {
+    /// As [`Audio::new`], opening `devices`.
+    fn with_devices(clips: Vec<SoundClip>, devices: D) -> Self {
         Self {
+            devices,
+            microphone: None,
             output: None,
             clips,
             room: Room::default(),
             schedule: Schedule::new(),
             awake: true,
+            lost_with_microphone: false,
+            voice: Loudness::ZERO,
             requests: Vec::new(),
             failure_logged: false,
         }
     }
 
-    /// Makes this run one that never opens an output, as a benchmark is.
+    /// Makes this run one that never opens a device, as a benchmark is.
     pub(super) fn disable(&mut self) {
+        self.microphone = None;
         self.output = None;
         self.schedule.never();
     }
@@ -228,23 +268,109 @@ impl Audio {
     }
 
     /// A key or mouse press on the web, where a browser keeps sound off until
-    /// one: opens the output at the first, and resumes it at the later ones.
+    /// one: opens the output at the first, and resumes it at the later ones,
+    /// and the microphone's capture with it.
     pub(super) fn press(&mut self, now: Instant) {
         match &self.output {
             Some(output) if self.awake => output.device.set_playing(true),
             _ => self.start(now),
         }
+        if let Some(capture) = &self.microphone {
+            capture.device.resume();
+        }
     }
 
     /// Pauses the output while the loop is asleep or hidden, and lets it go on
-    /// after.
+    /// after. The microphone is released at once, since no frame may run while
+    /// the loop sleeps; the next [`listen`](Self::listen) awake opens it again.
     pub(super) fn set_awake(&mut self, awake: bool) {
         if self.awake == awake {
             return;
         }
         self.awake = awake;
+        if !awake {
+            self.microphone = None;
+        }
         if let Some(output) = &self.output {
             output.device.set_playing(awake);
+        }
+    }
+
+    /// The voice of one frame, before its ticks: opens the microphone while
+    /// `settings.microphone` is on, the loop is awake and the output is open,
+    /// closes it otherwise, and reports its loudness to `runner` (zero until it
+    /// measured one, then nothing in a frame that measured none).
+    ///
+    /// A microphone that fails or is refused, an output that will never open
+    /// and an output lost with the setting on log why and turn the setting off,
+    /// so that no microphone goes live unasked (ADR 0029).
+    pub(super) fn listen<G: Game>(
+        &mut self,
+        now: Instant,
+        settings: &mut AudioSettings,
+        runner: &mut Runner<G>,
+    ) {
+        // Here and not only in `frame`, which runs later: no microphone is
+        // opened on an output that is already gone.
+        self.drop_lost_output(now, settings.microphone);
+        if std::mem::take(&mut self.lost_with_microphone) {
+            turn_off(settings, "the sound output was lost");
+        }
+        if self.schedule.is_silent() {
+            turn_off(settings, "there is no sound output");
+        }
+        match &mut self.output {
+            Some(output) if settings.microphone && self.awake => {
+                if self.microphone.is_none() {
+                    let jack = output.voices.microphone();
+                    let device = self.devices.open_microphone(move |rate| {
+                        let mut feed = jack.connect(rate);
+                        move |samples: &[f32]| feed.write(samples)
+                    });
+                    self.microphone = Some(Capture {
+                        device,
+                        heard: false,
+                    });
+                }
+            }
+            _ => self.microphone = None,
+        }
+        if let Some(capture) = &self.microphone
+            && let MicrophoneState::Failed(error) = capture.device.state()
+        {
+            turn_off(settings, error);
+            self.microphone = None;
+        }
+
+        let loudness = match (&mut self.microphone, &mut self.output) {
+            (Some(capture), Some(output)) => {
+                let measured = output.voices.take_loudness();
+                capture.heard |= measured.is_some();
+                if capture.heard {
+                    measured.map(Loudness::new)
+                } else {
+                    Some(Loudness::ZERO)
+                }
+            }
+            _ => Some(Loudness::ZERO),
+        };
+        if let Some(loudness) = loudness {
+            self.voice = loudness;
+            runner.input_voice(loudness);
+        }
+    }
+
+    /// Closes an output that was lost, and the microphone with it.
+    /// `microphone_on` is the setting at this moment.
+    fn drop_lost_output(&mut self, now: Instant, microphone_on: bool) {
+        if self.output.as_ref().is_some_and(|o| o.device.is_lost()) {
+            self.microphone = None;
+            // The mixer goes with the output, and the sounds under way with it.
+            self.output = None;
+            self.lost_with_microphone |= microphone_on;
+            if self.schedule.lost(now) {
+                log_gave_up();
+            }
         }
     }
 
@@ -253,7 +379,8 @@ impl Audio {
     /// sounds under way. With no output the requests are discarded.
     ///
     /// Records [`AUDIO`], [`AUDIO_MIX`] (only if the device asked for samples
-    /// since the last frame) and the gauge [`AUDIO_VOICES`].
+    /// since the last frame) and the gauges [`AUDIO_VOICES`] and
+    /// [`AUDIO_VOICE`].
     pub(super) fn frame<G: Game>(
         &mut self,
         now: Instant,
@@ -263,13 +390,7 @@ impl Audio {
         metrics: &mut Metrics,
     ) {
         let stopwatch = Stopwatch::start();
-        if self.output.as_ref().is_some_and(|o| o.device.is_lost()) {
-            // The mixer goes with the output, and the sounds under way with it.
-            self.output = None;
-            if self.schedule.lost(now) {
-                log_gave_up();
-            }
-        }
+        self.drop_lost_output(now, settings.microphone);
         self.open(now);
 
         self.requests.clear();
@@ -316,6 +437,7 @@ impl Audio {
             playing = output.voices.playing();
         }
         metrics.gauge(AUDIO_VOICES, playing as u64);
+        metrics.gauge(AUDIO_VOICE, (self.voice.get() * 100.0).round() as u64);
         metrics.record(AUDIO, stopwatch.elapsed());
     }
 
@@ -325,7 +447,7 @@ impl Audio {
             return;
         }
         let mut voices = None;
-        let device = AudioOutput::open(|rate| {
+        let device = self.devices.open_output(|rate| {
             let (main, mut mixer) = hive_audio::channel(rate);
             voices = Some(main);
             move |out: &mut [f32], channels: usize| mixer.render(out, channels)
@@ -352,6 +474,13 @@ impl Audio {
     }
 }
 
+/// Turns the microphone's setting off, logging why if it was on.
+fn turn_off(settings: &mut AudioSettings, why: impl fmt::Display) {
+    if std::mem::take(&mut settings.microphone) {
+        log::warn!("the microphone is off: {why}");
+    }
+}
+
 fn log_gave_up() {
     log::warn!(
         "the sound output was lost and {MAX_REOPENS} attempts in a row did not bring it back: \
@@ -361,7 +490,12 @@ fn log_gave_up() {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
     use hive_jobs::Jobs;
+    use hive_platform::audio::AudioError;
+    use hive_platform::microphone::MicrophoneError;
     use hive_world::{BlockId, BlockProperties, RegistryBuilder};
 
     use super::*;
@@ -582,17 +716,6 @@ mod tests {
         assert!(schedule.lost(at(start, now + 9999)));
     }
 
-    #[test]
-    fn a_benchmark_opens_nothing() {
-        let now = Instant::now();
-        let mut audio = Audio::new(Vec::new());
-        audio.disable();
-        audio.start(now);
-        audio.press(now);
-        assert!(audio.output.is_none());
-        assert!(!audio.schedule.due(at(now, 60_000)));
-    }
-
     /// Asks for a sound every tick.
     struct Clicker {
         sound: Option<SoundId>,
@@ -641,6 +764,382 @@ mod tests {
         metrics.end_frame(Instant::now());
         assert!(metrics.gauges().any(|(metric, _)| metric == AUDIO_VOICES));
         assert!(metrics.timings().any(|(metric, _)| metric == AUDIO));
+    }
+
+    type Write = Box<dyn FnMut(&[f32]) + Send>;
+    type Fill = Box<dyn FnMut(&mut [f32], usize) + Send>;
+
+    /// What the fake devices do, set and read by a test.
+    struct Fake {
+        /// Whether the open output is dead.
+        lost: Cell<bool>,
+        /// Whether an output cannot be opened.
+        no_output: Cell<bool>,
+        /// What every capture says of itself.
+        state: RefCell<MicrophoneState>,
+        /// Captures opened so far, and those not dropped.
+        opened: Cell<u32>,
+        live: Cell<u32>,
+        resumed: Cell<u32>,
+        /// Where the latest capture writes, while it is alive.
+        write: RefCell<Option<Write>>,
+    }
+
+    impl Fake {
+        /// Gives the open capture 20 ms of samples of `level`, two windows of
+        /// the loudness.
+        fn say(&self, level: f32) {
+            let mut write = self.write.borrow_mut();
+            write.as_mut().expect("a microphone is open")(&[level; 960]);
+        }
+    }
+
+    struct FakeDevices(Rc<Fake>);
+
+    struct FakeOutput {
+        fake: Rc<Fake>,
+        /// Holds the mixer, as a stream does.
+        _fill: Fill,
+    }
+
+    struct FakeCapture(Rc<Fake>);
+
+    impl Devices for FakeDevices {
+        type Output = FakeOutput;
+        type Capture = FakeCapture;
+
+        fn open_output<F>(&mut self, make: impl FnOnce(u32) -> F) -> Result<FakeOutput, AudioError>
+        where
+            F: FnMut(&mut [f32], usize) + Send + 'static,
+        {
+            if self.0.no_output.get() {
+                return Err(AudioError::NoDevice);
+            }
+            Ok(FakeOutput {
+                fake: Rc::clone(&self.0),
+                _fill: Box::new(make(48_000)),
+            })
+        }
+
+        fn open_microphone<F>(&mut self, make: impl FnOnce(u32) -> F + 'static) -> FakeCapture
+        where
+            F: FnMut(&[f32]) + Send + 'static,
+        {
+            self.0.opened.set(self.0.opened.get() + 1);
+            self.0.live.set(self.0.live.get() + 1);
+            *self.0.write.borrow_mut() = Some(Box::new(make(48_000)));
+            FakeCapture(Rc::clone(&self.0))
+        }
+    }
+
+    impl OutputDevice for FakeOutput {
+        fn set_playing(&self, _: bool) {}
+
+        fn is_lost(&self) -> bool {
+            self.fake.lost.get()
+        }
+
+        fn take_longest_fill(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+
+    impl CaptureDevice for FakeCapture {
+        fn state(&self) -> MicrophoneState {
+            self.0.state.borrow().clone()
+        }
+
+        fn resume(&self) {
+            self.0.resumed.set(self.0.resumed.get() + 1);
+        }
+    }
+
+    impl Drop for FakeCapture {
+        fn drop(&mut self) {
+            self.0.live.set(self.0.live.get() - 1);
+            *self.0.write.borrow_mut() = None;
+        }
+    }
+
+    /// Keeps the voice of each tick.
+    struct Ears(Rc<RefCell<Vec<f32>>>);
+
+    impl Game for Ears {
+        fn init(&mut self, _: &mut Setup) -> Result<(), SetupError> {
+            Ok(())
+        }
+
+        fn tick(&mut self, input: &TickInput, _: &mut World) {
+            self.0.borrow_mut().push(input.voice.get());
+        }
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+    }
+
+    /// An `Audio` on fake devices, its output open, with what it needs.
+    struct Rig {
+        fake: Rc<Fake>,
+        audio: Audio<FakeDevices>,
+        settings: AudioSettings,
+        runner: Runner<Ears>,
+        ticks: Rc<RefCell<Vec<f32>>>,
+        metrics: Metrics,
+        now: Instant,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let fake = Rc::new(Fake {
+                lost: Cell::new(false),
+                no_output: Cell::new(false),
+                state: RefCell::new(MicrophoneState::Open),
+                opened: Cell::new(0),
+                live: Cell::new(0),
+                resumed: Cell::new(0),
+                write: RefCell::new(None),
+            });
+            let ticks = Rc::new(RefCell::new(Vec::new()));
+            let now = Instant::now();
+            let mut audio = Audio::with_devices(Vec::new(), FakeDevices(Rc::clone(&fake)));
+            audio.start(now);
+            Self {
+                fake,
+                audio,
+                settings: AudioSettings {
+                    microphone: true,
+                    ..AudioSettings::default()
+                },
+                runner: Runner::new(Ears(Rc::clone(&ticks)), TickRate::DEFAULT).unwrap(),
+                ticks,
+                metrics: Metrics::new(),
+                now,
+            }
+        }
+
+        fn listen(&mut self) {
+            self.audio
+                .listen(self.now, &mut self.settings, &mut self.runner);
+        }
+
+        fn frame(&mut self) {
+            self.audio.frame(
+                self.now,
+                &mut self.runner,
+                &Camera::default(),
+                self.settings,
+                &mut self.metrics,
+            );
+        }
+
+        /// Runs one tick and gives the voice it got.
+        fn tick(&mut self) -> f32 {
+            self.runner.step();
+            *self.ticks.borrow().last().expect("a tick ran")
+        }
+
+        /// The voice of the tick of a frame.
+        fn heard(&mut self) -> f32 {
+            self.listen();
+            self.tick()
+        }
+
+        fn gauge(&mut self) -> u64 {
+            self.metrics.end_frame(self.now);
+            self.metrics
+                .gauges()
+                .find(|(metric, _)| *metric == AUDIO_VOICE)
+                .expect("the voice is measured")
+                .1
+                .last
+        }
+    }
+
+    fn close(voice: f32, level: f32) -> bool {
+        (voice - level).abs() < 1e-3
+    }
+
+    #[test]
+    fn the_microphone_is_open_only_while_the_setting_is_on() {
+        let mut rig = Rig::new();
+        rig.settings.microphone = false;
+        rig.listen();
+        assert_eq!(rig.fake.opened.get(), 0);
+        rig.settings.microphone = true;
+        rig.listen();
+        rig.listen();
+        assert_eq!((rig.fake.opened.get(), rig.fake.live.get()), (1, 1));
+        rig.settings.microphone = false;
+        rig.listen();
+        assert_eq!(rig.fake.live.get(), 0);
+    }
+
+    #[test]
+    fn an_output_not_open_yet_only_waits() {
+        let mut rig = Rig::new();
+        rig.audio = Audio::with_devices(Vec::new(), FakeDevices(Rc::clone(&rig.fake)));
+        rig.listen();
+        assert!(rig.settings.microphone);
+        assert_eq!(rig.fake.opened.get(), 0);
+        rig.audio.start(rig.now);
+        rig.listen();
+        assert_eq!(rig.fake.opened.get(), 1);
+    }
+
+    #[test]
+    fn the_game_gets_zero_until_the_first_loudness_and_then_what_is_measured() {
+        let mut rig = Rig::new();
+        assert!(close(rig.heard(), 0.0));
+        rig.fake.say(0.5);
+        assert!(close(rig.heard(), 0.5));
+        rig.frame();
+        assert_eq!(rig.gauge(), 50);
+        // A frame that measured nothing repeats it.
+        assert!(close(rig.heard(), 0.5));
+        rig.fake.say(0.0);
+        assert!(close(rig.heard(), 0.0));
+        rig.fake.say(0.25);
+        assert!(close(rig.heard(), 0.25));
+        // Off, the game hears silence.
+        rig.settings.microphone = false;
+        assert!(close(rig.heard(), 0.0));
+        rig.frame();
+        assert_eq!(rig.gauge(), 0);
+    }
+
+    #[test]
+    fn sleeping_releases_the_microphone_at_once_and_waking_opens_another() {
+        let mut rig = Rig::new();
+        rig.listen();
+        rig.audio.set_awake(false);
+        assert_eq!(rig.fake.live.get(), 0, "with no listen after it");
+        rig.listen();
+        assert_eq!(rig.fake.opened.get(), 1, "none while asleep");
+        assert!(rig.settings.microphone);
+        rig.audio.set_awake(true);
+        rig.listen();
+        assert_eq!((rig.fake.opened.get(), rig.fake.live.get()), (2, 1));
+    }
+
+    #[test]
+    fn what_was_said_before_sleeping_does_not_outlast_the_first_frame() {
+        let mut rig = Rig::new();
+        rig.listen();
+        rig.fake.say(0.8);
+        // Reported in a frame that ran no tick.
+        rig.listen();
+        rig.audio.set_awake(false);
+        rig.audio.set_awake(true);
+        assert!(
+            close(rig.heard(), 0.8),
+            "the first frame's ticks may hear it"
+        );
+        assert_eq!(rig.fake.opened.get(), 2);
+        assert!(close(rig.heard(), 0.0));
+    }
+
+    #[test]
+    fn an_output_lost_while_asleep_opens_no_microphone() {
+        let mut rig = Rig::new();
+        rig.listen();
+        rig.audio.set_awake(false);
+        rig.fake.lost.set(true);
+        rig.audio.set_awake(true);
+        rig.listen();
+        assert!(!rig.settings.microphone);
+        assert_eq!(rig.fake.opened.get(), 1);
+    }
+
+    #[test]
+    fn a_failure_turns_the_setting_off_and_a_lost_output_after_it_changes_nothing() {
+        let mut rig = Rig::new();
+        rig.listen();
+        *rig.fake.state.borrow_mut() = MicrophoneState::Failed(MicrophoneError::NotAllowed);
+        rig.listen();
+        assert!(!rig.settings.microphone);
+        assert_eq!(rig.fake.live.get(), 0);
+        rig.fake.lost.set(true);
+        rig.frame();
+        rig.listen();
+        assert!(!rig.settings.microphone);
+        assert_eq!(rig.fake.opened.get(), 1);
+        // The player turns it on again.
+        *rig.fake.state.borrow_mut() = MicrophoneState::Open;
+        rig.fake.lost.set(false);
+        rig.settings.microphone = true;
+        rig.now += RETRY_INTERVAL;
+        rig.frame();
+        rig.listen();
+        assert!(rig.settings.microphone);
+        assert_eq!(rig.fake.live.get(), 1);
+    }
+
+    #[test]
+    fn a_lost_output_turns_the_setting_off_though_it_opens_again_at_once() {
+        let mut rig = Rig::new();
+        rig.listen();
+        // Seen by `frame` first, which also opens the output again, a second
+        // after the last attempt.
+        rig.now += RETRY_INTERVAL;
+        rig.fake.lost.set(true);
+        rig.frame();
+        assert_eq!(rig.fake.live.get(), 0, "released as soon as it is seen");
+        rig.fake.lost.set(false);
+        rig.frame();
+        assert!(rig.audio.output.is_some());
+        *rig.fake.state.borrow_mut() = MicrophoneState::Failed(MicrophoneError::NoDevice);
+        rig.listen();
+        assert!(!rig.settings.microphone);
+        assert_eq!(rig.fake.opened.get(), 1, "none opens by itself");
+    }
+
+    #[test]
+    fn a_loss_with_the_setting_off_leaves_a_later_turn_on_to_wait() {
+        let mut rig = Rig::new();
+        rig.settings.microphone = false;
+        rig.fake.lost.set(true);
+        rig.frame();
+        rig.fake.lost.set(false);
+        rig.settings.microphone = true;
+        rig.listen();
+        assert!(rig.settings.microphone);
+        rig.now += RETRY_INTERVAL;
+        rig.frame();
+        rig.listen();
+        assert_eq!(rig.fake.live.get(), 1);
+    }
+
+    #[test]
+    fn an_output_that_will_never_open_turns_the_setting_off() {
+        let mut rig = Rig::new();
+        rig.fake.no_output.set(true);
+        rig.audio = Audio::with_devices(Vec::new(), FakeDevices(Rc::clone(&rig.fake)));
+        rig.audio.start(rig.now);
+        rig.listen();
+        assert!(!rig.settings.microphone);
+        assert_eq!(rig.fake.opened.get(), 0);
+    }
+
+    #[test]
+    fn a_press_resumes_the_capture() {
+        let mut rig = Rig::new();
+        rig.audio.press(rig.now);
+        assert_eq!(rig.fake.resumed.get(), 0);
+        rig.listen();
+        rig.audio.press(rig.now);
+        assert_eq!(rig.fake.resumed.get(), 1);
+    }
+
+    #[test]
+    fn a_benchmark_opens_nothing() {
+        let mut rig = Rig::new();
+        rig.audio = Audio::with_devices(Vec::new(), FakeDevices(Rc::clone(&rig.fake)));
+        rig.audio.disable();
+        rig.audio.start(rig.now);
+        rig.audio.press(rig.now);
+        rig.listen();
+        assert!(rig.audio.output.is_none());
+        assert_eq!(rig.fake.opened.get(), 0);
+        assert!(!rig.audio.schedule.due(at(rig.now, 60_000)));
     }
 
     #[test]

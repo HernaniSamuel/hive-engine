@@ -9,9 +9,10 @@
 //! A benchmark ([`super::benchmark`]) is the same loop with the panel and vsync
 //! off and no input to the game; [`BenchmarkRun`] says when it ends.
 //!
-//! It gives [`Audio`] the camera of each frame after `present`, opens its
-//! output when the renderer is ready (on the web, at a key or mouse press) and
-//! pauses it while the loop is asleep or hidden.
+//! It has [`Audio`] listen to the microphone before the ticks of each frame,
+//! gives it the camera after `present`, opens its output when the renderer is
+//! ready (on the web, at a key or mouse press) and pauses it while the loop is
+//! asleep or hidden.
 //!
 //! With hot reload on it watches the files of the shaders and of the game's
 //! textures, and hands a saved one to the renderer before the next frame.
@@ -515,6 +516,9 @@ impl<G: Game> App<G> {
         self.reload_shaders();
         self.reload_textures();
 
+        // Before the ticks, so that they get the voice of this frame.
+        self.audio
+            .listen(now, &mut self.audio_settings, &mut self.runner);
         let ticks = self.tick(elapsed);
         // A frame with no renderer draws nothing, so it is not measured.
         if let Some(run) = &self.benchmark

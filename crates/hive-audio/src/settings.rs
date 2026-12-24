@@ -112,6 +112,10 @@ impl Settings for AudioSettings {
         self.echo_level = echo.level;
         self.echo_shortest = echo.shortest;
         self.echo_per_metre = echo.per_metre;
+        visitor.toggle("microphone", &mut self.microphone);
+        let mut selected = self.microphone_gain.index();
+        visitor.choice("microphone gain", MicrophoneGain::NAMES, &mut selected);
+        self.microphone_gain = MicrophoneGain::from_index(selected);
     }
 }
 
@@ -186,6 +190,9 @@ pub enum MicrophoneGain {
 }
 
 impl MicrophoneGain {
+    /// The names the panel lists, in the order of [`MicrophoneGain::index`].
+    const NAMES: &'static [&'static str] = &["50%", "100%", "200%", "400%"];
+
     /// What the microphone's samples are multiplied by.
     pub const fn factor(self) -> f32 {
         match self {
@@ -193,6 +200,27 @@ impl MicrophoneGain {
             Self::Full => 1.0,
             Self::Double => 2.0,
             Self::Quadruple => 4.0,
+        }
+    }
+
+    /// The position in [`MicrophoneGain::NAMES`].
+    const fn index(self) -> usize {
+        match self {
+            Self::Half => 0,
+            Self::Full => 1,
+            Self::Double => 2,
+            Self::Quadruple => 3,
+        }
+    }
+
+    /// The choice at `index` of [`MicrophoneGain::NAMES`], or the default for
+    /// an index out of range: a visitor may write any `usize` (contract 4).
+    fn from_index(index: usize) -> Self {
+        match index {
+            0 => Self::Half,
+            2 => Self::Double,
+            3 => Self::Quadruple,
+            _ => Self::Full,
         }
     }
 }
@@ -266,6 +294,8 @@ mod tests {
                 "echo level 1 in 0..2 (1)",
                 "echo shortest (s) 0.8 in 0.1..3 (0.8)",
                 "echo per metre (s) 0.3 in 0..1 (0.3)",
+                "microphone false",
+                "microphone gain 100%",
             ]
         );
         assert_eq!(settings, AudioSettings::default());
@@ -292,6 +322,18 @@ mod tests {
                 ..AudioSettings::default()
             };
             assert_eq!(settings, expected, "{written}");
+        }
+    }
+
+    #[test]
+    fn a_chosen_gain_lands_and_a_wild_index_is_full() {
+        for (index, factor) in [(0, 0.5), (1, 1.0), (2, 2.0), (3, 4.0), (99, 1.0)] {
+            let mut settings = AudioSettings::default();
+            settings.visit(&mut Fields {
+                write: Some(index),
+                ..Fields::default()
+            });
+            assert!((settings.microphone_gain.factor() - factor).abs() < f32::EPSILON);
         }
     }
 

@@ -378,7 +378,7 @@ Dependencies:
     tests on native too, as `is_browser_key` is, so the web mapping is tested.
 
 ## 6. feat(hive): echo the player's voice
-- Status: todo
+- Status: done
 - Changes: `hive` (`client/audio.rs`, `client/app.rs`), `hive-audio` (`settings.rs`: the
   settings are listed); ARCHITECTURE.md, "Simulation and presentation". Look at the scene
   `sound`.
@@ -388,6 +388,32 @@ Dependencies:
   measured nothing; an output lost while asleep opens no microphone; a failure and a
   lost output each turn the setting off, in either order; a benchmark never opens; the
   group lists the new fields.
+- Decisions:
+  - The devices are behind the traits of `client/devices.rs` (`Devices`, `OutputDevice`,
+    `CaptureDevice`), with `Audio<D = Platform>`: the client's code names `Audio` as before,
+    and the tests run it on fakes, so no test plays or records. A module of its own, since
+    `audio.rs` is already long.
+  - `Audio::listen` and `Audio::frame` handle a lost output in one method,
+    `drop_lost_output`, which is what `listen`'s `now` is for: it closes the output and the
+    microphone and plans the next attempt as `frame` did. Were it only noted by `listen`,
+    `frame` could open a new output in the same frame.
+  - A loss seen by `frame` is kept (`lost_with_microphone`, taken by the setting as it was
+    in that frame) until the next `listen` turns the setting off: `frame` takes the settings
+    by value, and the output may open again in that same frame, which would otherwise open
+    a microphone unasked. A loss with the setting off is not kept.
+  - "An output that will never open" is the schedule's `Silent`; a benchmark's disabled
+    `Audio` is one, so it turns off a setting that nothing there turns on.
+  - A capture is checked for `Failed` right after it opens, so a native failure to open
+    turns the setting off in the same frame.
+  - With no open capture the loudness reported is zero in every frame, the setting being
+    off included, as `Runner::input_voice` asks and so that off looks like silence.
+  - The gauge `audio.voice` is the last loudness reported, held through the frames that
+    measured nothing, rounded to a whole percent.
+  - The panel lists `microphone` and `microphone gain` (50%, 100%, 200%, 400%) after the
+    echo's sliders, so the older fields keep their places; an index out of range is 100 %,
+    as the volume's is its default. `reset to default` writes sliders only, so it leaves
+    both alone.
+  - README is left to step 7, as in step 2.
 
 ## 7. feat(sandbox): break the targeted block with a shout
 - Status: todo

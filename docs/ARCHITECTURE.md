@@ -195,8 +195,7 @@ The voice reaches a game as `TickInput::voice`, a `hive::Loudness` from 0 to 1
 (ADR 0029), reported with `Runner::input_voice`; a game never gets the samples.
 A tick gets the highest loudness reported since the previous tick's input was
 taken, or that tick's again when nothing was reported, so the ticks of one
-frame agree; losing the focus does not change it. Nothing in the client reports
-one yet, so it is zero there.
+frame agree; losing the focus does not change it.
 
 The samples themselves go only to the mixer. `hive-audio` takes them from the
 capture's thread through a ring of atomics that neither side waits on
@@ -205,7 +204,16 @@ capture's thread through a ring of atomics that neither side waits on
 to join the two devices' clocks, gives it to the reverb and nothing else, and
 measures its loudness (`Voices::take_loudness`). `hive-platform` captures the
 samples (`microphone::Microphone`: `cpal` on native, `getUserMedia` and an
-`AudioWorklet` in a browser); nothing in the client opens it yet.
+`AudioWorklet` in a browser).
+
+The client joins them (`hive`, `client/audio.rs`). Before the ticks of each
+frame it opens the microphone while the `audio` setting `microphone` is on (off
+at every start), the loop is awake and the sound output is open, and reports
+the loudness: zero until the open microphone has measured one. Falling asleep
+or hidden releases the device at once. A refused or lost microphone, an output
+that will never open and an output lost while the setting is on turn the
+setting off, so that only the player turns it on again. The gauge `audio.voice`
+is the loudness in percent. Screenshots and benchmarks open no microphone.
 
 A game declares **textures** in `init` with `Setup::texture(&TextureDef)` (a
 name, the bytes of a PNG and, optionally, the path they came from, ADR 0016;
