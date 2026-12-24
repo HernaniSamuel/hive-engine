@@ -276,9 +276,18 @@ and the declared lock were compiled for `wasm32-unknown-unknown` while planning,
     `save/100_chunks` 2.5 ms, `open/10000_chunks` 46 ms; random 228 and 167 us.
 
 ## 2. feat(worldgen): give the generator a version
-- Status: todo
+- Status: done
 - Changes: `hive-worldgen` (`lib.rs`, `tests/fingerprint/mod.rs`, `tests/determinism.rs`).
 - Tests: the hashes' version is `GENERATOR_VERSION`.
+- Decisions:
+  - The test's number is `HASHES_VERSION` in `tests/fingerprint/mod.rs`, beside the cases, so a
+    diff that changes a hash shows it next to the change. It has `allow(dead_code)`, as `Case`
+    has, since the WebAssembly build includes the file and reads hashes only.
+  - The message of the failing hash test says to raise both numbers: it is what whoever changes
+    the output reads.
+  - The version covers the engine's stages, not a game's own `Stage`s, which the engine cannot
+    know have changed. A new case or an equal output does not raise it.
+  - ARCHITECTURE.md is unchanged: no status, contract or entry point changes.
 
 ## 3. feat(hive): keep edits per terrain
 - Status: todo

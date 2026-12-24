@@ -7,7 +7,8 @@
 //! `docs/ARCHITECTURE.md`). It follows ADRs 0019 and 0025. Entry point: build
 //! a [`Generator`] from a [`WorldGenDef`] with [`Generator::new`], or from
 //! [`Stage`]s of its own with [`Generator::with_stages`], and call
-//! [`Generator::generate`] for each chunk.
+//! [`Generator::generate`] for each chunk. [`GENERATOR_VERSION`] names what
+//! the engine's stages give.
 //!
 //! # What it does
 //!
@@ -18,6 +19,8 @@
 //!   soil over rock.
 //! - [`Stage`] and [`StageContext`]: a named step of generation, and what it
 //!   sees: the chunk's position and two seeds of its own.
+//! - [`GENERATOR_VERSION`]: the version of the engine's stages' output, which
+//!   a save keeps with the terrain its edits were made on.
 //!
 //! # What it deliberately does not do
 //!
@@ -54,3 +57,15 @@ mod terrain;
 pub use generator::{Generator, WorldGenDef};
 pub use stage::{Stage, StageContext};
 pub use terrain::TerrainDef;
+
+/// The version of what the engine's stages generate: a save records it with
+/// each edited terrain (ADRs 0030 and 0031), so that edits made on the output
+/// of another version can be reported.
+///
+/// **Raise it whenever an existing definition gives other blocks** (ADR 0030),
+/// any definition at all. A changed hash in `tests/fingerprint/mod.rs` is one
+/// sure sign of that, but unchanged hashes do not prove the output is the
+/// same: they cover only a few definitions and chunks. Only refactors and
+/// speed-ups that keep the output leave it as it is. It says nothing of a
+/// game's own [`Stage`]s.
+pub const GENERATOR_VERSION: u32 = 1;
