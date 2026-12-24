@@ -389,13 +389,42 @@ Dependencies:
     rest (configuration, conversion, loss, log once, longest fill) is tested without one.
 
 ## 6. feat(hive): play the sounds of the game
-- Status: todo
+- Status: done
 - Changes: `hive` (`client/audio.rs`, `app.rs`, `client.rs`, the panel's groups);
   ARCHITECTURE.md, a paragraph on sound; the scenes `panel` and `streaming` are looked at.
 - Tests: a broken WAV stops `run`, naming it; `occluded` for a wall between, open air, the
   ground under a step, a block just placed, and a hole in a floor 5 m away and in a wall
   seen at an angle, both clear; when to open, retry and give up, as a state
   machine with no device; a benchmark opens nothing.
+- Decisions:
+  - The schedule of opening is a type of its own in `client/audio.rs` (`Schedule`), which
+    touches no device and is tested alone. A benchmark puts it in the state of "never"
+    (`Audio::disable`, from `App::measure`), so no flag is checked elsewhere.
+  - "At most once a second" counts from the last attempt, the one that opened the lost
+    output included. "5 times in a row" counts every attempt to open again, failed or not;
+    only an output that lasted 10 s before its loss starts the count again. A failed first
+    opening is not tried again, and only the first failure to open is logged.
+  - The room is probed and the requests are taken in every frame, also with no output and
+    in a benchmark, as the plan's "each frame" says; `audio` is recorded in all of them.
+  - `audio.voices` is recorded every frame, 0 with no output. `audio.mix` only in a frame
+    that got a time from the device: zeros would drag its mean down, as with `sim`.
+  - `screenshot` runs the same `Audio`, never started and with no clip, so that the pictures
+    with the panel list the group and the metrics without decoding or opening anything.
+    The group is the last one, so in `panel` and `streaming` it is below the fold of the
+    panel, which scrolls; only the metrics `audio` and `audio.voices` show.
+  - On the web, a press is any key or mouse button going down, taken before the panel and
+    Escape, so that a click on the panel counts too.
+  - The pause follows `asleep` and `hidden`; an output opened while either holds is paused
+    at once.
+  - `occluded` looks at a face of an axis only if the listener is beyond it; on an axis
+    where the listener is level with the cell, neither face is turned to it. The source's
+    cell is the floor of its position, so a step at the top of a floor is in the air cell
+    above.
+  - Sounds are decoded in `run` after the textures, so a game with both broken is told of
+    the texture first.
+  - From the gate's limits on lengths and arguments, beyond the step: the app's textures and
+    clips are passed together (`app::Assets`), the ticks of a frame are `App::tick`, and
+    those of a screenshot `run_ticks`.
 
 ## 7. feat(sandbox): footsteps and the sounds of blocks
 - Status: todo

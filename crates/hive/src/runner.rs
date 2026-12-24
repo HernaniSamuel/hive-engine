@@ -172,6 +172,12 @@ impl<G: Game> Runner<G> {
         self.simulation.textures()
     }
 
+    /// The sounds the game declared, for the client to decode.
+    #[cfg(feature = "client")]
+    pub(crate) fn sounds(&self) -> &[crate::SoundDef] {
+        self.simulation.sounds()
+    }
+
     /// The number of ticks run so far.
     pub fn tick(&self) -> Tick {
         self.simulation.tick()

@@ -1104,6 +1104,7 @@ dependencies = [
  "egui-winit",
  "glam",
  "hive-assets",
+ "hive-audio",
  "hive-diagnostics",
  "hive-jobs",
  "hive-mesh",

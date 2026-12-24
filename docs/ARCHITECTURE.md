@@ -222,7 +222,18 @@ volume (clamped to 0..=4) and a pitch (0.25..=4); `PlayError` for an unknown
 sound or a number that is not finite. The call only records the request. Whoever
 runs the loop takes them with `Runner::take_sounds`, in any build; they wait
 through any number of ticks, at most 256, and further ones are dropped. A game
-cannot read them back. The client does not decode or play them yet.
+cannot read them back.
+
+The client decodes the files after the textures and stops with `RunError::Sound`,
+naming the sound, when one cannot be used; `screenshot` decodes none, and neither
+it nor a benchmark opens a sound output. What is heard is presentation
+(`client/audio.rs`): after `present`, each frame takes the requests, casts rays
+from the frame's camera for muffling and for the reverb (`hive-physics`) and
+gives `hive-audio` (the mixer, ADR 0028) the results as numbers, while
+`hive-platform` owns the device the mixer fills. The output opens when the
+renderer is ready, on the web at the first press; it is opened again if lost and
+paused while the window is minimized or hidden. With no device the game runs in
+silence.
 
 A game finds the block a player looks at with `World::raycast(&Ray) ->
 Option<RayHit>` (ADR 0022): the first block that is not air, its distance and
@@ -706,11 +717,12 @@ run their tests under Miri.
   device's buffers without locking or allocating. The reverb is a feedback
   delay network (`reverb.rs`), and `Room` (`room.rs`) gives its wet level and
   decay time from rays the caller casts; `cargo bench -p hive-audio` times a
-  buffer. Nothing in `hive` uses it yet.
+  buffer. `hive` drives it from `crates/hive/src/client/audio.rs`, which also
+  says when a sound is behind blocks (`occluded`).
 - `hive_platform::audio::AudioOutput` (`crates/hive-platform/src/audio.rs`,
   feature `audio`): the default sound device, which asks a callback for
   interleaved `f32` samples, on native and web (ADR 0028), and says when it is
-  lost. Nothing in `hive` opens it yet.
+  lost. `hive`'s `client/audio.rs` opens it.
 - `hive_physics::raycast` (`crates/hive-physics/src/raycast.rs`): the first
   block a ray meets, up to the first chunk the caller says is not loaded (ADR
   0022), which games call as `World::raycast` (`crates/hive/src/world.rs`);

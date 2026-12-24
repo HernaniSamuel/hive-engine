@@ -55,8 +55,10 @@
 //!   [`SoundId`] and, in a tick, asks with [`World::play_sound`] and a
 //!   [`SoundPlay`] for it to be played somewhere ([`PlayError`] says why not).
 //!   The requests wait until [`Runner::take_sounds`] takes them;
-//!   [`Simulation::sounds`] gives the definitions. This crate does not decode
-//!   or play them yet.
+//!   [`Simulation::sounds`] gives the definitions. Only the client decodes
+//!   them, and it plays them as heard from the frame's camera: placed left and
+//!   right, fainter with distance, muffled behind blocks, with reverb from the
+//!   surroundings (`hive-audio`, ADR 0028).
 //! - **Parameters** (ADR 0007): `f32` values with a range that a game declares
 //!   with [`Setup::param`] and tools change; a change reaches the game as
 //!   [`TickInput::param`] on the next tick.
@@ -140,7 +142,7 @@ pub use frame::{Camera, Color, Cube, Frame, Target};
 pub use game::Game;
 pub use glam as math;
 #[cfg(feature = "client")]
-pub use hive_assets::TextureError;
+pub use hive_assets::{SoundError, TextureError};
 pub use hive_physics::{BoxMove, MoveStart, Moved, Ray, RayHit};
 pub use hive_world::{BlockId, BlockTextures, CHUNK_SIZE, ChunkPos, LocalPos, TextureId, WorldPos};
 pub use hive_worldgen::{TerrainDef, WorldGenDef};

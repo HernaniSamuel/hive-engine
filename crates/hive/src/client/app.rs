@@ -9,6 +9,10 @@
 //! A benchmark ([`super::benchmark`]) is the same loop with the panel and vsync
 //! off and no input to the game; [`BenchmarkRun`] says when it ends.
 //!
+//! It gives [`Audio`] the camera of each frame after `present`, opens its
+//! output when the renderer is ready (on the web, at a key or mouse press) and
+//! pauses it while the loop is asleep or hidden.
+//!
 //! With hot reload on it watches the files of the shaders and of the game's
 //! textures, and hands a saved one to the renderer before the next frame.
 
@@ -18,7 +22,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hive_assets::TextureArray;
+use hive_assets::{SoundClip, TextureArray};
+use hive_audio::AudioSettings;
 use hive_diagnostics::{Metrics, Settings, Stopwatch};
 use hive_platform::IS_WEB;
 use hive_platform::time::Instant;
@@ -39,6 +44,7 @@ use hive_render::{
     CubeInstance, Presented, RenderError, RenderSettings, Renderer, SHADER_FILES, SceneBox,
 };
 
+use super::audio::Audio;
 use super::benchmark::BenchmarkRun;
 use super::bodies::{PhysicsSettings, outline_boxes};
 use super::buttons::{button_from_key, button_from_mouse};
@@ -87,6 +93,19 @@ fn watchable(kind: &str, name: &str, path: &str) -> bool {
         log::warn!("{kind} {name}: {path} does not exist, so it is not reloaded when saved");
     }
     exists
+}
+
+/// Whether `event` is the user pressing a key or a mouse button.
+fn is_press(event: &WindowEvent) -> bool {
+    match event {
+        WindowEvent::KeyboardInput {
+            event,
+            is_synthetic: false,
+            ..
+        } => event.state == ElementState::Pressed,
+        WindowEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
+        _ => false,
+    }
 }
 
 /// A shader whose file is watched.
@@ -205,6 +224,13 @@ impl TextureWatch {
     }
 }
 
+/// The game's asset files, decoded before the loop starts.
+pub(super) struct Assets {
+    pub(super) textures: TextureArray,
+    /// By the index of their [`SoundId`](crate::SoundId).
+    pub(super) sounds: Vec<SoundClip>,
+}
+
 /// The state of the app loop. Created before the event loop runs; the window
 /// and the renderer arrive later, from `resumed` and a user event.
 pub(super) struct App<G: Game> {
@@ -257,6 +283,10 @@ pub(super) struct App<G: Game> {
     boxes: Vec<SceneBox>,
     /// The frame budget, which the panel edits and its graph is held against.
     frame_settings: FrameSettings,
+    /// The game's sounds and the output that plays them.
+    audio: Audio,
+    /// The settings of sound, which the panel edits and `audio` reads.
+    audio_settings: AudioSettings,
     /// Whether the mouse is captured for mouse look (see [`super::capture`]).
     capture: CursorCapture,
     /// The shader files watched for hot reload; `None` when it is off.
@@ -276,7 +306,7 @@ pub(super) struct App<G: Game> {
 impl<G: Game> App<G> {
     pub(super) fn new(
         runner: Runner<G>,
-        textures: TextureArray,
+        assets: Assets,
         title: String,
         proxy: EventLoopProxy<UserEvent>,
         failure: Rc<RefCell<Option<RunError>>>,
@@ -296,7 +326,7 @@ impl<G: Game> App<G> {
             failure,
             window: None,
             renderer: None,
-            textures,
+            textures: assets.textures,
             frame: Frame::default(),
             instances: Vec::new(),
             chunk_cache,
@@ -316,6 +346,8 @@ impl<G: Game> App<G> {
             physics_settings: PhysicsSettings::default(),
             boxes: Vec::new(),
             frame_settings: FrameSettings::default(),
+            audio: Audio::new(assets.sounds),
+            audio_settings: AudioSettings::default(),
             capture: CursorCapture::new(),
             shader_watch: watching.then(ShaderWatch::new).flatten(),
             shader_errors: ReloadFailures::default(),
@@ -326,10 +358,11 @@ impl<G: Game> App<G> {
     }
 
     /// Makes this run a benchmark, before the loop starts: vsync and the panel
-    /// off.
+    /// off, and no sound output.
     pub(super) fn measure(&mut self, run: Rc<RefCell<BenchmarkRun>>) {
         self.render_settings.vsync = false;
         self.panel.set_visible(false);
+        self.audio.disable();
         self.benchmark = Some(run);
     }
 
@@ -427,6 +460,7 @@ impl<G: Game> App<G> {
             // The time asleep is not a frame time.
             self.timer.forget();
         }
+        self.audio.set_awake(!self.asleep && !self.hidden);
         if woke {
             self.last_frame = Instant::now();
             self.request_redraw();
@@ -437,6 +471,24 @@ impl<G: Game> App<G> {
         if let Some(window) = &self.window {
             window.request_redraw();
         }
+    }
+
+    /// Runs the ticks that `elapsed` owes, measures them and returns how
+    /// many there were.
+    fn tick(&mut self, elapsed: Duration) -> u32 {
+        let stopwatch = Stopwatch::start();
+        let generated = self.runner.world().chunks_generated();
+        let job_time = self.runner.world().job_time();
+        let ticks = self.runner.frame(elapsed);
+        // At high frame rates most frames run no tick, and a zero for each
+        // would drag the mean of `sim` down to nothing.
+        if ticks > 0 {
+            self.metrics.record(SIM, stopwatch.elapsed());
+        }
+        let total = self.runner.world().chunks_generated();
+        record_chunks_generated(&mut self.metrics, generated, total);
+        record_worldgen_time(&mut self.metrics, job_time, self.runner.world().job_time());
+        ticks
     }
 
     /// One frame: ticks the simulation for the time that passed, presents,
@@ -463,18 +515,7 @@ impl<G: Game> App<G> {
         self.reload_shaders();
         self.reload_textures();
 
-        let stopwatch = Stopwatch::start();
-        let generated = self.runner.world().chunks_generated();
-        let job_time = self.runner.world().job_time();
-        let ticks = self.runner.frame(elapsed);
-        // At high frame rates most frames run no tick, and a zero for each
-        // would drag the mean of `sim` down to nothing.
-        if ticks > 0 {
-            self.metrics.record(SIM, stopwatch.elapsed());
-        }
-        let total = self.runner.world().chunks_generated();
-        record_chunks_generated(&mut self.metrics, generated, total);
-        record_worldgen_time(&mut self.metrics, job_time, self.runner.world().job_time());
+        let ticks = self.tick(elapsed);
         // A frame with no renderer draws nothing, so it is not measured.
         if let Some(run) = &self.benchmark
             && self.renderer.is_some()
@@ -497,6 +538,13 @@ impl<G: Game> App<G> {
         let stopwatch = Stopwatch::start();
         self.runner.present(&mut self.frame);
         self.metrics.record(PRESENT, stopwatch.elapsed());
+        self.audio.frame(
+            now,
+            &mut self.runner,
+            &self.frame.camera,
+            self.audio_settings,
+            &mut self.metrics,
+        );
         if let Some(report) = self.stats.record(now, ticks) {
             log::info!(
                 "{:.2} s: {} ticks, {} frames, at most {} ticks in one frame",
@@ -539,6 +587,7 @@ impl<G: Game> App<G> {
             match result {
                 Ok(presented) => {
                     self.hidden = presented == Presented::Occluded;
+                    self.audio.set_awake(!self.hidden);
                     self.check_benchmark_window(event_loop);
                 }
                 Err(error) => {
@@ -589,11 +638,12 @@ impl<G: Game> App<G> {
         let window = self.window.as_ref()?;
         let state = self.egui_state.as_mut()?;
         let input = state.take_egui_input(window);
-        let mut settings: [&mut dyn Settings; 4] = [
+        let mut settings: [&mut dyn Settings; 5] = [
             &mut self.render_settings,
             &mut self.chunk_settings,
             &mut self.frame_settings,
             &mut self.physics_settings,
+            &mut self.audio_settings,
         ];
         let mut frame = self.panel.run(
             input,
@@ -745,6 +795,10 @@ impl<G: Game> App<G> {
                 }
                 self.renderer = Some(renderer);
                 self.refresh_sleep();
+                // A browser keeps sound off until a press (`window_event`).
+                if !IS_WEB {
+                    self.audio.start(Instant::now());
+                }
             }
             Err(error) => {
                 log::error!("{error}");
@@ -848,6 +902,11 @@ impl<G: Game> ApplicationHandler<UserEvent> for App<G> {
             )
         {
             return;
+        }
+        // Before the panel and the engine take their share: any press lets a
+        // browser play sound.
+        if IS_WEB && is_press(&event) {
+            self.audio.press(Instant::now());
         }
         // Escape while captured is the engine's: it releases the cursor and
         // reaches neither egui nor the game.
