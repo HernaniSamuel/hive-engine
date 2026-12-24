@@ -181,6 +181,39 @@ impl Look {
     }
 }
 
+/// How loud the player's voice is, from 0 (silence, or no microphone) to 1, the
+/// loudest a microphone gives (ADR 0029).
+///
+/// It is input like a button: the engine measures it and a game reads it as
+/// [`TickInput::voice`]. The samples themselves never reach a game.
+///
+/// The `f32` is kept as its bits, as in [`Look`], so a [`TickInput`] stays
+/// `Eq`. [`new`](Self::new) is the only way to make one, so the value is always
+/// a number from 0 to 1, and equal loudnesses have equal bits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Loudness(u32);
+
+impl Loudness {
+    /// Silence.
+    pub const ZERO: Self = Self(0);
+
+    /// A loudness of `value`, clamped to `0.0..=1.0`; a NaN is taken as 0.
+    pub fn new(value: f32) -> Self {
+        // Not `clamp`, which lets a NaN and a -0.0 through: -0.0 has other bits
+        // than `ZERO`.
+        if value > 0.0 {
+            Self(value.min(1.0).to_bits())
+        } else {
+            Self::ZERO
+        }
+    }
+
+    /// The loudness, from 0 to 1.
+    pub const fn get(self) -> f32 {
+        f32::from_bits(self.0)
+    }
+}
+
 /// What [`Game::present`](crate::Game::present) receives besides the frame to
 /// fill (ADR 0009).
 ///
@@ -218,6 +251,11 @@ pub struct TickInput {
     /// The mouse motion summed since the previous tick's input was taken
     /// (ADR 0009); zero while the engine has not captured the cursor.
     pub look: Look,
+    /// How loud the player's voice was: the highest heard since the previous
+    /// tick's input was taken, or that tick's again if nothing was heard since,
+    /// so the ticks of one frame agree (ADR 0029). Zero until the engine has a
+    /// microphone open and has measured something.
+    pub voice: Loudness,
 }
 
 impl TickInput {
@@ -314,6 +352,40 @@ mod tests {
         assert_ne!(a, b);
         b.look = Look::new(Vec2::new(3.0, -1.0));
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_loudness_is_clamped_to_0_and_1_and_nan_is_silence() {
+        for (value, expected) in [
+            (0.0, 0.0),
+            (0.25, 0.25),
+            (1.0, 1.0),
+            (1.5, 1.0),
+            (f32::INFINITY, 1.0),
+            (-0.5, 0.0),
+            (f32::NEG_INFINITY, 0.0),
+            (f32::NAN, 0.0),
+        ] {
+            let loudness = Loudness::new(value);
+            assert_eq!(loudness.get().to_bits(), f32::to_bits(expected), "{value}");
+        }
+        // Equality is of bits, so a negative zero must not differ from zero.
+        assert_eq!(Loudness::new(-0.0), Loudness::ZERO);
+        assert_eq!(Loudness::default(), Loudness::ZERO);
+    }
+
+    #[test]
+    fn tick_input_with_a_voice_is_still_eq() {
+        // Compiles only while `TickInput: Eq`.
+        fn assert_eq_type<T: Eq>() {}
+        assert_eq_type::<TickInput>();
+        assert_eq_type::<Loudness>();
+
+        let mut a = TickInput::default();
+        let b = TickInput::default();
+        assert_eq!(a, b);
+        a.voice = Loudness::new(0.5);
+        assert_ne!(a, b);
     }
 
     #[test]

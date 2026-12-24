@@ -187,9 +187,16 @@ world as `&mut hive::World`, `present` (which takes `&self` and a
 `PresentInput`) describes the current frame, interpolated
 by the fraction of a tick that has passed. `hive::FixedClock` turns frame
 times into tick counts. `hive::Runner` is the loop without a window: it takes
-frame times, button events and mouse motion (`InputCollector` folds them into
-one `TickInput` per tick), runs the ticks the clock owes, and fills the
-`Frame` to draw.
+frame times, button events, mouse motion and the loudness of the player's
+voice (`InputCollector` folds them into one `TickInput` per tick), runs the
+ticks the clock owes, and fills the `Frame` to draw.
+
+The voice reaches a game as `TickInput::voice`, a `hive::Loudness` from 0 to 1
+(ADR 0029), reported with `Runner::input_voice`; a game never gets the samples.
+A tick gets the highest loudness reported since the previous tick's input was
+taken, or that tick's again when nothing was reported, so the ticks of one
+frame agree; losing the focus does not change it. Nothing in the client reports
+one yet, so it is zero there.
 
 A game declares **textures** in `init` with `Setup::texture(&TextureDef)` (a
 name, the bytes of a PNG and, optionally, the path they came from, ADR 0016;

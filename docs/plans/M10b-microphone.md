@@ -252,12 +252,26 @@ Dependencies:
   - README is left to step 7, which the plan gives the sliders' text to.
 
 ## 3. feat(hive): give games the loudness of the voice
-- Status: todo
+- Status: done
 - Changes: `hive` (`input.rs`, `collector.rs`, `runner.rs`, `lib.rs`); ARCHITECTURE.md,
   "Simulation and presentation".
 - Tests: the highest of several reports; the same value for ticks with no report between;
   zero at the start and one tick after a report of zero; clamping and NaN; `TickInput` is
   `Eq`; it builds without `client`.
+- Decisions:
+  - `InputCollector::voice(Loudness)` is public, as `look` is, and `Runner::input_voice`
+    forwards to it: `InputCollector` is a public type that may be driven without a
+    `Runner`.
+  - `Loudness::new` keeps only values above 0 and caps them at 1, instead of
+    `f32::clamp`, which lets a NaN and -0.0 through; -0.0 has other bits than `ZERO`, and
+    `Eq` compares bits.
+  - The collector keeps what was heard since the last `take` as an `Option` apart from
+    the value last given, so that no report (repeat) differs from a report of zero.
+  - `Loudness` lives in `input.rs` and is exported at the root, beside `Look`. It has no
+    `Ord`: the one comparison is in the collector.
+  - Besides the collector's and the type's tests, one in `runner.rs` checks that the ticks
+    of one frame agree and that a frame of no ticks keeps the report. The build without
+    `client` is the gate `headless`.
 
 ## 4. feat(audio): echo a voice fed from another thread
 - Status: todo
