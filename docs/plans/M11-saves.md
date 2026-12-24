@@ -1,0 +1,290 @@
+# Plan: M11 Saves
+
+Status: Approved
+ADRs: 0030, 0031, 0032 (build on 0003, 0004, 0007, 0013, 0019, 0024, 0025)
+Implementer model: sonnet
+Goal: `hive-persistence`: a versioned format, every field encoded explicitly, little-endian, with the block names; edits, the player and the sliders still there after a restart, on desktop and web.
+
+You see (`cargo run -p sandbox`, and in a browser):
+- Build something, walk away, close the window, open it again: you stand where you
+  were, looking the same way, with the game's sliders as you left them and the building there.
+- Move a terrain slider: new hills, without your building. Move it back: it returns.
+- The panel's group `save` has a slider, `interval (s)`, and a line: when the last save
+  was, or in red why it failed.
+- `--save castle` opens or creates another world; `--no-save` plays without one.
+- The agents look at a new scene, `saving`: `sound` with the group `save` and a failed
+  save on the panel. No other scene changes.
+
+Done when:
+- The gate passes, with the reference images unchanged, and `headless` allows
+  `hive-persistence`.
+- A test runs the sandbox, edits in two terrains, saves, opens the files in a second
+  `Runner`, and finds the same blocks, player and parameters.
+- A committed save of format version 1 opens in `cargo test`, and so does every subset of
+  its files.
+- `cargo bench -p hive-persistence`, development machine: encoding a surface chunk under
+  40 µs and decoding it under 60 µs (prototype: 20 and 32); `save/100_chunks` (100 edited
+  chunks encoded and their files listed) under 5 ms; `open/10000_chunks` under 500 ms.
+- `--benchmark`, in release, before step 3 and at the end: the 99th percentile no more
+  than 5 % worse, since streaming changes. Both numbers go in the commit body.
+- Manual, by the owner, on desktop and in a browser: everything in "You see"; ending the
+  process from the task manager loses at most about 5 s; a second window, or tab, on the
+  same save is refused with a message; no hitch is seen when it saves.
+
+Out of scope:
+- Reading regions on demand (ADR 0030): when a world needs it.
+- `World::save()` for checkpoints, and a menu of worlds: no milestone yet.
+- A game setting the interval: M12, with the rest of the API.
+- Dimensions: the format's place for them is in ADR 0030; the milestone that builds them.
+- Saving the engine's settings (graphics, audio): no milestone yet.
+- Moving encoding to jobs: when the metric `save` shows a need.
+- `f32` positions: the game's bytes are its own, so larger positions change no format.
+
+Defaults taken without asking:
+- Directory: `%APPDATA%\HIVE\saves\<game>\<save>` on Windows, `$XDG_DATA_HOME` or
+  `~/.local/share`, then `hive/saves/...`, on Linux, `~/Library/Application
+  Support/HIVE/saves/...` on macOS, from environment variables, with no new crate.
+- Names of games and saves: 1 to 64 of `a-z`, `0-9`, `-`, `_`, and none of Windows'
+  reserved names (`con`, `nul`, `com1`, ...).
+- `--save castle` in the terrain is the save `terrain-castle`, in the shapes
+  `shapes-castle`, so a save is never opened by the other world.
+- The tick counter starts at 0 in each run. A parameter no longer declared is forgotten.
+- The beacon, a playing flight and the mouse capture are not saved.
+- The web does not ask the browser for persistent storage, which some show as a prompt.
+- After a panic nothing more is written: the state may be wrong.
+
+## Design
+
+**`hive-persistence`** (layer 2; depends on `hive-world` only; no I/O, clock or `unsafe`).
+
+```rust
+pub struct SaveFile { pub name: String, pub parts: Vec<Arc<[u8]>> } // content: the parts in order
+pub struct TerrainRecord { pub generator: u32, pub seed: u64, pub settings: Vec<(String, Setting)> }
+pub enum Setting { F32(f32), U32(u32), Block(String) }
+pub struct TerrainId(u32);              // WRITTEN, 0: a world that never streamed; no record
+pub struct EncodedChunk { /* Arc<[u8]>, Arc of the names */ } // Send + Sync
+impl EncodedChunk { pub fn decode(&self, registry: &BlockRegistry) -> ChunkBlocks; } // compacted
+impl Save {
+    pub fn new() -> Self;
+    pub fn open(files: Vec<(String, Vec<u8>)>) -> Result<Self, SaveError>;
+    pub fn block_names(&self) -> BTreeSet<&str>;
+    pub fn terrain(&mut self, record: TerrainRecord) -> TerrainId; // the equal one, or a new one; never 0
+    pub fn generator(&self, id: TerrainId) -> Option<u32>;
+    pub fn set_chunk(&mut self, id: TerrainId, pos: ChunkPos, chunk: Option<&Chunk>, registry: &BlockRegistry); // None: air
+    pub fn chunk(&self, id: TerrainId, pos: ChunkPos) -> Option<EncodedChunk>;
+    pub fn chunks(&self, id: TerrainId) -> impl Iterator<Item = (ChunkPos, EncodedChunk)>;
+    pub fn set_state(&mut self, game: Vec<u8>, params: Vec<(String, f32)>);
+    pub fn state(&self) -> (&[u8], &[(String, f32)]);
+    pub fn take_changes(&mut self) -> Vec<SaveFile>;   // world.hive last
+}
+pub enum SaveError { Damaged { file: String, reason: String }, TooNew { file: String, version: u16 }, TooManyBlocks }
+```
+
+Two terrains are equal when the seed and the settings are, as lists sorted by name; a name
+only one of them has makes them differ, so the milestone that adds a setting has to give old
+records its value. `generator` is not compared and keeps the value of the first edit. New ids
+are above every one in the files. `open` with no files is `new`; without `world.hive` it has
+the regions, an empty state and no parameters. It checks everything, so `decode` cannot
+fail; it never panics, nor allocates by a length it has not checked against the file.
+*Damage*, besides checksums: an unknown tag or kind, records out of the order below, bytes
+after `END` or left in a payload, a block or parameter name that is not `namespace:name`, a
+block in the namespace `hive` other than `hive:air`, a repeated name, parameter, setting or chunk, an index or position out of range,
+runs that do not add up to 32 768, a region whose name disagrees with its content, and two
+regions of one terrain id whose records differ.
+
+*Format, version 1.* All integers little-endian; a string is a `u16` length and UTF-8; a
+varint is LEB128 of a `u32`. A file is `HIVE`, a kind (`u8`: 0 world, 1 region), the version
+(`u16`), then records: tag `u8`, length `u32`, CRC-32 (IEEE) of tag and payload `u32`,
+payload. The last is `END` (0) with the number of records before it (`u32`), which shows a
+cut file.
+
+| File | Record | Payload |
+|---|---|---|
+| world | `STATE` 1 | the game's bytes; exactly one, first |
+| world | `PARAM` 2 | name, `f32`; in name order |
+| region | `REGION` 16 | terrain `u32`, x, y, z `i64` (chunk coordinates divided by 16, floored); first |
+| region | `TERRAIN` 19 | generator `u32`, seed `u64`, count `u16`, then for each setting, in name order, its name, kind `u8` (0 `f32`, 1 `u32`, 2 block name) and value; second, and absent for terrain 0 |
+| region | `NAMES` 17 | count `u16`, strings; next |
+| region | `CHUNK` 18 | index in the region `u16` (x + 16 z + 256 y), palette count `u16`, that many `u16` into `NAMES`, then runs: palette index varint, length varint, at least 1; in index order |
+
+Blocks run x fastest, then z, then y: fixed here, whatever `Chunk::blocks` does. Files are
+`world.hive` and `region.<terrain>.<x>.<y>.<z>.hive`. In
+memory a region is a `BTreeMap<u16, Arc<[u8]>>` of whole `CHUNK` records and its names,
+which only grow, so a saved file is a few pointers and writing one block encodes one chunk.
+
+**`hive-worldgen`.** `pub const GENERATOR_VERSION: u32 = 1`, beside a note that a change of
+a committed hash must raise it, and another beside the hashes. The test holds the version
+its hashes are of; it cannot force the raise, so the reviewer checks it.
+
+**`hive`, streaming.** `World` owns the `Save`. `Streaming::kept` goes. A `Request` and a
+`Loaded` gain their `terrain: TerrainId`; the `revision` stays, to order results.
+- The record of a `WorldGenDef` has the seed and these settings, which are part of the format:
+  `terrain.amplitude`, `terrain.base_height`, `terrain.roughness`, `terrain.wavelength`
+  (`f32`), `terrain.octaves`, `terrain.soil_depth` (`u32`), `terrain.rock`, `terrain.soil`,
+  `terrain.surface` (blocks).
+- A chunk is *wanted* when it is not loaded with the request's terrain. A result is stored
+  if its chunk is wanted and it is of the request's terrain, or of a newer revision than
+  what is loaded, or nothing is.
+- `submit` asks `Save::chunk`: with an edited chunk the job decodes it (32 µs) instead of
+  generating (110 µs). The jobs share an `Arc` of the registry, cloned once when the
+  world is made. A decoded chunk cannot go stale: a chunk is edited in a terrain only while
+  loaded with it, and there is one job a chunk.
+- A game's write puts the chunk in a set of *unsaved* chunks. One of these is encoded into
+  the `Save`, under the terrain it was loaded with, when it unloads, when a result replaces
+  it, and when the world is saved. So `Runner::save` costs about 20 µs a chunk edited since
+  the last one.
+- Without a request every write is under `TerrainId::WRITTEN`; on opening, those chunks go
+  into the world before the first tick. The first `stream` empties the world and the
+  unsaved set, and leaves the `Save` alone.
+- `World::restore_chunk` of `hive-world` has no more users and is removed; decoded chunks go
+  in with `replace_chunk`. The map's dot for edits reads `Loaded` and the `Save`.
+
+**`hive`, Game API** (headless too). `Game::save` and `Game::restore` of ADR 0032;
+`pub struct RestoreError(pub String)`.
+
+```rust
+impl<G: Game> Runner<G> {
+    pub fn open(game: G, rate: TickRate, files: Vec<(String, Vec<u8>)>) -> Result<Self, OpenError>;
+    pub fn save(&mut self) -> Vec<SaveFile>;          // changed since the last call; keep them until stored
+}
+pub enum OpenError { Setup(SetupError), Save(SaveError), Game(RestoreError) }
+```
+
+`open`: `Save::open`; `init`; the registry, with a block added after the game's for each
+saved name it lacks (in name order, `opaque`, magenta, no texture; past the limit,
+`TooManyBlocks`); the parameters still declared, clamped, through the collector;
+`restore`, if there was a `world.hive`; the `WRITTEN` chunks. `Runner::new` is `open`
+with no files. A game sees an added block's id from `World::block` and `raycast` and may
+write it. `hive` re-exports `SaveFile`, `SaveError` and, with `client`, `SaveName`.
+
+**`hive-platform`, `storage.rs`** (feature `storage`).
+
+```rust
+pub struct SaveName { /* game, name: checked */ }
+impl Storage {
+    pub async fn open(name: &SaveName) -> Result<(Self, Vec<(String, Vec<u8>)>), StorageError>;
+    pub fn write(&self, files: Vec<(String, Vec<Arc<[u8]>>)>);   // returns at once
+    pub fn poll(&self) -> Option<Result<(), StorageError>>;      // one per `write`, in order
+    pub fn finish(self) -> Vec<Result<(), StorageError>>;        // native waits; the web cannot
+}
+pub enum StorageError { InUse, Unavailable(String), Failed(String) }
+```
+
+- *Native.* One thread, owned by `Storage`: it writes blocking I/O, not jobs (ADR 0020 wants
+  those pure and short). A batch writes each file as `<name>.tmp` and syncs it, then renames
+  all, in the order given. 6 MB took 70 ms and 300 bytes 3 ms here. A leftover `.tmp` is
+  removed on opening; files not ending in `.hive` are ignored. `std::fs::File::try_lock` on
+  `.lock`, held while open, gives `InUse`; the system releases it if the process dies.
+- *What failed is kept.* A batch stops at its first failure, and what was not stored waits in
+  `Storage`, in order, and goes before the next batch. A file that is in both is written once,
+  the newer, in its place in the newer batch, so `world.hive` stays last. One batch is written
+  at a time: on the web a transaction starts only after the one before has ended. So a player's
+  state never overtakes the regions it was saved with. `write` with no files tries again, and
+  `finish` tries once more what is still kept.
+- *Errors.* `Unavailable` (the game runs unsaved): no variable names a data directory, the
+  save's directory does not exist and cannot be made, or the browser has no IndexedDB, refuses
+  it, or has no Web Locks. Once the directory or database is there, whatever fails is
+  `Failed`. Web Locks needs a secure page, and so does WebGPU, so nothing is lost by it.
+- *Web.* A database `hive/<game>/<save>` with one object store, `files`: name to
+  `Uint8Array`. A batch is one read-write transaction, done at `complete`, failed at `abort`.
+  The lock is the Web Locks API, waited for 2 s, since a reload may still hold it. `web-sys`
+  has it only as unstable, so its one function is declared here by hand. The transaction is
+  whole or nothing.
+
+**`hive`, `client/saving.rs`.** `Config` gains `save: Option<SaveName>` (`None` by default).
+Native opens the storage with `block_on` before the window. On the web `run` spawns the
+opening and the rest of the start and returns `Ok`, as it does now for later failures.
+`Unavailable` runs the game unsaved, with the reason on the panel and in the log. `InUse`,
+`Failed` and an `OpenError` end in `RunError::Save(String)` (`Setup` stays `RunError::Setup`)
+and write nothing.
+- `Saving::frame(now, &mut Runner)`, after the ticks, saves once the interval has passed, and
+  polls: a failure stays in red until a save succeeds, and makes the next save
+  call `write` even with nothing new. It drives a private trait with `write`, `poll` and `finish`, which `Storage`
+  implements and the tests fake.
+- It saves too when the loop falls asleep or the window becomes hidden, once each time, and
+  in `ApplicationHandler::exiting`, which on native waits with `finish`; if that last write
+  fails, `run` returns `RunError::Save`.
+- `SaveSettings { interval: f32 }`: 1 to 60, default 5. The group `save` and its line show
+  only with a save, or in a screenshot that asks: `Screenshot::save_status:
+  Option<SaveStatus>`, with `SaveStatus::{Saved(Duration), Failed(String)}`, the line's data. The metric
+  `save` is the time of a frame that saved. A terrain of another generator version is one line in the log and on the panel.
+
+**Sandbox.** `saving.rs`: a version byte, the world's kind, the mode, position, yaw, pitch,
+the body, the hue as a fraction of a turn (its ticks depend on the tick rate),
+`paused`, `interpolate`, the chosen block's name (stone if it is not one of the four) and the shapes' `filled`. `restore` refuses an unknown version, another world, a
+cut or too long input, and numbers that are not finite. `--save <name>` and `--no-save` go
+with `--world` and `--tick-rate`; without them the save is `terrain` or `shapes`.
+
+**Which values a game may set** (ROADMAP): the interval, from M12. Not the storage's place
+or the save's name.
+
+Dependencies: no new crate. `web-sys`: the features `IdbDatabase`, `IdbFactory`,
+`IdbObjectStore`, `IdbOpenDbRequest`, `IdbRequest`, `IdbTransaction`, `IdbTransactionMode`,
+`AbortSignal`, `DomException`, `Event`, `EventTarget`, `Navigator`, `Window`. These calls
+and the declared lock were compiled for `wasm32-unknown-unknown` while planning, not run.
+
+## 1. feat(persistence): add the save format
+- Status: todo
+- Changes: `crates/hive-persistence` (new, with its benchmark), `Cargo.toml`;
+  ARCHITECTURE.md, crate map, "Cross-cutting rules" and "Where to start reading".
+- Tests: chunks of one block, terrain, random blocks and air come back equal and compact;
+  negative regions and the ends of `ChunkPos`; names map to other ids; only changed files
+  are listed, `world.hive` last; terrains compare as said. Every prefix of a
+  file, and every byte of a small one changed, gives an error and no panic; every subset of
+  a save's files opens; each kind of damage listed is refused. The save
+  committed in `tests/saves/v1/`, with a region of terrain 0 and one of another, opens with
+  the content expected, and is written again byte for byte.
+
+## 2. feat(worldgen): give the generator a version
+- Status: todo
+- Changes: `hive-worldgen` (`lib.rs`, `tests/fingerprint/mod.rs`, `tests/determinism.rs`).
+- Tests: the hashes' version is `GENERATOR_VERSION`.
+
+## 3. feat(hive): keep edits per terrain
+- Status: todo
+- Changes: `hive` (`streaming.rs`, `world.rs`, `Cargo.toml`), `hive-world` (`restore_chunk`
+  removed), `scripts/check.sh`; ARCHITECTURE.md, contract 1, "Simulation and presentation"
+  and the list of headless dependencies. `--benchmark` before and after in the body.
+- Tests: an edit survives its chunk leaving, and a change of definition and back, also when
+  made while the old terrain was still in view and when A, B, A are asked before any job is
+  done; another terrain starts without edits; the
+  record of a definition equals a literal one, names included; a chunk dug to air stays air; the existing
+  streaming tests, changed only where they expected edits to be discarded.
+
+## 4. feat(hive): save and open a world
+- Status: todo
+- Changes: `hive` (`game.rs`, `runner.rs`, `simulation.rs`, `setup.rs`, `collector.rs`,
+  `lib.rs`); ARCHITECTURE.md, contract 6 and "Simulation and presentation", where the
+  registry now freezes after a save's missing blocks are added.
+- Tests: a streamed and a written world come back; blocks declared in another order keep
+  their names; a block no longer declared is magenta, is saved with its name and comes back
+  when declared; parameters clamped or forgotten; a refused `restore` is an error; a second
+  `save` with nothing changed gives no file; all of it builds without `client`.
+
+## 5. feat(platform): store saves
+- Status: todo
+- Changes: `hive-platform` (`storage.rs`, `lib.rs`, `Cargo.toml`), `Cargo.toml`;
+  ARCHITECTURE.md, crate map and "Where to start reading".
+- Tests, in a temporary directory: files come back, also over older ones; a leftover `.tmp`
+  is ignored and removed; a second opening is `InUse` and works after the first is dropped; a
+  file that cannot be replaced fails its batch, leaves the later files of it alone and is
+  stored by the next `write`, before that one's `world.hive`, and by `finish`; each error is of the kind said; names refused. The web part
+  is only compiled by the gate; the owner's check covers it.
+
+## 6. feat(hive): save the open world by itself
+- Status: todo
+- Changes: `hive` (`client.rs`, `client/saving.rs`, `client/app.rs`, `client/panel.rs`,
+  `client/debug.rs`, `client/benchmark.rs`, `client/screenshot.rs`, `Cargo.toml`), the sandbox's
+  scene `saving`; ARCHITECTURE.md, "Simulation and presentation"; CLAUDE.md, the scenes.
+- Tests, with a fake storage: saves at the interval, on sleeping, on hiding and on exiting; a
+  failure is shown, tried again and cleared; a changed interval applies at once; no save
+  without a name; the panel shows the group and its line only with a save. Look at `saving`
+  and `panel`.
+
+## 7. feat(sandbox): come back to where you were
+- Status: todo
+- Changes: `examples/sandbox` (`saving.rs`, `main.rs`, `editing.rs`, `player.rs`),
+  `README.md`. Look at `editing` and `terrain`.
+- Tests: that of "Done when"; walking, flying and landing come back, also at another tick rate; the shapes are not
+  written over a second time; bad bytes are refused; the arguments, and that `--screenshot`,
+  `--benchmark` and `--record` have no save.
