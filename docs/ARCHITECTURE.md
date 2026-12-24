@@ -719,7 +719,7 @@ run their tests under Miri.
   says how each is heard, and `Mixer::render` (`mixer.rs`), which fills the
   device's buffers without locking or allocating. The reverb is a feedback
   delay network (`reverb.rs`), and `Room` (`room.rs`) gives its wet level and
-  decay time from rays the caller casts; `cargo bench -p hive-audio` times a
+  decay time from rays the caller casts and the echo settings of `AudioSettings`; `cargo bench -p hive-audio` times a
   buffer. `hive` drives it from `crates/hive/src/client/audio.rs`, which also
   says when a sound is behind blocks (`occluded`).
 - `hive_platform::audio::AudioOutput` (`crates/hive-platform/src/audio.rs`,

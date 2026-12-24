@@ -104,7 +104,9 @@
 //! left behind on the stairs and pushed against the next step, seen from
 //! farther than the reach. Every scene has the crosshair and the cube of the
 //! chosen block, as the window does; the other scenes' views have no block
-//! within reach, so no outline. `--screenshot` is desktop only and takes no
+//! within reach, so no outline. The scene `sound` is `panel` in a picture of
+//! 1280×1600, tall enough to show the panel's `audio` group; its narrower view
+//! leaves only a corner of the cube. `--screenshot` is desktop only and takes no
 //! other argument.
 //!
 //! It depends only on `hive` (layer 5 of `docs/ARCHITECTURE.md`) and has no
@@ -1024,6 +1026,9 @@ enum Scene {
     /// The shapes with the collision boxes on, borders off: a body pushed
     /// against a step of the stairs, seen from `COLLISION_EYE`.
     Collision,
+    /// `Panel` in a picture of `SOUND_SIZE`, so that the whole panel is seen,
+    /// down to its `audio` group.
+    Sound,
 }
 
 /// Ticks of every scene, at `SCREENSHOT_HZ`; the first one fills the chunk of
@@ -1048,6 +1053,10 @@ const SCREENSHOT_HZ: u32 = 30;
 /// quickly.
 const SCREENSHOT_SIZE: (u32, u32) = (1280, 720);
 
+/// Size of the scene `sound`: the width of the others, and the height the whole
+/// panel takes, its `audio` group being below the edge of `panel`.
+const SOUND_SIZE: (u32, u32) = (SCREENSHOT_SIZE.0, 1600);
+
 /// Where screenshots go, `target/screenshots`, relative to the current
 /// directory (agents run from the repository root). `target/` is not
 /// committed. Built from its components, so that the path printed on Windows
@@ -1057,7 +1066,7 @@ fn screenshot_dir() -> PathBuf {
 }
 
 impl Scene {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Chunk,
         Self::Panel,
         Self::Wireframe,
@@ -1067,6 +1076,7 @@ impl Scene {
         Self::Editing,
         Self::Mountains,
         Self::Collision,
+        Self::Sound,
     ];
 
     /// The name on the command line and in the file name.
@@ -1081,6 +1091,7 @@ impl Scene {
             Self::Editing => "editing",
             Self::Mountains => "mountains",
             Self::Collision => "collision",
+            Self::Sound => "sound",
         }
     }
 
@@ -1102,7 +1113,8 @@ impl Scene {
             | Self::Wireframe
             | Self::XRay
             | Self::Editing
-            | Self::Collision => WorldKind::Shapes,
+            | Self::Collision
+            | Self::Sound => WorldKind::Shapes,
         }
     }
 
@@ -1118,7 +1130,10 @@ impl Scene {
     }
 
     fn spec(self) -> Screenshot {
-        let (width, height) = SCREENSHOT_SIZE;
+        let (width, height) = match self {
+            Self::Sound => SOUND_SIZE,
+            _ => SCREENSHOT_SIZE,
+        };
         // A constant out of range is a bug to see, not to replace quietly with
         // the default (the scene tests run this).
         let tick_rate = TickRate::new(SCREENSHOT_HZ).expect("SCREENSHOT_HZ is a valid tick rate");
@@ -1127,7 +1142,7 @@ impl Scene {
             height,
             tick_rate,
             ticks: SCENE_TICKS,
-            debug_panel: matches!(self, Self::Panel | Self::Streaming),
+            debug_panel: matches!(self, Self::Panel | Self::Streaming | Self::Sound),
             // Stated in every scene, so that a picture does not depend on the
             // build (`RenderSettings::chunk_borders` is on in debug only). The
             // terrain's thousand chunks would bury it in edges.
@@ -1577,6 +1592,12 @@ mod tests {
                 ChunkDrawing::CullingMesh,
                 Wireframe::Off,
             ),
+            (
+                Scene::Sound,
+                Shapes,
+                ChunkDrawing::CullingMesh,
+                Wireframe::Off,
+            ),
         ] {
             assert_eq!(scene.world(), world, "{}", scene.name());
             let spec = scene.spec();
@@ -1590,6 +1611,19 @@ mod tests {
                 scene.name()
             );
         }
+    }
+
+    #[test]
+    fn the_sound_scene_is_the_panel_scene_in_a_taller_picture() {
+        let (panel, sound) = (Scene::Panel.spec(), Scene::Sound.spec());
+        assert_eq!((sound.width, sound.height), (1280, 1600));
+        assert_eq!(
+            sound,
+            Screenshot {
+                height: 1600,
+                ..panel
+            }
+        );
     }
 
     #[test]

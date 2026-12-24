@@ -5,6 +5,7 @@
 
 use glam::Vec3;
 
+use crate::settings::AudioSettings;
 use crate::voices::RoomSound;
 
 /// How many directions are looked at, spread evenly over the sphere.
@@ -14,23 +15,22 @@ const DIRECTIONS: usize = 32;
 /// frames.
 const PER_PROBE: usize = 4;
 
-/// The wet level of a closed room. This and the four constants below are
-/// starting points of the plan of M10a, tuned by ear.
-const MAX_WET: f32 = 0.5;
+/// The highest wet level of a closed room, the top of the setting
+/// `echo level` (the plan of M10b). The reverb's loop does not include the wet
+/// level, so it stays stable at any.
+pub(crate) const MAX_WET: f32 = 2.0;
 
 /// The fraction of directions that meet a block above which there is reverb:
-/// in the open the ground alone gives about half.
+/// in the open the ground alone gives about half. This and the next constant are
+/// starting points of the plan of M10a, tuned by ear.
 const OPEN_FRACTION: f32 = 0.55;
 
 /// How much above [`OPEN_FRACTION`] the fraction is for the whole wet level.
 const CLOSING_FRACTION: f32 = 0.4;
 
-/// The seconds of decay per metre of mean distance, which stands for the volume
-/// over the surface of Sabine's formula.
-const SECONDS_PER_METRE: f32 = 0.2;
-
-/// The shortest and longest decay times, in seconds.
-pub(crate) const MIN_DECAY: f32 = 0.3;
+/// The shortest and longest decay times the reverb takes, in seconds: the
+/// range of the setting `echo shortest (s)` (the plan of M10b) lies within.
+pub(crate) const MIN_DECAY: f32 = 0.1;
 pub(crate) const MAX_DECAY: f32 = 3.0;
 
 /// The distances to the blocks around the listener, as last seen.
@@ -65,7 +65,15 @@ impl Room {
 
     /// The reverb of the surroundings: none in the open, and longer the larger
     /// the room.
-    pub fn sound(&self) -> RoomSound {
+    ///
+    /// `settings` says how strong and long it is: a closed room has the wet
+    /// level `echo_level`, and decays for `echo_per_metre` seconds per metre of
+    /// mean distance to its blocks (which stands for the volume over the
+    /// surface of Sabine's formula), no shorter than `echo_shortest` and no
+    /// longer than 3 s. A value out of its range is clamped to it, and one that
+    /// is not finite counts as the default.
+    pub fn sound(&self, settings: &AudioSettings) -> RoomSound {
+        let echo = settings.echo();
         let (count, total) = self
             .hits
             .iter()
@@ -76,15 +84,15 @@ impl Room {
         if count == 0 {
             return RoomSound {
                 wet: 0.0,
-                decay: MIN_DECAY,
+                decay: echo.shortest,
             };
         }
         let fraction = f32::from(count) / DIRECTIONS as f32;
         let closed = ((fraction - OPEN_FRACTION) / CLOSING_FRACTION).clamp(0.0, 1.0);
         let mean = total / f32::from(count);
         RoomSound {
-            wet: MAX_WET * closed,
-            decay: (SECONDS_PER_METRE * mean).clamp(MIN_DECAY, MAX_DECAY),
+            wet: echo.level * closed,
+            decay: (echo.per_metre * mean).clamp(echo.shortest, MAX_DECAY),
         }
     }
 }
@@ -106,13 +114,28 @@ mod tests {
 
     use super::*;
 
-    /// A room after looking everywhere.
-    fn probed(mut cast: impl FnMut(Vec3) -> Option<f32>) -> RoomSound {
+    /// The room after looking everywhere.
+    fn looked(mut cast: impl FnMut(Vec3) -> Option<f32>) -> Room {
         let mut room = Room::default();
         for _ in 0..DIRECTIONS / PER_PROBE {
             room.probe(&mut cast);
         }
-        room.sound()
+        room
+    }
+
+    /// What it sounds like with the default settings.
+    fn probed(cast: impl FnMut(Vec3) -> Option<f32>) -> RoomSound {
+        looked(cast).sound(&AudioSettings::default())
+    }
+
+    /// The default settings with this echo.
+    fn echo(level: f32, shortest: f32, per_metre: f32) -> AudioSettings {
+        AudioSettings {
+            echo_level: level,
+            echo_shortest: shortest,
+            echo_per_metre: per_metre,
+            ..AudioSettings::default()
+        }
     }
 
     /// The distance to the walls of a cube of side `2 half` from its centre.
@@ -144,21 +167,21 @@ mod tests {
         for i in 0..DIRECTIONS {
             assert!(asked.contains(&direction(i)));
         }
-        assert_eq!(room.sound().wet, 0.5);
+        assert_eq!(room.sound(&AudioSettings::default()).wet, 1.0);
         // And the next 8 forget what was there.
         for _ in 0..8 {
             room.probe(|_| None);
         }
-        assert_eq!(room.sound().wet, 0.0);
+        assert_eq!(room.sound(&AudioSettings::default()).wet, 0.0);
     }
 
     #[test]
     fn a_closed_box_is_wet_and_a_larger_one_decays_longer() {
         let small = probed(cube(3.0));
         let large = probed(cube(10.0));
-        assert_eq!((small.wet, large.wet), (0.5, 0.5));
+        assert_eq!((small.wet, large.wet), (1.0, 1.0));
         assert!(large.decay > 2.0 * small.decay, "{small:?} {large:?}");
-        assert_eq!(probed(cube(0.1)).decay, MIN_DECAY);
+        assert_eq!(probed(cube(0.1)).decay, 0.8);
         assert_eq!(probed(|_| Some(Room::REACH)).decay, MAX_DECAY);
     }
 
@@ -172,9 +195,40 @@ mod tests {
             probed(|_| Some(Room::REACH + 0.1)),
             probed(|_| Some(f32::NAN)),
             probed(|_| Some(-1.0)),
-            Room::default().sound(),
+            Room::default().sound(&AudioSettings::default()),
         ] {
-            assert_eq!((sound.wet, sound.decay), (0.0, MIN_DECAY));
+            assert_eq!((sound.wet, sound.decay), (0.0, 0.8));
+        }
+    }
+
+    #[test]
+    fn the_settings_of_the_echo_reach_the_sound() {
+        // Every direction meets a block 4 m away.
+        let room = looked(|_| Some(4.0));
+        let sound = room.sound(&echo(1.5, 0.2, 0.5));
+        assert_eq!((sound.wet, sound.decay), (1.5, 2.0));
+        // A shortest time above what the metres give.
+        assert_eq!(room.sound(&echo(1.5, 2.5, 0.5)).decay, 2.5);
+        assert_eq!(room.sound(&echo(0.0, 0.1, 0.0)).wet, 0.0);
+        assert_eq!(room.sound(&echo(0.0, 0.1, 0.0)).decay, 0.1);
+        // In the open the shortest is what is given, with no level.
+        let open = Room::default().sound(&echo(2.0, 1.7, 1.0));
+        assert_eq!((open.wet, open.decay), (0.0, 1.7));
+    }
+
+    #[test]
+    fn wild_settings_of_the_echo_are_clamped() {
+        let room = looked(|_| Some(4.0));
+        let high = room.sound(&echo(9.0, 9.0, 9.0));
+        assert_eq!((high.wet, high.decay), (MAX_WET, MAX_DECAY));
+        let low = room.sound(&echo(-1.0, -1.0, -1.0));
+        assert_eq!((low.wet, low.decay), (0.0, MIN_DECAY));
+        for wild in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                room.sound(&echo(wild, wild, wild)),
+                room.sound(&AudioSettings::default()),
+                "{wild}"
+            );
         }
     }
 }

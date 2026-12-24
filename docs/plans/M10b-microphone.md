@@ -222,13 +222,34 @@ Dependencies:
     press on the rail writes the value and that drawing alone rewrites nothing.
 
 ## 2. feat(audio): tune the echo on the panel
-- Status: todo
+- Status: done
 - Changes: `hive-audio` (`settings.rs`, `room.rs`, `reverb.rs`), `hive`
   (`client/audio.rs`), the sandbox (`main.rs`: the scene `sound`: the picture of
   `panel` at 1280 by about 1600, as tall as it takes to show the `audio` group) and the list of scenes in
   CLAUDE.md. The body cites #35. Look at the scene `sound`.
 - Tests: the three values reach `RoomSound`; wild values are clamped; the reverb's decay is
   still the time asked, now for 0.1 s too, and it is bounded at a wet level of 2.
+- Decisions:
+  - `AudioSettings::echo` (crate private) gives the three values within their ranges, not
+    finite ones as the defaults, and both `visit` and `Room::sound` use it: the fields are
+    public, so a game may set any number, and `f32::clamp` panics on a shortest time above
+    the longest.
+  - The limits `MAX_WET` 2, `MIN_DECAY` 0.1 and `MAX_DECAY` 3 stay in `room.rs`, shared by
+    the sliders' ranges and the reverb's clamps, so the two cannot differ. The defaults
+    and the ranges as `RangeInclusive` are constants of `settings.rs`.
+  - In the open the decay time is `echo_shortest` (with no wet level), as it was
+    `MIN_DECAY` before.
+  - The sliders are listed after `occlusion`, so the older fields keep their places.
+  - `Voices` takes a `RoomSound` as before: only `Room::sound` gained the settings.
+  - The scene `sound` is exactly 1280x1600: the panel ends near row 1310 now, which leaves
+    room for the metric and the two fields of the later steps. Its narrower view leaves
+    only a corner of the cube of the chosen block, noted where the docs list the scenes.
+  - The scene's test compares its `Screenshot` with that of `panel` and renders nothing:
+    the other scene tests already draw with the panel.
+  - The reverb's decay test now counts from the first echo, not from the impulse: the
+    shortest line is silent for some 22 ms, over the test's 20 % tolerance at 0.1 s. The
+    tolerance is unchanged.
+  - README is left to step 7, which the plan gives the sliders' text to.
 
 ## 3. feat(hive): give games the loudness of the voice
 - Status: todo

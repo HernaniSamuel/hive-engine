@@ -68,9 +68,11 @@ uses them does not apply.
   `streaming` (that view with the terrain partly loaded, under the panel and
   the two views of the map of the chunks), `editing` (the shapes from close by,
   with blocks broken and placed and the targeted one outlined), `mountains`
-  (the terrain with amplitude 400 and wavelength 1024, borders off) and
+  (the terrain with amplitude 400 and wavelength 1024, borders off),
   `collision` (the shapes with the collision boxes on and borders off: a body on
-  the stairs, pushed against the next step). Every scene has the
+  the stairs, pushed against the next step) and `sound` (the scene `panel` at
+  1280×1600, tall enough to show the panel's `audio` group; its narrower view
+  leaves only a corner of the cube of the chosen block). Every scene has the
   crosshair and the cube of the chosen block.
   Agents use it whenever a step changes what is drawn, and open the image
   to look at it.

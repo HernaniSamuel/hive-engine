@@ -22,7 +22,8 @@
 //!   the reverb, a feedback delay network.
 //!
 //! [`Room`] turns the distances to the blocks around the listener, which the
-//! caller casts for it, into the [`RoomSound`] that [`Voices::update`] takes.
+//! caller casts for it, into the [`RoomSound`] that [`Voices::update`] takes,
+//! as strong and long as [`AudioSettings`] says.
 //!
 //! [`AudioSettings`] is what the player can change.
 //!

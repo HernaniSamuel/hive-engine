@@ -308,7 +308,7 @@ impl Audio {
             }
             output
                 .voices
-                .update(&hearing, &settings, self.room.sound(), muffled);
+                .update(&hearing, &settings, self.room.sound(&settings), muffled);
             let longest = output.device.take_longest_fill();
             if !longest.is_zero() {
                 metrics.record(AUDIO_MIX, longest);
