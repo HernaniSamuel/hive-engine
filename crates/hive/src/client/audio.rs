@@ -18,7 +18,7 @@ use hive_audio::{
     AUDIO, AUDIO_MIX, AUDIO_VOICE, AUDIO_VOICES, AudioSettings, Hearing, Room, Voices,
 };
 use hive_diagnostics::{Metrics, Stopwatch};
-use hive_platform::microphone::MicrophoneState;
+use hive_platform::microphone::{MicrophoneError, MicrophoneState};
 use hive_platform::time::Instant;
 
 use super::devices::{CaptureDevice, Devices, OutputDevice, Platform};
@@ -219,6 +219,9 @@ pub(super) struct Audio<D: Devices = Platform> {
     /// An output was lost while the microphone was on, and
     /// [`listen`](Audio::listen) has yet to turn it off.
     lost_with_microphone: bool,
+    /// Why the microphone had failed when [`set_awake`](Audio::set_awake)
+    /// released it, for [`listen`](Audio::listen) to turn it off.
+    failed_microphone: Option<MicrophoneError>,
     /// The loudness last reported to the game, for the metric.
     voice: Loudness,
     /// The requests of the frame, kept for their allocation.
@@ -248,6 +251,7 @@ impl<D: Devices> Audio<D> {
             schedule: Schedule::new(),
             awake: true,
             lost_with_microphone: false,
+            failed_microphone: None,
             voice: Loudness::ZERO,
             requests: Vec::new(),
             failure_logged: false,
@@ -282,14 +286,20 @@ impl<D: Devices> Audio<D> {
 
     /// Pauses the output while the loop is asleep or hidden, and lets it go on
     /// after. The microphone is released at once, since no frame may run while
-    /// the loop sleeps; the next [`listen`](Self::listen) awake opens it again.
+    /// the loop sleeps; the next [`listen`](Self::listen) awake opens it again,
+    /// unless it had already failed, which that `listen` treats as any failure.
     pub(super) fn set_awake(&mut self, awake: bool) {
         if self.awake == awake {
             return;
         }
         self.awake = awake;
-        if !awake {
-            self.microphone = None;
+        if !awake
+            && let Some(capture) = self.microphone.take()
+            && let MicrophoneState::Failed(error) = capture.device.state()
+        {
+            // Forgotten, the next `listen` would open whichever microphone is
+            // now the system's default (ADR 0029).
+            self.failed_microphone = Some(error);
         }
         if let Some(output) = &self.output {
             output.device.set_playing(awake);
@@ -315,6 +325,9 @@ impl<D: Devices> Audio<D> {
         self.drop_lost_output(now, settings.microphone);
         if std::mem::take(&mut self.lost_with_microphone) {
             turn_off(settings, "the sound output was lost");
+        }
+        if let Some(error) = self.failed_microphone.take() {
+            turn_off(settings, error);
         }
         if self.schedule.is_silent() {
             turn_off(settings, "there is no sound output");
@@ -1017,6 +1030,26 @@ mod tests {
         assert!(rig.settings.microphone);
         rig.audio.set_awake(true);
         rig.listen();
+        assert_eq!((rig.fake.opened.get(), rig.fake.live.get()), (2, 1));
+    }
+
+    #[test]
+    fn a_microphone_lost_just_before_sleeping_opens_no_other() {
+        let mut rig = Rig::new();
+        rig.listen();
+        // Lost after the last `listen` before the loop sleeps.
+        *rig.fake.state.borrow_mut() = MicrophoneState::Failed(MicrophoneError::NoDevice);
+        rig.audio.set_awake(false);
+        // The system has another by the time it wakes.
+        *rig.fake.state.borrow_mut() = MicrophoneState::Open;
+        rig.audio.set_awake(true);
+        rig.listen();
+        assert!(!rig.settings.microphone);
+        assert_eq!(rig.fake.opened.get(), 1);
+        // The player turns it on again: the loss is not held against it.
+        rig.settings.microphone = true;
+        rig.listen();
+        assert!(rig.settings.microphone);
         assert_eq!((rig.fake.opened.get(), rig.fake.live.get()), (2, 1));
     }
 

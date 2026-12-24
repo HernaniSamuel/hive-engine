@@ -210,10 +210,10 @@ The client joins them (`hive`, `client/audio.rs`). Before the ticks of each
 frame it opens the microphone while the `audio` setting `microphone` is on (off
 at every start), the loop is awake and the sound output is open, and reports
 the loudness: zero until the open microphone has measured one. Falling asleep
-or hidden releases the device at once. A refused or lost microphone, an output
-that will never open and an output lost while the setting is on turn the
-setting off, so that only the player turns it on again. The gauge `audio.voice`
-is the loudness in percent. Screenshots and benchmarks open no microphone.
+or hidden releases the device at once. A refused or lost microphone (one lost
+just before the release included), an output that will never open and an output
+lost while the setting is on turn the setting off, so that only the player turns
+it on again. The gauge `audio.voice` is the loudness in percent. Screenshots and benchmarks open no microphone.
 
 A game declares **textures** in `init` with `Setup::texture(&TextureDef)` (a
 name, the bytes of a PNG and, optionally, the path they came from, ADR 0016;
