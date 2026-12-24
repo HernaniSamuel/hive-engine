@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0027, 0028 (build on 0003, 0004, 0012, 0013, 0016, 0017, 0022)
 Implementer model: sonnet
+Base: 9a56f37
 Goal: positional sound that follows the camera, on desktop and web: footsteps, blocks broken and placed, muffled behind blocks, with reverb from the surroundings.
 
 You hear (`cargo run -p sandbox`, and in a browser after the first click):
@@ -212,10 +213,25 @@ Dependencies:
 - `hound` 3.5.1, used by `hive-assets`: reads WAV; pure Rust, no dependencies.
 
 ## 1. feat(assets): decode sounds
-- Status: todo
+- Status: done
 - Changes: `hive-assets` (`sound.rs`, crate docs), `Cargo.toml`; ARCHITECTURE.md, crate map.
 - Tests: samples and rate come back from a WAV written in the test; stereo, 8 and 24 bits,
   float, an empty file, a cut one and rates out of range are refused, each with its error.
+- Decisions:
+  - `SoundError` is in `sound.rs`, not in `error.rs`, which is the textures': the plan names
+    one file for sounds.
+  - `SoundClip`'s fields are private, read through `samples()` and `rate()`, so that the
+    mixer can rely on at least one sample and a rate in range.
+  - `SoundClip::from_pcm16(&[i16], rate)`, added beside `from_wav` as `from_rgba8` is beside
+    `from_png`: later steps' tests need clips without a WAV file. It takes `i16`, so every
+    sample is finite and in range with no further error.
+  - `MIN_RATE` and `MAX_RATE` are public constants (the plan's 8000 and 96 000 Hz).
+  - Errors: `Channels(n)`, `Float`, `Bits(n)`, `Rate(hz)`, `Empty` and `Decode(message)`.
+    The header is judged first (channels, float, bits), then the samples are read, then
+    rate and length. An empty file (no bytes) is `Decode`; a WAV with no sample is `Empty`.
+    Encodings hound does not know (ADPCM and others) are `Decode` with its message.
+  - The samples are collected with no capacity from the header's data length, so a false
+    one cannot reserve gigabytes; a test checks that such a file is refused.
 
 ## 2. feat(hive): let games declare and play sounds
 - Status: todo
