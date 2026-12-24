@@ -358,3 +358,118 @@ fn an_incomplete_frame_and_no_channel_get_silence() {
     assert!(out[5] > 0.0);
     assert!(out[6] == 0.0);
 }
+
+/// A closed room that rings for a second.
+const ROOM: RoomSound = RoomSound {
+    wet: 0.5,
+    decay: 1.0,
+};
+
+/// A 10 ms sound ahead, in [`ROOM`] with `settings`, rendered past its end.
+fn after_a_sound(settings: AudioSettings, muffled: bool) -> (Voices, Mixer) {
+    let (mut voices, mut mixer) = channel(RATE);
+    voices.update(&HERE, &settings, ROOM, |_| false);
+    let clip = sine(500.0, RATE, 0.01);
+    assert!(voices.play(&clip, AHEAD, 1.0, 1.0, &HERE, &settings, |_| muffled));
+    stereo(&mut mixer, 960);
+    assert_eq!(voices.playing(), 0);
+    (voices, mixer)
+}
+
+#[test]
+fn a_sound_in_a_room_echoes_on_both_sides_after_it_ends() {
+    let (_voices, mut mixer) = after_a_sound(AudioSettings::default(), false);
+    let (left, right) = stereo(&mut mixer, 4800);
+    assert!(
+        rms(&left) > 1e-3 && rms(&right) > 1e-3,
+        "{} {}",
+        rms(&left),
+        rms(&right)
+    );
+    // And fades to exact silence: 300 dB at 60 a second.
+    for _ in 0..9 {
+        stereo(&mut mixer, RATE as usize);
+    }
+    assert!(peak(&render(&mut mixer, 4800, 2)) == 0.0);
+}
+
+#[test]
+fn with_reverb_off_there_is_no_echo() {
+    let off = AudioSettings {
+        reverb: false,
+        ..AudioSettings::default()
+    };
+    let (_voices, mut mixer) = after_a_sound(off, false);
+    assert!(peak(&render(&mut mixer, 9600, 2)) == 0.0);
+}
+
+#[test]
+fn the_room_carries_a_muffled_sound_as_it_does_a_clear_one() {
+    let tail = |muffled| {
+        let (_voices, mut mixer) = after_a_sound(AudioSettings::default(), muffled);
+        render(&mut mixer, 4800, 2)
+    };
+    assert_eq!(tail(true), tail(false));
+}
+
+#[test]
+fn the_volume_ramps_while_only_the_echoes_sound() {
+    let off = AudioSettings {
+        volume: Volume::Off,
+        ..AudioSettings::default()
+    };
+    // Two renders alike, but for the volume of one going off 30 ms in, when
+    // the sound is over and only the lines are heard.
+    let tail = |then: AudioSettings| {
+        let (mut voices, mut mixer) = after_a_sound(AudioSettings::default(), false);
+        stereo(&mut mixer, 480);
+        voices.update(&HERE, &then, ROOM, |_| false);
+        stereo(&mut mixer, 9600).0
+    };
+    let (unchanged, faded) = (tail(AudioSettings::default()), tail(off));
+    // The volume leaves 1 along its ramp, of 480 samples, instead of jumping.
+    assert!(peak(&unchanged[..240]) > 1e-3);
+    for (i, (faded, unchanged)) in faded[..240].iter().zip(&unchanged).enumerate() {
+        let expected = unchanged * (-((i + 1) as f32) / 480.0).exp();
+        assert!((faded - expected).abs() <= 1e-5, "{i}: {faded} {expected}");
+    }
+    assert!(peak(&faded[4800..]) == 0.0);
+}
+
+#[test]
+fn the_send_of_a_playing_sound_follows_the_listener() {
+    // The echoes left of a 500 ms sound when the listener is at `then` from
+    // 2 ms into it: by its end what was sent at first has faded by 30 dB.
+    let tail = |then: Hearing| {
+        let (mut voices, mut mixer) = channel(RATE);
+        let settings = AudioSettings::default();
+        voices.update(&HERE, &settings, ROOM, |_| false);
+        assert!(play(&mut voices, &sine(500.0, RATE, 0.5), AHEAD, 1.0, 1.0));
+        stereo(&mut mixer, 96);
+        voices.update(&then, &settings, ROOM, |_| false);
+        stereo(&mut mixer, 24_480);
+        assert_eq!(voices.playing(), 0);
+        rms(&stereo(&mut mixer, 4800).0)
+    };
+    let far = Hearing {
+        position: Vec3::new(0.0, 0.0, 39.0),
+        ..HERE
+    };
+    let (stayed, left) = (tail(HERE), tail(far));
+    assert!(left < 0.1 * stayed, "{left} {stayed}");
+}
+
+#[test]
+fn a_longer_decay_time_rings_longer() {
+    // The level of the echoes of a 10 ms sound, one second after it.
+    let late = |decay: f32| {
+        let (mut voices, mut mixer) = channel(RATE);
+        let settings = AudioSettings::default();
+        voices.update(&HERE, &settings, RoomSound { decay, ..ROOM }, |_| false);
+        assert!(play(&mut voices, &sine(500.0, RATE, 0.01), AHEAD, 1.0, 1.0));
+        stereo(&mut mixer, RATE as usize);
+        rms(&stereo(&mut mixer, 4800).0)
+    };
+    let (short, long) = (late(0.3), late(3.0));
+    assert!(long > 1e-4 && long > 100.0 * short, "{long} {short}");
+}

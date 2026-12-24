@@ -18,7 +18,11 @@
 //!   position, and [`Voices::update`], once a frame, says again how each sound
 //!   under way is heard from where the listener is now.
 //! - [`Mixer`] goes to the device's thread: [`Mixer::render`] fills
-//!   interleaved samples, resampling, panning, muffling and summing.
+//!   interleaved samples, resampling, panning, muffling, summing and adding
+//!   the reverb, a feedback delay network.
+//!
+//! [`Room`] turns the distances to the blocks around the listener, which the
+//! caller casts for it, into the [`RoomSound`] that [`Voices::update`] takes.
 //!
 //! [`AudioSettings`] is what the player can change.
 //!
@@ -28,9 +32,7 @@
 //!   native and web, and tests render sound with no sound card.
 //! - It casts no ray: the caller says whether a position is behind blocks.
 //! - No sound that loops, stops or moves (ADR 0027), no delay between the ears
-//!   and no Doppler.
-//! - No reverb yet: [`RoomSound`] is taken and stored, and nothing is heard of
-//!   it.
+//!   and no Doppler. Blocks do not differ in how much sound they absorb.
 //!
 //! # Invariants
 //!
@@ -39,15 +41,21 @@
 //!   clip as long as the caller keeps the clips it plays.
 //! - Every sample rendered is in `-1.0..=1.0`.
 //! - Nothing jumps while a sound plays: gains, cutoffs and the volume approach
-//!   their targets over some 10 ms.
+//!   their targets over some 10 ms, the reverb's wet level and decay over some
+//!   100 ms.
+//! - The reverb is stable at any [`RoomSound`], and reaches exact silence once
+//!   nothing feeds it.
 
 mod metrics;
 mod mixer;
+mod reverb;
+mod room;
 mod settings;
 mod shared;
 mod voices;
 
 pub use metrics::{AUDIO, AUDIO_MIX, AUDIO_VOICES};
 pub use mixer::Mixer;
+pub use room::Room;
 pub use settings::{AudioSettings, Volume};
 pub use voices::{Hearing, RoomSound, Voices, channel};

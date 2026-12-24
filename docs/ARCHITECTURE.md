@@ -29,7 +29,7 @@ A crate is created by the milestone that first needs it, not before.
 | 2 Systems | `hive-mesh` | chunk → GPU-ready geometry | skeleton |
 | 2 Systems | `hive-lighting` | CPU light propagation (block light, skylight) | planned (phase 3) |
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | skeleton |
-| 2 Systems | `hive-audio` | mixing sounds placed around a listener, muffled behind blocks; reverb later | skeleton |
+| 2 Systems | `hive-audio` | mixing sounds placed around a listener, muffled behind blocks, with reverb from the surroundings | skeleton |
 | 2 Systems | `hive-persistence` | saving and loading worlds | planned (M11) |
 | 3 Presentation | `hive-platform` | window, events, time, logging, file access and watching, native/web differences | skeleton |
 | 3 Presentation | `hive-render` | wgpu device, surface, render graph, passes, materials | skeleton |
@@ -703,7 +703,10 @@ run their tests under Miri.
 - `hive_audio::channel` (`crates/hive-audio/src/voices.rs`): the two halves of
   the mixer (ADR 0028), `Voices` on the main thread, which starts sounds and
   says how each is heard, and `Mixer::render` (`mixer.rs`), which fills the
-  device's buffers without locking or allocating. Nothing in `hive` uses it yet.
+  device's buffers without locking or allocating. The reverb is a feedback
+  delay network (`reverb.rs`), and `Room` (`room.rs`) gives its wet level and
+  decay time from rays the caller casts; `cargo bench -p hive-audio` times a
+  buffer. Nothing in `hive` uses it yet.
 - `hive_physics::raycast` (`crates/hive-physics/src/raycast.rs`): the first
   block a ray meets, up to the first chunk the caller says is not loaded (ADR
   0022), which games call as `World::raycast` (`crates/hive/src/world.rs`);

@@ -308,12 +308,42 @@ Dependencies:
     voice does; it measures 296 µs for 480 frames without the reverb.
 
 ## 4. feat(audio): add reverb from the surroundings
-- Status: todo
+- Status: done
 - Changes: `hive-audio` (`reverb.rs`, `room.rs`, `mixer.rs`, crate docs, the full `mix/64_voices` benchmark).
 - Tests: the decay of "Done when" at 0.3, 1 and 3 s and at 44.1 and 48 kHz; it is stable
   for 30 s of loud noise at the longest decay; it reaches exact silence; a closed box
   gives wet 0.5, a flat floor 0, an open sky 0 with finite numbers throughout; a larger
   room decays longer; 8 calls of `probe` refresh all.
+- Decisions:
+  - `Room::sound()` gives the `RoomSound`, `Room::default()` is a room not looked at, and
+    `Room::REACH` (32 m) is public so that `hive` casts no farther (step 6). `probe` also
+    counts a distance beyond it, negative or not finite as no hit.
+  - The lattice is `y = 1 - (2i + 1) / 32`, each point turned by the golden angle; `probe`
+    takes them in order, so a new `Room` sees from the top down during its first 8 frames.
+  - Each side sums what comes out of the lines, before their gains and low-passes.
+  - A line's gain is computed from its length in whole samples and the true rate, so the
+    decay time holds at any rate. Lengths are at least 1 and are scaled for at most 384 kHz,
+    the highest device rate, so that a wild rate cannot allocate gigabytes.
+  - The mixer takes a wet level within 0 to 1 and a decay time within the 0.3 to 3 s that
+    `Room` gives (`RoomSound` is public and a decay without bound would not be stable); a
+    number that is not finite counts as the smallest.
+  - "Silent" is as many samples in a row as the longest line in which every value written
+    and every low-pass state was 0: then all lines hold zeros, with no scan of them.
+  - For the master volume's ramp, the reverb is under way (step 3's note) while it holds
+    something and its wet level is above 0: a tail nobody hears does not hold back the
+    volume of the next sound.
+  - A line's gain and the wet level end their ramps with the voices' `approach` and snap of
+    1e-4.
+  - Room's constants are in `room.rs`; the decay limits are shared with `reverb.rs`.
+  - The decay test and those of stability, silence and ramps are unit tests of `Reverb`, so
+    that they measure the network without the dry sound and the limiter; what the mixer adds
+    (echo after a sound, none with reverb off, the send of a muffled sound, the volume ramp
+    on a tail) is tested through the public API. The
+    decay measures 0.29, 0.87 and 2.57 s at 44.1 kHz and 0.29, 0.86 and 2.56 s at 48 kHz for
+    0.3, 1 and 3 s, as the plan simulated.
+  - `mix/64_voices` now has the reverb on with wet level and line gains ramping: 377 µs for
+    480 frames (296 µs without the reverb in step 3).
+
 
 ## 5. feat(platform): open the sound output
 - Status: todo

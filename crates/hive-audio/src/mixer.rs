@@ -7,6 +7,7 @@ use std::sync::mpsc::Receiver;
 
 use hive_assets::SoundClip;
 
+use crate::reverb::Reverb;
 use crate::shared::{SLOTS, Shared, Start, Targets};
 
 /// The time constant of every ramp towards a target, in seconds (the plan of
@@ -14,13 +15,13 @@ use crate::shared::{SLOTS, Shared, Start, Targets};
 const RAMP_SECONDS: f32 = 0.01;
 
 /// A gain this close to its target is on it: -80 dB of full scale, inaudible.
-const GAIN_SNAP: f32 = 1e-4;
+pub(crate) const GAIN_SNAP: f32 = 1e-4;
 
 /// The same for a cutoff, in Hz.
 const CUTOFF_SNAP: f32 = 1.0;
 
-/// A filter's state below this is 0: arithmetic on denormals is slow.
-const SILENCE: f32 = 1e-15;
+/// A state of a filter or of the reverb below this is 0: arithmetic on denormals is slow.
+pub(crate) const SILENCE: f32 = 1e-15;
 
 /// Where the output starts to bend: below it the sum passes unchanged.
 const KNEE: f32 = 0.8;
@@ -37,6 +38,7 @@ pub struct Mixer {
     /// By slot.
     voices: [Option<Voice>; SLOTS],
     smoothing: Smoothing,
+    reverb: Reverb,
     /// The master volume now.
     volume: f32,
 }
@@ -48,11 +50,14 @@ impl Mixer {
             starts,
             voices: std::array::from_fn(|_| None),
             smoothing: Smoothing::new(rate as f32),
+            reverb: Reverb::new(rate as f32),
             volume: 0.0,
         }
     }
 
-    /// Fills `out` with the next frames of `channels` interleaved samples each.
+    /// Fills `out` with the next frames of `channels` interleaved samples each:
+    /// the sounds under way and the echoes of the reverb, which go on after
+    /// the last of them has ended.
     ///
     /// The first channel is the left and the second the right. One channel gets
     /// the mean of the two, and channels past the second get silence, as do the
@@ -65,13 +70,15 @@ impl Mixer {
         }
         // Nothing was sounding, so the volume can be taken as it is: ramping
         // from a stale one would be heard at the start of the next sound.
-        let silent = self.voices.iter().all(Option::is_none);
+        let silent = self.voices.iter().all(Option::is_none) && !self.reverb.is_sounding();
         self.take_starts();
         for (voice, slot) in self.voices.iter_mut().zip(&self.shared.slots) {
             if let Some(voice) = voice {
                 voice.target = slot.load();
             }
         }
+        self.reverb
+            .set_targets(self.shared.wet.load(), self.shared.decay.load());
         let volume = self.shared.volume.load();
         if silent {
             self.volume = volume;
@@ -80,10 +87,13 @@ impl Mixer {
         for block in out.chunks_mut(channels.saturating_mul(BLOCK)) {
             let mut left = [0.0; BLOCK];
             let mut right = [0.0; BLOCK];
+            // What goes into the reverb.
+            let mut send = [0.0; BLOCK];
             let frames = block.len() / channels;
             for (voice, slot) in self.voices.iter_mut().zip(&self.shared.slots) {
                 let ended = voice.as_mut().is_some_and(|voice| {
-                    !voice.mix(&mut left[..frames], &mut right[..frames], self.smoothing)
+                    let (left, right) = (&mut left[..frames], &mut right[..frames]);
+                    !voice.mix(left, right, &mut send[..frames], self.smoothing)
                 });
                 if ended {
                     *voice = None;
@@ -91,6 +101,8 @@ impl Mixer {
                     slot.busy.store(false, Ordering::Release);
                 }
             }
+            self.reverb
+                .process(&send[..frames], &mut left[..frames], &mut right[..frames]);
             let mut interleaved = block.chunks_exact_mut(channels);
             for (frame, (left, right)) in interleaved.by_ref().zip(left.iter().zip(&right)) {
                 self.volume = approach(self.volume, volume, self.smoothing.step, GAIN_SNAP);
@@ -176,11 +188,17 @@ struct Voice {
 }
 
 impl Voice {
-    /// Adds the next samples to `left` and `right`, which are as long, and
-    /// says whether the sound goes on.
-    fn mix(&mut self, left: &mut [f32], right: &mut [f32], smoothing: Smoothing) -> bool {
+    /// Adds the next samples to `left`, `right` and `send`, the reverb's
+    /// input, which are as long, and says whether the sound goes on.
+    fn mix(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        send: &mut [f32],
+        smoothing: Smoothing,
+    ) -> bool {
         let samples = self.clip.samples();
-        for (left, right) in left.iter_mut().zip(right) {
+        for ((left, right), send) in left.iter_mut().zip(right).zip(send) {
             let index = self.position as usize;
             let Some(&here) = samples.get(index) else {
                 return false;
@@ -193,6 +211,10 @@ impl Voice {
             let step = smoothing.step;
             self.now.left = approach(self.now.left, self.target.left, step, GAIN_SNAP);
             self.now.right = approach(self.now.right, self.target.right, step, GAIN_SNAP);
+            self.now.send = approach(self.now.send, self.target.send, step, GAIN_SNAP);
+            // Before the low-pass: what muffles the direct sound does not
+            // muffle the room.
+            *send += sample * self.now.send;
             // Exactness is the test: `approach` ends on the target itself.
             // The exponential is paid only while the cutoff moves.
             #[allow(clippy::float_cmp)]
@@ -215,7 +237,7 @@ impl Voice {
 /// `now` moved by `step` of the way to `target`, or `target` when within `snap`
 /// or when the step is too small to move an `f32`: at the small steps of high
 /// rates that happens farther off than `snap`, and the ramp would never end.
-fn approach(now: f32, target: f32, step: f32, snap: f32) -> f32 {
+pub(crate) fn approach(now: f32, target: f32, step: f32, snap: f32) -> f32 {
     let next = now + (target - now) * step;
     #[allow(clippy::float_cmp)] // exactly the value that did not move
     let stuck = next == now;

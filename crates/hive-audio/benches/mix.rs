@@ -4,7 +4,7 @@
 //! `mix/64_voices` is one buffer of 480 stereo frames (10 ms at 48 kHz) with
 //! every slot taken, by clips of 44.1 kHz so that they are resampled, and with
 //! every gain and cutoff on its way to a new target, the most work a voice
-//! does. M10a asks for under 1 ms.
+//! does, and with the reverb on, its wet level and decay on their way too. M10a asks for under 1 ms.
 
 // The criterion macros generate undocumented public items.
 #![allow(missing_docs)]
@@ -38,7 +38,11 @@ fn mixer(clip: &SoundClip) -> Mixer {
     mixer.render(&mut [0.0; 2], 2);
     hearing.position = Vec3::new(3.0, 0.0, 0.0);
     // Clear becomes muffled and muffled clear.
-    voices.update(&hearing, &settings, RoomSound::default(), |position| {
+    let room = RoomSound {
+        wet: 0.5,
+        decay: 3.0,
+    };
+    voices.update(&hearing, &settings, room, |position| {
         (position.x * 4.0) as i32 % 2 != 0
     });
     mixer
