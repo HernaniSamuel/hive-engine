@@ -68,7 +68,7 @@ possible.
   - Size. Vertical streaming and `i64` may be too much for one milestone; if the plan grows long, split it, as M4 was.
 - [x] **M9 Player.** AABB collision, gravity, walking; movement as a pure function of state and input (ADR 0004).
   *You see:* walk and jump on the terrain without falling through; collision boxes in a debug view.
-- [ ] **M10a Sound.** `hive-audio`: footsteps, blocks broken and placed; sounds placed in the world, muffled behind blocks; reverb from the surroundings (how enclosed the listener is, from raycasts).
+- [x] **M10a Sound.** `hive-audio`: footsteps, blocks broken and placed; sounds placed in the world, muffled behind blocks; reverb from the surroundings (how enclosed the listener is, from raycasts).
   *You hear:* positional sound that follows the camera, desktop and web; your steps echoing in a cave and not in the open.
 - [ ] **M10b Microphone.** Microphone capture, off by default, played back as the echo only, with its loudness given to the game per tick like any other input.
   *You hear:* your own voice echoing in a closed room or cave, desktop and web.
