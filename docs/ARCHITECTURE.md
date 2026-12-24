@@ -31,7 +31,7 @@ A crate is created by the milestone that first needs it, not before.
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | skeleton |
 | 2 Systems | `hive-audio` | mixing sounds placed around a listener, muffled behind blocks, with reverb from the surroundings | skeleton |
 | 2 Systems | `hive-persistence` | saving and loading worlds | planned (M11) |
-| 3 Presentation | `hive-platform` | window, events, time, logging, file access and watching, native/web differences | skeleton |
+| 3 Presentation | `hive-platform` | window, events, sound output, time, logging, file access and watching, native/web differences | skeleton |
 | 3 Presentation | `hive-render` | wgpu device, surface, render graph, passes, materials | skeleton |
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
 | 5 Games | `examples/sandbox` | test game, native and web | skeleton |
@@ -707,6 +707,10 @@ run their tests under Miri.
   delay network (`reverb.rs`), and `Room` (`room.rs`) gives its wet level and
   decay time from rays the caller casts; `cargo bench -p hive-audio` times a
   buffer. Nothing in `hive` uses it yet.
+- `hive_platform::audio::AudioOutput` (`crates/hive-platform/src/audio.rs`,
+  feature `audio`): the default sound device, which asks a callback for
+  interleaved `f32` samples, on native and web (ADR 0028), and says when it is
+  lost. Nothing in `hive` opens it yet.
 - `hive_physics::raycast` (`crates/hive-physics/src/raycast.rs`): the first
   block a ray meets, up to the first chunk the caller says is not loaded (ADR
   0022), which games call as `World::raycast` (`crates/hive/src/world.rs`);

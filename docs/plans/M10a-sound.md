@@ -346,12 +346,47 @@ Dependencies:
 
 
 ## 5. feat(platform): open the sound output
-- Status: todo
+- Status: done
 - Changes: `hive-platform` (`audio.rs`, feature `audio`, crate docs), `Cargo.toml`; `hive`'s
   feature `client` turns `audio` on, so that the gate compiles and tests it from here;
   README (the ALSA headers).
 - Tests: the choice of configuration and the conversion to `i16`, as pure functions; opening
   on a machine with no device is an error, not a panic (the test accepts either result).
+- Decisions:
+  - `open` starts the stream, and a failure to start that cpal returns is its error: cpal
+    builds streams stopped, and an output that is open and silent until told to play would be
+    a trap. Step 6 calls `set_playing` for the pauses. From the review: not every start failure
+    comes back there. WASAPI only queues the start, so one arrives afterwards, through the log
+    and the lost flag, as `open`'s `# Errors` says.
+  - The host is the first of `cpal::ALL_HOSTS` that opens, not `cpal::default_host`, which
+    panics where there is none (a browser without Web Audio), and so needs no `cfg`.
+  - `AudioError` is `NoDevice`, `NoFormat` and `Device(message)`: no cpal type is public, as
+    cpal is this module's business.
+  - From the review, beyond the plan's words ("the default if `f32`, else the first `f32` or
+    `i16` one"): an `i16` default is also taken as it is, and otherwise a range with the
+    default's number of channels comes before an earlier one. ALSA lists channels ascending, so
+    the first one could be mono on a stereo device, and panning would be lost.
+  - That range is opened at the default's rate if it has it (the device's own, so no
+    resampling by the system), else 48 or 44.1 kHz, else its highest. The supported ranges are
+    asked for only when the default is neither format or there is none.
+  - `i16` is `sample * 32768`, rounded and saturating (NaN is 0): the factor `hive-assets`
+    divides by when it decodes.
+  - The buffer of the conversion takes the size of the first call with samples; a longer call
+    is filled in pieces of that size, which are whole frames, so it never grows again.
+  - From the review, beyond the plan's two kinds (`DeviceNotAvailable`, `StreamInvalidated`):
+    every error of the running stream is a loss but `Xrun`, `DeviceChanged` and
+    `RealtimeDenied`, because WASAPI's thread ends on any error of its loop, such as
+    `HostUnavailable` when the audio service restarts. Kinds added by cpal later count too.
+    ALSA's thread goes on after some of these, so there a reopen may be needless; step 6 limits
+    how often it reopens.
+  - `UnsupportedOperation` returned by `set_playing` is not a loss: many ALSA devices cannot
+    pause and keep playing, and each pause would otherwise reopen the output. Every kind of
+    error is logged the first time only, the losses included.
+  - `take_longest_fill` covers the whole callback, the conversion to `i16` included.
+  - ARCHITECTURE.md (crate map and "Where to start reading"), not in the step's list, names the
+    new entry point, as CLAUDE.md asks.
+  - The test of opening runs on the real device where there is one, with a silent fill; the
+    rest (configuration, conversion, loss, log once, longest fill) is tested without one.
 
 ## 6. feat(hive): play the sounds of the game
 - Status: todo

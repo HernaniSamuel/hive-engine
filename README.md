@@ -16,6 +16,9 @@ The quality gate also needs [Node](https://nodejs.org) 18 or later on `PATH`:
 its `worldgen-wasm` gate runs the world generator compiled to WebAssembly and
 compares its chunks with native's.
 
+On Linux, building needs the ALSA headers and `pkg-config`, for the sound
+output (`sudo apt install libasound2-dev pkg-config` on Debian and Ubuntu).
+
 ## Running the sandbox
 
 The sandbox is the test game. It opens on hills of grass, dirt and stone that
