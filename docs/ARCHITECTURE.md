@@ -637,7 +637,7 @@ without decorations of `size` physical pixels. It closes by itself after
 `skip_ticks + ticks` ticks and returns a `BenchmarkReport` of the frames drawn
 after the skipped ticks (a frame's time is the gap to the next redraw): mean,
 median, 99th percentile, maximum, the frames over `budget` and the five slowest
-with their tick. Its `Display` is the report as text. A window that does not
+with their tick and the timing metrics recorded in them. Its `Display` is the report as text. A window that does not
 have the size when the skipped ticks end is `RunError::WindowSize`; one closed
 before the end, or hidden or resized while frames are measured, is
 `RunError::Interrupted`; on the web the call is `RunError::Unsupported`.
