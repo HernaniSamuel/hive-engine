@@ -31,6 +31,12 @@ impl Options {
         self
     }
 
+    /// The (name, text) pairs, in the order the names were first given, for
+    /// the encoding.
+    pub(crate) fn pairs(&self) -> &[(String, String)] {
+        &self.0
+    }
+
     /// The text of `name`, if it was given one.
     pub fn get(&self, name: &str) -> Option<&str> {
         self.0

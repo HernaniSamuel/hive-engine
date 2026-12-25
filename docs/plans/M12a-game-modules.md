@@ -141,9 +141,17 @@ Dependencies: `wasmtime` 48.0.12, no default features, `runtime`, `cranelift`, `
   - Screenshots: the scenes without the panel are byte-equal to before; in `panel`, `streaming`, `sound` and `saving` only the panel's measured times differ, as they do between two runs of one build.
 
 ## 4. feat(api): encode what crosses the module boundary
-- Status: todo
+- Status: done
 - Changes: `wire`, `Op`, `dispatch`, the ABI number.
 - Tests: every type there and back; every truncation and a set of corrupted bytes give an error, never a panic; a game played through `dispatch` natively matches the linked one, a refused id or a ray that is not finite included; the bytes of one value of each type are written out in the test, so a change of encoding without a new number is seen.
+- Decisions:
+  - The ABI's number is `hive_api::wire::ABI`, 1. `wire` is a public module (a trait `Wire` with `encode`, `read` and `decode`, a `Reader` with no public method, so an implementation elsewhere can only compose the API's, which was not worth sealing the trait against, and `WireError`; from the review), since `hive` encodes the requests of the exports; `Op` and `dispatch` are at the root, in `dispatch.rs`.
+  - The format: little-endian, fields in declaration order, `f32` by its bits, one byte (0 or 1) for `bool`, `Option` and `Result`, one byte for a variant, a `u32` count before strings, lists and files. A `ParamChanges` is its mask and then the values it names only, over `MAX_PARAMS` ids, with a compile-time assert that they fit the `u32` mask (from the review). A `Button` is its position in a table, so a new button goes at the end: a macro makes the table and an exhaustive `match` from one list, so a variant left out does not compile, and a test holds the order to that of the variants (from the review). Structs go through a macro that destructures them, so a new field does not compile until it is encoded.
+  - Decoding checks form only (tags, UTF-8, a `TickRate` in range, no bytes left over); ids and odd numbers are for whoever takes the value. A count above the bytes left is refused at once, and a list reserves at most 1024 items before reading them. A `Loudness` outside 0 to 1 is clamped by its constructor, not refused.
+  - The state of a game crosses as it is: the reply of `save` and the request of `restore` are its bytes, with no count; the reply of `restore` is `Result<(), RestoreError>`, and that of `init` is `Result<Declarations, SetupError>`, so `SetupError` is encoded too, for a module's `init` to fail as a linked one does.
+  - `Op` holds the seven methods of `Host` only; `hive.panic` answers no `Host` method and is left to step 6, which names the imports. `Op::name` and `Op::max_reply` (ADR 0033: a smaller capacity is a fault, found before the operation runs) are here, beside the replies they describe; `dispatch` empties the reply and calls nothing when the request does not decode.
+  - The module's side of `Host` (`remote.rs`, `Remote` over a function that carries the bytes) is in this step, since playing through `dispatch` needs it, but is built under `cfg(test)` alone: step 6 widens that to `wasm32`, where the function calls the imports.
+  - The game played both ways is in `hive-api`, against a small `Host` of the test with the engine's refusals, rather than in `hive` against `WorldState`, which would need the module's side to be public; `hive`'s hosted tests of steps 6 and 9 run the real engine. The exports' messages cross in it too, though their handlers are step 6's.
 
 ## 5. feat(module): run WebAssembly modules
 - Status: todo

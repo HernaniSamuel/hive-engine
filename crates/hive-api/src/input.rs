@@ -126,6 +126,16 @@ impl ActionSet {
         Self([0; MAX_ACTIONS / 64])
     }
 
+    /// The bits, lowest ids first, for the encoding.
+    pub(crate) const fn words(&self) -> [u64; MAX_ACTIONS / 64] {
+        self.0
+    }
+
+    /// The set of the bits of [`words`](Self::words).
+    pub(crate) const fn from_words(words: [u64; MAX_ACTIONS / 64]) -> Self {
+        Self(words)
+    }
+
     /// Whether `id` is in the set.
     pub const fn contains(&self, id: ActionId) -> bool {
         self.0[id.index() / 64] & (1 << (id.index() % 64)) != 0

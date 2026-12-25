@@ -36,7 +36,7 @@ A crate is created by the milestone that first needs it, not before.
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
 | 5 Games | `examples/sandbox-game` | the test game, written against `hive-api` | skeleton |
 | 6 Launchers | `examples/sandbox` | the test game's program: command line, screenshot scenes, files; native and web | skeleton |
-| Boundary | `hive-api` | the Game API: the only crate game modules see (contract 6): the `Game` trait, `Setup`, `World` over the trait `Host`, and their types, which `hive` re-exports; and `Options`, what a launcher tells the game | skeleton |
+| Boundary | `hive-api` | the Game API: the only crate game modules see (contract 6): the `Game` trait, `Setup`, `World` over the trait `Host`, and their types, which `hive` re-exports; and `Options`, what a launcher tells the game; and the bytes of the module boundary (`wire`, `Op`, `dispatch`, ADR 0033) | skeleton |
 
 `hive-assets` turns the bytes of asset files into data: it reads and watches no
 file. Shaders are not among them: they and their reload stay in `hive-render`
@@ -770,6 +770,9 @@ run their tests under Miri.
   window and reported frame by frame, for performance numbers.
 - `hive::Game` (`crates/hive-api/src/game.rs`): what a game implements, with
   `Setup`, `World`, `TickInput` and `Frame` (contract 6).
+- `crates/hive-api/src/wire.rs`: the bytes that cross between the engine and a
+  game module, with their ABI number; `dispatch.rs` beside it answers a
+  module's imports with a `Host` (ADR 0033). Nothing runs a module yet.
 - `crates/hive/src/world.rs`: the engine's side of `World`, `WorldState`.
 - `hive::Runner` (`crates/hive/src/runner.rs`): the loop without a window,
   which tests and a dedicated server drive; `open` and `save` are a game over

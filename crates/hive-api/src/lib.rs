@@ -31,6 +31,12 @@
 //!   and [`TickRate`];
 //! - [`math`], the glam types the API uses.
 //!
+//! And the boundary of a game module (ADR 0033), which games do not use:
+//!
+//! - [`wire`], the encoding of the types above, with [`wire::ABI`], its number;
+//! - [`Op`], the operations of [`Host`] as a module imports them, and
+//!   [`dispatch`], the engine's answer to one.
+//!
 //! # What it deliberately does not do
 //!
 //! It runs nothing: no clock, no collecting of events, no queue of sound
@@ -45,23 +51,29 @@
 //! - A handle ([`ActionId`], [`ParamId`], [`SoundId`], [`BlockId`],
 //!   [`TextureId`]) can be made from any number, so whoever is given one
 //!   checks it.
+//! - Decoding bytes of a module never panics, whatever they are.
 
 mod block;
 mod coords;
+mod dispatch;
 mod frame;
 mod game;
 mod input;
 mod options;
 mod param;
 mod physics;
+#[cfg(test)]
+mod remote;
 mod setup;
 mod sound;
 mod terrain;
 mod tick_rate;
+pub mod wire;
 mod world;
 
 pub use block::{BlockId, BlockTextures, TextureId};
 pub use coords::{CHUNK_SIZE, ChunkPos, LocalPos, WorldPos};
+pub use dispatch::{Op, dispatch};
 pub use frame::{Camera, Color, Cube, Frame, Target};
 pub use game::{Game, RestoreError};
 pub use glam as math;
