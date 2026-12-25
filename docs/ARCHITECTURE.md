@@ -78,8 +78,8 @@ Each is defined (in code, with docs) by the milestone listed.
    too (`Chunk::border_version`, M8, ADR 0023): all of a chunk that the mesh of
    the neighbour there reads. Chunks are shared without copying
    (`World::share_chunk`, M7): what was given never changes, since a write to a
-   shared chunk goes to a new one. A whole chunk can be taken out and put back
-   (`remove_chunk`, `restore_chunk`), each a change with a version of its own,
+   shared chunk goes to a new one. A whole chunk can be taken out
+   (`remove_chunk`), a change with a version of its own,
    and `World::version` tells whether anything changed at all. A chunk of a
    single block is stored as that one id (M8b): `Chunk::uniform` tells which,
    and `ChunkBlocks::compact` makes blocks written one by one take that form, as
@@ -184,7 +184,8 @@ names its chunks use and a checksum per record, so any subset of a save's files
 opens. Blocks are names on disk, never run-time ids, and released versions of
 the format stay readable, which a committed save of each version
 (`crates/hive-persistence/tests/saves/`) checks. Storing the files is not this
-crate's: `hive` does not call it yet (M11).
+crate's. `hive` keeps the edits of the chunks that leave the world in a
+`hive_persistence::Save`; it does not write or open files yet (M11).
 
 ### Simulation and presentation
 
@@ -321,17 +322,21 @@ every chunk within `radius` gets its six neighbours; one past the edge of the
 world counts as loaded. *What* a chunk holds depends only on the request; *when*
 it arrives depends on the machine. `World::is_loaded` says whether a position's
 chunk is there, which says nothing of the chunks above or below it: reading
-elsewhere gives air and writing there is refused. Chunks the game wrote to are
-kept when they leave and put back when they return. A different definition
+elsewhere gives air and writing there is refused. Edits are kept per terrain,
+that is per seed and settings after clamping (ADR 0031). A chunk the game wrote
+to is encoded into the world's `Save`, under the terrain it was loaded with,
+when it leaves or is replaced, and when it is wanted again its job decodes it
+instead of generating it. A different definition
 regenerates everything from the centre outwards, the old chunks staying until
-replaced, and discards every edit. A request is refused, leaving the previous
+replaced; a write to one of them belongs to the old terrain, and asking for that
+definition again brings its edits back. A request is refused, leaving the previous
 one, when it names an unknown block or its radius is above 16 (`StreamError`). A
 world that never calls `stream` is loaded everywhere. `Runner::run_jobs` runs
 the jobs where there are no threads (the window calls it each frame) and
 `Runner::finish_loading` waits for all of them (screenshots, tests). The client
 shows the gauge `worldgen.chunks`, the chunks of the results taken in the frame,
 once there are any, and the timing `worldgen`, the time their jobs ran (not time
-of the frame).
+of the frame); a chunk decoded from a saved edit counts in both.
 
 A game also declares **parameters** in `init` (`Setup::param(name, min..=max,
 default)`, ADR 0007): `f32` values that tools, such as the debug panel, change
@@ -344,13 +349,13 @@ for callers that need a tick count regardless of the tick rate (screenshots).
 `hive` has a Cargo feature `client`, on by default: it adds `hive::run`, which
 opens the window (`hive-platform`), starts the renderer (`hive-render`) and
 runs a `Runner` frame by frame, for desktop and web alike. Without it `hive`
-depends on glam (ADR 0010), `hive-jobs` (ADR 0020), `hive-physics` (ADR 0022,
-0026), `hive-world` (ADR 0013) and `hive-worldgen` (ADR 0025) and no other
-crate, so a
+depends on glam (ADR 0010), `hive-jobs` (ADR 0020), `hive-persistence` (ADR
+0030), `hive-physics` (ADR 0022, 0026), `hive-world` (ADR 0013) and
+`hive-worldgen` (ADR 0025) and no other crate, so a
 dedicated server can use the simulation and `Runner`. The gate `headless` in
 `scripts/check.sh` builds `hive` that way and
 fails if winit or wgpu show up in its dependency tree, or if its direct normal
-dependencies are anything but those five.
+dependencies are anything but those six.
 
 **Space conventions** (ADR 0010). World space is right-handed with +Y up; one
 unit is one block, one metre; angles are radians. A camera with the identity

@@ -48,14 +48,13 @@ impl std::error::Error for WorldError {}
 /// and stamps nothing. A batch counts every write that changed a block: a chunk
 /// is stamped even if a later write of the same call put the old block back. A
 /// call that removes a chunk takes a value too, though no chunk is left to
-/// carry it, and [`World::restore_chunk`] always takes one. A chunk's
+/// carry it. A chunk's
 /// [`version`](Chunk::version) is therefore above every earlier change's, and a
 /// reader that kept the version it last saw finds changed chunks by comparing.
 ///
 /// Each border of a chunk has a version too
 /// ([`Chunk::border_version`]): [`World::set_blocks`] stamps those of the
-/// blocks it changed, and [`World::replace_chunk`] and
-/// [`World::restore_chunk`] all six.
+/// blocks it changed, and [`World::replace_chunk`] all six.
 ///
 /// # Sharing
 ///
@@ -87,7 +86,7 @@ impl World {
 
     /// The counter behind the chunks' versions: the value the latest change
     /// took, 0 before the first. A reader that kept it and finds it equal knows
-    /// that no chunk was written, removed or restored since.
+    /// that no chunk was written, replaced or removed since.
     pub fn version(&self) -> u64 {
         self.version
     }
@@ -241,28 +240,6 @@ impl World {
         let chunk = self.chunks.remove(&pos)?;
         self.version += 1;
         Some(chunk)
-    }
-
-    /// Puts `chunk` at `pos`, in place of any there, stamped, borders included,
-    /// with a new version: the way back for one that [`World::remove_chunk`]
-    /// gave. Its blocks are not copied unless someone else still holds it, and
-    /// then the holder's keeps its version.
-    ///
-    /// It always takes a version, and puts the chunk even if it is all air.
-    ///
-    /// # Panics
-    ///
-    /// If `chunk` holds an id that is not in this world's registry: it came
-    /// from a world with another registry.
-    pub fn restore_chunk(&mut self, pos: ChunkPos, mut chunk: Arc<Chunk>) {
-        let unknown = chunk.content().first_id_from(self.registry.len());
-        assert!(
-            unknown.is_none(),
-            "restored chunk holds {unknown:?}, which is not in the world's registry"
-        );
-        self.version += 1;
-        Arc::make_mut(&mut chunk).stamp_whole(self.version);
-        self.chunks.insert(pos, chunk);
     }
 
     /// Every chunk the world holds, in [`ChunkPos`] order (x, then y, then z).
@@ -756,11 +733,6 @@ mod tests {
         world.replace_chunk(pos, &inside).unwrap();
         assert_eq!(stamped(&world, pos, world.version()), Face::ALL);
         assert_eq!(held.border_version(Face::PosX), held_version);
-
-        // Restored.
-        let removed = world.remove_chunk(pos).unwrap();
-        world.restore_chunk(pos, removed);
-        assert_eq!(stamped(&world, pos, world.version()), Face::ALL);
     }
 
     #[test]
@@ -876,78 +848,5 @@ mod tests {
         assert!(world.remove_chunk(pos).is_none());
         assert!(world.share_chunk(pos).is_none());
         assert_eq!(world.version(), 2);
-    }
-
-    #[test]
-    fn a_restored_chunk_has_its_blocks_and_a_new_version() {
-        let (mut world, stone, dirt) = world();
-        let pos = chunk_at(0, 1, 0);
-        world.replace_chunk(pos, &corners(stone)).unwrap();
-        let removed = world.remove_chunk(pos).unwrap();
-        // Something else there meanwhile, which the restored one replaces.
-        world.replace_chunk(pos, &corners(dirt)).unwrap();
-        let before = world.version();
-        let address_removed = Arc::as_ptr(&removed);
-
-        world.restore_chunk(pos, removed);
-        assert_eq!(world.version(), before + 1);
-        let chunk = world.chunk(pos).unwrap();
-        assert_eq!(chunk.version(), before + 1);
-        assert!(chunk.blocks().eq(corners(stone).blocks()));
-        // Nobody else held it, so nothing was copied.
-        assert_eq!(address(&world, pos), address_removed);
-    }
-
-    #[test]
-    fn restoring_a_held_chunk_leaves_the_holders_version() {
-        let (mut world, stone, _) = world();
-        let pos = chunk_at(0, 0, 0);
-        world.replace_chunk(pos, &corners(stone)).unwrap();
-        let removed = world.remove_chunk(pos).unwrap();
-
-        world.restore_chunk(pos, Arc::clone(&removed));
-        assert_eq!(removed.version(), 1);
-        assert_eq!(world.chunk(pos).unwrap().version(), world.version());
-        assert!(
-            world
-                .chunk(pos)
-                .unwrap()
-                .blocks()
-                .eq(corners(stone).blocks())
-        );
-    }
-
-    #[test]
-    fn an_emptied_chunk_can_be_removed_and_restored() {
-        let (mut world, stone, _) = world();
-        let pos = chunk_at(0, 0, 0);
-        world.set_block(at(0, 0, 0), stone).unwrap();
-        world.set_block(at(0, 0, 0), BlockId::AIR).unwrap();
-
-        let removed = world.remove_chunk(pos).unwrap();
-        world.restore_chunk(pos, removed);
-        assert!(
-            world
-                .chunk(pos)
-                .unwrap()
-                .blocks()
-                .all(|(_, id)| id == BlockId::AIR)
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "not in the world's registry")]
-    fn restoring_a_chunk_of_a_bigger_registry_panics() {
-        let mut bigger = RegistryBuilder::new();
-        for name in ["game:a", "game:b"] {
-            bigger.register(name, GREY).unwrap();
-        }
-        let foreign = bigger.register("game:c", GREY).unwrap();
-        let mut other = World::new(bigger.build());
-        other.set_block(at(0, 0, 0), foreign).unwrap();
-        let pos = chunk_at(0, 0, 0);
-        let chunk = other.remove_chunk(pos).unwrap();
-
-        world().0.restore_chunk(pos, chunk);
     }
 }

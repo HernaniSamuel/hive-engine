@@ -290,7 +290,7 @@ and the declared lock were compiled for `wasm32-unknown-unknown` while planning,
   - ARCHITECTURE.md is unchanged: no status, contract or entry point changes.
 
 ## 3. feat(hive): keep edits per terrain
-- Status: todo
+- Status: done
 - Changes: `hive` (`streaming.rs`, `world.rs`, `Cargo.toml`), `hive-world` (`restore_chunk`
   removed), `scripts/check.sh`; ARCHITECTURE.md, contract 1, "Simulation and presentation"
   and the list of headless dependencies. `--benchmark` before and after in the body.
@@ -299,6 +299,43 @@ and the declared lock were compiled for `wasm32-unknown-unknown` while planning,
   done; another terrain starts without edits; the
   record of a definition equals a literal one, names included; a chunk dug to air stays air; the existing
   streaming tests, changed only where they expected edits to be discarded.
+- Decisions:
+  - `--benchmark` before and after this step: `cargo build --release -p sandbox`, then
+    `target/release/sandbox.exe --benchmark`, three runs each, on the development machine
+    (Ryzen 7 5700, RTX 3060, Vulkan, 100 Hz display, Windows 10). The 99th percentile before
+    (commit abc5498) was 1.15, 1.15 and 1.17 ms; after, 1.17, 1.16 and 1.16 ms (middle values
+    1.15 and 1.16 ms, under 1 % apart). Median 0.88 to 0.89 ms in both, no frame over 16.7 ms.
+  - Real chunks, measured once in release with throwaway code: the 939 mixed chunks of the
+    sandbox's default terrain (x and z in -12..12, y in -1..5) encode in 23 µs on average (24
+    at worst round, p99 38 to 47, worst 60) and decode in 15 µs (p99 31 to 32, worst 45), 1425
+    bytes a chunk with its region's share. Both averages meet the targets of 40 and 60 µs.
+  - `World` owns the `Save` and lends it to `Streaming`'s methods, as it lends the
+    `hive_world::World`. `Streaming` holds the `Arc` of the registry, being what submits jobs.
+  - `terrain_record` is in `streaming.rs`, the one place that needs it. It takes `TerrainDef`
+    apart whole, so a new setting does not compile until it is named. It writes `-0.0` as
+    `0.0`: the save compares bits, `WorldGenDef` does not, so a game that gave one and later
+    the other would otherwise lose sight of its edits.
+  - A write without a request also goes into the unsaved set. Nothing encodes those yet: the
+    encoding "when the world is saved" comes with `Runner::save` in step 4, as the method
+    would have no caller here.
+  - What is stale is now told by the terrain, also in `unload`: after A, B, A a chunk of A
+    still loaded is current, and is not generated again. `Loaded::revision` keeps the value it
+    arrived with.
+  - A write that changes no block still marks its chunk unsaved, as it marked it edited
+    before, so such a chunk is saved as an edit.
+  - A chunk dug to air comes back as no chunk, not as an emptied one as `restore_chunk` gave:
+    `replace_chunk` holds air as no chunk. The test asserts that.
+  - `chunks_generated`, and so `worldgen.chunks` and the timing `worldgen`, count decoded
+    chunks too: they measure what the jobs that bring chunks in do.
+  - The map's dot is `Loaded::edited`, which a decoded chunk has from the start, or an edit
+    of the requested terrain in the `Save`; a stale chunk can show the first without the
+    second.
+  - The tests of `restore_chunk` in `hive-world` went with it. In `streaming.rs` the two tests
+    that expected edits to be discarded now expect them to stay with their terrain; the one of
+    an emptied chunk and the one of a long flight changed with the storage.
+  - `README.md` and a comment of the sandbox's `terrain.rs` said edits are discarded or
+    "kept": corrected here, outside the step's list, so no commit describes what it no longer
+    does.
 
 ## 4. feat(hive): save and open a world
 - Status: todo

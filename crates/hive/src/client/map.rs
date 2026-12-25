@@ -440,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chunk_with_edits_has_a_dot_loaded_or_kept() {
+    fn a_chunk_with_edits_has_a_dot_loaded_or_saved() {
         let mut f = Fixture::new();
         f.load(0);
         let edited = |cells: &[Cell]| -> Vec<[i32; 2]> {
@@ -462,7 +462,7 @@ mod tests {
         assert_eq!(edited(&map.side), [[0, -1], [0, 0]]);
 
         // Left far behind, then back to the edge of the map, where the chunks
-        // are not asked for: their edits are kept.
+        // are not asked for: their edits are saved.
         f.load(20);
         assert!(edited(&f.map().above).is_empty() && edited(&f.map().side).is_empty());
         f.tick(4);

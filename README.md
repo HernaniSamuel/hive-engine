@@ -51,8 +51,8 @@ away, has a black outline. The left button breaks it and the right one places a
 block against it; holding repeats 5 times a second. Keys 1 to 4 choose stone,
 dirt, brick or grass, the middle button copies the targeted block, and a small
 cube in the lower right shows the choice. Edits are kept when their part of the
-terrain unloads and returns, but not saved; moving a slider of the terrain
-discards them.
+terrain unloads and returns, but not saved; moving a slider of the terrain shows
+the new hills without them, and moving it back brings them again.
 
 You hear your steps, quicker when you run and different on stone, dirt, brick
 and grass, a louder one when you land from 2 m or more, and each block you break
