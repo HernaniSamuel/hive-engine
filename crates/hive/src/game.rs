@@ -1,23 +1,6 @@
-//! The trait a game implements, and what it says when it cannot restore its
-//! saved state.
+//! The trait a game implements.
 
-use std::fmt;
-
-use crate::{Frame, PresentInput, Setup, SetupError, TickInput, World};
-
-/// Why a game could not take back the state it saved
-/// ([`Game::restore`]), in its own words. The save then does not open and
-/// stays as it was.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RestoreError(pub String);
-
-impl fmt::Display for RestoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for RestoreError {}
+use crate::{Frame, PresentInput, RestoreError, Setup, SetupError, TickInput, World};
 
 /// A game: its state, how it advances, and how it looks.
 ///

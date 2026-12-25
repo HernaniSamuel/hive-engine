@@ -35,7 +35,7 @@ A crate is created by the milestone that first needs it, not before.
 | 3 Presentation | `hive-render` | wgpu device, surface, render graph, passes, materials | skeleton |
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
 | 5 Games | `examples/sandbox` | test game, native and web | skeleton |
-| Boundary | `hive-api` | the Game API: the only crate game modules see (contract 6) | planned (M12) |
+| Boundary | `hive-api` | the Game API: the only crate game modules see (contract 6); so far the types that need no engine crate, which `hive` re-exports | skeleton |
 
 `hive-assets` turns the bytes of asset files into data: it reads and watches no
 file. Shaders are not among them: they and their reload stay in `hive-render`
@@ -383,13 +383,13 @@ for callers that need a tick count regardless of the tick rate (screenshots).
 `hive` has a Cargo feature `client`, on by default: it adds `hive::run`, which
 opens the window (`hive-platform`), starts the renderer (`hive-render`) and
 runs a `Runner` frame by frame, for desktop and web alike. Without it `hive`
-depends on glam (ADR 0010), `hive-jobs` (ADR 0020), `hive-persistence` (ADR
-0030), `hive-physics` (ADR 0022, 0026), `hive-world` (ADR 0013) and
-`hive-worldgen` (ADR 0025) and no other crate, so a
-dedicated server can use the simulation and `Runner`. The gate `headless` in
-`scripts/check.sh` builds `hive` that way and
-fails if winit or wgpu show up in its dependency tree, or if its direct normal
-dependencies are anything but those six.
+depends on glam (ADR 0010), `hive-api` (ADR 0035), `hive-jobs` (ADR 0020),
+`hive-persistence` (ADR 0030), `hive-physics` (ADR 0022, 0026), `hive-world`
+(ADR 0013) and `hive-worldgen` (ADR 0025) and no other crate, so a dedicated
+server can use the simulation and `Runner`. The gate `headless` in
+`scripts/check.sh` builds `hive` that way and fails if winit or wgpu show up in
+its dependency tree, or if its direct normal dependencies are anything but
+those seven.
 
 **Space conventions** (ADR 0010). World space is right-handed with +Y up; one
 unit is one block, one metre; angles are radians. A camera with the identity

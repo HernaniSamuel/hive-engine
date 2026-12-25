@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0033, 0034, 0035, 0036
 Implementer model: sonnet
+Base: 3050632390ff8f387fd336a8660bbc0c34590ab4
 Goal: the sandbox's game logic runs as a WebAssembly module the engine hosts, on desktop, and a change to its code reaches the open game.
 
 You see:
@@ -90,9 +91,20 @@ impl<I: Imports> Instance<I> {
 Dependencies: `wasmtime` 48.0.12, no default features, `runtime`, `cranelift`, `std`, `parallel-compilation`; not built for `wasm32`; ADR 0034. `hive-api` uses `glam`, already in the workspace.
 
 ## 1. feat(api): add the Game API crate
-- Status: todo
+- Status: done
 - Changes: `crates/hive-api` with the types that need no engine crate, moved from `hive`, which re-exports them: `input.rs`, `param.rs`, `frame.rs`, `sound.rs` (not the queue of requests), `TickRate`, `RestoreError`, `ActionDef`, `TextureDef`, `texture!` and `sound!`; `layers.rs`, the `headless` gate, ARCHITECTURE.md.
 - Tests: those of the moved types move along; the layer test knows the crate.
+- Decisions:
+  - `hive-api` keeps the file names of `hive` (`input`, `param`, `frame`, `sound`, `setup`, `game`), so step 2 adds `Setup` and `Game` to the files their types are already in; `TickRate` has its own `tick_rate.rs`, `FixedClock` staying in `hive`. The first three moved with `git mv`.
+  - `ActionId::new`, `ParamId::new` and `SoundId::new` became public now rather than in step 2: `hive` numbers ids from another crate, and the Design lets an id be made from any number.
+  - So `ParamChanges::get` and `set` take an id of 32 or above as naming no parameter (`None`, ignored) instead of overflowing the mask's shift; `ParamId::new` lost its `debug_assert`. `ActionSet` needs nothing: every `u8` is one of its bits.
+  - `InputCollector::set_param` still panics on an id it was not built with, as documented: it is a tool's call, not one a game makes.
+  - `ParamChanges::set`, `MAX_ACTIONS`, `MAX_PARAMS` and `MAX_SOUNDS` are public in `hive-api`, for the collector and `Setup` in `hive`; `hive` does not re-export the constants, so its API gains only the id constructors and `ParamChanges::set`.
+  - `ParamDef::clamp`, used only by the collector, was inlined there rather than made part of the public API.
+  - `SoundRequests` stays in `hive`'s `sound.rs` with its tests; `MAX_REQUESTS` and the volume and pitch limits stay with it, since the engine applies them.
+  - `hive-api` has the `math` re-export of glam (ADR 0035), and `hive::math` is that one.
+  - Doc links of the moved types to items still in `hive` (`Setup`, `Game`, `World`, `Simulation`, `Ray`, `InputCollector`) became plain code text, since `hive-api` cannot resolve them; those that move in step 2 can be linked again.
+  - `layers.rs` already had `hive-api` as the boundary; it now also asserts that the workspace has the crate, and that `hive` and a game may depend on it.
 
 ## 2. refactor(hive): put the world behind the api's host trait
 - Status: todo

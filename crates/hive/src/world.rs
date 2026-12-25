@@ -8,13 +8,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use glam::Vec3;
+use hive_api::{PlayError, SoundPlay};
 use hive_jobs::Jobs;
 use hive_persistence::{Save, SaveFile, TerrainId};
 use hive_physics::{BoxMove, MoveStart, Moved, Ray, RayHit};
 use hive_world::{BlockId, BlockRegistry, ChunkPos, WorldError, WorldPos};
 use hive_worldgen::{GENERATOR_VERSION, WorldGenDef};
 
-use crate::sound::{PlayError, SoundPlay, SoundRequests};
+use crate::sound::SoundRequests;
 use crate::streaming::{ChunkStatus, Slice, StreamArea, StreamError, Streaming};
 
 /// Why [`World::set_block`] or [`World::set_blocks`] refused a write.

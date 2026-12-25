@@ -4,8 +4,12 @@ use std::collections::HashMap;
 
 use glam::Vec2;
 
-use crate::param::{MAX_PARAMS, ParamChanges, ParamDef, ParamId};
-use crate::{ActionDef, ActionId, ActionSet, Button, Look, Loudness, Tick, TickInput};
+use hive_api::MAX_PARAMS;
+
+use crate::{
+    ActionDef, ActionId, ActionSet, Button, Look, Loudness, ParamChanges, ParamDef, ParamId, Tick,
+    TickInput,
+};
 
 /// Collects button, mouse, voice and parameter events between ticks and hands them out as a
 /// [`TickInput`].
@@ -163,7 +167,10 @@ impl InputCollector {
         if value.is_nan() {
             return;
         }
-        let value = self.params[id.index()].clamp(value);
+        let param = &self.params[id.index()];
+        // `Setup` declares finite bounds with `min <= max`, which `clamp`
+        // needs.
+        let value = value.clamp(param.min, param.max);
         let current = &mut self.values[id.index()];
         if current.to_bits() != value.to_bits() {
             *current = value;

@@ -6,6 +6,9 @@
 //!
 //! # What it does
 //!
+//! - The types of the Game API that need no engine crate (input, parameters,
+//!   frame, sounds, declarations, [`TickRate`], [`RestoreError`], [`texture!`]
+//!   and [`sound!`]) come from `hive-api` (ADR 0035) and are re-exported here.
 //! - The **Game API**: the [`Game`] trait, [`Setup`] (where a game declares its
 //!   actions, parameters, textures, blocks and sounds), [`World`] (the blocks,
 //!   which the engine owns and a game reads and writes in [`Game::tick`], ADR
@@ -102,11 +105,11 @@
 //! Everything except `client` has no window, no GPU and no clock access: time
 //! comes in as [`std::time::Duration`]s, so every test is exact and the
 //! simulation can run on a dedicated server (ADR 0004). Built with
-//! `--no-default-features`, this crate depends on glam (ADR 0010),
-//! `hive-jobs` (background work, ADR 0020), `hive-persistence` (the save
-//! format, ADR 0030), `hive-physics` (the raycast and
-//! the moving of boxes, ADR 0022, 0026), `hive-world` (the world, ADR 0013) and
-//! `hive-worldgen` (its terrain, ADR 0025) and no other crate; the gate
+//! `--no-default-features`, this crate depends on glam (ADR 0010), `hive-api`
+//! (the Game API's types, ADR 0035), `hive-jobs` (background work, ADR 0020),
+//! `hive-persistence` (the save format, ADR 0030), `hive-physics` (the raycast
+//! and the moving of boxes, ADR 0022, 0026), `hive-world` (the world, ADR 0013)
+//! and `hive-worldgen` (its terrain, ADR 0025) and no other crate; the gate
 //! `headless` of `scripts/check.sh` checks that winit and wgpu stay out and
 //! that these are its only direct dependencies.
 //!
@@ -134,10 +137,7 @@
 mod client;
 mod clock;
 mod collector;
-mod frame;
 mod game;
-mod input;
-mod param;
 mod runner;
 mod setup;
 mod simulation;
@@ -150,11 +150,14 @@ pub use client::{
     Benchmark, BenchmarkReport, ChunkDrawing, Config, Image, RunError, SaveStatus, Screenshot,
     ScreenshotError, SlowFrame, Wireframe, benchmark, run, screenshot,
 };
-pub use clock::{FixedClock, TickRate};
+pub use clock::FixedClock;
 pub use collector::InputCollector;
-pub use frame::{Camera, Color, Cube, Frame, Target};
-pub use game::{Game, RestoreError};
-pub use glam as math;
+pub use game::Game;
+pub use hive_api::{
+    ActionDef, ActionId, ActionSet, Button, Camera, Color, Cube, Frame, Look, Loudness,
+    ParamChanges, ParamDef, ParamId, PlayError, PresentInput, RestoreError, SoundDef, SoundId,
+    SoundPlay, Target, TextureDef, Tick, TickInput, TickRate, math, sound, texture,
+};
 #[cfg(feature = "client")]
 pub use hive_assets::{SoundError, TextureError};
 pub use hive_persistence::{SaveError, SaveFile};
@@ -163,71 +166,8 @@ pub use hive_physics::{BoxMove, MoveStart, Moved, Ray, RayHit};
 pub use hive_platform::storage::{SaveName, SaveNameError};
 pub use hive_world::{BlockId, BlockTextures, CHUNK_SIZE, ChunkPos, LocalPos, TextureId, WorldPos};
 pub use hive_worldgen::{TerrainDef, WorldGenDef};
-pub use input::{ActionId, ActionSet, Button, Look, Loudness, PresentInput, Tick, TickInput};
-pub use param::{ParamChanges, ParamDef, ParamId};
 pub use runner::{OpenError, Runner};
-pub use setup::{ActionDef, BlockDef, Setup, SetupError, TextureDef};
+pub use setup::{BlockDef, Setup, SetupError};
 pub use simulation::Simulation;
-pub use sound::{PlayError, SoundDef, SoundId, SoundPlay};
 pub use streaming::{StreamArea, StreamError};
 pub use world::{EditError, World};
-
-/// The [`TextureDef`] of a PNG file of the calling crate (ADR 0016).
-///
-/// `name` is the texture's name, `namespace:name`, and `path` a string literal
-/// with the file's path from the directory of the crate's `Cargo.toml`. The
-/// bytes are embedded at compile time, so nothing is read at run time, and the
-/// definition of a debug build keeps the file's full path for hot reload on
-/// desktop. Without `debug_assertions` its path is `None`, so that a binary
-/// given to others does not carry the directories of the machine that built it.
-///
-/// ```ignore
-/// let stone = setup.texture(&hive::texture!("game:stone", "assets/textures/stone.png"))?;
-/// ```
-#[macro_export]
-macro_rules! texture {
-    ($name:expr, $path:literal) => {
-        $crate::TextureDef {
-            name: ::std::string::String::from($name),
-            png: ::core::include_bytes!(::core::concat!(
-                ::core::env!("CARGO_MANIFEST_DIR"),
-                "/",
-                $path
-            ))
-            .to_vec(),
-            path: if ::core::cfg!(debug_assertions) {
-                ::core::option::Option::Some(::std::string::String::from(::core::concat!(
-                    ::core::env!("CARGO_MANIFEST_DIR"),
-                    "/",
-                    $path
-                )))
-            } else {
-                ::core::option::Option::None
-            },
-        }
-    };
-}
-
-/// The [`SoundDef`] of a WAV file of the calling crate (ADR 0027).
-///
-/// `name` is the sound's name, `namespace:name`, and `path` a string literal
-/// with the file's path from the directory of the crate's `Cargo.toml`. The
-/// bytes are embedded at compile time, so nothing is read at run time.
-///
-/// ```ignore
-/// let step = setup.sound(&hive::sound!("game:step", "assets/sounds/step.wav"))?;
-/// ```
-#[macro_export]
-macro_rules! sound {
-    ($name:expr, $path:literal) => {
-        $crate::SoundDef {
-            name: ::std::string::String::from($name),
-            wav: ::core::include_bytes!(::core::concat!(
-                ::core::env!("CARGO_MANIFEST_DIR"),
-                "/",
-                $path
-            ))
-            .to_vec(),
-        }
-    };
-}

@@ -5,7 +5,7 @@ use glam::Vec2;
 use crate::param::{ParamChanges, ParamId};
 
 /// The number of actions a game can declare, and the bits of an [`ActionSet`].
-pub(crate) const MAX_ACTIONS: usize = 256;
+pub const MAX_ACTIONS: usize = 256;
 
 /// A physical button an action can be bound to: a key or a mouse button.
 ///
@@ -95,15 +95,16 @@ pub enum Button {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Tick(pub u64);
 
-/// A handle to an action a game declared with [`Setup::action`](crate::Setup::action).
+/// A handle to an action a game declared with `Setup::action`.
 ///
-/// A game cannot make one up: the engine hands them out in declaration order,
-/// from 0, so an `ActionId` is always a valid bit of an [`ActionSet`].
+/// The engine hands them out in declaration order, from 0. One can be made
+/// from any number, and every number is a valid bit of an [`ActionSet`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ActionId(u8);
 
 impl ActionId {
-    pub(crate) const fn new(index: u8) -> Self {
+    /// The handle of the action at position `index` of the declarations.
+    pub const fn new(index: u8) -> Self {
         Self(index)
     }
 
@@ -154,7 +155,7 @@ impl ActionSet {
 /// The two `f32`s are kept as their bits, so a `Look` is `Eq` and a
 /// [`TickInput`] stays `Eq`, as ADR 0005 wants for comparing and replaying
 /// commands. The engine never makes a NaN (see
-/// [`InputCollector::look`](crate::InputCollector::look)); a `Look` built by
+/// `InputCollector::look` in `hive`); a `Look` built by
 /// hand from one compares by bits, so equal values are bit-for-bit equal
 /// (`0.0` and `-0.0` differ).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -214,7 +215,7 @@ impl Loudness {
     }
 }
 
-/// What [`Game::present`](crate::Game::present) receives besides the frame to
+/// What `Game::present` receives besides the frame to
 /// fill (ADR 0009).
 ///
 /// Plain data, so later present-only inputs (a cursor position, the window's

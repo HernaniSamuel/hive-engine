@@ -1,0 +1,12 @@
+[package]
+name = "hive-api"
+description = "HIVE Game API: what games see, shared by the engine and the games"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+glam.workspace = true

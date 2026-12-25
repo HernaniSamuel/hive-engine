@@ -293,10 +293,12 @@ fn workspace_follows_the_layer_rule() {
             (package.name.to_string(), deps.into_iter().collect())
         })
         .collect();
-    assert!(
-        crates.iter().any(|(name, _)| name == "hive"),
-        "the workspace lists `hive`: is cargo metadata reading the right manifest?"
-    );
+    for expected in ["hive", "hive-api"] {
+        assert!(
+            crates.iter().any(|(name, _)| name == expected),
+            "the workspace lists `{expected}`: is cargo metadata reading the right manifest?"
+        );
+    }
 
     let violations = check(LAYERS, &crates);
     assert!(
@@ -429,6 +431,15 @@ mod violations {
             }]
         );
         assert!(found[0].to_string().contains("hive-diagnostics"));
+    }
+
+    #[test]
+    fn hive_and_games_may_depend_on_hive_api() {
+        let crates = [
+            krate("hive", &["hive-api"]),
+            krate("sandbox", &["hive-api"]),
+        ];
+        assert_eq!(check(LAYERS, &crates), []);
     }
 
     #[test]

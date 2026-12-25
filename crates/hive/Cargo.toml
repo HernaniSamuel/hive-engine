@@ -28,6 +28,7 @@ client = [
 [dependencies]
 egui-winit = { workspace = true, optional = true }
 glam.workspace = true
+hive-api = { path = "../hive-api" }
 hive-assets = { path = "../hive-assets", optional = true }
 hive-audio = { path = "../hive-audio", optional = true }
 hive-diagnostics = { path = "../hive-diagnostics", optional = true }

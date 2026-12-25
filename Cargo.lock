@@ -1103,6 +1103,7 @@ dependencies = [
  "cargo_metadata",
  "egui-winit",
  "glam",
+ "hive-api",
  "hive-assets",
  "hive-audio",
  "hive-diagnostics",
@@ -1116,6 +1117,13 @@ dependencies = [
  "hive-worldgen",
  "log",
  "png",
+]
+
+[[package]]
+name = "hive-api"
+version = "0.1.0"
+dependencies = [
+ "glam",
 ]
 
 [[package]]
