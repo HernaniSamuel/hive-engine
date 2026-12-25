@@ -19,6 +19,7 @@ use hive_render::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, po
 
 use super::drawing::{ChunkSettings, MAX_DEBUG_DRAWING_CHUNKS};
 use super::history::{FRAMES, FrameHistory};
+use super::saving::{SaveSettings, SaveStatus};
 use crate::{ParamDef, Tick, TickRate};
 
 /// The time from the previous redraw's start to this one's: the frame rate is
@@ -62,12 +63,18 @@ pub(super) const UI: Metric = Metric::new("ui");
 /// The whole call of `Renderer::render`, which also records `render.*`.
 pub(super) const RENDER: Metric = Metric::new("render");
 
+/// What saving took, in a frame that saved (`Saving`).
+pub(super) const SAVE: Metric = Metric::new("save");
+
 /// The color of a metric whose mean is over its budget. Red enough to see at
 /// a glance on the dark panel, light enough to read.
 pub(super) const OVER_BUDGET: Color32 = Color32::from_rgb(255, 96, 96);
 
 /// The color of a failed reload's message: the same red, for the same reason.
 const RELOAD_ERROR: Color32 = OVER_BUDGET;
+
+/// The color of why the game was not saved: the red of a failed reload.
+const SAVE_ERROR: Color32 = OVER_BUDGET;
 
 /// The space between the panel and the screen's top, left and bottom edges, in
 /// points.
@@ -139,6 +146,21 @@ pub(super) struct PanelData<'a, 's> {
     /// The textures whose last reload failed; the panel shows the section
     /// "Textures" only when there are any.
     pub(super) texture_errors: &'a [ReloadFailure],
+    /// The group `save`, drawn after the other settings; `None` without a
+    /// save.
+    pub(super) save: Option<SavePanel<'a>>,
+}
+
+/// The panel's group `save` and the line under it.
+#[derive(Debug)]
+pub(super) struct SavePanel<'a> {
+    /// The group's settings, changed in place.
+    pub(super) settings: &'a mut SaveSettings,
+    /// How the last save went; `None` before the first one.
+    pub(super) status: Option<&'a SaveStatus>,
+    /// The generator version of the edits of the terrain in view, when it is
+    /// not this engine's.
+    pub(super) generator: Option<u32>,
 }
 
 /// An asset (a shader or a texture) whose last reload failed, and why.
@@ -233,7 +255,7 @@ fn contents(ui: &mut egui::Ui, data: &mut PanelData<'_, '_>, budgets: &Budgets) 
         data.tick_rate.hz()
     ));
 
-    if !data.settings.is_empty() {
+    if !data.settings.is_empty() || data.save.is_some() {
         egui::CollapsingHeader::new("Settings")
             .default_open(true)
             .show(ui, |ui| {
@@ -253,6 +275,9 @@ fn contents(ui: &mut egui::Ui, data: &mut PanelData<'_, '_>, budgets: &Budgets) 
                             "over {MAX_DEBUG_DRAWING_CHUNKS} chunks: drawn as culling"
                         ));
                     }
+                }
+                if let Some(save) = &mut data.save {
+                    save_group(ui, save);
                 }
             });
     }
@@ -277,6 +302,23 @@ fn settings_group(ui: &mut egui::Ui, group: &mut dyn Settings) {
     group.visit(&mut visitor);
     if visitor.sliders && visitor.ui.button(RESET).clicked() {
         group.visit(&mut ResetSliders);
+    }
+}
+
+/// The group `save`: its settings, how the last save went and, for a terrain
+/// of another generator, that there may be seams.
+fn save_group(ui: &mut egui::Ui, save: &mut SavePanel<'_>) {
+    ui.label(RichText::new(SaveSettings::NAME).strong());
+    ui.push_id(SaveSettings::NAME, |ui| settings_group(ui, save.settings));
+    match save.status {
+        None => ui.label("not saved yet"),
+        Some(SaveStatus::Saved(ago)) => ui.label(format!("saved {} s ago", ago.as_secs())),
+        Some(SaveStatus::Failed(reason)) => ui.label(RichText::new(reason).color(SAVE_ERROR)),
+    };
+    if let Some(version) = save.generator {
+        ui.label(format!(
+            "edited with generator {version}: there may be seams"
+        ));
     }
 }
 
@@ -668,6 +710,7 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                save: None,
                 tick: Tick(7),
             },
         );
@@ -703,6 +746,7 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                save: None,
                 tick: Tick(0),
             },
         );
@@ -733,6 +777,7 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                save: None,
                 tick: Tick(0),
             },
         );
@@ -761,6 +806,7 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                save: None,
                 tick: Tick(0),
             },
         );
@@ -790,6 +836,7 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                save: None,
                 tick: Tick(0),
             },
         );
@@ -831,6 +878,7 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                save: None,
                 tick: Tick(0),
             },
         );
@@ -964,6 +1012,7 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                save: None,
                 tick: Tick(0),
             },
         ))
@@ -1090,6 +1139,7 @@ mod tests {
                     streamed: false,
                     shader_errors: &[],
                     texture_errors: &[],
+                    save: None,
                     tick: Tick(0),
                 },
             ))
@@ -1135,6 +1185,7 @@ mod tests {
                     tick_rate: TickRate::DEFAULT,
                     shader_errors: &[],
                     texture_errors: &[],
+                    save: None,
                     tick: Tick(0),
                 },
             );
@@ -1192,6 +1243,7 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                save: None,
                 tick: Tick(0),
             },
         );
@@ -1218,6 +1270,7 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                save: None,
                 tick: Tick(0),
             },
         );
@@ -1274,6 +1327,7 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                save: None,
                 tick: Tick(0),
             },
         );
@@ -1400,6 +1454,7 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                save: None,
                 tick: Tick(0),
             };
             let mut output = ctx.run_ui(input, |ui| show(ui.ctx(), &mut data));
@@ -1470,6 +1525,7 @@ mod tests {
                     streamed: false,
                     shader_errors: &[],
                     texture_errors: &[],
+                    save: None,
                     tick: Tick(0),
                 },
             )
@@ -1527,6 +1583,7 @@ mod tests {
                         streamed: false,
                         shader_errors: &[],
                         texture_errors: &[],
+                        save: None,
                         tick: Tick(0),
                     },
                 );
@@ -1557,10 +1614,71 @@ mod tests {
                 streamed: false,
                 shader_errors: shaders.as_slice(),
                 texture_errors: textures.as_slice(),
+                save: None,
                 tick: Tick(0),
             },
         );
         drawn(&output)
+    }
+
+    /// Runs the panel with `save` and no other settings and returns what it
+    /// drew.
+    fn with_save(save: Option<SavePanel<'_>>) -> Vec<(String, Pos2, Color32)> {
+        let output = frame(
+            &egui::Context::default(),
+            vec![],
+            &mut PanelData {
+                metrics: &Metrics::new(),
+                history: &FrameHistory::default(),
+                settings: &mut [],
+                params: &[],
+                values: &mut [],
+                tick_rate: TickRate::DEFAULT,
+                only_culling: false,
+                streamed: false,
+                shader_errors: &[],
+                texture_errors: &[],
+                save,
+                tick: Tick(0),
+            },
+        );
+        drawn(&output)
+    }
+
+    #[test]
+    fn the_save_group_and_its_line_are_shown_only_with_a_save() {
+        let texts = with_save(None);
+        for absent in ["Settings", "save", "interval (s)", "not saved yet"] {
+            assert!(!has(&texts, absent), "{absent}: {texts:?}");
+        }
+
+        let mut settings = SaveSettings::default();
+        let mut shown = |status: Option<&SaveStatus>, generator| {
+            let texts = with_save(Some(SavePanel {
+                settings: &mut settings,
+                status,
+                generator,
+            }));
+            assert!(
+                has(&texts, "save") && has(&texts, "interval (s)"),
+                "{texts:?}"
+            );
+            texts
+        };
+        assert!(has(&shown(None, None), "not saved yet"));
+        let saved = SaveStatus::Saved(Duration::from_millis(3900));
+        let texts = shown(Some(&saved), None);
+        assert!(has(&texts, "saved 3 s ago"), "{texts:?}");
+        assert!(!texts.iter().any(|(text, ..)| text.contains("seams")));
+
+        let failed = SaveStatus::Failed("the disk is full".to_owned());
+        let texts = shown(Some(&failed), Some(7));
+        let reason = texts
+            .iter()
+            .find(|(text, ..)| text == "the disk is full")
+            .unwrap_or_else(|| panic!("the reason is missing from {texts:?}"));
+        assert_eq!(reason.2, OVER_BUDGET);
+        assert!(has(&texts, "edited with generator 7: there may be seams"));
     }
 
     #[test]

@@ -294,6 +294,7 @@ pub fn benchmark<G: Game>(game: G, benchmark: &Benchmark) -> Result<BenchmarkRep
         title: benchmark.title.clone(),
         tick_rate: benchmark.tick_rate,
         hot_reload: false,
+        save: None,
     };
     start(game, config, Some(Rc::clone(&run)))?;
     // Bound first, to end the borrow before `run` is dropped.

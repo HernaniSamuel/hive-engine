@@ -182,6 +182,16 @@ impl Editing {
         })
     }
 
+    /// The block the right button places.
+    pub(super) fn chosen(&self) -> BlockId {
+        self.chosen
+    }
+
+    /// Chooses `block`, as a save says.
+    pub(super) fn choose(&mut self, block: BlockId) {
+        self.chosen = block;
+    }
+
     /// Takes `sandbox:shout` if it changed. For every tick, also those in
     /// which nothing is edited: a change is given only once.
     pub(super) fn read_params(&mut self, input: &TickInput) {

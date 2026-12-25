@@ -7,8 +7,14 @@ mod fingerprint;
 use std::fmt::Write as _;
 
 use hive_world::BlockId;
+use hive_worldgen::GENERATOR_VERSION;
 
-use fingerprint::{CASES, Kind, hash};
+use fingerprint::{CASES, HASHES_VERSION, Kind, hash};
+
+#[test]
+fn the_hashes_are_of_the_generators_version() {
+    assert_eq!(HASHES_VERSION, GENERATOR_VERSION);
+}
 
 #[test]
 fn every_case_has_its_committed_hash() {
@@ -26,7 +32,11 @@ fn every_case_has_its_committed_hash() {
             .expect("writing to a string");
         }
     }
-    assert!(wrong.is_empty(), "the generator's output changed:\n{wrong}");
+    assert!(
+        wrong.is_empty(),
+        "the generator's output changed (raise GENERATOR_VERSION and HASHES_VERSION with the \
+         hashes):\n{wrong}"
+    );
 }
 
 #[test]

@@ -388,7 +388,7 @@ pub(crate) mod tests {
         };
         edited(&r);
 
-        // 60 ticks at 200 m/s are 400 m: beyond the 6 chunks that are kept.
+        // 60 ticks at 200 m/s are 400 m: beyond the 6 chunks that stay loaded.
         let sweep = |r: &mut Runner<Sandbox>, key| {
             for _ in 0..60 {
                 fly(r, &[key, hive::Button::E], Vec2::ZERO);

@@ -50,9 +50,9 @@ A crosshair marks the middle of the picture, and the block under it, up to 8 m
 away, has a black outline. The left button breaks it and the right one places a
 block against it; holding repeats 5 times a second. Keys 1 to 4 choose stone,
 dirt, brick or grass, the middle button copies the targeted block, and a small
-cube in the lower right shows the choice. Edits are kept when their part of the
-terrain unloads and returns, but not saved; moving a slider of the terrain
-discards them.
+cube in the lower right shows the choice. Edits are kept with the terrain
+they were made on: moving a slider of the terrain shows the new hills without
+them, and moving it back brings them again.
 
 You hear your steps, quicker when you run and different on stone, dirt, brick
 and grass, a louder one when you land from 2 m or more, and each block you break
@@ -84,13 +84,29 @@ the camera in the top-right corner, seen from above (at its height) and under
 that from the side (from the south, up is up), colored by how far each chunk has
 got: waiting, generating, loaded and not meshed, drawn, or nothing to draw.
 
+The game saves itself, every 5 s (the `interval (s)` of the panel's `save`
+group, 1 to 60), when the window is minimized or the tab hidden, and when it
+closes; the line under the slider says when it last did, or in red why it could
+not. Open it again and you stand where you were, looking the same way, with the
+sliders as you left them and what you built. Each world has a save of its own,
+and one window or tab at a time holds it. On desktop `--save <name>` opens or
+creates another and `--no-save` plays without one.
+
 Desktop:
 
 ```sh
 cargo run -p sandbox
 cargo run -p sandbox -- --world shapes  # the chunk of test shapes
 cargo run -p sandbox -- --tick-rate 2   # 2 ticks/s: the steps show
+cargo run -p sandbox -- --save castle   # another world, saved as terrain-castle
+cargo run -p sandbox -- --no-save       # a new world, never saved
 ```
+
+A save is a directory: `%APPDATA%\HIVE\saves\sandbox\<name>` on Windows,
+`~/.local/share/hive/saves/sandbox/<name>` on Linux (or under `$XDG_DATA_HOME`)
+and `~/Library/Application Support/HIVE/saves/sandbox/<name>` on macOS. In a
+browser it is kept in the site's storage, which the browser may delete by its
+own rules.
 
 In the terrain, on desktop and in the browser, F plays a recorded flight, a
 minute long and repeating, and stops it, leaving the camera where it is, and

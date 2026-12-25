@@ -30,8 +30,8 @@ A crate is created by the milestone that first needs it, not before.
 | 2 Systems | `hive-lighting` | CPU light propagation (block light, skylight) | planned (phase 3) |
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | skeleton |
 | 2 Systems | `hive-audio` | mixing sounds placed around a listener, muffled behind blocks, with reverb from the surroundings | skeleton |
-| 2 Systems | `hive-persistence` | saving and loading worlds | planned (M11) |
-| 3 Presentation | `hive-platform` | window, events, sound output, microphone, time, logging, file access and watching, native/web differences | skeleton |
+| 2 Systems | `hive-persistence` | the versioned save format: edited chunks, parameters and the game's state as files, and back | skeleton |
+| 3 Presentation | `hive-platform` | window, events, sound output, microphone, time, logging, file access and watching, the storage of saves, native/web differences | skeleton |
 | 3 Presentation | `hive-render` | wgpu device, surface, render graph, passes, materials | skeleton |
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
 | 5 Games | `examples/sandbox` | test game, native and web | skeleton |
@@ -78,8 +78,8 @@ Each is defined (in code, with docs) by the milestone listed.
    too (`Chunk::border_version`, M8, ADR 0023): all of a chunk that the mesh of
    the neighbour there reads. Chunks are shared without copying
    (`World::share_chunk`, M7): what was given never changes, since a write to a
-   shared chunk goes to a new one. A whole chunk can be taken out and put back
-   (`remove_chunk`, `restore_chunk`), each a change with a version of its own,
+   shared chunk goes to a new one. A whole chunk can be taken out
+   (`remove_chunk`), a change with a version of its own,
    and `World::version` tells whether anything changed at all. A chunk of a
    single block is stored as that one id (M8b): `Chunk::uniform` tells which,
    and `ChunkBlocks::compact` makes blocks written one by one take that form, as
@@ -118,7 +118,9 @@ Each is defined (in code, with docs) by the milestone listed.
 6. **Game API** (`hive::Game`, from M0; `hive-api`, M12). What games may do,
    shaped so it can cross a WebAssembly boundary (ADR 0003): handles instead of
    references, fixed entry points instead of callbacks, plain data, batch calls,
-   and game state kept outside the game's code. These rules hold for everything
+   and game state kept outside the game's code: the engine owns the world and
+   the parameters, and a game gives its own state as bytes to `Game::save` and
+   takes it back in `Game::restore` (both optional, ADR 0032). These rules hold for everything
    `hive` offers games from M0 on, so that moving games into hot-reloadable
    modules at M12 changes no engine system.
 
@@ -172,6 +174,50 @@ Every milestone builds for `wasm32-unknown-unknown`. On the web there are no
 threads by default, no `std::fs`, no `std::time::Instant`, and GPU setup is
 async. Code that differs per platform lives in `hive-platform` or `hive-jobs`,
 behind `cfg(target_arch = "wasm32")`, never scattered through systems.
+
+### Saves
+
+A world is saved as a set of small files (ADRs 0030, 0031): `world.hive` for
+the parameters and the game's own state, and one file per region of 16³ chunks
+that has edits, for each terrain. `hive-persistence` turns edits into these
+files and back and does no input or output, so a build without a window uses it
+as any other does. Every file stands alone, with its format version, the block
+names its chunks use and a checksum per record, so any subset of a save's files
+opens. Blocks are names on disk, never run-time ids, and released versions of
+the format stay readable, which a committed save of each version
+(`crates/hive-persistence/tests/saves/`) checks. `hive` keeps the edits of the
+chunks that leave the world in a `hive_persistence::Save`.
+
+Storing the files is `hive-platform`'s (`storage`, ADR 0032): a directory per
+save under the user's data directory on native, written by a thread of its own,
+and an `IndexedDB` database on the web, one transaction a write. One window, tab
+or process at a time holds a save. A write does not wait; it replaces each file
+whole, in the order given, and what it cannot store is kept for the next one.
+
+In `hive`, `Runner::open` starts a game over the files of a save and
+`Runner::save` gives back those that changed, in any build, without storing
+them. Opening reads the files, runs `init`,
+adds the blocks the save names and the game no longer declares (solid magenta,
+under their names, ADR 0030), gives the game its bytes in `Game::restore` when
+the save has a `world.hive`, puts the chunks of a world that never streamed into
+the world, and sets the parameters still declared, clamped, for the first tick.
+Saving happens between ticks: the chunks written since the last one are
+encoded, `Game::save` gives the game's bytes, and only files that differ come
+out.
+
+The window does both for a game that names a save in `Config::save`
+(`client/saving.rs`). It opens the storage before the window, on the web in a
+task that then starts the rest, and goes through `Runner::open`. After the ticks
+of a frame it saves once the interval of the panel's group `save` has passed (5 s
+by default, 1 to 60); it saves too when the loop falls asleep or the window is
+hidden, and as the loop ends, where native waits for the storage. A write that
+fails stays on the panel in red and is tried again at the next save. With
+nowhere to store saves (`StorageError::Unavailable`) the game runs unsaved and
+says so; a save that is held, cannot be read or that the game cannot open ends
+`run` with `RunError::Save` and writes nothing. The panel also says when the
+terrain in view was edited with another generator version. The metric `save`
+is what saving took in a frame that saved. Benchmarks and screenshots open no
+save: `Screenshot::save_status` only draws the group with the line it is given.
 
 ### Simulation and presentation
 
@@ -231,7 +277,8 @@ textures or none, a debug color and whether the block is `opaque`, that is,
 hides the faces of its neighbours that touch it, true by default and false for
 `hive:air`; ADR 0012) and gets a `BlockId` for each, from 1: 0 is `hive:air`,
 and the `hive` namespace is the engine's. Blocks and textures each have their
-own names, apart from actions and parameters. After `init` the registry is
+own names, apart from actions and parameters. After `init` the blocks a save
+names and the game lacks are added (`Runner::open`, ADR 0030), the registry is
 frozen, and `Simulation` builds the world from it (ADR 0013). `hive::World` is
 the Game API's face of `hive-world`: `block`, `set_block` and `set_blocks` (a
 batch, applied in order, checked whole first; `EditError` for an unknown block
@@ -308,17 +355,22 @@ every chunk within `radius` gets its six neighbours; one past the edge of the
 world counts as loaded. *What* a chunk holds depends only on the request; *when*
 it arrives depends on the machine. `World::is_loaded` says whether a position's
 chunk is there, which says nothing of the chunks above or below it: reading
-elsewhere gives air and writing there is refused. Chunks the game wrote to are
-kept when they leave and put back when they return. A different definition
+elsewhere gives air and writing there is refused. Edits are kept per terrain,
+that is per seed and settings after clamping (ADR 0031). A chunk the game wrote
+to is encoded into the world's `Save`, under the terrain it was loaded with,
+when it leaves or is replaced and when the world is saved, and when it is
+wanted again its job decodes it
+instead of generating it. A different definition
 regenerates everything from the centre outwards, the old chunks staying until
-replaced, and discards every edit. A request is refused, leaving the previous
+replaced; a write to one of them belongs to the old terrain, and asking for that
+definition again brings its edits back. A request is refused, leaving the previous
 one, when it names an unknown block or its radius is above 16 (`StreamError`). A
 world that never calls `stream` is loaded everywhere. `Runner::run_jobs` runs
 the jobs where there are no threads (the window calls it each frame) and
 `Runner::finish_loading` waits for all of them (screenshots, tests). The client
 shows the gauge `worldgen.chunks`, the chunks of the results taken in the frame,
 once there are any, and the timing `worldgen`, the time their jobs ran (not time
-of the frame).
+of the frame); a chunk decoded from a saved edit counts in both.
 
 A game also declares **parameters** in `init` (`Setup::param(name, min..=max,
 default)`, ADR 0007): `f32` values that tools, such as the debug panel, change
@@ -331,13 +383,13 @@ for callers that need a tick count regardless of the tick rate (screenshots).
 `hive` has a Cargo feature `client`, on by default: it adds `hive::run`, which
 opens the window (`hive-platform`), starts the renderer (`hive-render`) and
 runs a `Runner` frame by frame, for desktop and web alike. Without it `hive`
-depends on glam (ADR 0010), `hive-jobs` (ADR 0020), `hive-physics` (ADR 0022,
-0026), `hive-world` (ADR 0013) and `hive-worldgen` (ADR 0025) and no other
-crate, so a
+depends on glam (ADR 0010), `hive-jobs` (ADR 0020), `hive-persistence` (ADR
+0030), `hive-physics` (ADR 0022, 0026), `hive-world` (ADR 0013) and
+`hive-worldgen` (ADR 0025) and no other crate, so a
 dedicated server can use the simulation and `Runner`. The gate `headless` in
 `scripts/check.sh` builds `hive` that way and
 fails if winit or wgpu show up in its dependency tree, or if its direct normal
-dependencies are anything but those five.
+dependencies are anything but those six.
 
 **Space conventions** (ADR 0010). World space is right-handed with +Y up; one
 unit is one block, one metre; angles are radians. A camera with the identity
@@ -572,7 +624,8 @@ does not depend on the build profile, and `Screenshot::chunk_drawing` is the
 `ChunkDrawing` the chunks are built in (culling meshes, whatever it says, in a
 world of more than 8 chunks, as in the window). `Screenshot::collision_boxes`
 draws the collision boxes of the last tick (above), each where its move started,
-since `alpha` is 0. `Screenshot::wireframe` (`Wireframe`,
+since `alpha` is 0. `Screenshot::save_status` adds the panel's group `save`
+with that line under it. `Screenshot::wireframe` (`Wireframe`,
 re-exported by `hive`) is applied the same way, so the edges of the triangles
 (`on`) and the hidden ones (`x-ray`) are in a picture only when the spec says.
 A test renders one world in the three modes and finds the pictures equal within
@@ -626,7 +679,7 @@ with a dot on those that hold edits and an outline on the centre's. The panel
 reads it while it runs, so its cost counts in `ui`. The loop
 records its own metrics (`frame`,
 `frame.work`, `sim`, `sim.ticks`, `worldgen.chunks`, `worldgen`, `chunks`,
-`jobs`, `jobs.in_flight`, `present`, `ui`, `render`)
+`jobs`, `jobs.in_flight`, `present`, `ui`, `render`, `save`)
 with `hive_diagnostics::Metrics`, and a screenshot records its ticks the same
 way.
 
@@ -704,7 +757,10 @@ run their tests under Miri.
 - `hive::Game` (`crates/hive/src/game.rs`): what a game implements, with
   `Setup`, `TickInput` and `Frame` (contract 6).
 - `hive::Runner` (`crates/hive/src/runner.rs`): the loop without a window,
-  which tests and a dedicated server drive.
+  which tests and a dedicated server drive; `open` and `save` are a game over
+  the files of a save.
+- `crates/hive/src/client/saving.rs`: the window's save, from opening it to
+  the last write; when it is written, and what the panel says of it.
 - The debug panel (`crates/hive/src/client/panel.rs`, run by `debug.rs`): what
   the window and `hive::screenshot` show of `hive_diagnostics::Metrics`, the
   crates' settings and the game's parameters.
@@ -713,6 +769,12 @@ run their tests under Miri.
 - `hive_jobs::Jobs` (`crates/hive-jobs/src/pool.rs`): the pool that runs
   background work, and its `JobGroup` (`group.rs`), through which a system
   submits jobs and takes their results (contract 2).
+- `hive_persistence::Save` (`crates/hive-persistence/src/save.rs`): a world's
+  edits in memory and the files it writes and opens; the format is in the
+  crate's docs, and `cargo bench -p hive-persistence` times it.
+- `hive_platform::storage::Storage` (`crates/hive-platform/src/storage.rs`,
+  feature `storage`): a save held open, by its `SaveName`: it gives the files
+  read, takes those to replace and says how each write went.
 - `hive::screenshot` (`crates/hive/src/client/screenshot.rs`): a game rendered
   to an image, with or without the panel; how agents see a step's result.
 - `hive_render::Renderer::reload_shader` and `SHADER_FILES`
@@ -788,6 +850,11 @@ run their tests under Miri.
   (`walk`, a function of the body, the input and the tick), lands it on the
   ground and brings it to the camera; the window's terrain starts by landing,
   and G switches between walking and flying.
+  `saving.rs` is what the game itself saves (`Game::save` and `restore`: where
+  the player is and how it looks, the body, the hue, the pause, the
+  interpolation, the chosen block and whether the shapes were written) and
+  names the window's save: `terrain` or `shapes`, `terrain-<name>` or
+  `shapes-<name>` with `--save <name>`, and none with `--no-save`.
   `flight.rs` plays, records and reads camera flights;
   the one in `assets/flights/default.flight` is what F plays and `--benchmark`
   flies, the engine's frame-time benchmark, and `--benchmark vertical` flies

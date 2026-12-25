@@ -4,10 +4,11 @@ use std::fmt;
 use std::time::Duration;
 
 use hive_jobs::Jobs;
+use hive_persistence::{Save, SaveFile};
 
 use crate::{
-    ActionDef, Frame, Game, ParamDef, PresentInput, Setup, SetupError, SoundDef, SoundPlay,
-    TextureDef, Tick, TickInput, TickRate, World,
+    ActionDef, Frame, Game, OpenError, ParamDef, PresentInput, Setup, SetupError, SoundDef,
+    SoundPlay, TextureDef, Tick, TickInput, TickRate, World,
 };
 
 /// A [`Game`] after `init`, with the [`World`] its blocks live in, advancing
@@ -59,8 +60,44 @@ impl<G: Game> Simulation<G> {
     pub(crate) fn with_jobs(mut game: G, rate: TickRate, jobs: Jobs) -> Result<Self, SetupError> {
         let mut setup = Setup::new(rate);
         game.init(&mut setup)?;
+        Ok(Self::declared(game, setup, jobs))
+    }
+
+    /// [`with_jobs`](Self::with_jobs) over a save: its block names that the
+    /// game did not declare are added to the registry (ADR 0030), the game
+    /// takes its state back if `has_state` (the save had a `world.hive`), and
+    /// the chunks of a world that never streamed go into the world.
+    ///
+    /// # Errors
+    ///
+    /// See [`OpenError`].
+    pub(crate) fn open(
+        mut game: G,
+        rate: TickRate,
+        jobs: Jobs,
+        save: Save,
+        has_state: bool,
+    ) -> Result<Self, OpenError> {
+        let mut setup = Setup::new(rate);
+        game.init(&mut setup).map_err(OpenError::Setup)?;
+        setup
+            .add_saved_blocks(save.block_names())
+            .map_err(OpenError::Save)?;
+        let mut simulation = Self::declared(game, setup, jobs);
+        if has_state {
+            simulation
+                .game
+                .restore(save.state().0)
+                .map_err(OpenError::Game)?;
+        }
+        simulation.world.open_save(save);
+        Ok(simulation)
+    }
+
+    /// The simulation of a game whose `init` declared what `setup` holds.
+    fn declared(game: G, setup: Setup, jobs: Jobs) -> Self {
         let declared = setup.into_parts();
-        Ok(Self {
+        Self {
             game,
             tick: Tick(0),
             actions: declared.actions,
@@ -69,7 +106,16 @@ impl<G: Game> Simulation<G> {
             world: World::new(declared.blocks, &jobs).with_sounds(declared.sounds.len()),
             sounds: declared.sounds,
             jobs,
-        })
+        }
+    }
+
+    /// Takes the game's state and the edits into the world's save, with
+    /// `params`, and returns the files that changed; see
+    /// [`Runner::save`](crate::Runner::save).
+    pub(crate) fn save(&mut self, params: Vec<(String, f32)>) -> Vec<SaveFile> {
+        let mut state = Vec::new();
+        self.game.save(&mut state);
+        self.world.save_changes(state, params)
     }
 
     /// Runs one tick with `input` and the world, then advances

@@ -40,9 +40,8 @@
 //!   versions the changes: each call that changes a block stamps the chunks it
 //!   changed, so a reader finds what changed since it last looked by comparing
 //!   versions (ADR 0013). Single-block change events are not here yet.
-//! - Chunks move in and out whole: [`World::share_chunk`] gives one without
-//!   copying, [`World::remove_chunk`] takes one out and
-//!   [`World::restore_chunk`] puts it back.
+//! - Chunks move out whole: [`World::share_chunk`] gives one without copying
+//!   and [`World::remove_chunk`] takes one out.
 //!
 //! # What it deliberately does not do
 //!

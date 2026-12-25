@@ -4,7 +4,9 @@
 //! `examples/wasm_fingerprint.rs` compiles this same file to WebAssembly, so
 //! both targets generate the same cases and compare against the same values.
 //! A change of the generator's output changes these hashes on purpose: the
-//! native test prints the new values, and the commit says why they changed.
+//! native test prints the new values, and the commit says why they changed. It
+//! also raises [`hive_worldgen::GENERATOR_VERSION`], and [`HASHES_VERSION`]
+//! with it.
 
 use hive_world::{BlockId, BlockProperties, ChunkBlocks, ChunkPos, RegistryBuilder};
 use hive_worldgen::{Generator, TerrainDef, WorldGenDef};
@@ -108,6 +110,15 @@ const I32_MAX: i64 = (i32::MAX / 32) as i64;
 /// The first and the last chunk of the world.
 const MIN: i64 = ChunkPos::MIN;
 const MAX: i64 = ChunkPos::MAX;
+
+/// The [`hive_worldgen::GENERATOR_VERSION`] the hashes of [`CASES`] are of.
+///
+/// **A change of a committed hash must raise both**: saves name the generator
+/// that made them by that number. A new case leaves it as it is. No test can
+/// see that a hash changed without it, so the review of the change checks.
+// The WebAssembly build compares hashes only.
+#[allow(dead_code)]
+pub(crate) const HASHES_VERSION: u32 = 1;
 
 /// Every case, in the order the WebAssembly check numbers them.
 #[rustfmt::skip] // One case per line.

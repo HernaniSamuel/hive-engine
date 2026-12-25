@@ -16,8 +16,8 @@ dir=target/check
 # ADR 0004, item 9: the simulation builds without a window or a GPU. The
 # headless build of `hive` must compile cleanly and pull in neither winit nor
 # wgpu (the pattern also catches `wgpu-core` and the like), and its direct
-# dependencies are glam, `hive-jobs`, `hive-physics`, `hive-world` and
-# `hive-worldgen` only.
+# dependencies are glam, `hive-jobs`, `hive-persistence`, `hive-physics`,
+# `hive-world` and `hive-worldgen` only.
 headless() {
     cargo clippy -p hive --no-default-features --all-targets -- -D warnings || return $?
     tree=$(cargo tree -p hive --no-default-features -e normal) || return $?
@@ -26,15 +26,16 @@ headless() {
         return 1
     fi
     # Besides glam (ADR 0010), the headless build may use hive-jobs (ADR 0020),
-    # hive-physics (ADR 0022), hive-world (ADR 0013) and hive-worldgen
-    # (ADR 0021), and nothing else. `--depth 1 --prefix none`
+    # hive-persistence (ADR 0030), hive-physics (ADR 0022), hive-world
+    # (ADR 0013) and hive-worldgen (ADR 0021), and nothing else.
+    # `--depth 1 --prefix none`
     # lists the direct normal dependencies, one name per line after the first,
     # which is `hive` itself.
     direct=$(cargo tree -p hive --no-default-features -e normal --depth 1 --prefix none) || return $?
-    extra=$(printf '%s\n' "$direct" | awk 'NR > 1 { print $1 }' | grep -v -x -e glam -e hive-jobs -e hive-physics -e hive-world -e hive-worldgen)
+    extra=$(printf '%s\n' "$direct" | awk 'NR > 1 { print $1 }' | grep -v -x -e glam -e hive-jobs -e hive-persistence -e hive-physics -e hive-world -e hive-worldgen)
     if [ -n "$extra" ]; then
         printf '%s\n' "$extra"
-        echo "error: the headless build of hive has normal dependencies besides glam, hive-jobs, hive-physics, hive-world and hive-worldgen"
+        echo "error: the headless build of hive has normal dependencies besides glam, hive-jobs, hive-persistence, hive-physics, hive-world and hive-worldgen"
         return 1
     fi
 }

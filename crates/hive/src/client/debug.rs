@@ -18,7 +18,8 @@ use super::drawing::only_culling;
 use super::history::FrameHistory;
 use super::map::{self, ChunkMap};
 use super::panel::{
-    self, FRAME, FRAME_WORK, PanelData, ReloadFailure, SIM_TICKS, UI, WORLDGEN, WORLDGEN_CHUNKS,
+    self, FRAME, FRAME_WORK, PanelData, ReloadFailure, SIM_TICKS, SavePanel, UI, WORLDGEN,
+    WORLDGEN_CHUNKS,
 };
 use crate::{Game, ParamId, Runner, TickRate};
 
@@ -148,7 +149,7 @@ pub(super) struct Failed<'a> {
 }
 
 /// What the loop knows and the panel shows, besides the metrics and the game.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub(super) struct Shown<'a> {
     /// The last frame times, for the graph.
     pub(super) history: &'a FrameHistory,
@@ -157,6 +158,8 @@ pub(super) struct Shown<'a> {
     /// The geometry of the chunks, which the panel's map of a streamed world
     /// reads.
     pub(super) chunks: &'a ChunkCache,
+    /// The group `save`; `None` without a save.
+    pub(super) save: Option<SavePanel<'a>>,
 }
 
 /// What the panel drew in one frame, ready for `render` to paint.
@@ -304,6 +307,7 @@ impl DebugPanel {
             tick: runner.tick(),
             shader_errors: shown.failed.shaders,
             texture_errors: shown.failed.textures,
+            save: shown.save,
         };
         let output = self.ctx.run_ui(input, |ui| {
             panel::show(ui.ctx(), &mut data);
@@ -544,6 +548,7 @@ mod tests {
                     history: &FrameHistory::default(),
                     failed: Failed::default(),
                     chunks: &cache,
+                    save: None,
                 },
             );
             // Nothing paints it; clearing is what egui's debug check asks.

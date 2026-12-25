@@ -1108,6 +1108,7 @@ dependencies = [
  "hive-diagnostics",
  "hive-jobs",
  "hive-mesh",
+ "hive-persistence",
  "hive-physics",
  "hive-platform",
  "hive-render",
@@ -1156,6 +1157,14 @@ dependencies = [
  "bytemuck",
  "criterion",
  "hive-diagnostics",
+ "hive-world",
+]
+
+[[package]]
+name = "hive-persistence"
+version = "0.1.0"
+dependencies = [
+ "criterion",
  "hive-world",
 ]
 

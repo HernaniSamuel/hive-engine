@@ -16,6 +16,9 @@
 //!   the device is gone.
 //! - With the same feature (the module `microphone`): the capture from the
 //!   default microphone, as mono samples, on native and web (ADR 0029).
+//! - With the feature `storage` (the module `storage`): where saves are kept, a
+//!   directory per save on native and an `IndexedDB` database on the web, held
+//!   by one window or process at a time (ADRs 0030, 0032).
 //! - With the feature `window` (the module `window`): the winit window, the event
 //!   loop, a way to run an async function to completion, a way to show a
 //!   fatal error to the user, and `pointer_lock_lost`, which tells the web's
@@ -36,21 +39,25 @@
 //!   output.
 //! - It keeps and logs no sample of the microphone, and does not decide when
 //!   it is on: that is `hive`'s, by the player's setting.
+//! - It does not know what is in a save's files, nor decide when to write them:
+//!   the format is `hive-persistence`'s, and the rest is `hive`'s.
 //! - It does not load assets: reading and watching files is all it offers
 //!   (decoding them is `hive-assets`).
 //!
 //! # Invariants
 //!
 //! - It depends on no other HIVE crate.
-//! - The `window` and `audio` features are off by default, so a headless build
-//!   (a dedicated server, ADR 0004) never compiles winit or cpal, nor the web
-//!   bindings.
+//! - The `window`, `audio` and `storage` features are off by default, so a
+//!   headless build (a dedicated server, ADR 0004) never compiles winit or
+//!   cpal, nor the web bindings.
 //! - [`init_logging`] may be called any number of times, from any thread.
 
 #[cfg(feature = "audio")]
 pub mod audio;
 #[cfg(feature = "audio")]
 pub mod microphone;
+#[cfg(feature = "storage")]
+pub mod storage;
 pub mod watch;
 #[cfg(feature = "window")]
 pub mod window;

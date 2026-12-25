@@ -4,13 +4,15 @@
 //! 0022, 0025, 0026, 0027).
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use glam::Vec3;
 use hive_jobs::Jobs;
+use hive_persistence::{Save, SaveFile, TerrainId};
 use hive_physics::{BoxMove, MoveStart, Moved, Ray, RayHit};
 use hive_world::{BlockId, BlockRegistry, ChunkPos, WorldError, WorldPos};
-use hive_worldgen::WorldGenDef;
+use hive_worldgen::{GENERATOR_VERSION, WorldGenDef};
 
 use crate::sound::{PlayError, SoundPlay, SoundRequests};
 use crate::streaming::{ChunkStatus, Slice, StreamArea, StreamError, Streaming};
@@ -76,6 +78,9 @@ pub struct World {
     inner: hive_world::World,
     /// What is streamed, if anything, and how much of it is there.
     streaming: Streaming,
+    /// The edits of each terrain, encoded (ADR 0031); those of loaded chunks
+    /// may not be in it yet.
+    save: Save,
     /// The boxes moved in the latest tick, in the order of the calls.
     moves: Vec<MoveRecord>,
     /// The blocks that stopped them, in the same order; one that stopped
@@ -90,9 +95,11 @@ impl World {
     /// by jobs of `jobs`; the simulation builds it after `init`, when the
     /// registry is frozen (ADR 0012).
     pub(crate) fn new(registry: BlockRegistry, jobs: &Jobs) -> Self {
+        let streaming = Streaming::new(jobs, Arc::new(registry.clone()));
         Self {
             inner: hive_world::World::new(registry),
-            streaming: Streaming::new(jobs),
+            streaming,
+            save: Save::new(),
             moves: Vec::new(),
             contacts: Vec::new(),
             sounds: SoundRequests::default(),
@@ -104,6 +111,43 @@ impl World {
     pub(crate) fn with_sounds(mut self, declared: usize) -> Self {
         self.sounds = SoundRequests::new(declared);
         self
+    }
+
+    /// Makes `save` the world's, and puts the chunks of a world that never
+    /// streamed into the world. For a new world, before the first tick; the
+    /// registry must hold every name of `save`'s chunks.
+    pub(crate) fn open_save(&mut self, save: Save) {
+        for (pos, chunk) in save.chunks(TerrainId::WRITTEN) {
+            let blocks = chunk.decode(self.inner.registry());
+            self.inner
+                .replace_chunk(pos, &blocks)
+                .expect("decoded blocks are of this registry");
+        }
+        self.save = save;
+    }
+
+    /// Encodes the chunks written since the last call, keeps `game` and
+    /// `params` as the state, and returns the files of the save that changed.
+    pub(crate) fn save_changes(
+        &mut self,
+        game: Vec<u8>,
+        params: Vec<(String, f32)>,
+    ) -> Vec<SaveFile> {
+        self.streaming.keep_all(&self.inner, &mut self.save);
+        self.save.set_state(game, params);
+        self.save.take_changes()
+    }
+
+    /// The generator version of the saved edits of the terrain in view, when it
+    /// is not this engine's: the chunks around them are then another
+    /// generator's, and there may be seams (ADR 0030).
+    // Only the client (feature `client`) reads it outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn other_generator(&self) -> Option<u32> {
+        let id = self.streaming.terrain()?;
+        self.save
+            .generator(id)
+            .filter(|&version| version != GENERATOR_VERSION)
     }
 
     /// Moves the sounds asked for to the end of `out`, oldest first.
@@ -123,7 +167,7 @@ impl World {
     /// Takes the chunks that are ready into the world. The simulation calls
     /// it before each [`Game::tick`](crate::Game::tick).
     pub(crate) fn receive_chunks(&mut self) {
-        self.streaming.receive(&mut self.inner);
+        self.streaming.receive(&mut self.inner, &mut self.save);
     }
 
     /// Forgets the boxes moved and what stopped them, keeping the
@@ -152,16 +196,16 @@ impl World {
     /// Unloads what is too far and submits what is wanted. The simulation
     /// calls it after each [`Game::tick`](crate::Game::tick).
     pub(crate) fn update_stream(&mut self) {
-        self.streaming.update(&mut self.inner);
+        self.streaming.update(&mut self.inner, &mut self.save);
     }
 
     /// Waits until nothing is left to load.
     pub(crate) fn finish_loading(&mut self) {
-        self.streaming.finish(&mut self.inner);
+        self.streaming.finish(&mut self.inner, &mut self.save);
     }
 
-    /// The chunks generated since the world was made, whether or not they
-    /// changed it.
+    /// The chunks generated, or decoded from a saved edit, since the world was
+    /// made, whether or not they changed it.
     // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn chunks_generated(&self) -> u64 {
@@ -226,7 +270,13 @@ impl World {
     // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn slice_statuses(&self, slice: Slice) -> Option<(u32, Vec<ChunkStatus>)> {
-        self.streaming.slice_statuses(slice)
+        self.streaming.slice_statuses(&self.save, slice)
+    }
+
+    /// The edits saved so far, for the tests of this crate.
+    #[cfg(test)]
+    pub(crate) fn save(&self) -> &Save {
+        &self.save
     }
 
     /// The streaming state, for the tests of this crate.
@@ -246,10 +296,13 @@ impl World {
     /// and unloads those beyond `radius + 2`. Settings out of range are clamped
     /// ([`WorldGenDef::clamped`]).
     ///
-    /// A different definition regenerates everything: the old terrain stays
-    /// until its replacement arrives, and every edit is discarded. Otherwise
-    /// the chunks the game wrote to are kept when they unload and put back when
-    /// they return. The first call removes everything written before it.
+    /// The chunks the game wrote to are kept when they unload and put back when
+    /// they return, and each terrain (seed and settings, after clamping) has
+    /// its own (ADR 0031). A different definition regenerates everything: the
+    /// old terrain stays until its replacement arrives, a write to it meanwhile
+    /// is kept with it, and the new one shows its own edits, none if it was
+    /// never written. Asking for the first one again brings its edits back. The
+    /// first call removes everything written before it.
     ///
     /// # Errors
     ///
@@ -257,7 +310,8 @@ impl World {
     /// declared, and [`StreamError::RadiusTooLarge`] if the radius of `area`
     /// is above 16. The previous request stays in force.
     pub fn stream(&mut self, def: &WorldGenDef, area: &StreamArea) -> Result<(), StreamError> {
-        self.streaming.request(&mut self.inner, def, area)
+        self.streaming
+            .request(&mut self.inner, &mut self.save, def, area)
     }
 
     /// Whether the chunk of `pos` is loaded, so that what it reads is

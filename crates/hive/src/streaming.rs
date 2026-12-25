@@ -1,11 +1,16 @@
 //! The world streamed around a centre (ADR 0025): the request a game makes
 //! with [`World::stream`](crate::World::stream), which chunks are loaded, the
-//! edits kept of those that left, and the jobs that generate the others, one
-//! chunk each (ADR 0020).
+//! edits of each terrain (ADR 0031), and the jobs that generate or decode the
+//! others, one chunk each (ADR 0020).
+//!
+//! The edits live in a [`Save`], which the [`World`](crate::World) owns and
+//! hands in. A chunk the game wrote to is *unsaved*, held only by the world,
+//! until it is encoded into the `Save` under the terrain it was loaded with:
+//! when it unloads, when a result replaces it, and when the world is saved.
 //!
 //! Nothing here reads a clock. *What* a chunk holds depends only on the
-//! request; *when* it arrives depends on the machine, since it arrives when its
-//! job is done.
+//! request and on the edits; *when* it arrives depends on the machine, since it
+//! arrives when its job is done.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -13,8 +18,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hive_jobs::{Finished, JobGroup, Jobs};
-use hive_world::{BlockId, Chunk, ChunkBlocks, ChunkPos, WorldPos};
-use hive_worldgen::{Generator, WorldGenDef};
+use hive_persistence::{Save, Setting, TerrainId, TerrainRecord};
+use hive_world::{BlockId, BlockRegistry, ChunkBlocks, ChunkPos, WorldPos};
+use hive_worldgen::{GENERATOR_VERSION, Generator, TerrainDef, WorldGenDef};
 
 /// The mixed chunks a tick takes into the world, at most: about 21 µs each to
 /// store (the M8b plan's prototype), so 1.3 ms. A chunk of a single block,
@@ -141,7 +147,8 @@ pub(crate) struct ChunkStatus {
     pub(crate) loaded: bool,
     /// A job was submitted for it and its result not taken.
     pub(crate) generating: bool,
-    /// The game wrote to it: it is loaded and edited, or kept.
+    /// The game wrote to it: it is loaded and edited, or the requested
+    /// terrain has an edit of it saved.
     pub(crate) edited: bool,
 }
 
@@ -151,6 +158,8 @@ struct Request {
     def: WorldGenDef,
     /// The number of `def`: it grows when it changes.
     revision: u64,
+    /// The terrain of `def`, under which its edits are saved.
+    terrain: TerrainId,
     /// The generator of `def`, shared with the jobs in flight.
     generator: Arc<Generator>,
     center: ChunkPos,
@@ -183,9 +192,11 @@ impl Request {
 struct Loaded {
     /// The revision it was generated for.
     revision: u64,
-    /// Whether the game has written to it.
+    /// The terrain it shows, under which what the game writes to it is saved.
+    terrain: TerrainId,
+    /// Whether the game has written to it, now or in an earlier load.
     edited: bool,
-    /// The world's version once this chunk was stored, a kept one included: a
+    /// The world's version once this chunk was stored, a saved edit included: a
     /// later version of it was written by the game (ADR 0023).
     arrived: u64,
 }
@@ -194,7 +205,57 @@ struct Loaded {
 struct Generated {
     pos: ChunkPos,
     revision: u64,
+    terrain: TerrainId,
+    /// Whether `blocks` is a saved edit, decoded, rather than the generator's.
+    edited: bool,
     blocks: ChunkBlocks,
+}
+
+/// What a save calls the terrain of `def`, which must be clamped and hold only
+/// blocks of `registry` (ADR 0031). The names of the settings are part of the
+/// format.
+pub(crate) fn terrain_record(def: &WorldGenDef, registry: &BlockRegistry) -> TerrainRecord {
+    // Taken apart whole, so that a new setting does not compile until it has a
+    // name here (and old records a value: see `Save::terrain`).
+    let TerrainDef {
+        base_height,
+        amplitude,
+        wavelength,
+        octaves,
+        roughness,
+        soil_depth,
+        surface,
+        soil,
+        rock,
+    } = def.terrain;
+    // The save compares bits, and the game's `-0.0` is the same terrain as its
+    // `0.0`: adding `0.0` turns the first into the second.
+    let number = |value: f32| Setting::F32(value + 0.0);
+    let whole = |value: u8| Setting::U32(value.into());
+    let block = |id: BlockId| {
+        let name = registry
+            .name(id)
+            .expect("the request's blocks were checked against this registry");
+        Setting::Block(name.to_owned())
+    };
+    let settings = [
+        ("terrain.amplitude", number(amplitude)),
+        ("terrain.base_height", number(base_height)),
+        ("terrain.octaves", whole(octaves)),
+        ("terrain.rock", block(rock)),
+        ("terrain.roughness", number(roughness)),
+        ("terrain.soil", block(soil)),
+        ("terrain.soil_depth", whole(soil_depth)),
+        ("terrain.surface", block(surface)),
+        ("terrain.wavelength", number(wavelength)),
+    ];
+    TerrainRecord {
+        generator: GENERATOR_VERSION,
+        seed: def.seed,
+        settings: settings
+            .map(|(name, value)| (name.to_owned(), value))
+            .to_vec(),
+    }
 }
 
 /// The chunk at `offset` from `center`, or `None` past the edge of the world,
@@ -222,13 +283,18 @@ fn offsets(radius: u32) -> Vec<[i32; 3]> {
 /// and is loaded everywhere.
 ///
 /// The methods that change blocks take the [`hive_world::World`] the chunks go
-/// into, which must be the same every time.
+/// into and the [`Save`] its edits are kept in, which must be the same every
+/// time.
 pub(crate) struct Streaming {
     group: JobGroup<Generated>,
     request: Option<Request>,
     loaded: BTreeMap<ChunkPos, Loaded>,
-    /// The edited chunks that are not loaded, of the revision in force.
-    kept: BTreeMap<ChunkPos, Arc<Chunk>>,
+    /// The chunks the game wrote to whose edit is not yet in the `Save`:
+    /// loaded, or any chunk of a world without a request.
+    unsaved: BTreeSet<ChunkPos>,
+    /// The world's registry, for the jobs that decode: cloned once, since it
+    /// does not change after the world is made.
+    registry: Arc<BlockRegistry>,
     /// The chunks with a job whose result has not been taken: at most one job
     /// each.
     generating: BTreeSet<ChunkPos>,
@@ -237,19 +303,22 @@ pub(crate) struct Streaming {
     /// The chunks that entered or left `loaded`, were stored again or were
     /// written by the game.
     log: ChangeLog,
-    /// The chunks generated since the world was made, stored or not.
+    /// The chunks generated or decoded since the world was made, stored or
+    /// not.
     chunks: u64,
     /// The time the jobs of those chunks took.
     job_time: Duration,
 }
 
 impl Streaming {
-    pub(crate) fn new(jobs: &Jobs) -> Self {
+    /// A stream of jobs of `jobs` for a world of the blocks in `registry`.
+    pub(crate) fn new(jobs: &Jobs, registry: Arc<BlockRegistry>) -> Self {
         Self {
             group: jobs.group(),
             request: None,
             loaded: BTreeMap::new(),
-            kept: BTreeMap::new(),
+            unsaved: BTreeSet::new(),
+            registry,
             generating: BTreeSet::new(),
             moved: false,
             log: ChangeLog::default(),
@@ -260,7 +329,8 @@ impl Streaming {
 
     /// Makes `def` over `area` the request. It only records it: the work is
     /// [`update`](Self::update)'s. The first request removes every chunk of
-    /// `world`, whose registry `def`'s blocks are checked against.
+    /// `world`, whose registry `def`'s blocks are checked against, and forgets
+    /// which were unsaved; `save` keeps what it has.
     ///
     /// # Errors
     ///
@@ -268,6 +338,7 @@ impl Streaming {
     pub(crate) fn request(
         &mut self,
         world: &mut hive_world::World,
+        save: &mut Save,
         def: &WorldGenDef,
         area: &StreamArea,
     ) -> Result<(), StreamError> {
@@ -289,9 +360,11 @@ impl Streaming {
             for pos in written {
                 world.remove_chunk(pos);
             }
+            self.unsaved.clear();
             self.request = Some(Request {
                 def,
                 revision: 1,
+                terrain: save.terrain(terrain_record(&def, world.registry())),
                 generator: Arc::new(Generator::new(&def)),
                 center,
                 radius: area.radius,
@@ -306,9 +379,9 @@ impl Streaming {
         if request.def != def {
             request.def = def;
             request.revision += 1;
+            request.terrain = save.terrain(terrain_record(&def, world.registry()));
             request.generator = Arc::new(Generator::new(&def));
             request.cursor = 0;
-            self.kept.clear();
             self.moved = true;
         }
         if request.center != center || request.radius != area.radius {
@@ -321,6 +394,14 @@ impl Streaming {
             self.moved = true;
         }
         Ok(())
+    }
+
+    /// The terrain in view, under which its edits are saved; `None` without a
+    /// request.
+    // Only the client (feature `client`) reads it outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn terrain(&self) -> Option<TerrainId> {
+        self.request.as_ref().map(|request| request.terrain)
     }
 
     /// Whether the chunk at `pos` is loaded: every chunk is without a request.
@@ -379,7 +460,11 @@ impl Streaming {
     /// `None` without a request.
     // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub(crate) fn slice_statuses(&self, slice: Slice) -> Option<(u32, Vec<ChunkStatus>)> {
+    pub(crate) fn slice_statuses(
+        &self,
+        save: &Save,
+        slice: Slice,
+    ) -> Option<(u32, Vec<ChunkStatus>)> {
         let request = self.request.as_ref()?;
         let reach = request.radius as i32 + 2;
         let statuses = (-reach..=reach)
@@ -394,7 +479,7 @@ impl Streaming {
                     loaded: loaded.is_some(),
                     generating: self.generating.contains(&pos),
                     edited: loaded.is_some_and(|loaded| loaded.edited)
-                        || self.kept.contains_key(&pos),
+                        || save.chunk(request.terrain, pos).is_some(),
                 })
             })
             .collect();
@@ -402,51 +487,84 @@ impl Streaming {
     }
 
     /// Records that the game wrote to the chunk at `pos`, which is loaded:
-    /// once for a batch, however many of its blocks are in the chunk. Without
-    /// a request there is nothing to record.
+    /// once for a batch, however many of its blocks are in the chunk. The chunk
+    /// is then unsaved, with or without a request.
     pub(crate) fn mark_edited(&mut self, pos: ChunkPos) {
-        if let Some(loaded) = self.loaded.get_mut(&pos) {
+        if self.request.is_none() {
+            self.unsaved.insert(pos);
+        } else if let Some(loaded) = self.loaded.get_mut(&pos) {
             loaded.edited = true;
+            self.unsaved.insert(pos);
             self.log.push(pos);
+        }
+    }
+
+    /// Encodes the chunk at `pos` of `world` into `save`, under `terrain`, if
+    /// it is unsaved. No chunk there is an edit of air.
+    fn keep(
+        &mut self,
+        world: &hive_world::World,
+        save: &mut Save,
+        pos: ChunkPos,
+        terrain: TerrainId,
+    ) {
+        if self.unsaved.remove(&pos) {
+            save.set_chunk(terrain, pos, world.chunk(pos), world.registry());
+        }
+    }
+
+    /// Encodes every unsaved chunk of `world` into `save`, each under the
+    /// terrain it was loaded with, or [`TerrainId::WRITTEN`] without a request.
+    pub(crate) fn keep_all(&mut self, world: &hive_world::World, save: &mut Save) {
+        for pos in std::mem::take(&mut self.unsaved) {
+            let terrain = if self.request.is_none() {
+                TerrainId::WRITTEN
+            } else {
+                self.loaded
+                    .get(&pos)
+                    .expect("an unsaved chunk is loaded: it is saved as it leaves")
+                    .terrain
+            };
+            save.set_chunk(terrain, pos, world.chunk(pos), world.registry());
         }
     }
 
     /// Takes the chunks that are ready into `world`, until it has stored
     /// [`MIXED_CHUNKS_PER_TICK`] that are not of a single block. Nothing else
     /// limits it, but at most [`MAX_GENERATING`] results can be waiting.
-    pub(crate) fn receive(&mut self, world: &mut hive_world::World) {
+    pub(crate) fn receive(&mut self, world: &mut hive_world::World, save: &mut Save) {
         let mut mixed = 0;
         while mixed < MIXED_CHUNKS_PER_TICK {
             let Some(finished) = self.group.try_next() else {
                 break;
             };
-            mixed += usize::from(self.accept(world, finished));
+            mixed += usize::from(self.accept(world, save, finished));
         }
     }
 
     /// Unloads the chunks that are too far from the centre and submits jobs for
     /// the nearest wanted ones, up to [`MAX_GENERATING`] in flight.
-    pub(crate) fn update(&mut self, world: &mut hive_world::World) {
+    pub(crate) fn update(&mut self, world: &mut hive_world::World, save: &mut Save) {
         if std::mem::take(&mut self.moved) {
-            self.unload(world);
+            self.unload(world, save);
         }
-        self.submit();
+        self.submit(save);
     }
 
     /// Submits and takes until no chunk is wanted or being generated,
     /// waiting for the jobs.
-    pub(crate) fn finish(&mut self, world: &mut hive_world::World) {
+    pub(crate) fn finish(&mut self, world: &mut hive_world::World, save: &mut Save) {
         loop {
-            self.update(world);
+            self.update(world, save);
             let Some(finished) = self.group.wait_next() else {
                 break;
             };
-            self.accept(world, finished);
+            self.accept(world, save, finished);
         }
     }
 
-    /// The chunks generated since the world was made, whether or not they
-    /// were stored or changed it.
+    /// The chunks generated or decoded since the world was made, whether or not
+    /// they were stored or changed it.
     // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn chunks_generated(&self) -> u64 {
@@ -461,25 +579,30 @@ impl Streaming {
     }
 
     /// Whether the chunk at `pos` is to be generated: near enough and not
-    /// loaded in the revision in force.
+    /// loaded with the request's terrain.
     fn wanted(&self, pos: ChunkPos) -> bool {
         self.request.as_ref().is_some_and(|request| {
             request.within(pos, 1)
                 && self
                     .loaded
                     .get(&pos)
-                    .is_none_or(|loaded| loaded.revision != request.revision)
+                    .is_none_or(|loaded| loaded.terrain != request.terrain)
         })
     }
 
     /// Takes one result, and says whether it put a mixed chunk into the world.
-    fn accept(&mut self, world: &mut hive_world::World, finished: Finished<Generated>) -> bool {
+    fn accept(
+        &mut self,
+        world: &mut hive_world::World,
+        save: &mut Save,
+        finished: Finished<Generated>,
+    ) -> bool {
         let generated = finished.value;
         let pos = generated.pos;
         self.job_time += finished.time;
         self.chunks += 1;
         self.generating.remove(&pos);
-        let stored = self.store(world, &generated);
+        let stored = self.store(world, save, &generated);
         // Still wanted (made for an old definition): the walk has passed it, so
         // it starts over.
         if self.wanted(pos)
@@ -492,38 +615,37 @@ impl Streaming {
         stored && world.chunk(pos).is_some_and(|c| c.uniform().is_none())
     }
 
-    /// Puts a generated chunk into `world`, if it is wanted and newer than what
-    /// is there, and says whether it did.
-    fn store(&mut self, world: &mut hive_world::World, generated: &Generated) -> bool {
+    /// Puts a generated chunk into `world`, if it is wanted and is of the
+    /// request's terrain or newer than what is there, and says whether it did.
+    /// What it replaces is saved first.
+    fn store(
+        &mut self,
+        world: &mut hive_world::World,
+        save: &mut Save,
+        generated: &Generated,
+    ) -> bool {
         let pos = generated.pos;
         let Some(request) = &self.request else {
             return false;
         };
-        let older = self
-            .loaded
-            .get(&pos)
-            .is_none_or(|loaded| loaded.revision < generated.revision);
-        if !self.wanted(pos) || !older {
+        let requested = generated.terrain == request.terrain;
+        let loaded = self.loaded.get(&pos);
+        let newer = loaded.is_none_or(|loaded| loaded.revision < generated.revision);
+        if !self.wanted(pos) || !(requested || newer) {
             return false;
         }
-        // A kept chunk is of the revision in force, so it never goes into an
-        // older one.
-        let kept = if generated.revision == request.revision {
-            self.kept.remove(&pos)
-        } else {
-            None
-        };
-        let edited = kept.is_some();
-        if let Some(chunk) = kept {
-            world.restore_chunk(pos, chunk);
-        } else {
-            world
-                .replace_chunk(pos, &generated.blocks)
-                .expect("the request's blocks were checked against this registry");
+        if let Some(terrain) = loaded.map(|loaded| loaded.terrain) {
+            self.keep(world, save, pos, terrain);
         }
+        // A saved edit cannot be older than the one just saved: a chunk is
+        // written in a terrain only while loaded with it, and has one job.
+        world
+            .replace_chunk(pos, &generated.blocks)
+            .expect("the request's and the saved blocks are of this registry");
         let loaded = Loaded {
             revision: generated.revision,
-            edited,
+            terrain: generated.terrain,
+            edited: generated.edited,
             arrived: world.version(),
         };
         self.loaded.insert(pos, loaded);
@@ -532,10 +654,10 @@ impl Streaming {
         true
     }
 
-    /// Removes the chunks beyond `radius + 2`, and the stale ones beyond
-    /// `radius + 1`, which nothing would replace. One that is edited and not
-    /// stale is kept.
-    fn unload(&mut self, world: &mut hive_world::World) {
+    /// Removes the chunks beyond `radius + 2`, and the stale ones (of another
+    /// terrain) beyond `radius + 1`, which nothing would replace. The unsaved
+    /// ones are saved first.
+    fn unload(&mut self, world: &mut hive_world::World, save: &mut Save) {
         let Some(request) = &self.request else {
             return;
         };
@@ -544,7 +666,7 @@ impl Streaming {
             .iter()
             .filter(|&(&pos, loaded)| {
                 !request.within(pos, 2)
-                    || (loaded.revision != request.revision && !request.within(pos, 1))
+                    || (loaded.terrain != request.terrain && !request.within(pos, 1))
             })
             .map(|(&pos, _)| pos)
             .collect();
@@ -553,18 +675,14 @@ impl Streaming {
                 continue;
             };
             self.log.push(pos);
-            if let Some(chunk) = world.remove_chunk(pos)
-                && loaded.edited
-                && loaded.revision == request.revision
-            {
-                self.kept.insert(pos, chunk);
-            }
+            self.keep(world, save, pos, loaded.terrain);
+            world.remove_chunk(pos);
         }
     }
 
     /// Walks the offsets from the cursor and submits the wanted chunks that
     /// have no job, up to [`MAX_GENERATING`] in flight.
-    fn submit(&mut self) {
+    fn submit(&mut self, save: &Save) {
         while self.generating.len() < MAX_GENERATING {
             let Some(request) = &mut self.request else {
                 return;
@@ -586,13 +704,25 @@ impl Streaming {
             };
             let generator = Arc::clone(&request.generator);
             let revision = request.revision;
+            let terrain = request.terrain;
+            // Not stale by the time it arrives: see `store`.
+            let edit = save.chunk(terrain, pos);
+            let registry = Arc::clone(&self.registry);
             self.generating.insert(pos);
             self.group.submit(move || {
-                let mut blocks = ChunkBlocks::new();
-                generator.generate(pos, &mut blocks);
+                let edited = edit.is_some();
+                let blocks = if let Some(edit) = edit {
+                    edit.decode(&registry)
+                } else {
+                    let mut blocks = ChunkBlocks::new();
+                    generator.generate(pos, &mut blocks);
+                    blocks
+                };
                 Generated {
                     pos,
                     revision,
+                    terrain,
+                    edited,
                     blocks,
                 }
             });
@@ -608,7 +738,7 @@ impl fmt::Debug for Streaming {
             .field("center", &request.map(|r| r.center))
             .field("radius", &request.map(|r| r.radius))
             .field("loaded", &self.loaded.len())
-            .field("kept", &self.kept.len())
+            .field("unsaved", &self.unsaved.len())
             .field("generating", &self.generating.len())
             .field("chunks", &self.chunks)
             .finish_non_exhaustive()
@@ -617,7 +747,7 @@ impl fmt::Debug for Streaming {
 
 #[cfg(test)]
 mod tests {
-    use hive_world::{BlockProperties, CHUNK_SIZE, RegistryBuilder};
+    use hive_world::{BlockProperties, CHUNK_SIZE, Chunk, RegistryBuilder};
     use hive_worldgen::TerrainDef;
 
     use super::*;
@@ -674,7 +804,7 @@ mod tests {
     }
 
     /// Three blocks, and their ids.
-    fn blocks() -> (hive_world::BlockRegistry, [BlockId; 3]) {
+    fn blocks() -> (BlockRegistry, [BlockId; 3]) {
         let mut builder = RegistryBuilder::new();
         let ids = ["test:grass", "test:dirt", "test:stone"].map(|name| {
             let properties = BlockProperties {
@@ -841,7 +971,7 @@ mod tests {
             .expect("loaded");
         assert!(version(&f.world) > f.world.arrived(origin).expect("loaded"));
 
-        // Out and back: the kept edit comes back as part of what arrived.
+        // Out and back: the saved edit comes back as part of what arrived.
         f.load(rock, around(20, 0, 0, 1));
         assert_eq!(f.world.arrived(origin), None);
         f.load(rock, area);
@@ -939,7 +1069,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chunk_the_game_empties_comes_back_empty() {
+    fn a_chunk_dug_to_air_stays_air() {
         let mut f = Fixture::new();
         let stone = f.ids[2];
         let area = around(0, 0, 0, 2);
@@ -954,8 +1084,10 @@ mod tests {
         f.load(stone, around(50, 0, 0, 2));
         assert!(f.chunk_positions().iter().all(|p| p.x() > 10));
         f.load(stone, area);
+        assert!(f.world.is_loaded(emptied.origin()));
+        // All air, which the world holds as no chunk at all.
+        assert!(f.world.inner().chunk(emptied).is_none());
         assert_eq!(f.world.block(emptied.origin()), BlockId::AIR);
-        assert!(f.world.inner().chunk(emptied).is_some());
     }
 
     #[test]
@@ -1013,13 +1145,13 @@ mod tests {
     }
 
     #[test]
-    fn a_new_revision_replaces_everything_edits_included() {
+    fn a_new_revision_replaces_everything_and_leaves_the_edits_behind() {
         let mut f = Fixture::new();
         let [grass, dirt, stone] = f.ids;
-        // Edits kept of a chunk that left.
+        // An edit of a chunk that left.
         f.load(stone, around(20, 0, 0, 2));
-        let kept = block_of(20, 0, 0);
-        f.world.set_block(kept, grass).unwrap();
+        let gone = block_of(20, 0, 0);
+        f.world.set_block(gone, grass).unwrap();
         // Half loaded, with chunks in flight, and edited.
         f.stream(stone, around(0, 0, 0, 2));
         for _ in 0..40 {
@@ -1036,8 +1168,180 @@ mod tests {
             assert!(chunk.blocks().all(|(_, id)| id == dirt), "{pos:?}");
         }
         assert_eq!(f.chunk_positions(), ball([0, 0, 0], 3));
+        // Another terrain starts without edits.
         f.load(dirt, around(20, 0, 0, 2));
-        assert_eq!(f.world.block(kept), dirt, "the kept edit went too");
+        assert_eq!(f.world.block(gone), dirt);
+        // The first one still has both.
+        f.load(stone, around(20, 0, 0, 2));
+        assert_eq!(f.world.block(gone), grass);
+        f.load(stone, around(0, 0, 0, 2));
+        assert_eq!(f.world.block(near), grass);
+    }
+
+    #[test]
+    fn an_edit_survives_its_chunk_leaving_and_another_terrain_and_back() {
+        let mut f = Fixture::new();
+        let [grass, dirt, stone] = f.ids;
+        let area = around(0, 0, 0, 2);
+        let away = around(30, 0, 0, 2);
+        let edit = block_of(0, 0, 0);
+        f.load(stone, area);
+        f.world.set_block(edit, grass).unwrap();
+
+        f.load(stone, away);
+        assert!(!f.world.is_loaded(edit));
+        f.load(stone, area);
+        assert_eq!(f.world.block(edit), grass);
+
+        f.load(dirt, area);
+        assert_eq!(f.world.block(edit), dirt, "the other terrain has none");
+        // An edit of the other one stays there, at the same position.
+        f.world.set_block(edit, BlockId::AIR).unwrap();
+        f.load(stone, area);
+        assert_eq!(f.world.block(edit), grass);
+        f.load(dirt, area);
+        assert_eq!(f.world.block(edit), BlockId::AIR);
+
+        // Changed, saved, and back, again: the newer edit is the one kept.
+        f.load(stone, area);
+        f.world.set_block(edit, dirt).unwrap();
+        f.load(stone, away);
+        f.load(stone, area);
+        assert_eq!(f.world.block(edit), dirt);
+    }
+
+    #[test]
+    fn an_edit_of_a_chunk_still_showing_the_old_terrain_goes_to_it() {
+        let mut f = Fixture::new();
+        let [grass, dirt, stone] = f.ids;
+        let area = around(0, 0, 0, 2);
+        f.load(stone, area);
+        // The new definition is asked for, and no job run.
+        f.stream(dirt, area);
+        let edit = block_of(0, 0, 0);
+        assert_eq!(f.world.block(edit), stone);
+        f.world.set_block(edit, grass).unwrap();
+
+        f.load(dirt, area);
+        assert_eq!(f.world.block(edit), dirt);
+        f.load(stone, area);
+        assert_eq!(f.world.block(edit), grass);
+    }
+
+    #[test]
+    fn going_to_another_terrain_and_back_before_a_job_is_done_keeps_the_edit() {
+        let mut f = Fixture::new();
+        let [grass, dirt, stone] = f.ids;
+        let area = around(0, 0, 0, 2);
+        let edit = block_of(0, 0, 0);
+        f.load(stone, area);
+        f.world.set_block(edit, grass).unwrap();
+
+        // Its jobs for the other terrain are submitted, and arrive afterwards.
+        f.stream(dirt, area);
+        assert!(!f.world.streaming().generating.is_empty());
+        f.stream(stone, area);
+        f.world.finish_loading();
+        assert_eq!(f.world.block(edit), grass);
+        for (pos, chunk) in f.world.inner().chunks() {
+            let rock = |(_, id)| id == stone || id == grass;
+            assert!(chunk.blocks().all(rock), "{pos:?}");
+        }
+
+        // The same with the edit's chunk not loaded: A, B, A with no job done
+        // while the chunk is on its way.
+        f.load(stone, around(30, 0, 0, 2));
+        f.stream(stone, area);
+        f.stream(dirt, area);
+        f.stream(stone, area);
+        f.world.finish_loading();
+        assert_eq!(f.world.block(edit), grass);
+    }
+
+    #[test]
+    fn the_first_stream_forgets_what_was_written_before_it() {
+        let mut f = Fixture::new();
+        let [grass, _, stone] = f.ids;
+        let early = block_of(0, 0, 0);
+        f.world.set_block(early, grass).unwrap();
+        assert_eq!(f.world.streaming().unsaved.len(), 1);
+
+        f.load(stone, around(0, 0, 0, 1));
+        assert!(f.world.streaming().unsaved.is_empty());
+        assert_eq!(f.world.block(early), stone);
+        f.load(stone, around(30, 0, 0, 1));
+        f.load(stone, around(0, 0, 0, 1));
+        assert_eq!(f.world.block(early), stone);
+    }
+
+    #[test]
+    fn the_record_of_a_definition_names_every_setting() {
+        let (registry, [grass, dirt, stone]) = blocks();
+        let mut def = WorldGenDef {
+            seed: 7,
+            terrain: TerrainDef {
+                base_height: -0.0,
+                amplitude: 56.0,
+                wavelength: 160.0,
+                octaves: 5,
+                roughness: 0.5,
+                soil_depth: 3,
+                surface: grass,
+                soil: dirt,
+                rock: stone,
+            },
+        };
+        let number = |name: &str, value| (name.to_owned(), Setting::F32(value));
+        let whole = |name: &str, value| (name.to_owned(), Setting::U32(value));
+        let block = |name: &str, of: &str| (name.to_owned(), Setting::Block(of.to_owned()));
+        let expected = TerrainRecord {
+            generator: GENERATOR_VERSION,
+            seed: 7,
+            settings: vec![
+                number("terrain.amplitude", 56.0),
+                number("terrain.base_height", 0.0),
+                whole("terrain.octaves", 5),
+                block("terrain.rock", "test:stone"),
+                number("terrain.roughness", 0.5),
+                block("terrain.soil", "test:dirt"),
+                whole("terrain.soil_depth", 3),
+                block("terrain.surface", "test:grass"),
+                number("terrain.wavelength", 160.0),
+            ],
+        };
+        let record = terrain_record(&def, &registry);
+        assert_eq!(record, expected);
+        // Minus zero is written as zero.
+        let bits = |record: &TerrainRecord| match record.settings[1].1 {
+            Setting::F32(v) => v.to_bits(),
+            _ => panic!("a number"),
+        };
+        assert_eq!(bits(&record), 0);
+        def.terrain.base_height = 0.0;
+        assert_eq!(bits(&terrain_record(&def, &registry)), 0);
+    }
+
+    #[test]
+    fn edits_of_another_generator_are_reported_for_their_terrain_only() {
+        let mut f = Fixture::new();
+        let [_, dirt, stone] = f.ids;
+        let mut save = Save::new();
+        let registry = f.world.inner().registry().clone();
+        let record = terrain_record(&solid(stone), &registry);
+        let old = save.terrain(TerrainRecord {
+            generator: GENERATOR_VERSION + 1,
+            ..record
+        });
+        // An edit that dug the whole chunk out.
+        save.set_chunk(old, chunk(0, 0, 0), None, &registry);
+        f.world.open_save(save);
+        assert_eq!(f.world.other_generator(), None, "no stream yet");
+
+        f.load(stone, around(0, 0, 0, 1));
+        assert_eq!(f.world.other_generator(), Some(GENERATOR_VERSION + 1));
+        // A terrain with no edits from before is this generator's.
+        f.load(dirt, around(0, 0, 0, 1));
+        assert_eq!(f.world.other_generator(), None);
     }
 
     #[test]
@@ -1055,7 +1359,7 @@ mod tests {
     }
 
     #[test]
-    fn edits_of_a_stale_chunk_leave_with_it() {
+    fn edits_of_a_stale_chunk_stay_with_its_terrain() {
         let mut f = Fixture::new();
         let [grass, dirt, stone] = f.ids;
         let area = around(0, 0, 0, 2);
@@ -1068,6 +1372,8 @@ mod tests {
 
         f.load(dirt, area);
         assert_eq!(f.world.block(edge), dirt);
+        f.load(stone, area);
+        assert_eq!(f.world.block(edge), grass);
     }
 
     #[test]
@@ -1175,7 +1481,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_flight_holds_the_loaded_chunks_and_the_kept_edits() {
+    fn a_long_flight_holds_the_loaded_chunks_and_saves_the_edits() {
         let mut f = Fixture::new();
         let [grass, _, stone] = f.ids;
         f.load(stone, around(0, 0, 0, 2));
@@ -1190,9 +1496,18 @@ mod tests {
         let loaded = f.loaded();
         assert!(loaded.len() <= ball([0, 0, 0], 4).len());
         assert_eq!(f.chunk_positions(), loaded);
+        let save = f.world.save();
+        let id = f
+            .world
+            .streaming()
+            .request
+            .as_ref()
+            .expect("streaming")
+            .terrain;
+        let saved: Vec<ChunkPos> = save.chunks(id).map(|(pos, _)| pos).collect();
+        assert_eq!(saved, [chunk(0, 0, 0)]);
         let streaming = f.world.streaming();
-        let kept: Vec<ChunkPos> = streaming.kept.keys().copied().collect();
-        assert_eq!(kept, [chunk(0, 0, 0)]);
+        assert!(streaming.unsaved.is_empty());
         assert!(streaming.generating.is_empty());
     }
 

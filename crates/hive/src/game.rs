@@ -1,10 +1,27 @@
-//! The trait a game implements.
+//! The trait a game implements, and what it says when it cannot restore its
+//! saved state.
+
+use std::fmt;
 
 use crate::{Frame, PresentInput, Setup, SetupError, TickInput, World};
 
+/// Why a game could not take back the state it saved
+/// ([`Game::restore`]), in its own words. The save then does not open and
+/// stays as it was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoreError(pub String);
+
+impl fmt::Display for RestoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RestoreError {}
+
 /// A game: its state, how it advances, and how it looks.
 ///
-/// The three entry points are fixed and take plain data (ADR 0003), so that
+/// The entry points are fixed and take plain data (ADR 0003), so that
 /// from M12 a game can live in a hot-reloadable WebAssembly module and the
 /// engine calls it the same way. Until then the game keeps all its state in
 /// `self`, including the values of the previous tick it needs to interpolate.
@@ -40,4 +57,32 @@ pub trait Game: 'static {
     /// orientation (ADR 0009). It takes `&self`: presentation reads the state
     /// and never changes it.
     fn present(&self, input: &PresentInput, frame: &mut Frame);
+
+    /// Appends the game's own state to `out`, which is empty, for the save
+    /// (ADR 0032). The engine calls it between ticks, whenever it saves
+    /// ([`Runner::save`](crate::Runner::save)); the world's blocks and the
+    /// parameters are saved by the engine and have no place here.
+    ///
+    /// Only the game reads these bytes, so it encodes them explicitly, with a
+    /// version of its own, and names blocks by name, since ids change between
+    /// runs. By default it saves nothing.
+    fn save(&self, out: &mut Vec<u8>) {
+        let _ = out;
+    }
+
+    /// Takes back the state [`save`](Self::save) wrote, in this run or an
+    /// earlier one, of this version of the game or an earlier one. Called
+    /// once, after [`init`](Self::init) and before the first tick, only when
+    /// the save holds the game's state
+    /// ([`Runner::open`](crate::Runner::open)). By default it ignores the
+    /// bytes.
+    ///
+    /// # Errors
+    ///
+    /// A [`RestoreError`] if the bytes cannot be used; the save then does not
+    /// open and stays as it was.
+    fn restore(&mut self, saved: &[u8]) -> Result<(), RestoreError> {
+        let _ = saved;
+        Ok(())
+    }
 }

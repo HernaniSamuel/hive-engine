@@ -30,7 +30,8 @@ use super::debug::{
 };
 use super::drawing::{ChunkDrawing, ChunkSettings};
 use super::history::FrameSettings;
-use super::panel::{PRESENT, RENDER, SIM};
+use super::panel::{PRESENT, RENDER, SIM, SavePanel};
+use super::saving::{SaveSettings, SaveStatus};
 use super::scene::scene_of;
 use super::textures;
 use crate::{Frame, Game, Runner, SetupError, TickRate};
@@ -38,7 +39,7 @@ use hive_jobs::Jobs;
 
 /// What [`screenshot`] renders: the picture's size and how far the game runs
 /// before it is taken.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Screenshot {
     /// Width in pixels; at least 1 and at most the device's texture limit.
     pub width: u32,
@@ -86,6 +87,11 @@ pub struct Screenshot {
     /// setting of the panel's `physics` group in the window). With `alpha` 0,
     /// each box is where its move started.
     pub collision_boxes: bool,
+    /// Show the panel's group `save`, as the window of a game with a save does,
+    /// with this as its line. A screenshot opens no save, so it says what it is
+    /// given; `None` leaves the group out. Without
+    /// [`debug_panel`](Self::debug_panel) it shows nowhere.
+    pub save_status: Option<SaveStatus>,
 }
 
 /// A rendered picture: `width * height` pixels, RGBA, 8 bits per channel,
@@ -286,6 +292,7 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
     let renders = if spec.debug_panel { PANEL_RENDERS } else { 1 };
     let mut frame = Frame::default();
     let mut frame_settings = FrameSettings::default();
+    let mut save_settings = SaveSettings::default();
     let mut instances: Vec<CubeInstance> = Vec::new();
     let mut boxes: Vec<SceneBox> = Vec::new();
     // Never started, so no output is opened and no sound decoded: it is here
@@ -319,6 +326,11 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
                 history: timer.history(),
                 failed: Failed::default(),
                 chunks: &chunk_cache,
+                save: spec.save_status.as_ref().map(|status| SavePanel {
+                    settings: &mut save_settings,
+                    status: Some(status),
+                    generator: None,
+                }),
             };
             panel.run(input, &mut runner, &mut metrics, &mut groups, shown)
         });
@@ -499,6 +511,7 @@ mod tests {
             wireframe: Wireframe::Off,
             jobs_per_tick: None,
             collision_boxes: false,
+            save_status: None,
         }
     }
 

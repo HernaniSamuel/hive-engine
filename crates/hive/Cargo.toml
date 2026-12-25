@@ -33,8 +33,9 @@ hive-audio = { path = "../hive-audio", optional = true }
 hive-diagnostics = { path = "../hive-diagnostics", optional = true }
 hive-jobs = { path = "../hive-jobs" }
 hive-mesh = { path = "../hive-mesh", optional = true }
+hive-persistence = { path = "../hive-persistence" }
 hive-physics = { path = "../hive-physics" }
-hive-platform = { path = "../hive-platform", features = ["audio", "window"], optional = true }
+hive-platform = { path = "../hive-platform", features = ["audio", "storage", "window"], optional = true }
 hive-render = { path = "../hive-render", optional = true }
 hive-world = { path = "../hive-world" }
 hive-worldgen = { path = "../hive-worldgen" }
