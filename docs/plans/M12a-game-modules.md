@@ -1,0 +1,135 @@
+# Plan: M12a Game modules
+
+Status: Approved
+ADRs: 0033, 0034, 0035, 0036
+Implementer model: sonnet
+Goal: the sandbox's game logic runs as a WebAssembly module the engine hosts, on desktop, and a change to its code reaches the open game.
+
+You see:
+- `cargo run -p sandbox` builds the game's module, then opens the window. Change `FAST_FACTOR` (E while flying) or the texture a block declares in `examples/sandbox-game/src/`, save: in a few seconds the open game has it, with the world and the player where they were.
+- Save code that does not compile, or that panics in `tick`: the panel's group `game` says so in red; fix it and the game goes on.
+- Agents check the scenes `terrain` and `editing` with `--hosted` (the same pictures as without) and the new scene `reload` (the panel with a failed build).
+
+Done when:
+- A test plays the same 300 ticks (walking, jumping, breaking, placing, a slider) linked and hosted: the same blocks everywhere the player reached, positions within 1 mm, the same sounds in the same order.
+- Tests cover a reload that adds, removes, reorders and changes blocks and textures: ids kept by name, chunks unchanged, removed blocks magenta, and terrain not generated again (`worldgen.chunks` stays 0).
+- Tests cover a module that is not WebAssembly, lacks an import, has another ABI number, sends bad lengths or ids, or panics in each entry point. None panics the engine, and an open game keeps its world.
+- Benchmarks, in release: a hosted tick with 10 calls to the engine takes at most 20 µs more than the linked one, and a hosted `present` with one cube at most 10 µs more.
+- From saving a file of the game to playing it: at most 5 s on the development machine. The swap itself holds one frame for at most 50 ms on the terrain. Both are logged at each reload.
+- `sh scripts/dist.sh` gives a native build that runs with no source tree and names no directory of this machine, and a web build that still works.
+- Manual: the owner changes the game while playing, breaks it on purpose, fixes it, then closes and reopens the window over the same save.
+
+Out of scope:
+- Modules in the browser, and their reload: M12b. The web keeps the linked game.
+- Games setting the engine's values: M12c, as new imports, which leave the ABI's number alone (ADR 0033).
+- Log messages from a game: M12b. A panic's message and place do reach the log.
+- Limits on a module's time and memory, several modules at once, support for old ABI versions: modding beyond M12.
+- Stages of world generation declared by games: after M12, as the roadmap says.
+- Calls that read many blocks: when a game needs one.
+
+Defaults taken without asking:
+- `Config::hot_reload` does not decide module reloads: the launcher does, by sending updates or not.
+- Outside `cargo run`, the launcher loads `sandbox_game.wasm` from beside the program, and says so if it is missing. The module is not embedded.
+- The launcher builds one module at a time; a file saved during a build starts another after it.
+- The module is built in the launcher's profile.
+- If the first build fails, the launcher prints cargo's errors and ends with no window; it never plays an older module.
+- Closing the window while the game is paused by a fault saves nothing (ADR 0036).
+- Sounds already playing finish; sounds asked for and not yet taken are dropped.
+- `--record` and `--benchmark` stay linked: a recording is written to a file, which a module cannot do.
+
+## Design
+
+**Crates.** `hive-api` (boundary, glam only) and `hive-module` (layer 0, wasmtime on native) are new. `examples/sandbox-game` (layer 5) is the game; `examples/sandbox` becomes its launcher (layer 6). `layers.rs`, the crate map and the `headless` gate change with them: the headless `hive` gains `hive-api` and `hive-module`.
+
+**`hive-api`.** The types games use move here from `hive`. `BlockId`, `TextureId`, `BlockTextures`, `WorldPos`, `ChunkPos`, `LocalPos`, `Ray`, `RayHit`, `BoxMove`, `Moved`, `MoveStart`, `WorldGenDef` and `TerrainDef` are defined here again, and `hive` converts them. Every id (`ActionId`, `ParamId` and `SoundId` too) can be made from any number, since the engine checks each one it is given. `hive` goes on re-exporting everything, so launchers and tests keep their paths.
+
+```rust
+pub trait Host {               // the operations of the API; `World` calls them
+    fn block(&self, pos: WorldPos) -> BlockId;
+    fn set_blocks(&mut self, edits: &[(WorldPos, BlockId)]) -> Result<(), EditError>;
+    fn is_loaded(&self, pos: WorldPos) -> bool;
+    fn raycast(&self, ray: &Ray) -> Option<RayHit>;
+    fn move_box(&mut self, request: &BoxMove) -> Moved;
+    fn stream(&mut self, def: &WorldGenDef, area: &StreamArea) -> Result<(), StreamError>;
+    fn play_sound(&mut self, play: &SoundPlay) -> Result<(), PlayError>;
+}
+pub struct World<'a>(&'a mut dyn Host);   // the methods of today's `hive::World`
+pub struct Options(..);                   // (name, text) pairs from the launcher
+pub fn dispatch(op: Op, request: &[u8], host: &mut dyn Host, reply: &mut Vec<u8>) -> Result<(), WireError>;
+hive_api::module!(create);                // exports; `fn create(&Options) -> impl Game`
+```
+
+`Setup` becomes plain data: it checks each declaration, gives the ids (blocks and textures by the names it was started with, ADR 0036) and holds the result, `Declarations`. A module sends that as the reply of `hive_init`; the engine checks it again by declaring it all in a `Setup` of its own, whose error refuses the module. The `Game` trait does not change. `wire` holds the encoding of every type, both ways, beside its tests (`TextureDef::path` is left out and comes back as `None`, ADR 0033); `Op` numbers the imports inside Rust only. The code of the module's side is compiled only for `wasm32`; its only `unsafe` is calling the imports. A panic hook sends the message through the import `hive.panic`.
+
+`module!` is used under the feature `module` of the game's crate. Without it, the linked web build would export the entry points and ask the page for the module `hive`.
+
+**`hive-module`.** Bytes only, and `SUPPORTED`, false on the web until M12b:
+
+```rust
+impl Module { pub fn compile(wasm: &[u8]) -> Result<Module, ModuleError>; }  // Send: compiled off the main thread
+pub trait Imports: 'static { fn call(&mut self, import: usize, request: &[u8], reply: &mut Vec<u8>) -> Result<(), String>; }
+impl<I: Imports> Instance<I> {
+    pub fn new(module: &Module, names: &'static [&'static str], imports: I) -> Result<Self, ModuleError>;
+    pub fn call(&mut self, export: &str, request: &[u8], reply: &mut Vec<u8>) -> Result<(), ModuleError>;
+    pub fn imports(&mut self) -> &mut I;
+}
+```
+
+**`hive`.** Today's `hive::World` becomes `WorldState`, which implements `Host`; `Runner::world()` returns it. `Runner<P: Program>` runs a sealed trait `Program`, implemented for every `Game` (linked) and for `ModuleGame` (hosted), whose calls may fail with a `GameFault`. For a hosted tick the boxed `WorldState` moves into the instance's imports and back, also after a fault, so no `unsafe` and no copy. `present` takes `&self`, so the instance is in a `RefCell`; nothing calls it twice at once.
+
+- `Runner::reload(module) -> Result<(), ReloadError>` does ADR 0036 between ticks. It has two halves, so that the client can decode the new textures and sounds between them and refuse the module if one is bad. The second half cannot fail.
+- `Runner::fault()` says why a game is paused. `frame` then runs no tick, `present` keeps the last picture and `save` gives no files.
+- `ModuleGame::new(&Module, Options) -> Result<ModuleGame, ModuleError>` starts one instance; it reuses its request and reply buffers, `present` running every frame. `hive` re-exports `Module`, `ModuleError`, `Options` and `SUPPORTED` (as `HOSTS_MODULES`), all a launcher needs.
+- `WorldState` gets the new registry (as does the streaming, for its jobs), and a number that grows with it. When it grew, `ChunkCache` makes its `BlockTable` again. If the properties of an id it already had differ, it also queues every mesh again, nearest first as for a new terrain, and drawing goes on with the old meshes, whose texture layers have not moved. Mesh jobs carry the number, and a result with an old one is thrown away and queued again.
+- `hive::run_module(game: ModuleGame, updates: Receiver<ModuleUpdate>, config)` is `run` for a module. `ModuleUpdate` is `Building`, `Ready(Module)` or `Failed(String)`; the app takes updates at the start of a frame. The panel's group `game` shows the last one, or the fault, and the group `save` then says that nothing is being saved. An error of the first module is a `RunError`, before any window. `screenshot` accepts any `Program`, and `Screenshot::game_status` draws the group with a given line.
+
+**Launcher.** `rebuild.rs` runs `cargo build -p sandbox-game --features module --target wasm32-unknown-unknown` into the target directory the program itself is in. It does so when `CARGO_MANIFEST_DIR` is set at run time, as `cargo run` does (checked, as is building while the program is open), so no path is compiled in. A thread looks every 250 ms at the times and sizes of the files in the game's `src/`, `assets/` and `Cargo.toml`, waits for one look without change, builds, compiles the module and sends the update. The world and the start of the game reach the module as options. The launcher has no `cfg`: where `HOSTS_MODULES` is false it runs the linked game.
+
+**Later.** Larger scales, dimensions: ADR 0033. The recorder can keep the module's file with a session, which is then exactly the game it was recorded with.
+
+Dependencies: `wasmtime` 48.0.12, no default features, `runtime`, `cranelift`, `std`, `parallel-compilation`; not built for `wasm32`; ADR 0034. `hive-api` uses `glam`, already in the workspace.
+
+## 1. feat(api): add the Game API crate
+- Status: todo
+- Changes: `crates/hive-api` with the types that need no engine crate, moved from `hive`, which re-exports them: `input.rs`, `param.rs`, `frame.rs`, `sound.rs` (not the queue of requests), `TickRate`, `RestoreError`, `ActionDef`, `TextureDef`, `texture!` and `sound!`; `layers.rs`, the `headless` gate, ARCHITECTURE.md.
+- Tests: those of the moved types move along; the layer test knows the crate.
+
+## 2. refactor(hive): put the world behind the api's host trait
+- Status: todo
+- Changes: `Game`, `Setup`, `SetupError`, `BlockDef`, `Host`, `World` with its errors, `StreamArea`, and the coordinate, block, physics and terrain types in `hive-api`; `WorldState` and the conversions in `hive`; `BlockRegistry` gives an id from a checked number.
+- Tests: the existing ones, unchanged except for names; conversions at the ends of `i64`; an id the game made up is refused by every operation.
+
+## 3. refactor(sandbox): split the game from its launcher
+- Status: todo
+- Changes: `examples/sandbox-game` with everything but the command line, scenes and files; `Options`; layer 6 in `layers.rs` and the crate map; `Trunk` and `dist.sh` still build `sandbox`.
+- Tests: the game's move with it, with `hive` as a dev-dependency; a game that depends on `hive` outside its tests, or on another game, fails the layer test. Screenshots before and after are equal.
+
+## 4. feat(api): encode what crosses the module boundary
+- Status: todo
+- Changes: `wire`, `Op`, `dispatch`, the ABI number.
+- Tests: every type there and back; every truncation and a set of corrupted bytes give an error, never a panic; a game played through `dispatch` natively matches the linked one, a refused id or a ray that is not finite included; the bytes of one value of each type are written out in the test, so a change of encoding without a new number is seen.
+
+## 5. feat(module): run WebAssembly modules
+- Status: todo
+- Changes: `crates/hive-module` over wasmtime; `Unsupported` on `wasm32`; the crate map and the rule on platform code in ARCHITECTURE.md.
+- Tests: with small modules written in the text format (wasmtime's feature `wat`, dev only): bytes both ways, memory that grows during a call, a missing import named, a trap, bad pointers and lengths, not WebAssembly.
+
+## 6. feat(hive): host a game module
+- Status: todo
+- Changes: `module!` and the module's side in `hive-api`; `Program`, `ModuleGame`, `GameFault` in `hive`; the state taken every second of ticks; an example `module_fixture` of `hive-api` (as `wasm_fingerprint` is), whose options choose what it declares and where it panics; clippy for it on `wasm32` in the gate; the benchmarks of a tick and of `present`; contract 6 in ARCHITECTURE.md.
+- Tests: `hive`'s build the fixture with cargo once and run it: each entry point, each fault (one in the first tick too), the world back after a fault, save and open over a hosted game.
+
+## 7. feat(hive): swap a game's module between ticks
+- Status: todo
+- Changes: `Runner::reload`, blocks and textures by name in `Setup`, the registry replaced in the world, the streaming and `ChunkCache`; parameters by name; ARCHITECTURE.md where it says that the registry is frozen after `init`.
+- Tests: the reload cases of "Done when"; a reload refused in `init`, in `restore` or for a texture leaves the old game as it was; one after a fault continues from the last state; an old default gives way to the new one and a moved slider does not; jobs under way during a reload arrive with the right blocks, and a mesh made with the old table is not kept; a block that was only added has its look.
+
+## 8. feat(hive): open a window on a module and take new ones
+- Status: todo
+- Changes: `run_module`, `ModuleUpdate`, the panel's group `game`, `Screenshot::game_status`, textures and sounds replaced on a reload; ARCHITECTURE.md.
+- Tests: textures redrawn at another size with one removed, whose layer turns magenta; the updates' effect on the app's state without a window; the panel's line for each state; a hosted screenshot equals the linked one.
+
+## 9. feat(sandbox): play the module and rebuild it on save
+- Status: todo
+- Changes: the launcher's build, watch and options; `--hosted` for screenshots; the scene `reload`; `dist.sh` builds the module, puts it beside the program and searches it for paths too; README, CLAUDE.md (scenes), ARCHITECTURE.md.
+- Tests: linked against hosted over 300 ticks; the watcher on a temporary directory (a save, a half-written file, a deleted one); the build of a module that does not compile gives cargo's errors.
