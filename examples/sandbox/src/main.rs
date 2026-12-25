@@ -109,8 +109,9 @@
 //! chosen block, as the window does; the other scenes' views have no block
 //! within reach, so no outline. The scene `sound` is `panel` in a picture of
 //! 1280×1600, tall enough to show the panel's `audio` group; its narrower view
-//! leaves only a corner of the cube. `--screenshot` is desktop only and takes no
-//! other argument.
+//! leaves only a corner of the cube. The scene `saving` is `sound` with the
+//! panel's group `save` and a save that failed. `--screenshot` is desktop only
+//! and takes no other argument.
 //!
 //! It depends only on `hive` (layer 5 of `docs/ARCHITECTURE.md`) and has no
 //! `cfg` for the platform: `hive::run`, `hive::screenshot` and
@@ -135,8 +136,8 @@ use std::time::Duration;
 use hive::math::{Quat, Vec2, Vec3};
 use hive::{
     ActionId, Benchmark, BlockDef, BlockId, BlockTextures, Button, Camera, ChunkDrawing, Color,
-    Config, Frame, Game, Look, ParamId, PresentInput, Screenshot, Setup, SetupError, TickInput,
-    TickRate, Wireframe, World,
+    Config, Frame, Game, Look, ParamId, PresentInput, SaveStatus, Screenshot, Setup, SetupError,
+    TickInput, TickRate, Wireframe, World,
 };
 
 use editing::{Editing, SCENE_STEPS, Step};
@@ -1035,6 +1036,8 @@ enum Scene {
     /// `Panel` in a picture of `SOUND_SIZE`, so that the whole panel is seen,
     /// down to its `audio` group.
     Sound,
+    /// `Sound` with the panel's `save` group and `SAVE_FAILURE` under it.
+    Saving,
 }
 
 /// Ticks of every scene, at `SCREENSHOT_HZ`; the first one fills the chunk of
@@ -1063,6 +1066,10 @@ const SCREENSHOT_SIZE: (u32, u32) = (1280, 720);
 /// panel takes, its `audio` group being below the edge of `panel`.
 const SOUND_SIZE: (u32, u32) = (SCREENSHOT_SIZE.0, 1600);
 
+/// What the scene `saving` says of its save, as a full disk would.
+const SAVE_FAILURE: &str =
+    "the storage of the save failed: cannot write world.hive: no space left on device";
+
 /// Where screenshots go, `target/screenshots`, relative to the current
 /// directory (agents run from the repository root). `target/` is not
 /// committed. Built from its components, so that the path printed on Windows
@@ -1072,7 +1079,7 @@ fn screenshot_dir() -> PathBuf {
 }
 
 impl Scene {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Chunk,
         Self::Panel,
         Self::Wireframe,
@@ -1083,6 +1090,7 @@ impl Scene {
         Self::Mountains,
         Self::Collision,
         Self::Sound,
+        Self::Saving,
     ];
 
     /// The name on the command line and in the file name.
@@ -1098,6 +1106,7 @@ impl Scene {
             Self::Mountains => "mountains",
             Self::Collision => "collision",
             Self::Sound => "sound",
+            Self::Saving => "saving",
         }
     }
 
@@ -1120,7 +1129,8 @@ impl Scene {
             | Self::XRay
             | Self::Editing
             | Self::Collision
-            | Self::Sound => WorldKind::Shapes,
+            | Self::Sound
+            | Self::Saving => WorldKind::Shapes,
         }
     }
 
@@ -1137,7 +1147,7 @@ impl Scene {
 
     fn spec(self) -> Screenshot {
         let (width, height) = match self {
-            Self::Sound => SOUND_SIZE,
+            Self::Sound | Self::Saving => SOUND_SIZE,
             _ => SCREENSHOT_SIZE,
         };
         // A constant out of range is a bug to see, not to replace quietly with
@@ -1148,7 +1158,10 @@ impl Scene {
             height,
             tick_rate,
             ticks: SCENE_TICKS,
-            debug_panel: matches!(self, Self::Panel | Self::Streaming | Self::Sound),
+            debug_panel: matches!(
+                self,
+                Self::Panel | Self::Streaming | Self::Sound | Self::Saving
+            ),
             // Stated in every scene, so that a picture does not depend on the
             // build (`RenderSettings::chunk_borders` is on in debug only). The
             // terrain's thousand chunks would bury it in edges.
@@ -1170,6 +1183,8 @@ impl Scene {
             },
             jobs_per_tick: (self == Self::Streaming).then_some(STREAMING_JOBS_PER_TICK),
             collision_boxes: self == Self::Collision,
+            save_status: (self == Self::Saving)
+                .then(|| SaveStatus::Failed(SAVE_FAILURE.to_owned())),
         }
     }
 }
@@ -1604,6 +1619,12 @@ mod tests {
                 ChunkDrawing::CullingMesh,
                 Wireframe::Off,
             ),
+            (
+                Scene::Saving,
+                Shapes,
+                ChunkDrawing::CullingMesh,
+                Wireframe::Off,
+            ),
         ] {
             assert_eq!(scene.world(), world, "{}", scene.name());
             let spec = scene.spec();
@@ -1628,6 +1649,19 @@ mod tests {
             Screenshot {
                 height: 1600,
                 ..panel
+            }
+        );
+    }
+
+    #[test]
+    fn the_saving_scene_is_the_sound_scene_with_a_failed_save() {
+        let (sound, saving) = (Scene::Sound.spec(), Scene::Saving.spec());
+        assert_eq!(sound.save_status, None);
+        assert_eq!(
+            saving,
+            Screenshot {
+                save_status: Some(SaveStatus::Failed(SAVE_FAILURE.to_owned())),
+                ..sound
             }
         );
     }

@@ -70,9 +70,10 @@ uses them does not apply.
   with blocks broken and placed and the targeted one outlined), `mountains`
   (the terrain with amplitude 400 and wavelength 1024, borders off),
   `collision` (the shapes with the collision boxes on and borders off: a body on
-  the stairs, pushed against the next step) and `sound` (the scene `panel` at
+  the stairs, pushed against the next step), `sound` (the scene `panel` at
   1280×1600, tall enough to show the panel's `audio` group; its narrower view
-  leaves only a corner of the cube of the chosen block). Every scene has the
+  leaves only a corner of the cube of the chosen block) and `saving` (the scene
+  `sound` with the panel's group `save` and a failed save). Every scene has the
   crosshair and the cube of the chosen block.
   Agents use it whenever a step changes what is drawn, and open the image
   to look at it.

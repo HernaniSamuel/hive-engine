@@ -50,8 +50,10 @@
 //!   [`Runner::finish_loading`] waits for all of them.
 //! - **Saves** (ADR 0030, 0031, 0032): [`Runner::open`] starts a game over
 //!   the files of a save and [`Runner::save`] gives the ones that changed
-//!   ([`SaveFile`]); storing them is the caller's, and the window does not yet
-//!   do it. The engine keeps the edited chunks and the parameters, and the
+//!   ([`SaveFile`]); storing them is the caller's, or the window's: a game
+//!   that names a save ([`SaveName`], `Config::save`) has it opened and written
+//!   by itself, and the panel says how that went ([`SaveStatus`]). The engine
+//!   keeps the edited chunks and the parameters, and the
 //!   game its own state, as bytes, with [`Game::save`] and [`Game::restore`]
 //!   ([`RestoreError`]). A block the game no longer declares stays, magenta,
 //!   under its name. [`OpenError`] says why a save did not open
@@ -145,8 +147,8 @@ mod world;
 
 #[cfg(feature = "client")]
 pub use client::{
-    Benchmark, BenchmarkReport, ChunkDrawing, Config, Image, RunError, Screenshot, ScreenshotError,
-    SlowFrame, Wireframe, benchmark, run, screenshot,
+    Benchmark, BenchmarkReport, ChunkDrawing, Config, Image, RunError, SaveStatus, Screenshot,
+    ScreenshotError, SlowFrame, Wireframe, benchmark, run, screenshot,
 };
 pub use clock::{FixedClock, TickRate};
 pub use collector::InputCollector;
@@ -157,6 +159,8 @@ pub use glam as math;
 pub use hive_assets::{SoundError, TextureError};
 pub use hive_persistence::{SaveError, SaveFile};
 pub use hive_physics::{BoxMove, MoveStart, Moved, Ray, RayHit};
+#[cfg(feature = "client")]
+pub use hive_platform::storage::{SaveName, SaveNameError};
 pub use hive_world::{BlockId, BlockTextures, CHUNK_SIZE, ChunkPos, LocalPos, TextureId, WorldPos};
 pub use hive_worldgen::{TerrainDef, WorldGenDef};
 pub use input::{ActionId, ActionSet, Button, Look, Loudness, PresentInput, Tick, TickInput};

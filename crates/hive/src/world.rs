@@ -12,7 +12,7 @@ use hive_jobs::Jobs;
 use hive_persistence::{Save, SaveFile, TerrainId};
 use hive_physics::{BoxMove, MoveStart, Moved, Ray, RayHit};
 use hive_world::{BlockId, BlockRegistry, ChunkPos, WorldError, WorldPos};
-use hive_worldgen::WorldGenDef;
+use hive_worldgen::{GENERATOR_VERSION, WorldGenDef};
 
 use crate::sound::{PlayError, SoundPlay, SoundRequests};
 use crate::streaming::{ChunkStatus, Slice, StreamArea, StreamError, Streaming};
@@ -136,6 +136,18 @@ impl World {
         self.streaming.keep_all(&self.inner, &mut self.save);
         self.save.set_state(game, params);
         self.save.take_changes()
+    }
+
+    /// The generator version of the saved edits of the terrain in view, when it
+    /// is not this engine's: the chunks around them are then another
+    /// generator's, and there may be seams (ADR 0030).
+    // Only the client (feature `client`) reads it outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn other_generator(&self) -> Option<u32> {
+        let id = self.streaming.terrain()?;
+        self.save
+            .generator(id)
+            .filter(|&version| version != GENERATOR_VERSION)
     }
 
     /// Moves the sounds asked for to the end of `out`, oldest first.

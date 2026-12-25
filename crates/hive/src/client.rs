@@ -45,6 +45,10 @@
 //! one when it is saved; a failure is listed on the panel until that shader or
 //! texture loads again.
 //!
+//! A game that names a save ([`Config::save`]) has it opened before the window
+//! and written by itself while it runs ([`saving`], ADR 0032); the panel's
+//! group `save` sets how often and says how it went.
+//!
 //! [`benchmark`](benchmark()) is the same loop with frames measured and the
 //! window closed by itself ([`benchmark`](mod@benchmark), desktop only).
 
@@ -61,6 +65,7 @@ mod drawing;
 mod history;
 mod map;
 mod panel;
+mod saving;
 mod scene;
 mod screenshot;
 mod stats;
@@ -73,13 +78,16 @@ use std::fmt;
 use std::rc::Rc;
 
 use hive_assets::{SoundError, TextureError};
+use hive_platform::IS_WEB;
+use hive_platform::storage::SaveName;
 use hive_platform::window::winit::event_loop::{ControlFlow, EventLoop};
-use hive_platform::window::{run_event_loop, show_fatal_error};
+use hive_platform::window::{block_on, run_event_loop, show_fatal_error, spawn};
 use hive_render::{RenderError, Renderer};
 
 pub use benchmark::{Benchmark, BenchmarkReport, SlowFrame, benchmark};
 pub use drawing::ChunkDrawing;
 pub use hive_render::Wireframe;
+pub use saving::SaveStatus;
 pub use screenshot::{Image, Screenshot, ScreenshotError, screenshot};
 
 use crate::{Game, Runner, SetupError, TickRate};
@@ -105,6 +113,11 @@ pub struct Config {
     /// web, which has no files. Defaults to `cfg!(debug_assertions)`: on in
     /// debug builds, off in release.
     pub hot_reload: bool,
+    /// The save of the game (ADR 0032). It is opened before the first tick,
+    /// then what changed is written every 5 s (the panel's `interval (s)`),
+    /// when the window is minimized or hidden, and when it closes. `None`, the
+    /// default, plays unsaved. A [`benchmark`](benchmark()) never opens it.
+    pub save: Option<SaveName>,
 }
 
 impl Default for Config {
@@ -113,6 +126,7 @@ impl Default for Config {
             title: "HIVE".to_owned(),
             tick_rate: TickRate::DEFAULT,
             hot_reload: cfg!(debug_assertions),
+            save: None,
         }
     }
 }
@@ -154,6 +168,10 @@ pub enum RunError {
     },
     /// A benchmark's window was closed, hidden or resized before the end.
     Interrupted,
+    /// The save of [`Config::save`] cannot be used, and why: another holds it,
+    /// it cannot be read or is not one the game can open, so the game did not
+    /// start; or its last write, as the window closed, failed.
+    Save(String),
 }
 
 impl fmt::Display for RunError {
@@ -178,6 +196,7 @@ impl fmt::Display for RunError {
                 f,
                 "the benchmark was interrupted: its window was closed, hidden or resized"
             ),
+            Self::Save(reason) => write!(f, "cannot use the save: {reason}"),
         }
     }
 }
@@ -190,7 +209,7 @@ impl Error for RunError {
             Self::Sound { error, .. } => Some(error),
             Self::Window(e) => Some(e.as_ref()),
             Self::Render(e) => Some(e),
-            Self::Unsupported | Self::WindowSize { .. } | Self::Interrupted => None,
+            Self::Unsupported | Self::WindowSize { .. } | Self::Interrupted | Self::Save(_) => None,
         }
     }
 }
@@ -221,9 +240,14 @@ enum UserEvent {
 /// a long stall drops time instead of catching up (see
 /// [`FixedClock`](crate::FixedClock)).
 ///
+/// With [`Config::save`] the game starts over its save, as
+/// [`Runner::open`] does, and is saved by itself. Where there is nowhere to
+/// store saves it runs unsaved, and the panel and the log say why.
+///
 /// Native: returns when the window closes. Web: the browser owns the loop, so
 /// this returns `Ok(())` as soon as the loop is started, and later failures
-/// are shown in the page.
+/// are shown in the page. With a save it returns before the save is open, so
+/// every later failure, `init`'s included, is shown in the page.
 ///
 /// # Errors
 ///
@@ -232,7 +256,10 @@ enum UserEvent {
 /// (both before any window opens),
 /// [`RunError::Window`] if the event loop or the window cannot be made,
 /// [`RunError::Render`] if the GPU cannot be set up or is lost (native only: on
-/// the web the failure is reported in the page, after this has returned). The
+/// the web the failure is reported in the page, after this has returned),
+/// [`RunError::Save`] if the save is held by another or cannot be opened
+/// (before any window, and nothing is written), or if its last write failed
+/// (native only, after the window closed). The
 /// error is also shown with `hive_platform::window::show_fatal_error`.
 pub fn run<G: Game>(game: G, config: Config) -> Result<(), RunError> {
     start(game, config, None)
@@ -246,7 +273,37 @@ fn start<G: Game>(
 ) -> Result<(), RunError> {
     hive_platform::init_logging();
 
-    let runner = Runner::new(game, config.tick_rate).map_err(|e| fatal(RunError::Setup(e)))?;
+    let Some(name) = config.save.clone() else {
+        let runner = Runner::new(game, config.tick_rate).map_err(|e| fatal(RunError::Setup(e)))?;
+        return launch(runner, None, config, benchmark);
+    };
+    let opening = saving::open(game, config.tick_rate, name);
+    if IS_WEB {
+        // The page cannot wait: the rest of the start runs once the save is
+        // open, and shows its own failures.
+        spawn(async move {
+            let _ = opening
+                .await
+                .map_err(fatal)
+                .and_then(|(runner, saving)| launch(runner, Some(saving), config, benchmark));
+        });
+        return Ok(());
+    }
+    // `block_on` returns `None` only on the web, handled above.
+    let (runner, saving) = block_on(opening)
+        .unwrap_or(Err(RunError::Unsupported))
+        .map_err(fatal)?;
+    launch(runner, Some(saving), config, benchmark)
+}
+
+/// The rest of [`start`], with the game ready to tick: decodes its assets and
+/// runs the window.
+fn launch<G: Game>(
+    runner: Runner<G>,
+    saving: Option<saving::Saving>,
+    config: Config,
+    benchmark: Option<Rc<RefCell<benchmark::BenchmarkRun>>>,
+) -> Result<(), RunError> {
     let textures = textures::decode(runner.textures())
         .map_err(|(name, error)| fatal(RunError::Texture { name, error }))?;
     let sounds = audio::decode(runner.sounds())
@@ -268,6 +325,9 @@ fn start<G: Game>(
         config.tick_rate,
         config.hot_reload,
     );
+    if let Some(saving) = saving {
+        app.keep(saving);
+    }
     if let Some(benchmark) = benchmark {
         app.measure(benchmark);
     }
@@ -287,6 +347,11 @@ fn fatal(error: RunError) -> RunError {
 mod tests {
     use super::*;
     use crate::{Frame, PresentInput, Setup, SoundDef, TextureDef, TickInput, World};
+
+    #[test]
+    fn a_game_has_no_save_unless_it_names_one() {
+        assert_eq!(Config::default().save, None);
+    }
 
     struct BrokenTexture;
 

@@ -214,7 +214,7 @@ struct Generated {
 /// What a save calls the terrain of `def`, which must be clamped and hold only
 /// blocks of `registry` (ADR 0031). The names of the settings are part of the
 /// format.
-fn terrain_record(def: &WorldGenDef, registry: &BlockRegistry) -> TerrainRecord {
+pub(crate) fn terrain_record(def: &WorldGenDef, registry: &BlockRegistry) -> TerrainRecord {
     // Taken apart whole, so that a new setting does not compile until it has a
     // name here (and old records a value: see `Save::terrain`).
     let TerrainDef {
@@ -394,6 +394,14 @@ impl Streaming {
             self.moved = true;
         }
         Ok(())
+    }
+
+    /// The terrain in view, under which its edits are saved; `None` without a
+    /// request.
+    // Only the client (feature `client`) reads it outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn terrain(&self) -> Option<TerrainId> {
+        self.request.as_ref().map(|request| request.terrain)
     }
 
     /// Whether the chunk at `pos` is loaded: every chunk is without a request.
@@ -1311,6 +1319,29 @@ mod tests {
         assert_eq!(bits(&record), 0);
         def.terrain.base_height = 0.0;
         assert_eq!(bits(&terrain_record(&def, &registry)), 0);
+    }
+
+    #[test]
+    fn edits_of_another_generator_are_reported_for_their_terrain_only() {
+        let mut f = Fixture::new();
+        let [_, dirt, stone] = f.ids;
+        let mut save = Save::new();
+        let registry = f.world.inner().registry().clone();
+        let record = terrain_record(&solid(stone), &registry);
+        let old = save.terrain(TerrainRecord {
+            generator: GENERATOR_VERSION + 1,
+            ..record
+        });
+        // An edit that dug the whole chunk out.
+        save.set_chunk(old, chunk(0, 0, 0), None, &registry);
+        f.world.open_save(save);
+        assert_eq!(f.world.other_generator(), None, "no stream yet");
+
+        f.load(stone, around(0, 0, 0, 1));
+        assert_eq!(f.world.other_generator(), Some(GENERATOR_VERSION + 1));
+        // A terrain with no edits from before is this generator's.
+        f.load(dirt, around(0, 0, 0, 1));
+        assert_eq!(f.world.other_generator(), None);
     }
 
     #[test]

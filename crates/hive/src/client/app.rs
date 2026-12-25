@@ -14,6 +14,9 @@
 //! ready (on the web, at a key or mouse press) and pauses it while the loop is
 //! asleep or hidden.
 //!
+//! With a save it has [`Saving`] write it after the ticks of each frame, when
+//! the loop falls asleep or the window is hidden, and when the loop ends.
+//!
 //! With hot reload on it watches the files of the shaders and of the game's
 //! textures, and hands a saved one to the renderer before the next frame.
 
@@ -57,7 +60,8 @@ use super::debug::{
 };
 use super::drawing::ChunkSettings;
 use super::history::FrameSettings;
-use super::panel::{JOBS, PRESENT, RENDER, ReloadFailures, SIM};
+use super::panel::{JOBS, PRESENT, RENDER, ReloadFailures, SAVE, SIM};
+use super::saving::Saving;
 use super::scene::scene_of;
 use super::stats::FrameStats;
 use super::textures;
@@ -302,6 +306,8 @@ pub(super) struct App<G: Game> {
     /// The benchmark this run is, if it is one; `benchmark` reads its report
     /// after the loop.
     benchmark: Option<Rc<RefCell<BenchmarkRun>>>,
+    /// The game's save; `None` when it names none.
+    saving: Option<Saving>,
 }
 
 impl<G: Game> App<G> {
@@ -355,6 +361,7 @@ impl<G: Game> App<G> {
             texture_watch,
             texture_errors: ReloadFailures::default(),
             benchmark: None,
+            saving: None,
         }
     }
 
@@ -365,6 +372,20 @@ impl<G: Game> App<G> {
         self.panel.set_visible(false);
         self.audio.disable();
         self.benchmark = Some(run);
+    }
+
+    /// Makes the loop write `saving`, before the loop starts.
+    pub(super) fn keep(&mut self, saving: Saving) {
+        self.saving = Some(saving);
+    }
+
+    /// Tells the sound and the save whether the game is in sight, after the
+    /// loop fell asleep, woke, or found its window hidden or shown.
+    fn follow_sight(&mut self) {
+        self.audio.set_awake(!self.asleep && !self.hidden);
+        if let Some(saving) = &mut self.saving {
+            saving.activity(self.asleep, self.hidden, Instant::now(), &mut self.runner);
+        }
     }
 
     /// Tells a benchmark, if this is one, the window's state after a change,
@@ -461,7 +482,7 @@ impl<G: Game> App<G> {
             // The time asleep is not a frame time.
             self.timer.forget();
         }
-        self.audio.set_awake(!self.asleep && !self.hidden);
+        self.follow_sight();
         if woke {
             self.last_frame = Instant::now();
             self.request_redraw();
@@ -492,6 +513,33 @@ impl<G: Game> App<G> {
         ticks
     }
 
+    /// Gives this frame to the benchmark, if this is one, and says whether the
+    /// loop goes on: `false` once it has its last frame or has failed.
+    fn benchmark_frame(&mut self, event_loop: &ActiveEventLoop, now: Instant) -> bool {
+        // A frame with no renderer draws nothing, so it is not measured.
+        let Some(run) = &self.benchmark else {
+            return true;
+        };
+        if self.renderer.is_none() {
+            return true;
+        }
+        let size = (self.size.width, self.size.height);
+        let tick = self.runner.tick();
+        let result = run.borrow_mut().frame(now, tick, size, &self.metrics);
+        match result {
+            Ok(false) => true,
+            Ok(true) => {
+                event_loop.exit();
+                false
+            }
+            Err(error) => {
+                let message = error.to_string();
+                self.fail(event_loop, error, &message);
+                false
+            }
+        }
+    }
+
     /// One frame: ticks the simulation for the time that passed, presents,
     /// draws, and asks for the next.
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
@@ -520,25 +568,13 @@ impl<G: Game> App<G> {
         self.audio
             .listen(now, &mut self.audio_settings, &mut self.runner);
         let ticks = self.tick(elapsed);
-        // A frame with no renderer draws nothing, so it is not measured.
-        if let Some(run) = &self.benchmark
-            && self.renderer.is_some()
+        if let Some(saving) = &mut self.saving
+            && let Some(time) = saving.frame(now, &mut self.runner)
         {
-            let size = (self.size.width, self.size.height);
-            let tick = self.runner.tick();
-            let result = run.borrow_mut().frame(now, tick, size, &self.metrics);
-            match result {
-                Ok(false) => {}
-                Ok(true) => {
-                    event_loop.exit();
-                    return;
-                }
-                Err(error) => {
-                    let message = error.to_string();
-                    self.fail(event_loop, error, &message);
-                    return;
-                }
-            }
+            self.metrics.record(SAVE, time);
+        }
+        if !self.benchmark_frame(event_loop, now) {
+            return;
         }
         let stopwatch = Stopwatch::start();
         self.runner.present(&mut self.frame);
@@ -593,7 +629,7 @@ impl<G: Game> App<G> {
             match result {
                 Ok(presented) => {
                     self.hidden = presented == Presented::Occluded;
-                    self.audio.set_awake(!self.hidden);
+                    self.follow_sight();
                     self.check_benchmark_window(event_loop);
                 }
                 Err(error) => {
@@ -644,6 +680,10 @@ impl<G: Game> App<G> {
         let window = self.window.as_ref()?;
         let state = self.egui_state.as_mut()?;
         let input = state.take_egui_input(window);
+        let status = self
+            .saving
+            .as_ref()
+            .and_then(|saving| saving.status(Instant::now()));
         let mut settings: [&mut dyn Settings; 5] = [
             &mut self.render_settings,
             &mut self.chunk_settings,
@@ -665,6 +705,10 @@ impl<G: Game> App<G> {
                 // As the last frame left it: this frame's update of it comes
                 // after the panel.
                 chunks: &self.chunk_cache,
+                save: self
+                    .saving
+                    .as_mut()
+                    .map(|saving| saving.panel(status.as_ref())),
             },
         );
         state.handle_platform_output(window, std::mem::take(&mut frame.platform_output));
@@ -1005,6 +1049,18 @@ impl<G: Game> ApplicationHandler<UserEvent> for App<G> {
             if let Some(delta) = self.capture.motion(Vec2::new(x as f32, y as f32)) {
                 self.runner.input_look(delta);
             }
+        }
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        let Some(saving) = &mut self.saving else {
+            return;
+        };
+        if let Err(reason) = saving.exit(Instant::now(), &mut self.runner) {
+            let error = RunError::Save(reason);
+            show_fatal_error(&error.to_string());
+            // An error that ended the loop is the one `run` returns.
+            self.failure.borrow_mut().get_or_insert(error);
         }
     }
 

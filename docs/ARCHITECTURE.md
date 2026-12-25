@@ -196,7 +196,7 @@ whole, in the order given, and what it cannot store is kept for the next one.
 
 In `hive`, `Runner::open` starts a game over the files of a save and
 `Runner::save` gives back those that changed, in any build, without storing
-them; the window does neither yet (M11). Opening reads the files, runs `init`,
+them. Opening reads the files, runs `init`,
 adds the blocks the save names and the game no longer declares (solid magenta,
 under their names, ADR 0030), gives the game its bytes in `Game::restore` when
 the save has a `world.hive`, puts the chunks of a world that never streamed into
@@ -204,6 +204,20 @@ the world, and sets the parameters still declared, clamped, for the first tick.
 Saving happens between ticks: the chunks written since the last one are
 encoded, `Game::save` gives the game's bytes, and only files that differ come
 out.
+
+The window does both for a game that names a save in `Config::save`
+(`client/saving.rs`). It opens the storage before the window, on the web in a
+task that then starts the rest, and goes through `Runner::open`. After the ticks
+of a frame it saves once the interval of the panel's group `save` has passed (5 s
+by default, 1 to 60); it saves too when the loop falls asleep or the window is
+hidden, and as the loop ends, where native waits for the storage. A write that
+fails stays on the panel in red and is tried again at the next save. With
+nowhere to store saves (`StorageError::Unavailable`) the game runs unsaved and
+says so; a save that is held, cannot be read or that the game cannot open ends
+`run` with `RunError::Save` and writes nothing. The panel also says when the
+terrain in view was edited with another generator version. The metric `save`
+is what saving took in a frame that saved. Benchmarks and screenshots open no
+save: `Screenshot::save_status` only draws the group with the line it is given.
 
 ### Simulation and presentation
 
@@ -610,7 +624,8 @@ does not depend on the build profile, and `Screenshot::chunk_drawing` is the
 `ChunkDrawing` the chunks are built in (culling meshes, whatever it says, in a
 world of more than 8 chunks, as in the window). `Screenshot::collision_boxes`
 draws the collision boxes of the last tick (above), each where its move started,
-since `alpha` is 0. `Screenshot::wireframe` (`Wireframe`,
+since `alpha` is 0. `Screenshot::save_status` adds the panel's group `save`
+with that line under it. `Screenshot::wireframe` (`Wireframe`,
 re-exported by `hive`) is applied the same way, so the edges of the triangles
 (`on`) and the hidden ones (`x-ray`) are in a picture only when the spec says.
 A test renders one world in the three modes and finds the pictures equal within
@@ -664,7 +679,7 @@ with a dot on those that hold edits and an outline on the centre's. The panel
 reads it while it runs, so its cost counts in `ui`. The loop
 records its own metrics (`frame`,
 `frame.work`, `sim`, `sim.ticks`, `worldgen.chunks`, `worldgen`, `chunks`,
-`jobs`, `jobs.in_flight`, `present`, `ui`, `render`)
+`jobs`, `jobs.in_flight`, `present`, `ui`, `render`, `save`)
 with `hive_diagnostics::Metrics`, and a screenshot records its ticks the same
 way.
 
@@ -744,6 +759,8 @@ run their tests under Miri.
 - `hive::Runner` (`crates/hive/src/runner.rs`): the loop without a window,
   which tests and a dedicated server drive; `open` and `save` are a game over
   the files of a save.
+- `crates/hive/src/client/saving.rs`: the window's save, from opening it to
+  the last write; when it is written, and what the panel says of it.
 - The debug panel (`crates/hive/src/client/panel.rs`, run by `debug.rs`): what
   the window and `hive::screenshot` show of `hive_diagnostics::Metrics`, the
   crates' settings and the game's parameters.

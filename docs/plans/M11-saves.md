@@ -423,7 +423,7 @@ and the declared lock were compiled for `wasm32-unknown-unknown` while planning,
     by a test: it would use the real data directory.
 
 ## 6. feat(hive): save the open world by itself
-- Status: todo
+- Status: done
 - Changes: `hive` (`client.rs`, `client/saving.rs`, `client/app.rs`, `client/panel.rs`,
   `client/debug.rs`, `client/benchmark.rs`, `client/screenshot.rs`, `Cargo.toml`), the sandbox's
   scene `saving`; ARCHITECTURE.md, "Simulation and presentation"; CLAUDE.md, the scenes.
@@ -431,6 +431,48 @@ and the declared lock were compiled for `wasm32-unknown-unknown` while planning,
   failure is shown, tried again and cleared; a changed interval applies at once; no save
   without a name; the panel shows the group and its line only with a save. Look at `saving`
   and `panel`.
+- Decisions:
+  - "With a save" is a game that names one in `Config::save`, also where storage is
+    `Unavailable`: the group shows with the reason in red, which the Design puts on the panel.
+    Its slider then changes nothing.
+  - The group is not one of the panel's `settings` slice: it is `PanelData::save`, a
+    `SavePanel` (settings, status, older generator), drawn after them, so that "only with a
+    save" and the line are in one place and tested without a window. `Shown` is no longer
+    `Copy`, since it lends the settings.
+  - `Screenshot` is no longer `Copy`: `SaveStatus::Failed` holds a `String`.
+  - `SaveStatus::Saved` is the time since the result of a successful write was last polled
+    (by a frame or on exit), not since the write itself, shown in whole seconds. No frame
+    polls while the loop sleeps, so for the save made on falling asleep the count starts at
+    the wake. A
+    save that finds nothing changed writes nothing and does not move it, so it can be older
+    than the interval. Before the first write the line says `not saved yet`.
+  - The interval runs from the last save of any kind, also one on sleeping; a game just
+    opened waits a whole interval. A value that is not a number is the default, and others are
+    held to 1 to 60, so no value set in code can panic `Duration`.
+  - A failure is logged when its message changes, not at every retry. After one, each save
+    calls `write` even with no files, until a write succeeds.
+  - `Saving::exit` takes the results still waiting, saves, and calls `finish`; only the last
+    result of `finish` decides, since a later try carries what an earlier one could not store.
+    A failure there does not replace an error that had already ended the loop.
+  - The metric `save` is recorded only by `Saving::frame`: a save on sleeping, hiding or
+    exiting is outside a frame's work.
+  - `saving::open` is the storage's opening and `opened` the rest, which the tests drive with
+    a fake. Without `Config::save` neither is called and `run` is as it was, also on the web,
+    where it still returns `init`'s error; with a save it returns before the save is open.
+  - The other generator version is `World::other_generator` (crate only, with
+    `Streaming::terrain`; `world.rs` and `streaming.rs` are outside the step's list): that of
+    the terrain in view. It is logged when the version in view, compared from frame to frame,
+    changes: going straight from one terrain edited with another version to a second edited
+    with the same one logs nothing for the second.
+  - From the review: the link from `World::other_generator` to the panel's group is tested
+    in `saving.rs` with a streaming game over files made with `Save`; `terrain_record` is
+    `pub(crate)` for it, so that the test does not repeat the names of the settings.
+  - `SaveNameError` is re-exported beside `SaveName`: `SaveName::new` returns it, and a game
+    could not name it otherwise.
+  - `App::redraw` passed clippy's line limit: the benchmark's part of it is now
+    `benchmark_frame`, unchanged in what it does.
+  - `crates/hive/Cargo.toml` needed no change: step 5 had turned the feature `storage` on.
+  - The scene `saving` shows a full disk's message, as a `StorageError::Failed` reads.
 
 ## 7. feat(sandbox): come back to where you were
 - Status: todo
