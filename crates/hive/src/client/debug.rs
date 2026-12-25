@@ -350,8 +350,8 @@ mod tests {
     use super::super::drawing::ChunkSettings;
     use super::*;
     use crate::{
-        BlockDef, Frame, PresentInput, Setup, SetupError, StreamArea, TerrainDef, TickInput, World,
-        WorldGenDef, WorldPos,
+        BlockDef, BlockId, Frame, PresentInput, Setup, SetupError, StreamArea, TerrainDef,
+        TickInput, World, WorldGenDef, WorldPos,
     };
 
     #[test]
@@ -442,7 +442,7 @@ mod tests {
 
         fn tick(&mut self, _: &TickInput, world: &mut World) {
             // The one block declared has the id after air's.
-            let stone = world.inner().registry().id("test:stone").expect("declared");
+            let stone = BlockId::new(1);
             let def = WorldGenDef {
                 seed: 1,
                 terrain: TerrainDef {
@@ -523,7 +523,7 @@ mod tests {
         }
 
         fn tick(&mut self, _: &TickInput, world: &mut World) {
-            let stone = world.inner().registry().id("test:stone").expect("declared");
+            let stone = BlockId::new(1);
             let edits: Vec<_> = (0..9)
                 .map(|i| (WorldPos::new(i * 32, 0, 0), stone))
                 .collect();

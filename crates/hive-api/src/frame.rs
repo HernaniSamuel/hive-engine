@@ -105,13 +105,13 @@ pub struct Cube {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Target {
     /// How far from the camera a block can be, in blocks (metres) along the
-    /// view: the reach of `Ray::reach`.
+    /// view: the reach of [`Ray::reach`](crate::Ray::reach).
     pub reach: f32,
     /// The color of the outline, linear RGB.
     pub color: Color,
 }
 
-/// What `Game::present` fills in for one frame.
+/// What [`Game::present`](crate::Game::present) fills in for one frame.
 ///
 /// The loop calls [`Frame::reset`] before each call, so a game only sets what
 /// it wants to differ from the default.
@@ -128,7 +128,7 @@ pub struct Frame {
     /// by default (ADR 0022).
     ///
     /// The engine casts the ray each frame from this camera, with the rules of
-    /// `World::raycast`, so the outline follows the
+    /// [`World::raycast`](crate::World::raycast), so the outline follows the
     /// view with no tick of delay. It is presentation only: what a click
     /// changes is what the game's own ray finds in `tick`.
     pub target: Option<Target>,

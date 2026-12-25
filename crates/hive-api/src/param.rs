@@ -17,7 +17,7 @@ pub struct ParamDef {
     pub default: f32,
 }
 
-/// A handle to a parameter a game declared with `Setup::param`.
+/// A handle to a parameter a game declared with [`Setup::param`](crate::Setup::param).
 ///
 /// The engine hands them out in declaration order, from 0. One can be made
 /// from any number; one of [`MAX_PARAMS`] or above names no parameter, and

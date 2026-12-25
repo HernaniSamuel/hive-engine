@@ -1,0 +1,380 @@
+//! Between the types of the Game API (`hive-api`) and those of the engine
+//! crates (ADR 0035). What comes from a game is checked here: an id is a number
+//! a game may have made up, so it becomes an engine id only if the registry has
+//! it.
+//!
+//! Both types of each pair are of other crates, so these are functions, not
+//! `From`.
+
+use hive_api::{
+    BlockDef, BlockId, BlockTextures, BoxMove, MoveStart, Moved, Ray, RayHit, SetupError,
+    TerrainDef, TextureDef, WorldGenDef, WorldPos,
+};
+use hive_persistence::SaveError;
+use hive_world::{BlockProperties, BlockRegistry, RegistryBuilder, RegistryError};
+
+/// The engine's position of the same block.
+pub(crate) fn engine_pos(pos: WorldPos) -> hive_world::WorldPos {
+    hive_world::WorldPos::new(pos.x, pos.y, pos.z)
+}
+
+/// The API's position of the same block.
+pub(crate) fn api_pos(pos: hive_world::WorldPos) -> WorldPos {
+    WorldPos::new(pos.x, pos.y, pos.z)
+}
+
+/// The API's id of the same block.
+pub(crate) fn api_block(id: hive_world::BlockId) -> BlockId {
+    // An engine id is below the registry's length, at most 65 536.
+    BlockId::new(id.index() as u16)
+}
+
+/// The id in `registry` of the block a game names, or `id` back if it has none.
+pub(crate) fn engine_block(
+    registry: &BlockRegistry,
+    id: BlockId,
+) -> Result<hive_world::BlockId, BlockId> {
+    registry.id_at(id.index()).ok_or(id)
+}
+
+/// The engine's definition of the terrain of `def`, or the first of its blocks
+/// (surface, soil, rock) that `registry` does not have.
+pub(crate) fn engine_world_gen(
+    registry: &BlockRegistry,
+    def: &WorldGenDef,
+) -> Result<hive_worldgen::WorldGenDef, BlockId> {
+    let TerrainDef {
+        base_height,
+        amplitude,
+        wavelength,
+        octaves,
+        roughness,
+        soil_depth,
+        surface,
+        soil,
+        rock,
+    } = def.terrain;
+    Ok(hive_worldgen::WorldGenDef {
+        seed: def.seed,
+        terrain: hive_worldgen::TerrainDef {
+            base_height,
+            amplitude,
+            wavelength,
+            octaves,
+            roughness,
+            soil_depth,
+            surface: engine_block(registry, surface)?,
+            soil: engine_block(registry, soil)?,
+            rock: engine_block(registry, rock)?,
+        },
+    })
+}
+
+/// The engine's ray.
+pub(crate) fn engine_ray(ray: &Ray) -> hive_physics::Ray {
+    hive_physics::Ray {
+        origin: ray.origin,
+        direction: ray.direction,
+        reach: ray.reach,
+    }
+}
+
+/// The API's hit.
+pub(crate) fn api_hit(hit: hive_physics::RayHit) -> RayHit {
+    RayHit {
+        block: api_pos(hit.block),
+        before: hit.before.map(api_pos),
+        distance: hit.distance,
+    }
+}
+
+/// The engine's move of a box.
+pub(crate) fn engine_box(request: &BoxMove) -> hive_physics::BoxMove {
+    hive_physics::BoxMove {
+        position: request.position,
+        size: request.size,
+        motion: request.motion,
+    }
+}
+
+/// The API's result of a move.
+pub(crate) fn api_moved(moved: hive_physics::Moved) -> Moved {
+    Moved {
+        position: moved.position,
+        stopped_x: moved.stopped_x,
+        stopped_y: moved.stopped_y,
+        stopped_z: moved.stopped_z,
+        on_ground: moved.on_ground,
+        start: match moved.start {
+            hive_physics::MoveStart::Free => MoveStart::Free,
+            hive_physics::MoveStart::InsideBlock => MoveStart::InsideBlock,
+            hive_physics::MoveStart::NotLoaded => MoveStart::NotLoaded,
+            hive_physics::MoveStart::Invalid => MoveStart::Invalid,
+        },
+    }
+}
+
+/// The registry of the textures and blocks a game declared, not yet frozen: the
+/// ids it gives are those `Setup` gave, since both number in declaration order.
+///
+/// # Errors
+///
+/// What the registry refuses, which a [`hive_api::Setup`] has refused already;
+/// declarations from elsewhere may still have it.
+pub(crate) fn registry(
+    textures: &[TextureDef],
+    blocks: &[BlockDef],
+) -> Result<RegistryBuilder, SetupError> {
+    let mut builder = RegistryBuilder::new();
+    let mut ids = Vec::with_capacity(textures.len());
+    for texture in textures {
+        ids.push(
+            builder
+                .register_texture(&texture.name)
+                .map_err(setup_error)?,
+        );
+    }
+    for block in blocks {
+        let engine_textures = match block.textures {
+            None => None,
+            Some(faces) => Some(
+                engine_textures(&ids, faces)
+                    .ok_or_else(|| SetupError::UnknownTexture(block.name.clone()))?,
+            ),
+        };
+        let properties = BlockProperties {
+            color: [block.color.r, block.color.g, block.color.b],
+            opaque: block.opaque,
+            textures: engine_textures,
+        };
+        builder
+            .register(&block.name, properties)
+            .map_err(setup_error)?;
+    }
+    Ok(builder)
+}
+
+/// The engine's textures of the faces, from the ids its registry gave, or
+/// `None` if a face names one past them.
+fn engine_textures(
+    ids: &[hive_world::TextureId],
+    faces: BlockTextures,
+) -> Option<hive_world::BlockTextures> {
+    let get = |id: hive_api::TextureId| ids.get(id.index()).copied();
+    Some(hive_world::BlockTextures {
+        pos_x: get(faces.pos_x)?,
+        neg_x: get(faces.neg_x)?,
+        pos_y: get(faces.pos_y)?,
+        neg_y: get(faces.neg_y)?,
+        pos_z: get(faces.pos_z)?,
+        neg_z: get(faces.neg_z)?,
+    })
+}
+
+/// Declares in `builder`, after the game's blocks and in the order given, a
+/// block for each name of `saved` that the game did not declare, so that a save
+/// that holds it keeps it (ADR 0030): solid magenta, without textures. The ids
+/// of the game's blocks do not change. `saved` must hold block names only, as
+/// [`Save::block_names`](hive_persistence::Save::block_names) does.
+///
+/// # Errors
+///
+/// [`SaveError::TooManyBlocks`] if they do not all fit.
+pub(crate) fn add_saved_blocks<'a>(
+    builder: &mut RegistryBuilder,
+    saved: impl IntoIterator<Item = &'a str>,
+) -> Result<(), SaveError> {
+    let missing = BlockProperties {
+        color: [1.0, 0.0, 1.0],
+        opaque: true,
+        textures: None,
+    };
+    for name in saved {
+        // Every registry has it, and its namespace would be refused.
+        if name == "hive:air" {
+            continue;
+        }
+        match builder.register(name, missing) {
+            Ok(_) | Err(RegistryError::DuplicateName(_)) => {}
+            // A save's names are well formed, and there are no textures, so
+            // this is `TooManyBlocks`.
+            Err(_) => return Err(SaveError::TooManyBlocks),
+        }
+    }
+    Ok(())
+}
+
+/// The registry's refusal of a block or a texture, as a game sees it.
+fn setup_error(error: RegistryError) -> SetupError {
+    match error {
+        RegistryError::InvalidName(name) => SetupError::InvalidName(name),
+        RegistryError::ReservedNamespace(name) => SetupError::ReservedNamespace(name),
+        // A repeated name of any kind is one error to a game.
+        RegistryError::DuplicateName(name) | RegistryError::DuplicateTexture(name) => {
+            SetupError::DuplicateName(name)
+        }
+        RegistryError::TooManyBlocks => SetupError::TooManyBlocks,
+        RegistryError::UnknownTexture(name) => SetupError::UnknownTexture(name),
+        RegistryError::TooManyTextures => SetupError::TooManyTextures,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hive_api::{Color, Setup, TickRate};
+
+    use super::*;
+
+    #[test]
+    fn positions_and_their_splits_agree_at_the_ends_of_i64() {
+        for at in [i64::MIN, i64::MIN + 31, -33, -1, 0, i64::MAX - 31, i64::MAX] {
+            let pos = WorldPos::new(at, at, at);
+            let engine = engine_pos(pos);
+            assert_eq!([engine.x, engine.y, engine.z], [at; 3]);
+            assert_eq!(api_pos(engine), pos);
+            // The API's own split into chunk and local is the engine's.
+            let (chunk, local) = (pos.chunk(), pos.local());
+            let (their_chunk, their_local) = (engine.chunk(), engine.local());
+            assert_eq!(
+                [chunk.x(), chunk.y(), chunk.z()],
+                [their_chunk.x(), their_chunk.y(), their_chunk.z()],
+                "{at}"
+            );
+            assert_eq!(
+                [local.x(), local.y(), local.z()],
+                [their_local.x(), their_local.y(), their_local.z()],
+                "{at}"
+            );
+        }
+        assert_eq!(hive_api::ChunkPos::MIN, hive_world::ChunkPos::MIN);
+        assert_eq!(hive_api::ChunkPos::MAX, hive_world::ChunkPos::MAX);
+    }
+
+    #[test]
+    fn an_id_a_game_made_up_becomes_no_engine_id() {
+        let registry = registry(&[], &[BlockDef::new("game:stone")])
+            .unwrap()
+            .build();
+        for known in [0, 1] {
+            let id = engine_block(&registry, BlockId::new(known)).unwrap();
+            assert_eq!(api_block(id), BlockId::new(known));
+        }
+        for made_up in [2, u16::MAX] {
+            let id = BlockId::new(made_up);
+            assert_eq!(engine_block(&registry, id), Err(id));
+        }
+    }
+
+    #[test]
+    fn the_registry_keeps_what_was_declared_under_the_ids_setup_gave() {
+        let mut setup = Setup::new(TickRate::DEFAULT);
+        let [a, b] = ["game:a", "game:b"].map(|name| {
+            setup
+                .texture(&TextureDef {
+                    name: name.to_owned(),
+                    png: Vec::new(),
+                    path: None,
+                })
+                .unwrap()
+        });
+        let mut red = BlockDef::new("game:red");
+        red.color = Color {
+            r: 1.0,
+            g: 0.0,
+            b: 0.0,
+        };
+        red.opaque = false;
+        red.textures = Some(BlockTextures::column(a, b, a));
+        let red_id = setup.block(&red).unwrap();
+        let white_id = setup.block(&BlockDef::new("game:white")).unwrap();
+
+        let declared = setup.into_declarations();
+        let registry = registry(&declared.textures, &declared.blocks)
+            .unwrap()
+            .build();
+        assert_eq!(registry.len(), 3);
+        assert_eq!(registry.texture_count(), 2);
+        let id = engine_block(&registry, white_id).unwrap();
+        assert_eq!(registry.id("game:white"), Some(id));
+        let kept = registry
+            .properties(engine_block(&registry, red_id).unwrap())
+            .unwrap();
+        assert_eq!(
+            kept.color.map(f32::to_bits),
+            [1.0_f32, 0.0, 0.0].map(f32::to_bits)
+        );
+        assert!(!kept.opaque);
+        let faces = kept.textures.unwrap().by_face();
+        assert_eq!(faces.map(hive_world::TextureId::index), [1, 1, 0, 0, 1, 1]);
+    }
+
+    /// The API's `Setup` checks what the registry checks, by rules of its own.
+    #[test]
+    fn setup_and_the_registry_agree_on_names_and_limits() {
+        for name in [
+            "a:b", "g_1:j_2", "", "a", ":b", "a:", "A:b", "a:b:c", "a b:c", "a:é",
+        ] {
+            let accepted = Setup::new(TickRate::DEFAULT)
+                .block(&BlockDef::new(name))
+                .is_ok();
+            assert_eq!(accepted, hive_world::is_valid_name(name), "{name:?}");
+        }
+
+        let texture = |i: usize| TextureDef {
+            name: format!("t:t{i}"),
+            png: Vec::new(),
+            path: None,
+        };
+        let mut setup = Setup::new(TickRate::DEFAULT);
+        for i in 0..hive_world::MAX_TEXTURES {
+            setup.texture(&texture(i)).unwrap();
+        }
+        assert_eq!(
+            setup.texture(&texture(hive_world::MAX_TEXTURES)),
+            Err(SetupError::TooManyTextures)
+        );
+        let declared = setup.into_declarations();
+        assert!(registry(&declared.textures, &[]).is_ok());
+    }
+
+    #[test]
+    fn declarations_no_setup_checked_are_refused_by_the_registry() {
+        let mut block = BlockDef::new("game:stone");
+        block.textures = Some(BlockTextures::all(hive_api::TextureId::new(0)));
+        assert_eq!(
+            registry(&[], &[block]).map(drop),
+            Err(SetupError::UnknownTexture("game:stone".to_owned()))
+        );
+        let twice = [BlockDef::new("game:a"), BlockDef::new("game:a")];
+        assert_eq!(
+            registry(&[], &twice).map(drop),
+            Err(SetupError::DuplicateName("game:a".to_owned()))
+        );
+    }
+
+    #[test]
+    fn saved_blocks_the_game_lacks_come_after_its_own_and_must_fit() {
+        let mut builder = registry(&[], &[BlockDef::new("game:stone")]).unwrap();
+        add_saved_blocks(&mut builder, ["game:glass", "hive:air", "game:stone"]).unwrap();
+        let built = builder.build();
+        let stone = built.id("game:stone").unwrap();
+        let glass = built.id("game:glass").unwrap();
+        assert_eq!((stone.index(), glass.index(), built.len()), (1, 2, 3));
+        let kept = built.properties(glass).unwrap();
+        assert_eq!(
+            kept.color.map(f32::to_bits),
+            [1.0_f32, 0.0, 1.0].map(f32::to_bits)
+        );
+        assert!(kept.opaque && kept.textures.is_none());
+
+        let mut full = RegistryBuilder::new();
+        let properties = *built.properties(stone).unwrap();
+        for i in 0..65_535 {
+            full.register(&format!("t:b{i}"), properties).unwrap();
+        }
+        assert_eq!(
+            add_saved_blocks(&mut full, ["game:glass"]),
+            Err(SaveError::TooManyBlocks)
+        );
+    }
+}

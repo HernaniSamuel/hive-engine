@@ -107,9 +107,22 @@ Dependencies: `wasmtime` 48.0.12, no default features, `runtime`, `cranelift`, `
   - `layers.rs` already had `hive-api` as the boundary; it now also asserts that the workspace has the crate, and that `hive` and a game may depend on it.
 
 ## 2. refactor(hive): put the world behind the api's host trait
-- Status: todo
+- Status: done
 - Changes: `Game`, `Setup`, `SetupError`, `BlockDef`, `Host`, `World` with its errors, `StreamArea`, and the coordinate, block, physics and terrain types in `hive-api`; `WorldState` and the conversions in `hive`; `BlockRegistry` gives an id from a checked number.
 - Tests: the existing ones, unchanged except for names; conversions at the ends of `i64`; an id the game made up is refused by every operation.
+- Decisions:
+  - `hive-api` got `block`, `coords`, `physics`, `terrain` and `world` modules; `Game` joined `game.rs` and `Setup` joined `setup.rs`, as step 1 foresaw. `hive`'s `setup.rs` and `game.rs` are gone.
+  - The API's types are what a game could do with the engine's before (`ChunkPos`, `LocalPos` and their splits included), except `WorldGenDef::clamped`: the ranges are `hive-worldgen`'s, which clamps when a terrain is streamed; the API's field docs state them, without the clamping code.
+  - `Declarations` has public fields and `Setup::into_declarations`; `Setup::new` became public, since `hive` calls it from another crate. `hive` does not re-export `Declarations`.
+  - `Setup` checks names and limits itself, with its own copy of the name rule and of the texture limit (256), keeping sets of the block and texture names so that 65 535 blocks do not compare each with all before it. A test of `hive` holds the rule and the limit to `hive-world`'s.
+  - `hive` builds the registry from the declarations (`convert::registry`), which refuses with a `SetupError` rather than panics what `Setup` would have refused, since `Declarations` can be written by hand. `add_saved_blocks` moved there with it, onto `RegistryBuilder`.
+  - The conversions are functions in `crates/hive/src/convert.rs`: `hive` owns neither type of a pair, so there can be no `From`.
+  - `BlockRegistry::id_at` is the checked number-to-id. Textures need none in `hive-world`: the builder keeps the ids `register_texture` gave and indexes them.
+  - The check for unknown blocks of a stream moved from `Streaming::request` to the conversion before it, still ahead of the radius check. `MAX_STREAM_RADIUS` is public in `hive-api`, so that the check and `StreamError`'s message share one number.
+  - `WorldState`'s inherent methods take the API's types and `impl Host` delegates to them: `block`, `is_loaded` and `raycast` are public, so `Runner::world()` needs no trait in scope; the writing ones are `pub(crate)`, and `set_block` exists only for tests.
+  - `set_blocks` converts into a buffer the `WorldState` keeps, checking as it goes, so a write allocates nothing after the first and the first wrong entry still gives the error. Contacts of moved boxes stay engine positions, converted by the debug view.
+  - `hive` re-exports `Host` as well, for whoever implements it or calls it on `WorldState`.
+  - Test games of the client that looked a block up through the engine's registry inside `tick` now use `BlockId::new(1)`: a game has no registry.
 
 ## 3. refactor(sandbox): split the game from its launcher
 - Status: todo

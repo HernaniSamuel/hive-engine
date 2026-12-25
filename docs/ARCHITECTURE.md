@@ -35,7 +35,7 @@ A crate is created by the milestone that first needs it, not before.
 | 3 Presentation | `hive-render` | wgpu device, surface, render graph, passes, materials | skeleton |
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
 | 5 Games | `examples/sandbox` | test game, native and web | skeleton |
-| Boundary | `hive-api` | the Game API: the only crate game modules see (contract 6); so far the types that need no engine crate, which `hive` re-exports | skeleton |
+| Boundary | `hive-api` | the Game API: the only crate game modules see (contract 6): the `Game` trait, `Setup`, `World` over the trait `Host`, and their types, which `hive` re-exports | skeleton |
 
 `hive-assets` turns the bytes of asset files into data: it reads and watches no
 file. Shaders are not among them: they and their reload stay in `hive-render`
@@ -115,7 +115,9 @@ Each is defined (in code, with docs) by the milestone listed.
    (no global recorder, ADR 0008), which keeps the mean and maximum over the
    last second. Optimization claims are backed by these numbers or by
    benchmarks.
-6. **Game API** (`hive::Game`, from M0; `hive-api`, M12). What games may do,
+6. **Game API** (`hive::Game`, from M0; `hive-api`, M12, ADR 0035: the trait
+   `Game`, `Setup`, `World` over the trait `Host`, and their types, which `hive`
+   implements and re-exports). What games may do,
    shaped so it can cross a WebAssembly boundary (ADR 0003): handles instead of
    references, fixed entry points instead of callbacks, plain data, batch calls,
    and game state kept outside the game's code: the engine owns the world and
@@ -162,6 +164,12 @@ inside a chunk, `0..32`). Conversions are explicit functions
 `ChunkPos::block`); negative positions floor, and `ChunkPos`
 only holds the chunks that contain an `i64` block (−2^58 to 2^58 − 1), so no
 conversion overflows. Mixing spaces is a compile error, not a visual bug.
+
+The Game API has its own `WorldPos`, `ChunkPos` and `LocalPos`, as it has its
+own block and texture ids, rays, boxes and terrain definition, in `hive-api`,
+which depends on no engine crate (ADR 0035). `hive` converts them
+(`crates/hive/src/convert.rs`) and checks every id a game gives, which may be
+any number.
 
 What an `i64` leaves to the code (ADR 0024): a squared distance between chunks
 can pass it, so compare each axis first or square in `i128`; terrain is
@@ -279,13 +287,16 @@ hides the faces of its neighbours that touch it, true by default and false for
 and the `hive` namespace is the engine's. Blocks and textures each have their
 own names, apart from actions and parameters. After `init` the blocks a save
 names and the game lacks are added (`Runner::open`, ADR 0030), the registry is
-frozen, and `Simulation` builds the world from it (ADR 0013). `hive::World` is
-the Game API's face of `hive-world`: `block`, `set_block` and `set_blocks` (a
-batch, applied in order, checked whole first; `EditError` for an unknown block
-or a position not loaded), usable only in `tick`; chunks,
-registry and versions stay behind it for engine systems, which `hive` reaches
-through a `pub(crate)` accessor. `Simulation::world()` and `Runner::world()`
-read it from outside.
+frozen, and `Simulation` builds the world from it (ADR 0013). `Setup` only
+checks and keeps the declarations (`Declarations`); `hive` builds the registry
+of `hive-world` from them. `hive::World`, of `hive-api`, is the Game API's face
+of the world: `block`, `set_block` and `set_blocks` (a batch, applied in order,
+checked whole first; `EditError` for an unknown block or a position not
+loaded), usable only in `tick`, and a thin type over the trait `Host`.
+`hive::WorldState` implements `Host` over `hive-world`; chunks, registry and
+versions stay inside it for engine systems, which `hive` reaches through a
+`pub(crate)` accessor. `Simulation::world()` and `Runner::world()` return it,
+to be read from outside (`block`, `is_loaded`, `raycast`).
 
 A game declares **sounds** in `init` with `Setup::sound(&SoundDef)` (a name and
 the bytes of a WAV file, ADR 0027; `hive::sound!(name, path)` embeds one) and
@@ -475,7 +486,7 @@ its own thread the listed chunks a game's write put out of date, nearest first,
 at most 8 (ADR 0023), so that an edit is drawn by the first frame after its
 tick: a chunk with a mesh, if some version differs from the one it shows and is
 above the world's version when the chunk it comes from arrived
-(`World::arrived`, inside `hive`); one without, only if its own is. A job in
+(`WorldState::arrived`, inside `hive`); one without, only if its own is. A job in
 flight for such a chunk does not hold it back, and its result is dropped. The
 others go to the jobs, what streaming brought included. A frame takes
 results until their vertices and indices reach 3 MB (always at least one), so
@@ -754,8 +765,9 @@ run their tests under Miri.
   renderer and drives the loop; native and web alike.
 - `hive::benchmark` (`crates/hive/src/client/benchmark.rs`): a game run in a
   window and reported frame by frame, for performance numbers.
-- `hive::Game` (`crates/hive/src/game.rs`): what a game implements, with
-  `Setup`, `TickInput` and `Frame` (contract 6).
+- `hive::Game` (`crates/hive-api/src/game.rs`): what a game implements, with
+  `Setup`, `World`, `TickInput` and `Frame` (contract 6).
+- `crates/hive/src/world.rs`: the engine's side of `World`, `WorldState`.
 - `hive::Runner` (`crates/hive/src/runner.rs`): the loop without a window,
   which tests and a dedicated server drive; `open` and `save` are a game over
   the files of a save.
@@ -825,12 +837,12 @@ run their tests under Miri.
   device. On the web it runs `microphone.js`, an `AudioWorklet` processor.
 - `hive_physics::raycast` (`crates/hive-physics/src/raycast.rs`): the first
   block a ray meets, up to the first chunk the caller says is not loaded (ADR
-  0022), which games call as `World::raycast` (`crates/hive/src/world.rs`);
+  0022), which games call as `World::raycast` (`crates/hive-api/src/world.rs`);
   `cargo bench -p hive-physics` times it.
 - `hive_physics::move_box` (`crates/hive-physics/src/boxes.rs`): an upright
   box moved along y, x and z as far as the blocks and the loaded chunks let it,
   never into one (ADR 0026), which games call as `World::move_box`
-  (`crates/hive/src/world.rs`); gravity and walking are the game's. The same
+  (`crates/hive-api/src/world.rs`); gravity and walking are the game's. The same
   `cargo bench` times it.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
   and the model for the next ones; it declares four blocks and their five

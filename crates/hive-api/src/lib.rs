@@ -7,8 +7,19 @@
 //!
 //! # What it holds
 //!
-//! The types of the Game API that need no engine crate:
+//! Everything a game sees:
 //!
+//! - the [`Game`] trait, [`Setup`] (where a game declares what it has, held as
+//!   [`Declarations`]) and [`RestoreError`];
+//! - [`World`], the blocks the engine owns, and [`Host`], the trait behind it
+//!   that the engine implements (ADR 0035), with [`EditError`],
+//!   [`StreamArea`] and [`StreamError`];
+//! - blocks and coordinates: [`BlockDef`], [`BlockId`], [`TextureId`],
+//!   [`BlockTextures`], [`WorldPos`], [`ChunkPos`], [`LocalPos`] and
+//!   [`CHUNK_SIZE`];
+//! - rays and boxes: [`Ray`], [`RayHit`], [`BoxMove`], [`Moved`] and
+//!   [`MoveStart`] (ADR 0022, 0026);
+//! - terrain: [`WorldGenDef`] and [`TerrainDef`] (ADR 0025);
 //! - input: [`Button`], [`Tick`], [`TickInput`], [`ActionId`], [`ActionSet`],
 //!   [`Look`], [`Loudness`] and [`PresentInput`] (ADR 0005, 0007, 0009, 0029);
 //! - parameters: [`ParamDef`], [`ParamId`] and [`ParamChanges`] (ADR 0007);
@@ -17,41 +28,51 @@
 //!   [`sound!`] (ADR 0027);
 //! - declarations: [`ActionDef`], [`TextureDef`] and [`texture!`] (ADR 0016),
 //!   and [`TickRate`];
-//! - [`RestoreError`] (ADR 0032);
 //! - [`math`], the glam types the API uses.
 //!
 //! # What it deliberately does not do
 //!
 //! It runs nothing: no clock, no collecting of events, no queue of sound
-//! requests, no file reading. Those are `hive`'s. The `Game` trait, `Setup`
-//! and `World`, with the block, coordinate and physics types, are still in
-//! `hive`.
+//! requests, no blocks, no file reading. Those are the engine's, behind
+//! [`Host`]. It does not depend on the engine's types: `hive` converts at that
+//! trait.
 //!
 //! # Invariants
 //!
 //! - Rules 1 to 4 of ADR 0003: handles instead of references, fixed entry
 //!   points instead of callbacks, and plain data.
-//! - A handle ([`ActionId`], [`ParamId`], [`SoundId`]) can be made from any
-//!   number, so whoever is given one checks it.
+//! - A handle ([`ActionId`], [`ParamId`], [`SoundId`], [`BlockId`],
+//!   [`TextureId`]) can be made from any number, so whoever is given one
+//!   checks it.
 
+mod block;
+mod coords;
 mod frame;
 mod game;
 mod input;
 mod param;
+mod physics;
 mod setup;
 mod sound;
+mod terrain;
 mod tick_rate;
+mod world;
 
+pub use block::{BlockId, BlockTextures, TextureId};
+pub use coords::{CHUNK_SIZE, ChunkPos, LocalPos, WorldPos};
 pub use frame::{Camera, Color, Cube, Frame, Target};
-pub use game::RestoreError;
+pub use game::{Game, RestoreError};
 pub use glam as math;
 pub use input::{
     ActionId, ActionSet, Button, Look, Loudness, MAX_ACTIONS, PresentInput, Tick, TickInput,
 };
 pub use param::{MAX_PARAMS, ParamChanges, ParamDef, ParamId};
-pub use setup::{ActionDef, TextureDef};
+pub use physics::{BoxMove, MoveStart, Moved, Ray, RayHit};
+pub use setup::{ActionDef, BlockDef, Declarations, Setup, SetupError, TextureDef};
 pub use sound::{MAX_SOUNDS, PlayError, SoundDef, SoundId, SoundPlay};
+pub use terrain::{TerrainDef, WorldGenDef};
 pub use tick_rate::TickRate;
+pub use world::{EditError, Host, MAX_STREAM_RADIUS, StreamArea, StreamError, World};
 
 /// The [`TextureDef`] of a PNG file of the calling crate (ADR 0016).
 ///

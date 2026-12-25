@@ -23,7 +23,7 @@ use hive_platform::time::Instant;
 
 use super::devices::{CaptureDevice, Devices, OutputDevice, Platform};
 use crate::math::Vec3;
-use crate::{Camera, Game, Loudness, Ray, Runner, SoundDef, SoundPlay, World, WorldPos};
+use crate::{Camera, Game, Loudness, Ray, Runner, SoundDef, SoundPlay, WorldPos, WorldState};
 
 /// The least time between two attempts to open the output (the plan of M10a).
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);
@@ -57,7 +57,7 @@ pub(super) fn decode(defs: &[SoundDef]) -> Result<Vec<SoundClip>, (String, Sound
 /// blocked by a block other than the one of the cell. The faces keep a block
 /// broken in view clear: the ray to the middle of its hole often crosses the
 /// block beside it. A listener inside a block hears everything muffled.
-pub(super) fn occluded(world: &World, listener: Vec3, source: Vec3) -> bool {
+pub(super) fn occluded(world: &WorldState, listener: Vec3, source: Vec3) -> bool {
     let cell = source.floor();
     let own = WorldPos::new(cell.x as i64, cell.y as i64, cell.z as i64);
     let blocked = |point: Vec3| {
@@ -509,13 +509,16 @@ mod tests {
     use hive_jobs::Jobs;
     use hive_platform::audio::AudioError;
     use hive_platform::microphone::MicrophoneError;
-    use hive_world::{BlockId, BlockProperties, RegistryBuilder};
+    use hive_world::{BlockProperties, RegistryBuilder};
 
     use super::*;
-    use crate::{Frame, PresentInput, Setup, SetupError, SoundId, TickInput, TickRate};
+    use crate::convert::api_block;
+    use crate::{
+        BlockId, Frame, PresentInput, Setup, SetupError, SoundId, TickInput, TickRate, World,
+    };
 
     /// A world with no block yet, and the block to fill it with.
-    fn world() -> (World, BlockId) {
+    fn world() -> (WorldState, BlockId) {
         let mut builder = RegistryBuilder::new();
         let stone = builder
             .register(
@@ -527,12 +530,15 @@ mod tests {
                 },
             )
             .unwrap();
-        (World::new(builder.build(), &Jobs::inline()), stone)
+        (
+            WorldState::new(builder.build(), &Jobs::inline()),
+            api_block(stone),
+        )
     }
 
     /// Fills the blocks of the three ranges.
     fn fill(
-        world: &mut World,
+        world: &mut WorldState,
         block: BlockId,
         x: std::ops::Range<i64>,
         y: std::ops::Range<i64>,
@@ -549,7 +555,7 @@ mod tests {
 
     /// Whether the ray straight from `listener` to `source` meets a block
     /// other than the source's, so that a test shows the faces at work.
-    fn straight_is_blocked(world: &World, listener: Vec3, source: Vec3) -> bool {
+    fn straight_is_blocked(world: &WorldState, listener: Vec3, source: Vec3) -> bool {
         let to = source - listener;
         let own = source.floor();
         world

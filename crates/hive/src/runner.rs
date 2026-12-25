@@ -9,7 +9,7 @@ use hive_persistence::{Save, SaveError, SaveFile};
 
 use crate::{
     Button, FixedClock, Frame, Game, InputCollector, Loudness, ParamId, PresentInput, RestoreError,
-    SetupError, Simulation, SoundPlay, Tick, TickRate, World,
+    SetupError, Simulation, SoundPlay, Tick, TickRate, WorldState,
 };
 
 /// The file of a save that holds the game's state and the parameters, a name
@@ -75,7 +75,7 @@ impl<G: Game> Runner<G> {
     ///
     /// After `init`, in this order: a block the save names and the game did
     /// not declare is added, after the game's, as solid magenta under its old
-    /// name, which a game may then meet in [`World::block`] and write (ADR
+    /// name, which a game may then meet in [`World::block`](crate::World::block) and write (ADR
     /// 0030); [`Game::restore`] gets the game's state, if the save has it; the
     /// chunks of a world that never streamed go into the world; and the
     /// parameters still declared take their saved values, clamped to their
@@ -218,14 +218,14 @@ impl<G: Game> Runner<G> {
     }
 
     /// Loads everything the world's stream still wants
-    /// ([`World::stream`]), without running a tick: submits, waits for the
+    /// ([`World::stream`](crate::World::stream)), without running a tick: submits, waits for the
     /// jobs and takes their results until none is left. For tests and
     /// screenshots; a world that does not stream has nothing to wait for.
     pub fn finish_loading(&mut self) {
         self.simulation.finish_loading();
     }
 
-    /// Appends the sounds the game asked for ([`World::play_sound`]) since the
+    /// Appends the sounds the game asked for ([`World::play_sound`](crate::World::play_sound)) since the
     /// last call to `out`, oldest first, and forgets them.
     ///
     /// For whoever plays them or sends them on, and for the tests of games: a
@@ -274,7 +274,7 @@ impl<G: Game> Runner<G> {
     }
 
     /// The world, read-only: what the game wrote in its ticks so far.
-    pub fn world(&self) -> &World {
+    pub fn world(&self) -> &WorldState {
         self.simulation.world()
     }
 
@@ -290,7 +290,9 @@ mod save_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ActionId, BlockDef, BlockId, Look, Setup, SoundDef, SoundId, TickInput, WorldPos};
+    use crate::{
+        ActionId, BlockDef, BlockId, Look, Setup, SoundDef, SoundId, TickInput, World, WorldPos,
+    };
     use std::cell::Cell;
 
     /// Records every input it ticks with, and the look it is presented with

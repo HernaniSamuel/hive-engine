@@ -3,15 +3,18 @@
 use std::fmt;
 use std::time::Duration;
 
+use hive_api::Declarations;
 use hive_jobs::Jobs;
 use hive_persistence::{Save, SaveFile};
+use hive_world::RegistryBuilder;
 
+use crate::convert;
 use crate::{
     ActionDef, Frame, Game, OpenError, ParamDef, PresentInput, Setup, SetupError, SoundDef,
-    SoundPlay, TextureDef, Tick, TickInput, TickRate, World,
+    SoundPlay, TextureDef, Tick, TickInput, TickRate, World, WorldState,
 };
 
-/// A [`Game`] after `init`, with the [`World`] its blocks live in, advancing
+/// A [`Game`] after `init`, with the [`WorldState`] its blocks live in, advancing
 /// one tick at a time.
 ///
 /// It knows nothing about time: whoever owns the loop decides when to call
@@ -23,7 +26,7 @@ pub struct Simulation<G: Game> {
     params: Vec<ParamDef>,
     textures: Vec<TextureDef>,
     sounds: Vec<SoundDef>,
-    world: World,
+    world: WorldState,
     /// The pool that generates the world's terrain.
     jobs: Jobs,
 }
@@ -46,7 +49,7 @@ impl<G: Game + fmt::Debug> fmt::Debug for Simulation<G> {
 impl<G: Game> Simulation<G> {
     /// Runs [`Game::init`] with a [`Setup`] for `rate`, keeps the actions,
     /// parameters, textures and sounds it declared, and makes the empty
-    /// [`World`] of the blocks it declared (ADR 0013).
+    /// [`WorldState`] of the blocks it declared (ADR 0013).
     ///
     /// # Errors
     ///
@@ -60,7 +63,9 @@ impl<G: Game> Simulation<G> {
     pub(crate) fn with_jobs(mut game: G, rate: TickRate, jobs: Jobs) -> Result<Self, SetupError> {
         let mut setup = Setup::new(rate);
         game.init(&mut setup)?;
-        Ok(Self::declared(game, setup, jobs))
+        let declared = setup.into_declarations();
+        let blocks = convert::registry(&declared.textures, &declared.blocks)?;
+        Ok(Self::declared(game, declared, blocks, jobs))
     }
 
     /// [`with_jobs`](Self::with_jobs) over a save: its block names that the
@@ -80,10 +85,11 @@ impl<G: Game> Simulation<G> {
     ) -> Result<Self, OpenError> {
         let mut setup = Setup::new(rate);
         game.init(&mut setup).map_err(OpenError::Setup)?;
-        setup
-            .add_saved_blocks(save.block_names())
-            .map_err(OpenError::Save)?;
-        let mut simulation = Self::declared(game, setup, jobs);
+        let declared = setup.into_declarations();
+        let mut blocks =
+            convert::registry(&declared.textures, &declared.blocks).map_err(OpenError::Setup)?;
+        convert::add_saved_blocks(&mut blocks, save.block_names()).map_err(OpenError::Save)?;
+        let mut simulation = Self::declared(game, declared, blocks, jobs);
         if has_state {
             simulation
                 .game
@@ -94,16 +100,16 @@ impl<G: Game> Simulation<G> {
         Ok(simulation)
     }
 
-    /// The simulation of a game whose `init` declared what `setup` holds.
-    fn declared(game: G, setup: Setup, jobs: Jobs) -> Self {
-        let declared = setup.into_parts();
+    /// The simulation of a game whose `init` declared `declared`, with the
+    /// registry of its blocks.
+    fn declared(game: G, declared: Declarations, blocks: RegistryBuilder, jobs: Jobs) -> Self {
         Self {
             game,
             tick: Tick(0),
             actions: declared.actions,
             params: declared.params,
             textures: declared.textures,
-            world: World::new(declared.blocks, &jobs).with_sounds(declared.sounds.len()),
+            world: WorldState::new(blocks.build(), &jobs).with_sounds(declared.sounds.len()),
             sounds: declared.sounds,
             jobs,
         }
@@ -132,7 +138,7 @@ impl<G: Game> Simulation<G> {
     pub fn step(&mut self, input: &TickInput) {
         self.world.receive_chunks();
         self.world.clear_moves();
-        self.game.tick(input, &mut self.world);
+        self.game.tick(input, &mut World::new(&mut self.world));
         self.world.update_stream();
         self.tick = Tick(self.tick.0 + 1);
     }
@@ -202,7 +208,7 @@ impl<G: Game> Simulation<G> {
     }
 
     /// The world, read-only: what the game wrote in its ticks so far.
-    pub fn world(&self) -> &World {
+    pub fn world(&self) -> &WorldState {
         &self.world
     }
 
@@ -353,7 +359,10 @@ mod tests {
             let moved: Vec<f32> = heights(&sim);
             (moved, sim.world().contacts().to_vec())
         };
-        assert_eq!(step(0), (vec![3.0, 8.0], vec![WorldPos::new(0, 0, 0)]));
+        assert_eq!(
+            step(0),
+            (vec![3.0, 8.0], vec![hive_world::WorldPos::new(0, 0, 0)])
+        );
         assert_eq!(step(1), (vec![5.0], vec![]));
         assert_eq!(step(2), (vec![], vec![]));
     }

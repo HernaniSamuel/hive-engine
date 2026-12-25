@@ -1,10 +1,12 @@
-//! What a game says to the engine about itself, beyond what it declares: when
-//! it cannot restore its saved state.
+//! The trait a game implements, and what it says when it cannot restore its
+//! saved state.
 
 use std::fmt;
 
+use crate::{Frame, PresentInput, Setup, SetupError, TickInput, World};
+
 /// Why a game could not take back the state it saved
-/// (`Game::restore`), in its own words. The save then does not open and
+/// ([`Game::restore`]), in its own words. The save then does not open and
 /// stays as it was.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RestoreError(pub String);
@@ -16,3 +18,71 @@ impl fmt::Display for RestoreError {
 }
 
 impl std::error::Error for RestoreError {}
+
+/// A game: its state, how it advances, and how it looks.
+///
+/// The entry points are fixed and take plain data (ADR 0003), so that
+/// from M12 a game can live in a hot-reloadable WebAssembly module and the
+/// engine calls it the same way. Until then the game keeps all its state in
+/// `self`, including the values of the previous tick it needs to interpolate.
+pub trait Game: 'static {
+    /// Called once, before the first tick: declares the game's actions
+    /// ([`Setup::action`]), parameters ([`Setup::param`]), textures
+    /// ([`Setup::texture`]), blocks ([`Setup::block`]) and sounds
+    /// ([`Setup::sound`]) and keeps the [`ActionId`](crate::ActionId)s,
+    /// [`ParamId`](crate::ParamId)s, [`TextureId`](crate::TextureId)s,
+    /// [`BlockId`](crate::BlockId)s and [`SoundId`](crate::SoundId)s.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`SetupError`] of a declaration, which stops the game
+    /// from starting.
+    fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError>;
+
+    /// Advances the simulation by one tick, given that tick's input and the
+    /// world, which the engine owns (ADR 0013).
+    ///
+    /// This is the only place game state changes, and the only place a game
+    /// reads or writes blocks. It must not depend on the time of the machine:
+    /// ticks must give the same result for the same input and the same world.
+    fn tick(&mut self, input: &TickInput, world: &mut World);
+
+    /// Describes how the game looks now, for presentation.
+    ///
+    /// `input.alpha`, in `[0, 1)`, is how far the present lies between the
+    /// previous tick (0) and the latest one (1). `input.look` is the mouse
+    /// motion since the latest tick's input was taken, which the next tick
+    /// will receive: show the view as the latest orientation plus that motion,
+    /// through the same function the tick uses, and do not interpolate
+    /// orientation (ADR 0009). It takes `&self`: presentation reads the state
+    /// and never changes it.
+    fn present(&self, input: &PresentInput, frame: &mut Frame);
+
+    /// Appends the game's own state to `out`, which is empty, for the save
+    /// (ADR 0032). The engine calls it between ticks, whenever it saves
+    /// (`Runner::save`); the world's blocks and the
+    /// parameters are saved by the engine and have no place here.
+    ///
+    /// Only the game reads these bytes, so it encodes them explicitly, with a
+    /// version of its own, and names blocks by name, since ids change between
+    /// runs. By default it saves nothing.
+    fn save(&self, out: &mut Vec<u8>) {
+        let _ = out;
+    }
+
+    /// Takes back the state [`save`](Self::save) wrote, in this run or an
+    /// earlier one, of this version of the game or an earlier one. Called
+    /// once, after [`init`](Self::init) and before the first tick, only when
+    /// the save holds the game's state
+    /// (`Runner::open`). By default it ignores the
+    /// bytes.
+    ///
+    /// # Errors
+    ///
+    /// A [`RestoreError`] if the bytes cannot be used; the save then does not
+    /// open and stays as it was.
+    fn restore(&mut self, saved: &[u8]) -> Result<(), RestoreError> {
+        let _ = saved;
+        Ok(())
+    }
+}

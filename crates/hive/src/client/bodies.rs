@@ -9,8 +9,9 @@ use hive_diagnostics::{Settings, SettingsVisitor};
 use hive_render::SceneBox;
 
 use super::target::{outline, outline_block, target_box};
+use crate::convert::api_pos;
 use crate::world::MoveRecord;
-use crate::{Frame, World};
+use crate::{Frame, WorldState};
 
 /// The color of a moved box, linear RGB (yellow, the M9 plan's).
 const MOVED: [f32; 3] = [1.0, 0.8, 0.0];
@@ -24,7 +25,7 @@ const CONTACT: [f32; 3] = [1.0, 0.0, 0.0];
 /// what is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct PhysicsSettings {
-    /// Outline the boxes [`World::move_box`] moved in the latest tick and the
+    /// Outline the boxes [`WorldState::move_box`] moved in the latest tick and the
     /// blocks that stopped them.
     pub(super) collision_boxes: bool,
 }
@@ -48,7 +49,7 @@ impl Settings for PhysicsSettings {
 /// `alpha` is the clock's, the one the game was presented with, so that a
 /// camera interpolated the same way does not tremble against its box.
 pub(super) fn outline_boxes(
-    world: &World,
+    world: &WorldState,
     frame: &Frame,
     settings: PhysicsSettings,
     alpha: f32,
@@ -61,7 +62,7 @@ pub(super) fn outline_boxes(
             world
                 .contacts()
                 .iter()
-                .map(|&block| outline_block(block, CONTACT)),
+                .map(|&block| outline_block(api_pos(block), CONTACT)),
         );
     }
     boxes.extend(target_box(world, frame));
@@ -94,7 +95,7 @@ mod tests {
 
     /// A world with a floor block at the origin, on which one box has just
     /// been dropped from half a block up.
-    fn world() -> World {
+    fn world() -> WorldState {
         let mut builder = RegistryBuilder::new();
         let stone = builder
             .register(
@@ -106,8 +107,10 @@ mod tests {
                 },
             )
             .unwrap();
-        let mut world = World::new(builder.build(), &Jobs::inline());
-        world.set_block(WorldPos::new(0, 0, 0), stone).unwrap();
+        let mut world = WorldState::new(builder.build(), &Jobs::inline());
+        world
+            .set_block(WorldPos::new(0, 0, 0), crate::convert::api_block(stone))
+            .unwrap();
         world.move_box(&BoxMove {
             position: Vec3::new(0.5, 1.5, 0.5),
             size: Vec3::new(0.5, 2.0, 0.25),

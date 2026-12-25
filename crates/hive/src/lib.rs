@@ -6,9 +6,10 @@
 //!
 //! # What it does
 //!
-//! - The types of the Game API that need no engine crate (input, parameters,
-//!   frame, sounds, declarations, [`TickRate`], [`RestoreError`], [`texture!`]
-//!   and [`sound!`]) come from `hive-api` (ADR 0035) and are re-exported here.
+//! - The types of the Game API come from `hive-api` (ADR 0035) and are
+//!   re-exported here. This crate implements the trait [`Host`] behind
+//!   [`World`] with [`WorldState`], converting the API's types to the engine
+//!   crates' and checking every id a game gives.
 //! - The **Game API**: the [`Game`] trait, [`Setup`] (where a game declares its
 //!   actions, parameters, textures, blocks and sounds), [`World`] (the blocks,
 //!   which the engine owns and a game reads and writes in [`Game::tick`], ADR
@@ -37,9 +38,9 @@
 //! - **Blocks** (ADR 0012): the engine ships none except `hive:air`; a game
 //!   declares each with [`Setup::block`] and a [`BlockDef`] (name, debug color
 //!   and textures) in [`Game::init`], gets its [`BlockId`], and after `init` the
-//!   registry is frozen. [`Simulation`] makes the [`World`] from it and passes
-//!   it to every [`Game::tick`]; [`Simulation::world`] and [`Runner::world`]
-//!   read it back.
+//!   registry is frozen. [`Simulation`] makes the [`WorldState`] from it and
+//!   passes a [`World`] over it to every [`Game::tick`]; [`Simulation::world`]
+//!   and [`Runner::world`] read it back.
 //! - **Terrain** (ADR 0025): in a tick a game asks with [`World::stream`] for
 //!   the terrain around the centre of a [`StreamArea`], described by a
 //!   [`WorldGenDef`] (a seed and a [`TerrainDef`], which names the game's
@@ -137,9 +138,8 @@
 mod client;
 mod clock;
 mod collector;
-mod game;
+mod convert;
 mod runner;
-mod setup;
 mod simulation;
 mod sound;
 mod streaming;
@@ -152,22 +152,22 @@ pub use client::{
 };
 pub use clock::FixedClock;
 pub use collector::InputCollector;
-pub use game::Game;
 pub use hive_api::{
-    ActionDef, ActionId, ActionSet, Button, Camera, Color, Cube, Frame, Look, Loudness,
-    ParamChanges, ParamDef, ParamId, PlayError, PresentInput, RestoreError, SoundDef, SoundId,
-    SoundPlay, Target, TextureDef, Tick, TickInput, TickRate, math, sound, texture,
+    ActionDef, ActionId, ActionSet, BlockDef, BlockId, BlockTextures, BoxMove, Button, CHUNK_SIZE,
+    Camera, ChunkPos, Color, Cube, EditError, Frame, Game, Host, LocalPos, Look, Loudness,
+    MoveStart, Moved, ParamChanges, ParamDef, ParamId, PlayError, PresentInput, Ray, RayHit,
+    RestoreError, Setup, SetupError, SoundDef, SoundId, SoundPlay, StreamArea, StreamError, Target,
+    TerrainDef, TextureDef, TextureId, Tick, TickInput, TickRate, World, WorldGenDef, WorldPos,
+    math, sound, texture,
 };
 #[cfg(feature = "client")]
 pub use hive_assets::{SoundError, TextureError};
 pub use hive_persistence::{SaveError, SaveFile};
-pub use hive_physics::{BoxMove, MoveStart, Moved, Ray, RayHit};
 #[cfg(feature = "client")]
 pub use hive_platform::storage::{SaveName, SaveNameError};
-pub use hive_world::{BlockId, BlockTextures, CHUNK_SIZE, ChunkPos, LocalPos, TextureId, WorldPos};
-pub use hive_worldgen::{TerrainDef, WorldGenDef};
 pub use runner::{OpenError, Runner};
-pub use setup::{BlockDef, Setup, SetupError};
 pub use simulation::Simulation;
-pub use streaming::{StreamArea, StreamError};
-pub use world::{EditError, World};
+pub use world::WorldState;
+
+// The API says its chunks are the engine's.
+const _: () = assert!(CHUNK_SIZE == hive_world::CHUNK_SIZE);

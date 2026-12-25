@@ -526,7 +526,7 @@ mod tests {
 
         fn tick(&mut self, _input: &TickInput, world: &mut crate::World) {
             // The one block declared has the id after air's.
-            let stone = world.inner().registry().id("test:stone").expect("declared");
+            let stone = crate::BlockId::new(1);
             let def = crate::WorldGenDef {
                 seed: 1,
                 terrain: crate::TerrainDef {
@@ -1340,7 +1340,7 @@ mod tests {
 
         fn tick(&mut self, _input: &TickInput, world: &mut crate::World) {
             // The one block declared has the id after air's.
-            let floor = world.inner().registry().id("test:floor").expect("declared");
+            let floor = crate::BlockId::new(1);
             let edits: Vec<_> = (0..5)
                 .flat_map(|x| (0..5).map(move |z| (crate::WorldPos::new(x, 0, z), floor)))
                 .collect();

@@ -314,8 +314,8 @@ mod tests {
     use super::*;
     use crate::streaming::terrain_record;
     use crate::{
-        BlockDef, BlockId, ChunkPos, Frame, PresentInput, RestoreError, Setup, SetupError,
-        StreamArea, TerrainDef, TickInput, World, WorldGenDef, WorldPos,
+        BlockDef, BlockId, Frame, PresentInput, RestoreError, Setup, SetupError, StreamArea,
+        TerrainDef, TickInput, World, WorldGenDef, WorldPos,
     };
 
     /// What the fake storage was asked to do, and what it answers.
@@ -613,9 +613,17 @@ mod tests {
         let mut save = Save::new();
         let old = save.terrain(TerrainRecord {
             generator: GENERATOR_VERSION + 1,
-            ..terrain_record(&solid(1, stone), registry)
+            ..terrain_record(
+                &crate::convert::engine_world_gen(registry, &solid(1, stone)).unwrap(),
+                registry,
+            )
         });
-        save.set_chunk(old, ChunkPos::new(0, 0, 0).unwrap(), None, registry);
+        save.set_chunk(
+            old,
+            hive_world::ChunkPos::new(0, 0, 0).unwrap(),
+            None,
+            registry,
+        );
         save.set_state(Vec::new(), Vec::new());
         let files = save
             .take_changes()

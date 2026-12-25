@@ -3,7 +3,7 @@
 //! out of date: up to [`EDIT_MESHES_PER_FRAME`] of them are meshed on the
 //! frame's thread, so that an edit is drawn by the next frame (ADR 0023).
 //! Those are told from what streaming brought by version
-//! ([`World::arrived`](crate::World::arrived)).
+//! ([`World::arrived`](crate::WorldState::arrived)).
 //!
 //! A chunk is meshed once it and its six neighbours are loaded, stale or not,
 //! so that the faces at a border are decided once and not drawn and then
@@ -72,7 +72,7 @@ pub(super) struct Streamed {
     /// frame made of them: its result is dropped.
     overtaken: BTreeSet<ChunkPos>,
     /// The number of the world's changes the entries and `pending` answer to
-    /// ([`World::change_count`](crate::World::change_count)); `None` before
+    /// ([`World::change_count`](crate::WorldState::change_count)); `None` before
     /// the first pass.
     read: Option<u64>,
     /// The centre `pending` is sorted around.
@@ -142,7 +142,7 @@ fn neighbour(pos: ChunkPos, face: Face) -> Option<ChunkPos> {
 
 /// Whether the chunk at `pos` and its six neighbours are loaded. A neighbour
 /// past the edge of the world has nothing to wait for, so counts as loaded.
-fn surrounded(world: &crate::World, pos: ChunkPos) -> bool {
+fn surrounded(world: &crate::WorldState, pos: ChunkPos) -> bool {
     world.is_chunk_loaded(pos)
         && Face::ALL.into_iter().all(|face| {
             neighbour(pos, face).is_none_or(|neighbour| world.is_chunk_loaded(neighbour))
@@ -152,7 +152,11 @@ fn surrounded(world: &crate::World, pos: ChunkPos) -> bool {
 /// For each of the versions `seen` of the chunk at `pos`, whether it is above
 /// the world's version when the chunk it comes from arrived: only a write of
 /// the game's can be (ADR 0023).
-fn written_since_arrival(world: &crate::World, pos: ChunkPos, seen: SeenVersions) -> [bool; 7] {
+fn written_since_arrival(
+    world: &crate::WorldState,
+    pos: ChunkPos,
+    seen: SeenVersions,
+) -> [bool; 7] {
     let mut sources = [Some(pos); 7];
     for (source, face) in sources[1..].iter_mut().zip(Face::ALL) {
         *source = neighbour(pos, face);
@@ -177,7 +181,7 @@ impl ChunkCache {
     /// any) and `jobs.in_flight` (generating and meshing).
     pub(super) fn update_streamed(
         &mut self,
-        world: &crate::World,
+        world: &crate::WorldState,
         center: ChunkPos,
         budget: usize,
         metrics: &mut Metrics,
@@ -193,7 +197,7 @@ impl ChunkCache {
     /// [`update_streamed`](Self::update_streamed), once for all of them.
     pub(super) fn finish_streamed(
         &mut self,
-        world: &crate::World,
+        world: &crate::WorldState,
         center: ChunkPos,
         metrics: &mut Metrics,
     ) -> usize {
@@ -210,7 +214,7 @@ impl ChunkCache {
         taken.built
     }
 
-    fn record(&self, world: &crate::World, taken: &Taken, metrics: &mut Metrics) {
+    fn record(&self, world: &crate::WorldState, taken: &Taken, metrics: &mut Metrics) {
         metrics.gauge(MESH_CHUNKS, taken.built as u64);
         if let Some(time) = taken.time {
             metrics.record(MESH, time);
@@ -228,7 +232,13 @@ impl ChunkCache {
         self.streamed.read.is_some()
     }
 
-    fn pass(&mut self, world: &crate::World, center: ChunkPos, budget: usize, taken: &mut Taken) {
+    fn pass(
+        &mut self,
+        world: &crate::WorldState,
+        center: ChunkPos,
+        budget: usize,
+        taken: &mut Taken,
+    ) {
         while taken.bytes < budget {
             let Some(finished) = self.streamed.group.try_next() else {
                 break;
@@ -246,7 +256,7 @@ impl ChunkCache {
     /// But not over a mesh that shows the world as it is now. A neighbour that
     /// came and went while the job ran leaves the chunk as its entry has it,
     /// so it is not listed, and nothing would replace the older mesh.
-    fn accept(&mut self, world: &crate::World, finished: Finished<Meshed>, taken: &mut Taken) {
+    fn accept(&mut self, world: &crate::WorldState, finished: Finished<Meshed>, taken: &mut Taken) {
         let Meshed { pos, seen, mesh } = finished.value;
         self.streamed.in_flight.remove(&pos);
         *taken.time.get_or_insert_default() += finished.time;
@@ -287,7 +297,7 @@ impl ChunkCache {
     /// Brings `pending` and the entries up to what changed in the world since
     /// the last call, and sorts `pending` if that rechecked a chunk or the
     /// centre moved.
-    fn refresh(&mut self, world: &crate::World, center: ChunkPos) {
+    fn refresh(&mut self, world: &crate::WorldState, center: ChunkPos) {
         let read = world.change_count();
         let changes = self
             .streamed
@@ -316,7 +326,7 @@ impl ChunkCache {
 
     /// Looks at every chunk of the world, and drops the entry of every one it
     /// does not hold.
-    fn scan(&mut self, world: &crate::World) {
+    fn scan(&mut self, world: &crate::WorldState) {
         #[cfg(test)]
         {
             self.streamed.scans += 1;
@@ -332,7 +342,11 @@ impl ChunkCache {
     /// Looks again at each of `changes` and its six neighbours, which are all
     /// a change to a chunk can put out of date, or make ready or not. Says
     /// whether there was any.
-    fn recheck(&mut self, world: &crate::World, changes: impl Iterator<Item = ChunkPos>) -> bool {
+    fn recheck(
+        &mut self,
+        world: &crate::WorldState,
+        changes: impl Iterator<Item = ChunkPos>,
+    ) -> bool {
         let mut positions = Vec::new();
         for pos in changes {
             positions.push(pos);
@@ -360,7 +374,7 @@ impl ChunkCache {
     /// if the world holds none, and if it is surrounded and out of date, gives
     /// it its empty mesh when buried or lists it otherwise. One not surrounded
     /// keeps what it has.
-    fn check(&mut self, world: &crate::World, pos: ChunkPos) {
+    fn check(&mut self, world: &crate::WorldState, pos: ChunkPos) {
         let inner = world.inner();
         let Some(chunk) = inner.chunk(pos) else {
             self.entries.remove(&pos);
@@ -397,7 +411,7 @@ impl ChunkCache {
     /// Meshes on this thread the pending chunks a write of the game's put out
     /// of date, nearest first, up to [`EDIT_MESHES_PER_FRAME`], and takes them
     /// off the list.
-    fn mesh_edits(&mut self, world: &crate::World, taken: &mut Taken) {
+    fn mesh_edits(&mut self, world: &crate::WorldState, taken: &mut Taken) {
         let stopwatch = Stopwatch::start();
         let mut meshed = 0;
         let mut pending = std::mem::take(&mut self.streamed.pending);
@@ -420,7 +434,7 @@ impl ChunkCache {
     /// the game's, or, with no geometry yet, the game wrote to the chunk
     /// itself. A chunk that streaming brought and that is not drawn is left to
     /// the jobs, even beside an edited one (ADR 0023).
-    fn mesh_edit(&mut self, world: &crate::World, pos: ChunkPos) -> bool {
+    fn mesh_edit(&mut self, world: &crate::WorldState, pos: ChunkPos) -> bool {
         let Some(view) = ChunkView::new(world.inner(), &self.table, pos) else {
             return false;
         };
@@ -451,7 +465,7 @@ impl ChunkCache {
     }
 
     /// Submits jobs for the pending chunks, up to [`MAX_MESHING`] in flight.
-    fn submit(&mut self, world: &crate::World) {
+    fn submit(&mut self, world: &crate::WorldState) {
         let mut pending = std::mem::take(&mut self.streamed.pending);
         pending.retain(|&(pos, _)| {
             if self.streamed.in_flight.len() >= MAX_MESHING
@@ -484,20 +498,20 @@ mod tests {
     use hive_diagnostics::Instant;
     use hive_mesh::BlockTable;
     use hive_render::{ChunkGeometry, SceneChunk};
-    use hive_world::{BlockId, BlockProperties, RegistryBuilder, WorldPos};
-    use hive_worldgen::{TerrainDef, WorldGenDef};
+    use hive_world::{BlockProperties, RegistryBuilder};
 
     use super::*;
-    use crate::StreamArea;
     use crate::client::drawing::ChunkSettings;
     use crate::client::panel::CHUNKS;
+    use crate::convert::api_block;
+    use crate::{BlockId, StreamArea, TerrainDef, WorldGenDef, WorldPos};
 
     /// A streamed world and its cache, on two inline pools, so that a test
     /// decides when a chunk is generated and when it is meshed.
     struct Fixture {
         world_jobs: Jobs,
         mesh_jobs: Jobs,
-        world: crate::World,
+        world: crate::WorldState,
         cache: ChunkCache,
         rocks: [BlockId; 2],
     }
@@ -587,14 +601,14 @@ mod tests {
                     opaque: true,
                     textures: None,
                 };
-                builder.register(name, properties).expect("a new name")
+                api_block(builder.register(name, properties).expect("a new name"))
             });
             let registry = builder.build();
             let world_jobs = Jobs::inline();
             let mesh_jobs = Jobs::inline();
             let cache = ChunkCache::new(&registry, &mesh_jobs);
             Self {
-                world: crate::World::new(registry, &world_jobs),
+                world: crate::WorldState::new(registry, &world_jobs),
                 world_jobs,
                 mesh_jobs,
                 cache,

@@ -95,7 +95,7 @@ pub enum Button {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Tick(pub u64);
 
-/// A handle to an action a game declared with `Setup::action`.
+/// A handle to an action a game declared with [`Setup::action`](crate::Setup::action).
 ///
 /// The engine hands them out in declaration order, from 0. One can be made
 /// from any number, and every number is a valid bit of an [`ActionSet`].
@@ -215,7 +215,7 @@ impl Loudness {
     }
 }
 
-/// What `Game::present` receives besides the frame to
+/// What [`Game::present`](crate::Game::present) receives besides the frame to
 /// fill (ADR 0009).
 ///
 /// Plain data, so later present-only inputs (a cursor position, the window's

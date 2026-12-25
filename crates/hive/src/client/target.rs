@@ -4,7 +4,7 @@
 
 use hive_render::SceneBox;
 
-use crate::{Frame, Ray, World, WorldPos};
+use crate::{Frame, Ray, WorldPos, WorldState};
 
 /// How far an outline stands off each face of what it is around, in blocks. Lines
 /// cannot have a depth bias in WebGPU, so the box is made larger for its edges
@@ -16,8 +16,8 @@ const MARGIN: f32 = 0.002;
 /// the view of its camera, within the reach of its target.
 ///
 /// `None` if the frame names no target, or the ray meets no block (see
-/// [`World::raycast`]). With the camera inside a block, that block is it.
-pub(super) fn target_box(world: &World, frame: &Frame) -> Option<SceneBox> {
+/// [`WorldState::raycast`]). With the camera inside a block, that block is it.
+pub(super) fn target_box(world: &WorldState, frame: &Frame) -> Option<SceneBox> {
     let target = frame.target?;
     let hit = world.raycast(&Ray {
         origin: frame.camera.position,
@@ -53,7 +53,7 @@ mod tests {
     use hive_world::{BlockProperties, RegistryBuilder};
 
     /// A world with one block at `pos`.
-    fn world(pos: WorldPos) -> World {
+    fn world(pos: WorldPos) -> WorldState {
         let mut builder = RegistryBuilder::new();
         let stone = builder
             .register(
@@ -65,8 +65,10 @@ mod tests {
                 },
             )
             .unwrap();
-        let mut world = World::new(builder.build(), &Jobs::inline());
-        world.set_block(pos, stone).unwrap();
+        let mut world = WorldState::new(builder.build(), &Jobs::inline());
+        world
+            .set_block(pos, crate::convert::api_block(stone))
+            .unwrap();
         world
     }
 

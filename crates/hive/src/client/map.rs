@@ -114,7 +114,7 @@ impl ChunkMap {
     /// meshed when it was nearer, is on the screen. It has nothing to draw when
     /// the world does not hold it, which is air, or when that geometry is
     /// empty. Only the chunks shown are looked up.
-    pub(super) fn new(world: &crate::World, cache: &ChunkCache) -> Option<Self> {
+    pub(super) fn new(world: &crate::WorldState, cache: &ChunkCache) -> Option<Self> {
         let cells = |statuses: Vec<ChunkStatus>| {
             statuses
                 .into_iter()
@@ -140,7 +140,7 @@ impl ChunkMap {
 }
 
 /// The state of the chunk at `pos`, which is loaded.
-fn loaded_state(world: &crate::World, cache: &ChunkCache, pos: ChunkPos) -> State {
+fn loaded_state(world: &crate::WorldState, cache: &ChunkCache, pos: ChunkPos) -> State {
     if world.inner().chunk(pos).is_none() {
         return State::Nothing;
     }
@@ -218,11 +218,12 @@ mod tests {
     use hive_diagnostics::Metrics;
     use hive_jobs::Jobs;
     use hive_render::egui::{Pos2, RawInput, Shape};
-    use hive_world::{BlockId, BlockProperties, RegistryBuilder, WorldPos};
+    use hive_world::{BlockProperties, RegistryBuilder};
 
     use super::*;
     use crate::client::drawing::ChunkSettings;
-    use crate::{StreamArea, TerrainDef, WorldGenDef};
+    use crate::convert::api_block;
+    use crate::{BlockId, StreamArea, TerrainDef, WorldGenDef, WorldPos};
 
     /// The view distance of the tests: the map reaches 4 chunks.
     const RADIUS: u32 = 2;
@@ -233,7 +234,7 @@ mod tests {
     struct Fixture {
         world_jobs: Jobs,
         mesh_jobs: Jobs,
-        world: crate::World,
+        world: crate::WorldState,
         cache: ChunkCache,
         rock: BlockId,
     }
@@ -254,11 +255,11 @@ mod tests {
             let mesh_jobs = Jobs::inline();
             let cache = ChunkCache::new(&registry, &mesh_jobs);
             Self {
-                world: crate::World::new(registry, &world_jobs),
+                world: crate::WorldState::new(registry, &world_jobs),
                 world_jobs,
                 mesh_jobs,
                 cache,
-                rock,
+                rock: api_block(rock),
             }
         }
 

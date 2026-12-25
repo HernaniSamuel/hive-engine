@@ -341,6 +341,14 @@ impl BlockRegistry {
         self.by_name.get(name).copied()
     }
 
+    /// The id of the block at position `index`, where 0 is `hive:air`, or
+    /// `None` past the last: how a number from outside the engine, such as a
+    /// game's id, becomes a [`BlockId`] of this registry.
+    pub fn id_at(&self, index: usize) -> Option<BlockId> {
+        // Below `len`, which is at most 65 536, so it fits.
+        (index < self.blocks.len()).then_some(BlockId(index as u16))
+    }
+
     /// The name of a texture, or `None` if `id` is not one of this
     /// registry's.
     pub fn texture_name(&self, id: TextureId) -> Option<&str> {
@@ -432,6 +440,14 @@ mod tests {
         let dirt = builder.register("game:dirt", GREEN).unwrap();
         assert_eq!((stone.index(), dirt.index()), (1, 2));
         assert_eq!(builder.build().len(), 3);
+    }
+
+    #[test]
+    fn an_id_is_given_for_a_number_of_a_block_and_no_other() {
+        let registry = RegistryBuilder::new().build();
+        assert_eq!(registry.id_at(0), Some(BlockId::AIR));
+        assert_eq!(registry.id_at(1), None);
+        assert_eq!(registry.id_at(usize::MAX), None);
     }
 
     #[test]

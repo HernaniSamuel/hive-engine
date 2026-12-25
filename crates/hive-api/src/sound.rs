@@ -13,7 +13,7 @@ pub const MAX_SOUNDS: usize = 1024;
 ///
 /// [`sound!`](crate::sound!) builds one from a file of the game's crate.
 ///
-/// `Setup::sound` checks the name and the number of
+/// [`Setup::sound`](crate::Setup::sound) checks the name and the number of
 /// sounds, not the file, and a headless build never looks at it. A sound that
 /// can be played is a WAV file of 16-bit PCM with one channel, at 8000 to
 /// 96 000 Hz, holding at least one sample.
@@ -25,14 +25,14 @@ pub struct SoundDef {
     pub wav: Vec<u8>,
 }
 
-/// A declared sound, as `Setup::sound` numbers them:
+/// A declared sound, as [`Setup::sound`](crate::Setup::sound) numbers them:
 /// from 0, in declaration order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SoundId(u16);
 
 impl SoundId {
     /// The handle of the sound at position `index` of the declarations. One
-    /// can be made from any number; `World::play_sound` refuses an id past the
+    /// can be made from any number; [`World::play_sound`](crate::World::play_sound) refuses an id past the
     /// declared sounds.
     pub const fn new(index: u16) -> Self {
         Self(index)
@@ -46,7 +46,7 @@ impl SoundId {
 }
 
 /// A request to play a sound once, made with
-/// `World::play_sound`.
+/// [`World::play_sound`](crate::World::play_sound).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SoundPlay {
     /// The sound.
@@ -60,7 +60,7 @@ pub struct SoundPlay {
     pub pitch: f32,
 }
 
-/// Why `World::play_sound` refused a request.
+/// Why [`World::play_sound`](crate::World::play_sound) refused a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayError {
     /// The id is past the sounds this game declared.
