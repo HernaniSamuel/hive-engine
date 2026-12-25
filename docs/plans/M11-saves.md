@@ -338,7 +338,7 @@ and the declared lock were compiled for `wasm32-unknown-unknown` while planning,
     does.
 
 ## 4. feat(hive): save and open a world
-- Status: todo
+- Status: done
 - Changes: `hive` (`game.rs`, `runner.rs`, `simulation.rs`, `setup.rs`, `collector.rs`,
   `lib.rs`); ARCHITECTURE.md, contract 6 and "Simulation and presentation", where the
   registry now freezes after a save's missing blocks are added.
@@ -346,6 +346,34 @@ and the declared lock were compiled for `wasm32-unknown-unknown` while planning,
   their names; a block no longer declared is magenta, is saved with its name and comes back
   when declared; parameters clamped or forgotten; a refused `restore` is an error; a second
   `save` with nothing changed gives no file; all of it builds without `client`.
+- Decisions:
+  - `OpenError` is in `runner.rs`, beside `Runner::open`; `RestoreError` in `game.rs`, beside
+    `Game::restore`. `RestoreError` displays the game's words alone, and `OpenError` puts
+    "the game could not restore its state" before them.
+  - `Runner::open` knows the save had a game state by a file named `world.hive` among those
+    given, since `Save::state` is empty both without one and for a game that saves nothing. The
+    name is repeated in `hive` as a constant: it is part of the format, and `Save::open` refuses
+    a file whose name and content disagree.
+  - `Runner::new` does not go through `open` as the Design's wording has it: both share
+    `Simulation::declared`, so `new` keeps returning `SetupError` with no error that cannot
+    happen to map. The behaviour is the same.
+  - `Simulation::open` is crate-private: the Design names only the `Runner`'s.
+  - The saved blocks are added by `Setup::add_saved_blocks`, on the builder before it is frozen,
+    so `Declared` still holds a finished registry. `hive:air` is skipped by name, and a name the
+    game declared is found by the registry refusing it, so a full registry still opens a save
+    that needs no new block.
+  - Parameters are matched by name in `InputCollector::restore_params`, through `set_param`, so
+    clamping and the refusal of NaN are those of a tool. `Runner::save` takes the collector's
+    values (`named_values`), which include a change no tick has seen yet.
+  - `Streaming::keep_all` panics if an unsaved chunk of a streamed world is not loaded, rather
+    than skipping it: `unload` and `store` save it before it goes, so that would be a bug that
+    loses an edit.
+  - The tests are in `runner/save_tests.rs`, since they need the registry's names (crate
+    private) and `runner.rs` is already long. The one game there is told what to write through a
+    shared desk, as a test cannot reach the game inside a `Runner` mutably. The limit of blocks
+    is tested in `setup.rs`.
+  - `SaveName` is not re-exported yet: it is `hive-platform`'s, of step 5.
+  - The list of headless dependencies in `lib.rs` lacked `hive-persistence` since step 3; added.
 
 ## 5. feat(platform): store saves
 - Status: todo

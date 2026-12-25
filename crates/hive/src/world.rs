@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use glam::Vec3;
 use hive_jobs::Jobs;
-use hive_persistence::Save;
+use hive_persistence::{Save, SaveFile, TerrainId};
 use hive_physics::{BoxMove, MoveStart, Moved, Ray, RayHit};
 use hive_world::{BlockId, BlockRegistry, ChunkPos, WorldError, WorldPos};
 use hive_worldgen::WorldGenDef;
@@ -111,6 +111,31 @@ impl World {
     pub(crate) fn with_sounds(mut self, declared: usize) -> Self {
         self.sounds = SoundRequests::new(declared);
         self
+    }
+
+    /// Makes `save` the world's, and puts the chunks of a world that never
+    /// streamed into the world. For a new world, before the first tick; the
+    /// registry must hold every name of `save`'s chunks.
+    pub(crate) fn open_save(&mut self, save: Save) {
+        for (pos, chunk) in save.chunks(TerrainId::WRITTEN) {
+            let blocks = chunk.decode(self.inner.registry());
+            self.inner
+                .replace_chunk(pos, &blocks)
+                .expect("decoded blocks are of this registry");
+        }
+        self.save = save;
+    }
+
+    /// Encodes the chunks written since the last call, keeps `game` and
+    /// `params` as the state, and returns the files of the save that changed.
+    pub(crate) fn save_changes(
+        &mut self,
+        game: Vec<u8>,
+        params: Vec<(String, f32)>,
+    ) -> Vec<SaveFile> {
+        self.streaming.keep_all(&self.inner, &mut self.save);
+        self.save.set_state(game, params);
+        self.save.take_changes()
     }
 
     /// Moves the sounds asked for to the end of `out`, oldest first.

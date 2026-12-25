@@ -6,7 +6,7 @@
 //! The edits live in a [`Save`], which the [`World`](crate::World) owns and
 //! hands in. A chunk the game wrote to is *unsaved*, held only by the world,
 //! until it is encoded into the `Save` under the terrain it was loaded with:
-//! when it unloads or a result replaces it.
+//! when it unloads, when a result replaces it, and when the world is saved.
 //!
 //! Nothing here reads a clock. *What* a chunk holds depends only on the
 //! request and on the edits; *when* it arrives depends on the machine, since it
@@ -501,6 +501,22 @@ impl Streaming {
         terrain: TerrainId,
     ) {
         if self.unsaved.remove(&pos) {
+            save.set_chunk(terrain, pos, world.chunk(pos), world.registry());
+        }
+    }
+
+    /// Encodes every unsaved chunk of `world` into `save`, each under the
+    /// terrain it was loaded with, or [`TerrainId::WRITTEN`] without a request.
+    pub(crate) fn keep_all(&mut self, world: &hive_world::World, save: &mut Save) {
+        for pos in std::mem::take(&mut self.unsaved) {
+            let terrain = if self.request.is_none() {
+                TerrainId::WRITTEN
+            } else {
+                self.loaded
+                    .get(&pos)
+                    .expect("an unsaved chunk is loaded: it is saved as it leaves")
+                    .terrain
+            };
             save.set_chunk(terrain, pos, world.chunk(pos), world.registry());
         }
     }

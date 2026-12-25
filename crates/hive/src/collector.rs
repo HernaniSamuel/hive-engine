@@ -181,6 +181,27 @@ impl InputCollector {
         self.values[id.index()]
     }
 
+    /// Sets the parameters of `saved`, by name, as
+    /// [`set_param`](Self::set_param) does: clamped to the range declared now.
+    /// A name no parameter has is forgotten.
+    pub(crate) fn restore_params(&mut self, saved: &[(String, f32)]) {
+        for (name, value) in saved {
+            if let Some(index) = self.params.iter().position(|p| &p.name == name) {
+                // `index` is below 32: `new` checked it.
+                self.set_param(ParamId::new(index as u8), *value);
+            }
+        }
+    }
+
+    /// Every parameter's name and current value, as a save keeps them.
+    pub(crate) fn named_values(&self) -> Vec<(String, f32)> {
+        self.params
+            .iter()
+            .zip(&self.values)
+            .map(|(param, &value)| (param.name.clone(), value))
+            .collect()
+    }
+
     /// The input of tick `tick`: what is held now, and what went down and up
     /// since the previous call, which this call forgets. The parameters that
     /// changed since the previous call carry their value (the first call: all

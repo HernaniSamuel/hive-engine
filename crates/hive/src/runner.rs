@@ -1,14 +1,44 @@
 //! The loop, without a window: frames in, ticks and a presentable frame out.
 
+use std::fmt;
 use std::time::Duration;
 
 use glam::Vec2;
 use hive_jobs::Jobs;
+use hive_persistence::{Save, SaveError, SaveFile};
 
 use crate::{
-    Button, FixedClock, Frame, Game, InputCollector, Loudness, ParamId, PresentInput, SetupError,
-    Simulation, SoundPlay, Tick, TickRate, World,
+    Button, FixedClock, Frame, Game, InputCollector, Loudness, ParamId, PresentInput, RestoreError,
+    SetupError, Simulation, SoundPlay, Tick, TickRate, World,
 };
+
+/// The file of a save that holds the game's state and the parameters, a name
+/// of the format (`hive-persistence`): without it there is nothing to restore.
+const WORLD_FILE: &str = "world.hive";
+
+/// Why [`Runner::open`] could not open a game over a save. Nothing of the save
+/// is changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenError {
+    /// The game's `init` failed.
+    Setup(SetupError),
+    /// The files are not a save this engine can use.
+    Save(SaveError),
+    /// The game could not take back its state ([`Game::restore`]).
+    Game(RestoreError),
+}
+
+impl fmt::Display for OpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Setup(error) => error.fmt(f),
+            Self::Save(error) => error.fmt(f),
+            Self::Game(error) => write!(f, "the game could not restore its state: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
 
 /// Runs a [`Game`] frame by frame: the headless half of the main loop.
 ///
@@ -37,12 +67,59 @@ impl<G: Game> Runner<G> {
     /// [`Simulation::with_jobs`] takes it.
     pub(crate) fn with_jobs(game: G, rate: TickRate, jobs: Jobs) -> Result<Self, SetupError> {
         let simulation = Simulation::with_jobs(game, rate, jobs)?;
+        Ok(Self::around(simulation, rate))
+    }
+
+    /// [`new`](Self::new) over a save, given as the names and contents of its
+    /// files (ADR 0032); with no files it is `new`, with an empty save.
+    ///
+    /// After `init`, in this order: a block the save names and the game did
+    /// not declare is added, after the game's, as solid magenta under its old
+    /// name, which a game may then meet in [`World::block`] and write (ADR
+    /// 0030); [`Game::restore`] gets the game's state, if the save has it; the
+    /// chunks of a world that never streamed go into the world; and the
+    /// parameters still declared take their saved values, clamped to their
+    /// ranges, which the game receives on its first tick. The chunks of a
+    /// streamed world come back as its stream asks for them.
+    ///
+    /// # Errors
+    ///
+    /// See [`OpenError`].
+    pub fn open(game: G, rate: TickRate, files: Vec<(String, Vec<u8>)>) -> Result<Self, OpenError> {
+        let has_state = files.iter().any(|(name, _)| name == WORLD_FILE);
+        let save = Save::open(files).map_err(OpenError::Save)?;
+        let params = save.state().1.to_vec();
+        let simulation = Simulation::open(game, rate, Jobs::new(), save, has_state)?;
+        let mut runner = Self::around(simulation, rate);
+        runner.collector.restore_params(&params);
+        Ok(runner)
+    }
+
+    /// The loop of `simulation`, with an empty clock and collector.
+    fn around(simulation: Simulation<G>, rate: TickRate) -> Self {
         let collector = InputCollector::new(simulation.actions(), simulation.params());
-        Ok(Self {
+        Self {
             simulation,
             clock: FixedClock::new(rate),
             collector,
-        })
+        }
+    }
+
+    /// The files of the save that changed since the last call, or since it was
+    /// opened: what [`open`](Self::open) reads back, together with the files
+    /// given before and not replaced. Call it between ticks; a second call
+    /// with nothing changed gives no file.
+    ///
+    /// It asks the game for its state ([`Game::save`]), takes the parameters'
+    /// values and encodes the chunks written since the last call, about 20 µs
+    /// each. Nothing is stored here: the files are whole, should be written in
+    /// the order given, and are the caller's to keep until they are stored.
+    ///
+    /// # Panics
+    ///
+    /// If a length of the save format is exceeded, as a game state of 4 GiB.
+    pub fn save(&mut self) -> Vec<SaveFile> {
+        self.simulation.save(self.collector.named_values())
     }
 
     /// Forwards a button event to the [`InputCollector`].
@@ -206,6 +283,9 @@ impl<G: Game> Runner<G> {
         &self.simulation
     }
 }
+
+#[cfg(test)]
+mod save_tests;
 
 #[cfg(test)]
 mod tests {

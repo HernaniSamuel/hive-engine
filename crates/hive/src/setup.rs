@@ -4,6 +4,7 @@
 use std::fmt;
 use std::ops::RangeInclusive;
 
+use hive_persistence::SaveError;
 use hive_world::{
     BlockId, BlockProperties, BlockRegistry, BlockTextures, MAX_TEXTURES, RegistryBuilder,
     RegistryError, TextureId, is_valid_name,
@@ -341,7 +342,8 @@ impl Setup {
     /// Ids come in declaration order, from 1: 0 is `hive:air`, which every
     /// game has and no game declares. Blocks have their own names: one may
     /// share its name with an action or a parameter. After `init` the blocks
-    /// are frozen.
+    /// are frozen, once those a save names and the game did not declare are
+    /// added ([`Runner::open`](crate::Runner::open)).
     ///
     /// # Errors
     ///
@@ -361,6 +363,39 @@ impl Setup {
         self.blocks
             .register(&def.name, properties)
             .map_err(setup_error)
+    }
+
+    /// Declares, after the game's blocks and in the order given, a block for
+    /// each name of `saved` that the game did not declare, so that a save that
+    /// holds it keeps it (ADR 0030): solid magenta, without textures. The ids
+    /// of the game's blocks do not change. `saved` must hold block names only,
+    /// as [`Save::block_names`](hive_persistence::Save::block_names) does.
+    ///
+    /// # Errors
+    ///
+    /// [`SaveError::TooManyBlocks`] if they do not all fit.
+    pub(crate) fn add_saved_blocks<'a>(
+        &mut self,
+        saved: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), SaveError> {
+        let missing = BlockProperties {
+            color: [1.0, 0.0, 1.0],
+            opaque: true,
+            textures: None,
+        };
+        for name in saved {
+            // Every registry has it, and its namespace would be refused.
+            if name == "hive:air" {
+                continue;
+            }
+            match self.blocks.register(name, missing) {
+                Ok(_) | Err(RegistryError::DuplicateName(_)) => {}
+                // A save's names are well formed, and there are no textures,
+                // so this is `TooManyBlocks`.
+                Err(_) => return Err(SaveError::TooManyBlocks),
+            }
+        }
+        Ok(())
     }
 
     /// Whether an action or a parameter already has `name`.
@@ -681,6 +716,35 @@ mod tests {
         assert_eq!(
             s.block(&BlockDef::new("t:extra")),
             Err(SetupError::TooManyBlocks)
+        );
+    }
+
+    #[test]
+    fn saved_blocks_the_game_lacks_come_after_its_own_and_must_fit() {
+        let mut s = setup();
+        let stone = s.block(&BlockDef::new("test:stone")).unwrap();
+        s.add_saved_blocks(["hive:air", "test:gone", "test:stone"])
+            .unwrap();
+        let registry = s.into_parts().blocks;
+        assert_eq!(registry.id("test:stone"), Some(stone));
+        assert_eq!(registry.len(), 3);
+        let gone = registry.id("test:gone").unwrap();
+        let properties = registry.properties(gone).unwrap();
+        assert_eq!(
+            properties.color.map(f32::to_bits),
+            [1.0_f32, 0.0, 1.0].map(f32::to_bits)
+        );
+        assert!(properties.opaque && properties.textures.is_none());
+
+        let mut full = setup();
+        for i in 0..u16::MAX {
+            full.block(&BlockDef::new(format!("test:b{i}"))).unwrap();
+        }
+        // Names it has need no room.
+        assert_eq!(full.add_saved_blocks(["test:b0"]), Ok(()));
+        assert_eq!(
+            full.add_saved_blocks(["test:gone"]),
+            Err(SaveError::TooManyBlocks)
         );
     }
 

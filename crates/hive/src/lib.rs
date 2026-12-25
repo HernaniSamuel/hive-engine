@@ -48,6 +48,14 @@
 //!   [`StreamError`] why a request was refused and [`EditError`] why a write
 //!   was. [`Runner::run_jobs`] runs the jobs where there are no threads, and
 //!   [`Runner::finish_loading`] waits for all of them.
+//! - **Saves** (ADR 0030, 0031, 0032): [`Runner::open`] starts a game over
+//!   the files of a save and [`Runner::save`] gives the ones that changed
+//!   ([`SaveFile`]); storing them is the caller's, and the window does not yet
+//!   do it. The engine keeps the edited chunks and the parameters, and the
+//!   game its own state, as bytes, with [`Game::save`] and [`Game::restore`]
+//!   ([`RestoreError`]). A block the game no longer declares stays, magenta,
+//!   under its name. [`OpenError`] says why a save did not open
+//!   ([`SaveError`] for its files).
 //! - **Textures** (ADR 0016): a game declares each with [`Setup::texture`] and
 //!   a [`TextureDef`] (name and PNG bytes, built by [`texture!`]), gets its
 //!   [`TextureId`] and names it per face in [`BlockDef::textures`]
@@ -93,7 +101,8 @@
 //! comes in as [`std::time::Duration`]s, so every test is exact and the
 //! simulation can run on a dedicated server (ADR 0004). Built with
 //! `--no-default-features`, this crate depends on glam (ADR 0010),
-//! `hive-jobs` (background work, ADR 0020), `hive-physics` (the raycast and
+//! `hive-jobs` (background work, ADR 0020), `hive-persistence` (the save
+//! format, ADR 0030), `hive-physics` (the raycast and
 //! the moving of boxes, ADR 0022, 0026), `hive-world` (the world, ADR 0013) and
 //! `hive-worldgen` (its terrain, ADR 0025) and no other crate; the gate
 //! `headless` of `scripts/check.sh` checks that winit and wgpu stay out and
@@ -142,16 +151,17 @@ pub use client::{
 pub use clock::{FixedClock, TickRate};
 pub use collector::InputCollector;
 pub use frame::{Camera, Color, Cube, Frame, Target};
-pub use game::Game;
+pub use game::{Game, RestoreError};
 pub use glam as math;
 #[cfg(feature = "client")]
 pub use hive_assets::{SoundError, TextureError};
+pub use hive_persistence::{SaveError, SaveFile};
 pub use hive_physics::{BoxMove, MoveStart, Moved, Ray, RayHit};
 pub use hive_world::{BlockId, BlockTextures, CHUNK_SIZE, ChunkPos, LocalPos, TextureId, WorldPos};
 pub use hive_worldgen::{TerrainDef, WorldGenDef};
 pub use input::{ActionId, ActionSet, Button, Look, Loudness, PresentInput, Tick, TickInput};
 pub use param::{ParamChanges, ParamDef, ParamId};
-pub use runner::Runner;
+pub use runner::{OpenError, Runner};
 pub use setup::{ActionDef, BlockDef, Setup, SetupError, TextureDef};
 pub use simulation::Simulation;
 pub use sound::{PlayError, SoundDef, SoundId, SoundPlay};

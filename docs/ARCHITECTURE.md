@@ -118,7 +118,9 @@ Each is defined (in code, with docs) by the milestone listed.
 6. **Game API** (`hive::Game`, from M0; `hive-api`, M12). What games may do,
    shaped so it can cross a WebAssembly boundary (ADR 0003): handles instead of
    references, fixed entry points instead of callbacks, plain data, batch calls,
-   and game state kept outside the game's code. These rules hold for everything
+   and game state kept outside the game's code: the engine owns the world and
+   the parameters, and a game gives its own state as bytes to `Game::save` and
+   takes it back in `Game::restore` (both optional, ADR 0032). These rules hold for everything
    `hive` offers games from M0 on, so that moving games into hot-reloadable
    modules at M12 changes no engine system.
 
@@ -185,7 +187,18 @@ opens. Blocks are names on disk, never run-time ids, and released versions of
 the format stay readable, which a committed save of each version
 (`crates/hive-persistence/tests/saves/`) checks. Storing the files is not this
 crate's. `hive` keeps the edits of the chunks that leave the world in a
-`hive_persistence::Save`; it does not write or open files yet (M11).
+`hive_persistence::Save`.
+
+In `hive`, `Runner::open` starts a game over the files of a save and
+`Runner::save` gives back those that changed, in any build, without storing
+them; the window does neither yet (M11). Opening reads the files, runs `init`,
+adds the blocks the save names and the game no longer declares (solid magenta,
+under their names, ADR 0030), gives the game its bytes in `Game::restore` when
+the save has a `world.hive`, puts the chunks of a world that never streamed into
+the world, and sets the parameters still declared, clamped, for the first tick.
+Saving happens between ticks: the chunks written since the last one are
+encoded, `Game::save` gives the game's bytes, and only files that differ come
+out.
 
 ### Simulation and presentation
 
@@ -245,7 +258,8 @@ textures or none, a debug color and whether the block is `opaque`, that is,
 hides the faces of its neighbours that touch it, true by default and false for
 `hive:air`; ADR 0012) and gets a `BlockId` for each, from 1: 0 is `hive:air`,
 and the `hive` namespace is the engine's. Blocks and textures each have their
-own names, apart from actions and parameters. After `init` the registry is
+own names, apart from actions and parameters. After `init` the blocks a save
+names and the game lacks are added (`Runner::open`, ADR 0030), the registry is
 frozen, and `Simulation` builds the world from it (ADR 0013). `hive::World` is
 the Game API's face of `hive-world`: `block`, `set_block` and `set_blocks` (a
 batch, applied in order, checked whole first; `EditError` for an unknown block
@@ -325,7 +339,8 @@ chunk is there, which says nothing of the chunks above or below it: reading
 elsewhere gives air and writing there is refused. Edits are kept per terrain,
 that is per seed and settings after clamping (ADR 0031). A chunk the game wrote
 to is encoded into the world's `Save`, under the terrain it was loaded with,
-when it leaves or is replaced, and when it is wanted again its job decodes it
+when it leaves or is replaced and when the world is saved, and when it is
+wanted again its job decodes it
 instead of generating it. A different definition
 regenerates everything from the centre outwards, the old chunks staying until
 replaced; a write to one of them belongs to the old terrain, and asking for that
@@ -722,7 +737,8 @@ run their tests under Miri.
 - `hive::Game` (`crates/hive/src/game.rs`): what a game implements, with
   `Setup`, `TickInput` and `Frame` (contract 6).
 - `hive::Runner` (`crates/hive/src/runner.rs`): the loop without a window,
-  which tests and a dedicated server drive.
+  which tests and a dedicated server drive; `open` and `save` are a game over
+  the files of a save.
 - The debug panel (`crates/hive/src/client/panel.rs`, run by `debug.rs`): what
   the window and `hive::screenshot` show of `hive_diagnostics::Metrics`, the
   crates' settings and the game's parameters.
