@@ -23,6 +23,7 @@ A crate is created by the milestone that first needs it, not before.
 |---|---|---|---|
 | 0 Foundation | `hive-diagnostics` | metric names, the stopwatch, per-frame statistics, settings types | skeleton |
 | 0 Foundation | `hive-jobs` | background work on threads (native) or time-sliced (web) | skeleton |
+| 0 Foundation | `hive-module` | compiling and running WebAssembly modules that exchange bytes with the engine, with wasmtime on native; unsupported on the web until M12b | skeleton |
 | 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | skeleton |
 | 1 Data | `hive-assets` | decoding textures, their mip levels and texture arrays, and sounds; block models later | skeleton |
 | 2 Systems | `hive-worldgen` | terrain, biomes, structures | skeleton |
@@ -183,8 +184,10 @@ still turns positions into `f32` (ADR 0010).
 
 Every milestone builds for `wasm32-unknown-unknown`. On the web there are no
 threads by default, no `std::fs`, no `std::time::Instant`, and GPU setup is
-async. Code that differs per platform lives in `hive-platform` or `hive-jobs`,
-behind `cfg(target_arch = "wasm32")`, never scattered through systems.
+async. Code that differs per platform lives in `hive-platform`, `hive-jobs` or
+`hive-module`, or in the module's side of `hive-api`, which exists only in
+WebAssembly (ADR 0034), behind `cfg(target_arch = "wasm32")`, never scattered
+through systems.
 
 ### Saves
 
@@ -772,7 +775,10 @@ run their tests under Miri.
   `Setup`, `World`, `TickInput` and `Frame` (contract 6).
 - `crates/hive-api/src/wire.rs`: the bytes that cross between the engine and a
   game module, with their ABI number; `dispatch.rs` beside it answers a
-  module's imports with a `Host` (ADR 0033). Nothing runs a module yet.
+  module's imports with a `Host` (ADR 0033). `hive` does not run a module yet.
+- `hive_module::Instance` (`crates/hive-module/src/native.rs`): one running
+  copy of a `Module`, whose exports it calls and whose imports an `Imports`
+  answers, all as bytes (ADR 0034).
 - `crates/hive/src/world.rs`: the engine's side of `World`, `WorldState`.
 - `hive::Runner` (`crates/hive/src/runner.rs`): the loop without a window,
   which tests and a dedicated server drive; `open` and `save` are a game over

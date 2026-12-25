@@ -41,6 +41,7 @@ const LAUNCHERS: Layer = Layer::Level(6);
 const LAYERS: &[(&str, Layer)] = &[
     ("hive-diagnostics", Layer::Level(0)),
     ("hive-jobs", Layer::Level(0)),
+    ("hive-module", Layer::Level(0)),
     ("hive-world", Layer::Level(1)),
     ("hive-assets", Layer::Level(1)),
     ("hive-worldgen", Layer::Level(2)),

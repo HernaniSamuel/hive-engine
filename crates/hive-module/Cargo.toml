@@ -1,0 +1,18 @@
+[package]
+name = "hive-module"
+description = "HIVE foundation layer: compiles and runs WebAssembly modules that exchange bytes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+# A browser runs modules itself (M12b), so the web build has no runtime
+# (ADR 0034).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wasmtime.workspace = true
+
+# The tests write their modules in the text format.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+wasmtime = { workspace = true, features = ["wat"] }

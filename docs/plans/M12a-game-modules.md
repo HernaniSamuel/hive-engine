@@ -154,9 +154,19 @@ Dependencies: `wasmtime` 48.0.12, no default features, `runtime`, `cranelift`, `
   - The game played both ways is in `hive-api`, against a small `Host` of the test with the engine's refusals, rather than in `hive` against `WorldState`, which would need the module's side to be public; `hive`'s hosted tests of steps 6 and 9 run the real engine. The exports' messages cross in it too, though their handlers are step 6's.
 
 ## 5. feat(module): run WebAssembly modules
-- Status: todo
+- Status: done
 - Changes: `crates/hive-module` over wasmtime; `Unsupported` on `wasm32`; the crate map and the rule on platform code in ARCHITECTURE.md.
 - Tests: with small modules written in the text format (wasmtime's feature `wat`, dev only): bytes both ways, memory that grows during a call, a missing import named, a trap, bad pointers and lengths, not WebAssembly.
+- Decisions:
+  - `Imports` has a second method, `max_reply(import)`, which the Design's trait lacks: ADR 0033 wants too small a capacity found before the operation runs, and `hive-module` knows only names and bytes, so the largest reply has to come from whoever answers. `hive` will give `Op::max_reply` (0 for `panic`). A reply longer than that is a fault (`Import`) rather than a write past the module's room. Accepted by the owner.
+  - `Instance::number(export)` calls a `() -> u32` export, which the Design's three methods could not: `hive_abi` is one. Comparing it with `wire::ABI` is `hive`'s, `hive-module` knowing no number. Accepted by the owner.
+  - Both ranges of an import (the request, and the reply's whole capacity) are checked against the memory before the operation runs, as the capacity is. The request is read in place, without a copy, and the reply goes through a buffer the instance keeps.
+  - `ModuleError` says which kind of fault it was (`Unsupported`, `Invalid`, `MissingImport`, `Link`, `MissingExport`, `Trap`, `OutOfBounds`, `SmallReply`, `Import`), so tests and the panel need not read messages; the runtime's own error is kept as text, its type not leaving the crate. An export of another type counts as missing.
+  - `new` refuses an import that is not offered before instantiating, to name it (the runtime's message is not ours to hold to), one from another module than `hive` or not a function included; a wrong signature is `Link`. It also requires `memory` and `hive_buffer`, so a module without them never starts.
+  - `Module::compile` takes what `wasmtime::Module::new` takes: the binary format alone, except where the `wat` feature is on, which only the crate's tests ask for. So the tests need no `wat` dependency of their own.
+  - Each `Module` has an `Engine` of its own, with the default configuration: no global state, and compiling is rare. An instance stays usable after an error; dropping it on a fault is the caller's choice.
+  - On `wasm32` both types hold an `Infallible`, so the web build has the same names and signatures and no code that could run. `wasmtime` and its `wat` dev feature are target dependencies.
+  - The `headless` gate and `hive`'s manifest are left to step 6, where `hive` starts to depend on the crate; the layer table and crate map have it now.
 
 ## 6. feat(hive): host a game module
 - Status: todo
