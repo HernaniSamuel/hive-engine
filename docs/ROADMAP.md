@@ -47,6 +47,33 @@ the player turns it on, ADR 0029), and what the simulation's determinism
 depends on (ADR 0004), which may change only through the tick. M12 gives the
 API its form.
 
+**Intention: the renderer's buffers are open to tools**, the owner's and third
+parties'. The render graph (phase 3) names what its passes write (HDR color,
+depth, motion vectors, normals, albedo), and a small, versioned set of those
+names is public; the rest stays internal, free to change. A buffer nobody reads
+is not produced. Three uses share them:
+
+- *Upscalers.* Our own temporal one in WGSL is the default, on desktop and web;
+  DLSS and FSR are optional, desktop only, behind the same trait. They need
+  motion vectors, a jittered camera, and the scene drawn below the window's
+  resolution with the UI drawn after it.
+- *A native ReShade*: post-processing passes in WGSL, by players and games, that
+  read the public buffers, on desktop and web. Community effects are WGSL (and
+  WebAssembly modules, from M12), never native libraries. A shader that reads
+  depth can help a cheater, and a modified client ignores any ban, so in phase 4
+  the server does not send a client what its player must not know.
+- *An offline recorder*, for finished videos, not for live streaming: it records
+  the session (the starting world and the input of each tick, ADR 0005), not the
+  picture, and renders it later without a window at the highest quality, as
+  slowly as it needs. That takes a fixed clock, waiting for every chunk of a
+  frame, many samples a pixel instead of upscaling, and sound mixed offline in
+  step. A recording names the versions of the engine and the game it was made
+  with.
+
+Nothing builds this yet. Each milestone that touches the render graph, the
+simulation's inputs, saves or the mixer keeps it possible, and its planner
+records how. The first to need a decision writes the ADR.
+
 ## Phase 0 — Foundation
 
 - [x] **M0 Window.** Workspace with `hive`, `hive-platform`, `hive-render`, `examples/sandbox`; a test that checks the layer rule of ARCHITECTURE.md; the main loop with a fixed simulation tick apart from frames, and input turned into commands (ADR 0004).
