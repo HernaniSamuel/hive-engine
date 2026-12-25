@@ -31,7 +31,7 @@ A crate is created by the milestone that first needs it, not before.
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | skeleton |
 | 2 Systems | `hive-audio` | mixing sounds placed around a listener, muffled behind blocks, with reverb from the surroundings | skeleton |
 | 2 Systems | `hive-persistence` | the versioned save format: edited chunks, parameters and the game's state as files, and back | skeleton |
-| 3 Presentation | `hive-platform` | window, events, sound output, microphone, time, logging, file access and watching, native/web differences | skeleton |
+| 3 Presentation | `hive-platform` | window, events, sound output, microphone, time, logging, file access and watching, the storage of saves, native/web differences | skeleton |
 | 3 Presentation | `hive-render` | wgpu device, surface, render graph, passes, materials | skeleton |
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
 | 5 Games | `examples/sandbox` | test game, native and web | skeleton |
@@ -185,9 +185,14 @@ as any other does. Every file stands alone, with its format version, the block
 names its chunks use and a checksum per record, so any subset of a save's files
 opens. Blocks are names on disk, never run-time ids, and released versions of
 the format stay readable, which a committed save of each version
-(`crates/hive-persistence/tests/saves/`) checks. Storing the files is not this
-crate's. `hive` keeps the edits of the chunks that leave the world in a
-`hive_persistence::Save`.
+(`crates/hive-persistence/tests/saves/`) checks. `hive` keeps the edits of the
+chunks that leave the world in a `hive_persistence::Save`.
+
+Storing the files is `hive-platform`'s (`storage`, ADR 0032): a directory per
+save under the user's data directory on native, written by a thread of its own,
+and an `IndexedDB` database on the web, one transaction a write. One window, tab
+or process at a time holds a save. A write does not wait; it replaces each file
+whole, in the order given, and what it cannot store is kept for the next one.
 
 In `hive`, `Runner::open` starts a game over the files of a save and
 `Runner::save` gives back those that changed, in any build, without storing
@@ -750,6 +755,9 @@ run their tests under Miri.
 - `hive_persistence::Save` (`crates/hive-persistence/src/save.rs`): a world's
   edits in memory and the files it writes and opens; the format is in the
   crate's docs, and `cargo bench -p hive-persistence` times it.
+- `hive_platform::storage::Storage` (`crates/hive-platform/src/storage.rs`,
+  feature `storage`): a save held open, by its `SaveName`: it gives the files
+  read, takes those to replace and says how each write went.
 - `hive::screenshot` (`crates/hive/src/client/screenshot.rs`): a game rendered
   to an image, with or without the panel; how agents see a step's result.
 - `hive_render::Renderer::reload_shader` and `SHADER_FILES`

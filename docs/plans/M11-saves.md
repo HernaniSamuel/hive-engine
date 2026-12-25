@@ -376,7 +376,7 @@ and the declared lock were compiled for `wasm32-unknown-unknown` while planning,
   - The list of headless dependencies in `lib.rs` lacked `hive-persistence` since step 3; added.
 
 ## 5. feat(platform): store saves
-- Status: todo
+- Status: done
 - Changes: `hive-platform` (`storage.rs`, `lib.rs`, `Cargo.toml`), `Cargo.toml`;
   ARCHITECTURE.md, crate map and "Where to start reading".
 - Tests, in a temporary directory: files come back, also over older ones; a leftover `.tmp`
@@ -384,6 +384,43 @@ and the declared lock were compiled for `wasm32-unknown-unknown` while planning,
   file that cannot be replaced fails its batch, leaves the later files of it alone and is
   stored by the next `write`, before that one's `world.hive`, and by `finish`; each error is of the kind said; names refused. The web part
   is only compiled by the gate; the owner's check covers it.
+- Decisions:
+  - `hive`'s `client` feature turns on `hive-platform/storage` already (`crates/hive/Cargo.toml`,
+    outside the step's list): without a member asking for it, the gate would neither compile the
+    web part nor run the tests. Step 6 is its first user.
+  - `SaveName::new(game, name)` gives a `SaveNameError` of its own, with the rule in its message:
+    none of `StorageError`'s kinds is about a name. `com0` and `lpt0` are refused too, as
+    Windows' list of reserved names has them.
+  - A kept `world.hive` that the newer batch does not replace goes after that batch. The Design
+    puts what is kept before the next batch and also says `world.hive` stays last and never
+    overtakes its regions: with a batch of regions only (nothing in the state changed), keeping
+    its old place would write the state before the newer regions. So the crate knows that one name.
+    The owner confirmed it, after the review.
+  - On native a failure while writing the `.tmp` files keeps the whole batch, and one while
+    renaming keeps the files from that one on. The directory itself is not synced.
+  - Only names ending in `.hive.tmp` are removed on opening, and only after the lock is held;
+    other `.tmp` files are not ours. `.hive` is matched with its case. The lock file is `.lock`.
+  - Names given to `write` are not checked: they are `hive-persistence`'s, plain and in `.hive`.
+  - The extra try is `finish`'s alone: dropping a `Storage` writes the batches already given and
+    does not try again, so nothing more is written after a panic. On native it also logs the
+    failures nobody polled; on the web those of results already queued at the drop are not logged.
+  - `finish` returns the results of the writes not yet polled and then that of the extra try,
+    which only exists when something was kept.
+  - An empty or relative (without a root) directory variable counts as unset, as the XDG
+    specification says for its own. The other Unix systems use the XDG directories.
+  - Web: opening the database fails as `Failed` for `VersionError` and `UnknownError`, which say
+    it is there, and as `Unavailable` for the rest. The database is at version 1, its store made
+    on upgrade.
+  - Web: a lock wait ended by its signal is `InUse`. It rejects with the signal's reason, a
+    `TimeoutError` for `AbortSignal.timeout`; `AbortError` is taken too, for a browser that does
+    not pass the reason on. `lock_error` is tested natively. From the review: matching only
+    `AbortError` reported a held save as `Unavailable`.
+  - Web: the lock and the database are held by what the `Storage` and the writing task share, so
+    both are released after the last transaction. Failures after the `Storage` is gone are logged.
+  - The native tests open a directory of their own under the system's temporary one
+    (`open_at`), and the data directory is a function of the system and the variables, so all
+    three rules are tested on any machine. The public `open`, three lines over them, is not run
+    by a test: it would use the real data directory.
 
 ## 6. feat(hive): save the open world by itself
 - Status: todo
