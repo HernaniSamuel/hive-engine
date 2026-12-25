@@ -2445,6 +2445,15 @@ name = "sandbox"
 version = "0.1.0"
 dependencies = [
  "hive",
+ "sandbox-game",
+]
+
+[[package]]
+name = "sandbox-game"
+version = "0.1.0"
+dependencies = [
+ "hive",
+ "hive-api",
 ]
 
 [[package]]

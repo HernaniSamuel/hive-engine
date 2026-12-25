@@ -25,7 +25,8 @@
 //!   interpolation factor and the motion still pending), [`Frame`] with its
 //!   [`Camera`], [`Cube`]s, [`Color`], the [`Target`] to outline and the
 //!   crosshair (what a game hands to presentation),
-//!   and [`math`], the glam types the API uses (ADR 0010).
+//!   [`math`], the glam types the API uses (ADR 0010), and [`Options`], what a
+//!   launcher tells the game it starts.
 //! - The **fixed-tick simulation**: [`TickRate`], [`FixedClock`] (turns elapsed
 //!   time into a number of ticks, and the interpolation factor between ticks)
 //!   and [`Simulation`] (a game plus its tick counter).
@@ -155,10 +156,10 @@ pub use collector::InputCollector;
 pub use hive_api::{
     ActionDef, ActionId, ActionSet, BlockDef, BlockId, BlockTextures, BoxMove, Button, CHUNK_SIZE,
     Camera, ChunkPos, Color, Cube, EditError, Frame, Game, Host, LocalPos, Look, Loudness,
-    MoveStart, Moved, ParamChanges, ParamDef, ParamId, PlayError, PresentInput, Ray, RayHit,
-    RestoreError, Setup, SetupError, SoundDef, SoundId, SoundPlay, StreamArea, StreamError, Target,
-    TerrainDef, TextureDef, TextureId, Tick, TickInput, TickRate, World, WorldGenDef, WorldPos,
-    math, sound, texture,
+    MoveStart, Moved, Options, ParamChanges, ParamDef, ParamId, PlayError, PresentInput, Ray,
+    RayHit, RestoreError, Setup, SetupError, SoundDef, SoundId, SoundPlay, StreamArea, StreamError,
+    Target, TerrainDef, TextureDef, TextureId, Tick, TickInput, TickRate, World, WorldGenDef,
+    WorldPos, math, sound, texture,
 };
 #[cfg(feature = "client")]
 pub use hive_assets::{SoundError, TextureError};

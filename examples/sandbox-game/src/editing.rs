@@ -7,8 +7,8 @@
 //! engine along the view of the frame, so it can be up to a tick ahead of what
 //! a click changes.
 
-use hive::math::Vec3;
-use hive::{
+use hive_api::math::Vec3;
+use hive_api::{
     ActionId, BlockId, Button, Color, Cube, Frame, ParamId, Ray, RayHit, Setup, SetupError, Target,
     TickInput, World, WorldPos,
 };

@@ -34,8 +34,9 @@ A crate is created by the milestone that first needs it, not before.
 | 3 Presentation | `hive-platform` | window, events, sound output, microphone, time, logging, file access and watching, the storage of saves, native/web differences | skeleton |
 | 3 Presentation | `hive-render` | wgpu device, surface, render graph, passes, materials | skeleton |
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
-| 5 Games | `examples/sandbox` | test game, native and web | skeleton |
-| Boundary | `hive-api` | the Game API: the only crate game modules see (contract 6): the `Game` trait, `Setup`, `World` over the trait `Host`, and their types, which `hive` re-exports | skeleton |
+| 5 Games | `examples/sandbox-game` | the test game, written against `hive-api` | skeleton |
+| 6 Launchers | `examples/sandbox` | the test game's program: command line, screenshot scenes, files; native and web | skeleton |
+| Boundary | `hive-api` | the Game API: the only crate game modules see (contract 6): the `Game` trait, `Setup`, `World` over the trait `Host`, and their types, which `hive` re-exports; and `Options`, what a launcher tells the game | skeleton |
 
 `hive-assets` turns the bytes of asset files into data: it reads and watches no
 file. Shaders are not among them: they and their reload stay in `hive-render`
@@ -50,9 +51,11 @@ never depend on each other; layer 2 systems talk only through layer 1 data.
 This rule is what makes local optimization possible: `hive-mesh` can be
 rewritten without `hive-physics` noticing.
 
-Games (layer 5) use only `hive`, and from M12 only `hive-api`, which depends
-on no other HIVE crate. `hive-api` is a dependency only of `hive`, which
-hosts it, and of games.
+A game is two packages (ADR 0035): the game, in layer 5, which uses only
+`hive-api` (its tests may use `hive`), and a launcher, the program that opens
+the window, in layer 6, which may use `hive`, `hive-api` and games. `hive-api`
+depends on no other HIVE crate and is a dependency only of `hive`, which hosts
+it, of games and of launchers.
 
 The test `crates/hive/tests/layers.rs` checks the rule on every workspace
 member, for every dependency kind, dev-dependencies included. It also fails
@@ -844,9 +847,10 @@ run their tests under Miri.
   never into one (ADR 0026), which games call as `World::move_box`
   (`crates/hive-api/src/world.rs`); gravity and walking are the game's. The same
   `cargo bench` times it.
-- `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
-  and the model for the next ones; it declares four blocks and their five
-  textures (`examples/sandbox/assets/textures/`) and has two worlds. The
+- `examples/sandbox-game` (`examples/sandbox-game/src/lib.rs`): the smallest
+  game, and the model for the next ones, made from the launcher's `Options` by
+  `create`; it declares four blocks and their five textures
+  (`examples/sandbox-game/assets/textures/`) and has two worlds. The
   default, `terrain.rs`, asks the engine to stream hills around the camera,
   shaped by five sliders (`--screenshot terrain`, and `mountains` with tall
   ones); `--world shapes` writes one chunk
@@ -864,12 +868,15 @@ run their tests under Miri.
   and G switches between walking and flying.
   `saving.rs` is what the game itself saves (`Game::save` and `restore`: where
   the player is and how it looks, the body, the hue, the pause, the
-  interpolation, the chosen block and whether the shapes were written) and
-  names the window's save: `terrain` or `shapes`, `terrain-<name>` or
-  `shapes-<name>` with `--save <name>`, and none with `--no-save`.
+  interpolation, the chosen block and whether the shapes were written).
   `flight.rs` plays, records and reads camera flights;
   the one in `assets/flights/default.flight` is what F plays and `--benchmark`
   flies, the engine's frame-time benchmark, and `--benchmark vertical` flies
   one computed there, down through the ground and up into the sky.
+- `examples/sandbox` (`examples/sandbox/src/main.rs`): its launcher, the
+  program. It reads the command line, renders the screenshot scenes (the
+  `--screenshot` names above), names the window's save (`terrain` or `shapes`,
+  `terrain-<name>` or `shapes-<name>` with `--save <name>`, and none with
+  `--no-save`) and writes what `--record` recorded.
 
 This section lists more entry points as code appears.

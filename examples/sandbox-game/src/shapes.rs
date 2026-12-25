@@ -1,9 +1,9 @@
 //! The sandbox's test shapes, which fill the one chunk (0, 0, 0) of its world:
 //! a checkerboard floor, a staircase and a sphere. This module only lists the
-//! blocks; the game in `main.rs` declares them and writes them on its first
+//! blocks; the game in `lib.rs` declares them and writes them on its first
 //! tick.
 
-use hive::{BlockId, WorldPos};
+use hive_api::{BlockId, WorldPos};
 
 use super::Blocks;
 

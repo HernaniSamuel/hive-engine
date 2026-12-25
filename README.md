@@ -22,7 +22,8 @@ output (`sudo apt install libasound2-dev pkg-config` on Debian and Ubuntu).
 
 ## Running the sandbox
 
-The sandbox is the test game. It opens on hills of grass, dirt and stone that
+The sandbox is the test game (`examples/sandbox-game`, which
+`examples/sandbox` launches). It opens on hills of grass, dirt and stone that
 never end, generated from a seed around the camera, on a background whose hue
 turns once every 10 seconds. The debug panel has sliders for the terrain's seed,
 amplitude, wavelength, octaves and roughness, which regenerate it from the
@@ -126,7 +127,7 @@ about a minute; do not touch its window. With `--record`, R starts and stops
 recording (the background is red meanwhile, and it stops by itself at 90 s),
 and the file is written when the window closes. To make it the flight that F
 and `--benchmark` fly, copy it over
-`examples/sandbox/assets/flights/default.flight` and rebuild.
+`examples/sandbox-game/assets/flights/default.flight` and rebuild.
 
 The web build always opens the terrain.
 

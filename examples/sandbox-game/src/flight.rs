@@ -13,12 +13,10 @@
 //! returns and hands it the poses to record.
 
 use std::f32::consts::{PI, TAU};
-use std::fs;
-use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use hive::TickRate;
-use hive::math::Vec3;
+use hive_api::TickRate;
+use hive_api::math::Vec3;
 
 use super::MAX_PITCH;
 
@@ -41,7 +39,7 @@ pub(super) const MAX_SECONDS: u32 = 90;
 /// Ticks the benchmark holds the first pose before it flies, set by the M7
 /// plan: 5 s at 30 Hz, for the window to settle and the view to load. The
 /// benchmark leaves their frames out.
-pub(super) const HOLD_TICKS: u32 = 150;
+pub const HOLD_TICKS: u32 = 150;
 
 /// The flight F plays and the benchmark flies.
 const DEFAULT_FLIGHT: &[u8] = include_bytes!("../assets/flights/default.flight");
@@ -98,7 +96,7 @@ pub(super) enum FlightError {
 
 /// A recorded flight: at least one pose per tick of its rate.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Flight {
+pub struct Flight {
     rate: TickRate,
     /// Never empty.
     poses: Vec<Pose>,
@@ -110,7 +108,7 @@ impl Flight {
     /// # Panics
     ///
     /// If the embedded file is not a flight, which a test rules out.
-    pub(super) fn embedded() -> Self {
+    pub fn embedded() -> Self {
         Self::parse(DEFAULT_FLIGHT).expect("the committed flight is valid")
     }
 
@@ -120,7 +118,7 @@ impl Flight {
     /// # Panics
     ///
     /// Never: its rate is one the engine has.
-    pub(super) fn vertical() -> Self {
+    pub fn vertical() -> Self {
         let rate = TickRate::new(VERTICAL_HZ).expect("VERTICAL_HZ is a valid tick rate");
         let hz = VERTICAL_HZ as f32;
         let descent = VERTICAL_START.y - VERTICAL_BOTTOM;
@@ -197,12 +195,12 @@ impl Flight {
     }
 
     /// The tick rate it was recorded at.
-    pub(super) fn rate(&self) -> TickRate {
+    pub fn rate(&self) -> TickRate {
         self.rate
     }
 
-    /// The number of poses: its length in ticks of its own rate.
-    pub(super) fn len(&self) -> usize {
+    /// Its length in ticks of its own rate: the number of its poses.
+    pub fn ticks(&self) -> usize {
         self.poses.len()
     }
 
@@ -258,33 +256,24 @@ fn encode(rate: TickRate, poses: &[Pose]) -> Vec<u8> {
     bytes
 }
 
-/// The poses of a recording, shared between the game, which fills it, and
-/// `main`, which writes it once the window has closed.
-pub(super) type Recording = Arc<Mutex<Vec<Pose>>>;
+/// The poses of a recording, shared between the game, which fills it, and the
+/// launcher, which takes its file once the window has closed.
+#[derive(Clone, Debug, Default)]
+pub struct Recording(Arc<Mutex<Vec<Pose>>>);
 
-/// The poses in `recording`. A panic of whoever held the lock leaves whole
-/// poses, so they are still good.
-fn lock(recording: &Recording) -> MutexGuard<'_, Vec<Pose>> {
-    recording.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Writes `recording`, recorded at `rate`, to `path` and returns the number of
-/// poses written, or `None` and no file when nothing was recorded.
-///
-/// # Errors
-///
-/// Those of writing the file.
-pub(super) fn save(
-    recording: &Recording,
-    rate: TickRate,
-    path: &Path,
-) -> std::io::Result<Option<usize>> {
-    let poses = lock(recording);
-    if poses.is_empty() {
-        return Ok(None);
+impl Recording {
+    /// The bytes of the flight file of what was recorded at `rate`, and its
+    /// number of poses; `None` when nothing was recorded.
+    pub fn file(&self, rate: TickRate) -> Option<(usize, Vec<u8>)> {
+        let poses = self.lock();
+        (!poses.is_empty()).then(|| (poses.len(), encode(rate, &poses)))
     }
-    fs::write(path, encode(rate, &poses))?;
-    Ok(Some(poses.len()))
+
+    /// The poses. A panic of whoever held the lock leaves whole poses, so they
+    /// are still good.
+    fn lock(&self) -> MutexGuard<'_, Vec<Pose>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// Who flies the camera.
@@ -377,7 +366,7 @@ impl Pilot {
                     });
                 }
                 if record && let Some(recording) = &self.recording {
-                    lock(recording).clear();
+                    recording.lock().clear();
                     self.mode = Mode::Recording;
                 }
                 None
@@ -394,7 +383,7 @@ impl Pilot {
                     return None;
                 }
                 let flight = self.flight.as_ref()?;
-                let period = flight.len() as u64 * u64::from(self.hz);
+                let period = flight.ticks() as u64 * u64::from(self.hz);
                 let next = phase + u64::from(flight.rate.hz());
                 let phase = next % period;
                 self.mode = Mode::Playing { phase };
@@ -424,7 +413,7 @@ impl Pilot {
             return;
         }
         if let Some(recording) = &self.recording {
-            let mut poses = lock(recording);
+            let mut poses = recording.lock();
             poses.push(pose);
             if poses.len() >= (MAX_SECONDS * self.hz) as usize {
                 self.mode = Mode::Free;
@@ -528,7 +517,7 @@ mod tests {
     #[test]
     fn the_committed_flight_loads() {
         let flight = Flight::parse(DEFAULT_FLIGHT).unwrap();
-        assert!(flight.len() as u32 <= MAX_SECONDS * flight.rate().hz());
+        assert!(flight.ticks() as u32 <= MAX_SECONDS * flight.rate().hz());
         for pose in &flight.poses {
             assert!(pose.position.is_finite() && pose.yaw.is_finite());
             assert!(pose.pitch.abs() <= MAX_PITCH);
@@ -540,7 +529,7 @@ mod tests {
         let flight = Flight::vertical();
         assert_eq!(flight.rate().hz(), 30);
         // 38.5 s of ticks, and the pose it starts at.
-        assert_eq!(flight.len(), 1155 + 1);
+        assert_eq!(flight.ticks(), 1155 + 1);
         assert_eq!(flight.first().position, Vec3::new(0.0, 140.0, 200.0));
         // 540 m down at 40 m/s are 405 ticks.
         assert_eq!(flight.poses[405].position, Vec3::new(67.5, -400.0, 200.0));
@@ -639,7 +628,7 @@ mod tests {
         let mut game = Sandbox::new(WorldKind::Shapes);
         game.pilot = Pilot::new(flight);
         if let Some(recording) = record {
-            game.pilot.record_into(Arc::clone(recording));
+            game.pilot.record_into(recording.clone());
         }
         let mut r = Runner::new(game, TickRate::DEFAULT).unwrap();
         r.step();
@@ -737,10 +726,10 @@ mod tests {
         fly(&mut r, &[Button::R], Vec2::ZERO);
         assert_ne!(color_of(&r), RECORDING_COLOR);
         fly(&mut r, &[Button::W], Vec2::ZERO);
-        assert_eq!(*lock(&recording), want);
+        assert_eq!(*recording.lock(), want);
         // Starting again discards the last.
         fly(&mut r, &[Button::R], Vec2::ZERO);
-        assert_eq!(*lock(&recording), [pose_of(&r)]);
+        assert_eq!(*recording.lock(), [pose_of(&r)]);
     }
 
     #[test]
@@ -751,7 +740,7 @@ mod tests {
         fly(&mut r, &[Button::R], Vec2::ZERO);
         assert!(r.simulation().game().pilot.flying());
         assert!(!r.simulation().game().pilot.recording());
-        assert!(lock(&recording).is_empty());
+        assert!(recording.lock().is_empty());
         let mut r = runner(Some(short()), None);
         fly(&mut r, &[Button::R], Vec2::ZERO);
         assert!(!r.simulation().game().pilot.recording());
@@ -763,7 +752,7 @@ mod tests {
         let recording = Recording::default();
         let mut pilot = Pilot::new(None);
         pilot.set_rate(2);
-        pilot.record_into(Arc::clone(&recording));
+        pilot.record_into(recording.clone());
         pilot.tick(false, true);
         let pose = short().poses[0];
         for _ in 0..179 {
@@ -774,23 +763,17 @@ mod tests {
         pilot.record(pose);
         assert!(!pilot.recording());
         pilot.record(pose);
-        assert_eq!(lock(&recording).len(), 180);
+        assert_eq!(recording.lock().len(), 180);
     }
 
     #[test]
-    fn a_recording_is_written_as_a_flight_and_an_empty_one_is_not() {
-        let path = std::env::temp_dir().join(format!("hive-{}.flight", std::process::id()));
+    fn a_recording_gives_a_flight_file_and_an_empty_one_gives_none() {
         let recording = Recording::default();
         let rate = short().rate();
-        assert_eq!(save(&recording, rate, &path).unwrap(), None);
-        assert!(!path.exists());
-        lock(&recording).extend(short().poses);
-        let written = save(&recording, rate, &path);
-        let bytes = fs::read(&path);
-        fs::remove_file(&path).unwrap();
-        assert_eq!(written.unwrap(), Some(3));
-        assert_eq!(Flight::parse(&bytes.unwrap()), Ok(short()));
-        // A path that cannot be written is an error.
-        assert!(save(&recording, rate, &path.join("no/such")).is_err());
+        assert_eq!(recording.file(rate), None);
+        recording.lock().extend(short().poses);
+        let (poses, bytes) = recording.file(rate).unwrap();
+        assert_eq!(poses, 3);
+        assert_eq!(Flight::parse(&bytes), Ok(short()));
     }
 }

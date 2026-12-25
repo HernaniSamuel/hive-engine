@@ -125,9 +125,20 @@ Dependencies: `wasmtime` 48.0.12, no default features, `runtime`, `cranelift`, `
   - Test games of the client that looked a block up through the engine's registry inside `tick` now use `BlockId::new(1)`: a game has no registry.
 
 ## 3. refactor(sandbox): split the game from its launcher
-- Status: todo
+- Status: done
 - Changes: `examples/sandbox-game` with everything but the command line, scenes and files; `Options`; layer 6 in `layers.rs` and the crate map; `Trunk` and `dist.sh` still build `sandbox`.
 - Tests: the game's move with it, with `hive` as a dev-dependency; a game that depends on `hive` outside its tests, or on another game, fails the layer test. Screenshots before and after are equal.
+- Decisions:
+  - The game is `examples/sandbox-game/src/lib.rs` (the old `main.rs`) with the modules and `assets/` moved by `git mv`; the launcher is a new single-file `main.rs`, the command line, scenes and files being small enough for one.
+  - `Options` is in `hive-api`'s `options.rs` (`new`, `with`, `get`): pairs in a `Vec`, a name given again replacing its text, so a name has one meaning. `hive` re-exports it now.
+  - The game's options are `world` and `opening` (`view`, `window`, `editing`, `mountains`, `collision`). The names live in the game, which gives a typed writer, `options(WorldKind, Opening)`, beside `create(&Options)`, so launcher and game cannot spell them differently. A missing or unknown value takes the default (terrain, `view`), since `create` returns a game and no error.
+  - The benchmark and the recording are not options, not being text: the linked launcher calls the public `benchmarking` and `recording_into`. `WorldKind`, `Opening`, `Sandbox`, `Flight`, `Recording` and `HOLD_TICKS` are the rest of the game's public API.
+  - `Recording` became a type of its own with `file(rate)`, the bytes and number of poses, so that the game touches no file and `Pose` stays private; the launcher's `write_recording` writes them.
+  - `Flight::len` became `ticks`, being public now (a public `len` asks for an `is_empty` that could never be true).
+  - `save_name` and the game's name `sandbox` moved to the launcher, with their test: `SaveName` is the engine's, not the API's, and saves are files.
+  - The layer test's dependencies carry `dev_only`, true if every listing of the dependency is a dev one (a build dependency is not). `GameUsesEngineCrate` became `UsesEngineCrate`, for games and launchers; `hive` outside a game's tests is `GameUsesHiveOutsideTests`.
+  - The game's dev-dependency on `hive` has no default features: its tests need no window. GPU tests of the scenes stay in the launcher, which owns the scenes; their cameras now come from `present` of the scene's game, not from the game's private constants. Tests of private state went with the game (the collision body, who starts landing, the benchmark's start).
+  - Screenshots: the scenes without the panel are byte-equal to before; in `panel`, `streaming`, `sound` and `saving` only the panel's measured times differ, as they do between two runs of one build.
 
 ## 4. feat(api): encode what crosses the module boundary
 - Status: todo

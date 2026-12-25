@@ -9,6 +9,7 @@
 //!
 //! Everything a game sees:
 //!
+//! - [`Options`], what a launcher tells the game it starts;
 //! - the [`Game`] trait, [`Setup`] (where a game declares what it has, held as
 //!   [`Declarations`]) and [`RestoreError`];
 //! - [`World`], the blocks the engine owns, and [`Host`], the trait behind it
@@ -50,6 +51,7 @@ mod coords;
 mod frame;
 mod game;
 mod input;
+mod options;
 mod param;
 mod physics;
 mod setup;
@@ -66,6 +68,7 @@ pub use glam as math;
 pub use input::{
     ActionId, ActionSet, Button, Look, Loudness, MAX_ACTIONS, PresentInput, Tick, TickInput,
 };
+pub use options::Options;
 pub use param::{MAX_PARAMS, ParamChanges, ParamDef, ParamId};
 pub use physics::{BoxMove, MoveStart, Moved, Ray, RayHit};
 pub use setup::{ActionDef, BlockDef, Declarations, Setup, SetupError, TextureDef};

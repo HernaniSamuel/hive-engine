@@ -1,4 +1,5 @@
-//! What the sandbox saves of itself (ADR 0032) and which save it opens.
+//! What the sandbox saves of itself (ADR 0032). Which save it opens is the
+//! launcher's to say.
 //!
 //! The engine saves the blocks and the parameters; here is the rest: where the
 //! player is and how it looks, the body, the hue, the pause and the
@@ -20,37 +21,14 @@
 //! | chosen block's name | `u8` length, then UTF-8 |
 //! | whether the shapes were written | `bool`, only in the shapes |
 
-use hive::math::Vec3;
-use hive::{BlockId, RestoreError, SaveName, SaveNameError};
+use hive_api::math::Vec3;
+use hive_api::{BlockId, RestoreError};
 
 use super::player::Body;
-use super::{Blocks, MAX_PITCH, Mode, Sandbox, Scenery, WorldKind};
+use super::{Blocks, MAX_PITCH, Mode, Sandbox, Scenery};
 
 /// The version of the bytes [`Sandbox::save_state`] writes, the first of them.
 const VERSION: u8 = 1;
-
-/// The sandbox's name among the games that store saves.
-const GAME: &str = "sandbox";
-
-/// The save of `world` that `--save name` asks for, or without one the world's
-/// own, so that a save is never opened by the other world: `terrain`, or
-/// `terrain-name`.
-///
-/// # Errors
-///
-/// A [`SaveNameError`] if `name` cannot name a save, or is too long once the
-/// world's name is put before it.
-pub(super) fn save_name(world: WorldKind, name: Option<&str>) -> Result<SaveName, SaveNameError> {
-    match name {
-        None => SaveName::new(GAME, world.name()),
-        Some(name) => {
-            // By itself first: an empty one would pass with the world's before
-            // it.
-            SaveName::new(GAME, name)?;
-            SaveName::new(GAME, &format!("{}-{name}", world.name()))
-        }
-    }
-}
 
 /// The blocks that can be saved as chosen, with their names in the bytes.
 fn choices(blocks: Blocks) -> [(&'static str, BlockId); 4] {
@@ -246,6 +224,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::WorldKind;
     use crate::terrain::tests::id_of;
     use crate::tests::{camera_of, fly};
 
@@ -605,23 +584,5 @@ mod tests {
         }
         let opened = open_over(WorldKind::Terrain, &state);
         assert!(matches!(opened, Err(OpenError::Game(_))), "{opened:?}");
-    }
-
-    #[test]
-    fn a_save_is_named_after_its_world() {
-        for (world, name, want) in [
-            (WorldKind::Terrain, None, "terrain"),
-            (WorldKind::Shapes, None, "shapes"),
-            (WorldKind::Terrain, Some("castle"), "terrain-castle"),
-            (WorldKind::Shapes, Some("castle"), "shapes-castle"),
-        ] {
-            let save = save_name(world, name).unwrap();
-            assert_eq!((save.game(), save.name()), ("sandbox", want));
-        }
-        let long = "a".repeat(57);
-        for bad in ["", "My Save", "a/b", "con", &long] {
-            assert!(save_name(WorldKind::Terrain, Some(bad)).is_err(), "{bad}");
-        }
-        assert!(save_name(WorldKind::Terrain, Some(&long[1..])).is_ok());
     }
 }

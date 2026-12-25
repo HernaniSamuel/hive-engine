@@ -1,4 +1,4 @@
-// Writes the sounds of the sandbox, examples/sandbox/assets/sounds/: for each
+// Writes the sounds of the sandbox, examples/sandbox-game/assets/sounds/: for each
 // material two footsteps and the sound of a block breaking (also played, higher,
 // when one is placed). They are made of filtered noise and short decaying tones,
 // with a fixed seed per file, so running it again writes the same bytes.
@@ -117,7 +117,7 @@ const wav = (samples) => {
   return bytes;
 };
 
-const directory = fileURLToPath(new URL('../examples/sandbox/assets/sounds/', import.meta.url));
+const directory = fileURLToPath(new URL('../examples/sandbox-game/assets/sounds/', import.meta.url));
 mkdirSync(directory, { recursive: true });
 Object.entries(MATERIALS).forEach(([name, material], index) => {
   const seed = 100 * (index + 1);
