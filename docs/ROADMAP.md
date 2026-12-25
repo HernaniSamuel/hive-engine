@@ -111,7 +111,7 @@ records how. The first to need a decision writes the ADR.
   *You hear:* positional sound that follows the camera, desktop and web; your steps echoing in a cave and not in the open.
 - [x] **M10b Microphone.** Microphone capture, off by default, played back as the echo only, with its loudness given to the game per tick like any other input.
   *You hear:* your own voice echoing in a closed room or cave, desktop and web.
-- [ ] **M11 Saves.** `hive-persistence`: a versioned format, every field encoded explicitly, little-endian, with the block name table (ADR 0004).
+- [x] **M11 Saves.** `hive-persistence`: a versioned format, every field encoded explicitly, little-endian, with the block name table (ADR 0004).
   *You see:* edits, the player and the sliders still there after a restart, on desktop and web; a terrain changed and changed back has its edits again.
 - [ ] **M12 Game modules.** `hive-api`; the sandbox's game logic (editing, walking) moved into a WebAssembly module the engine hosts, on desktop and web (ADR 0003). The web bridge is researched first.
   *You see:* change the game's code and rebuild while it runs; the open game picks up the change, with the world and the player where they were.
