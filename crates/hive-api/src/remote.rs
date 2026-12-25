@@ -2,9 +2,9 @@
 //! sends them and decodes the reply that [`dispatch`](crate::dispatch) wrote
 //! (ADR 0033).
 //!
-//! What carries the bytes is a function, so that the two sides can be joined
-//! with no WebAssembly. So far only the tests do, so it is built for them
-//! alone.
+//! What carries the bytes is a function: the imports in a module (`guest`), and
+//! [`dispatch`](crate::dispatch) itself in the tests, which join the two sides
+//! with no WebAssembly. It is built for those two alone.
 
 use std::cell::RefCell;
 

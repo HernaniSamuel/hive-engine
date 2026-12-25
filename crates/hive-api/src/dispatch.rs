@@ -74,6 +74,11 @@ impl Op {
     }
 }
 
+/// The one import that is no [`Op`]: a module's panic hook sends the panic's
+/// message and place through it, as UTF-8 bytes with no count, before the trap
+/// that ends the call (ADR 0033). It has no reply.
+pub const PANIC_IMPORT: &str = "panic";
+
 /// Runs `op` on `host` with the arguments in `request`, and writes the result
 /// into `reply`, in place of what it held.
 ///

@@ -37,7 +37,7 @@ A crate is created by the milestone that first needs it, not before.
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
 | 5 Games | `examples/sandbox-game` | the test game, written against `hive-api` | skeleton |
 | 6 Launchers | `examples/sandbox` | the test game's program: command line, screenshot scenes, files; native and web | skeleton |
-| Boundary | `hive-api` | the Game API: the only crate game modules see (contract 6): the `Game` trait, `Setup`, `World` over the trait `Host`, and their types, which `hive` re-exports; and `Options`, what a launcher tells the game; and the bytes of the module boundary (`wire`, `Op`, `dispatch`, ADR 0033) | skeleton |
+| Boundary | `hive-api` | the Game API: the only crate game modules see (contract 6): the `Game` trait, `Setup`, `World` over the trait `Host`, and their types, which `hive` re-exports; and `Options`, what a launcher tells the game; and the boundary of game modules (ADR 0033): its bytes (`wire`, `Op`, `dispatch`) and, on `wasm32`, the module's side, which `module!` exports | skeleton |
 
 `hive-assets` turns the bytes of asset files into data: it reads and watches no
 file. Shaders are not among them: they and their reload stay in `hive-render`
@@ -129,6 +129,22 @@ Each is defined (in code, with docs) by the milestone listed.
    takes it back in `Game::restore` (both optional, ADR 0032). These rules hold for everything
    `hive` offers games from M0 on, so that moving games into hot-reloadable
    modules at M12 changes no engine system.
+
+   A game runs **linked** or **hosted** (ADR 0035), from the same source. A
+   `hive::Runner` runs a `Program`, which is every `Game` and `ModuleGame`, an
+   instance of the game built as a module. A module exports `hive_abi`,
+   `hive_buffer` and one function per entry point of `Game` (`hive_init`,
+   `hive_tick`, `hive_present`, `hive_save`, `hive_restore`), which
+   `hive_api::module!` defines, and imports from the module `hive` one function
+   per method of `Host`, and `panic`; the messages are those of
+   `hive_api::wire`. `hive` answers the imports with the `WorldState` a linked
+   game writes, during `hive_tick` only, declares again what `init` sent in a
+   `Setup` of its own, and takes the game's state as it starts and every second
+   of ticks. A module that fails (`GameFault`: a panic, bytes that do not
+   decode, an address outside its memory) pauses the game (`Runner::fault`,
+   ADR 0036): no tick runs, `present` keeps the last picture and `save` gives
+   no files. One that fails as it starts stops it from starting. The window
+   runs linked games only, so far.
 
 ### Swappable implementations
 
@@ -401,12 +417,12 @@ for callers that need a tick count regardless of the tick rate (screenshots).
 opens the window (`hive-platform`), starts the renderer (`hive-render`) and
 runs a `Runner` frame by frame, for desktop and web alike. Without it `hive`
 depends on glam (ADR 0010), `hive-api` (ADR 0035), `hive-jobs` (ADR 0020),
-`hive-persistence` (ADR 0030), `hive-physics` (ADR 0022, 0026), `hive-world`
-(ADR 0013) and `hive-worldgen` (ADR 0025) and no other crate, so a dedicated
-server can use the simulation and `Runner`. The gate `headless` in
+`hive-module` (ADR 0034), `hive-persistence` (ADR 0030), `hive-physics` (ADR
+0022, 0026), `hive-world` (ADR 0013) and `hive-worldgen` (ADR 0025) and no
+other crate, so a dedicated server can use the simulation and `Runner`. The gate `headless` in
 `scripts/check.sh` builds `hive` that way and fails if winit or wgpu show up in
 its dependency tree, or if its direct normal dependencies are anything but
-those seven.
+those eight.
 
 **Space conventions** (ADR 0010). World space is right-handed with +Y up; one
 unit is one block, one metre; angles are radians. A camera with the identity
@@ -775,7 +791,12 @@ run their tests under Miri.
   `Setup`, `World`, `TickInput` and `Frame` (contract 6).
 - `crates/hive-api/src/wire.rs`: the bytes that cross between the engine and a
   game module, with their ABI number; `dispatch.rs` beside it answers a
-  module's imports with a `Host` (ADR 0033). `hive` does not run a module yet.
+  module's imports with a `Host` (ADR 0033), and `guest.rs` is the module's
+  side.
+- `hive::ModuleGame` (`crates/hive/src/module_game.rs`): a game hosted as a
+  module; `program.rs` beside it is what a `Runner` calls, linked or hosted.
+  `crates/hive-api/examples/module_fixture.rs` is a module for their tests and
+  for the benchmark `cargo bench -p hive --bench module`.
 - `hive_module::Instance` (`crates/hive-module/src/native.rs`): one running
   copy of a `Module`, whose exports it calls and whose imports an `Imports`
   answers, all as bytes (ADR 0034).

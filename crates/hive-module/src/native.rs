@@ -20,8 +20,8 @@ pub struct Module(wasmtime::Module);
 impl Module {
     /// Compiles the bytes of a module.
     ///
-    /// Only the binary format is accepted, except in a build with wasmtime's
-    /// `wat` feature, as this crate's tests are.
+    /// Only the binary format is accepted, except with this crate's feature
+    /// `wat`, which tests alone ask for.
     ///
     /// # Errors
     ///

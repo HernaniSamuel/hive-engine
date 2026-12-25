@@ -36,6 +36,16 @@
 //!   takes frame times, button events, mouse motion, loudness and parameter
 //!   changes, runs the ticks they owe (or exactly one, with
 //!   [`Runner::step`]), and produces the [`Frame`] to draw.
+//! - **Hosted games** (ADR 0033, 0035): a [`Runner`] runs a [`Program`], which
+//!   is a [`Game`] linked into the program or a [`ModuleGame`], the same game
+//!   built as a WebAssembly [`Module`] and run by `hive-module`, made from the
+//!   launcher's [`Options`]. The engine answers its imports with the same
+//!   [`WorldState`], checks what it declares with a [`Setup`] of its own and
+//!   takes its state every second of ticks. A module that fails pauses the
+//!   game ([`Runner::fault`], a [`GameFault`]): no tick runs, the last picture
+//!   stays and nothing is saved (ADR 0036). One that fails as it starts stops
+//!   it from starting. [`HOSTS_MODULES`] is false where there is no runtime,
+//!   the web until M12b.
 //! - **Blocks** (ADR 0012): the engine ships none except `hive:air`; a game
 //!   declares each with [`Setup::block`] and a [`BlockDef`] (name, debug color
 //!   and textures) in [`Game::init`], gets its [`BlockId`], and after `init` the
@@ -109,9 +119,10 @@
 //! simulation can run on a dedicated server (ADR 0004). Built with
 //! `--no-default-features`, this crate depends on glam (ADR 0010), `hive-api`
 //! (the Game API's types, ADR 0035), `hive-jobs` (background work, ADR 0020),
-//! `hive-persistence` (the save format, ADR 0030), `hive-physics` (the raycast
-//! and the moving of boxes, ADR 0022, 0026), `hive-world` (the world, ADR 0013)
-//! and `hive-worldgen` (its terrain, ADR 0025) and no other crate; the gate
+//! `hive-module` (the runtime of game modules, ADR 0034), `hive-persistence`
+//! (the save format, ADR 0030), `hive-physics` (the raycast and the moving of
+//! boxes, ADR 0022, 0026), `hive-world` (the world, ADR 0013) and
+//! `hive-worldgen` (its terrain, ADR 0025) and no other crate; the gate
 //! `headless` of `scripts/check.sh` checks that winit and wgpu stay out and
 //! that these are its only direct dependencies.
 //!
@@ -140,6 +151,8 @@ mod client;
 mod clock;
 mod collector;
 mod convert;
+mod module_game;
+mod program;
 mod runner;
 mod simulation;
 mod sound;
@@ -163,9 +176,12 @@ pub use hive_api::{
 };
 #[cfg(feature = "client")]
 pub use hive_assets::{SoundError, TextureError};
+pub use hive_module::{Module, ModuleError, SUPPORTED as HOSTS_MODULES};
 pub use hive_persistence::{SaveError, SaveFile};
 #[cfg(feature = "client")]
 pub use hive_platform::storage::{SaveName, SaveNameError};
+pub use module_game::{GameFault, ModuleGame};
+pub use program::Program;
 pub use runner::{OpenError, Runner};
 pub use simulation::Simulation;
 pub use world::WorldState;

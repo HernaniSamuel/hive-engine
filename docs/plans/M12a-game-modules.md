@@ -169,9 +169,25 @@ Dependencies: `wasmtime` 48.0.12, no default features, `runtime`, `cranelift`, `
   - The `headless` gate and `hive`'s manifest are left to step 6, where `hive` starts to depend on the crate; the layer table and crate map have it now.
 
 ## 6. feat(hive): host a game module
-- Status: todo
+- Status: done
 - Changes: `module!` and the module's side in `hive-api`; `Program`, `ModuleGame`, `GameFault` in `hive`; the state taken every second of ticks; an example `module_fixture` of `hive-api` (as `wasm_fingerprint` is), whose options choose what it declares and where it panics; clippy for it on `wasm32` in the gate; the benchmarks of a tick and of `present`; contract 6 in ARCHITECTURE.md.
 - Tests: `hive`'s build the fixture with cargo once and run it: each entry point, each fault (one in the first tick too), the world back after a fault, save and open over a hosted game.
+- Decisions:
+  - The module's side is `hive-api`'s `guest.rs` (public for the macro, `doc(hidden)`, `wasm32` only): the exports' handlers, the eight imports and the panic hook, over `Remote`. The game, the shared buffer and the `Remote` are thread-locals, a module having one thread. The hook is set in `hive_init`, before `create`.
+  - `module!` expands in a `const` block, so its names meet none of the game's. It boxes the game as `Box<dyn Game>`, because `create`'s `impl Game` captures the lifetime of `&Options` and so fits no `fn(&Options) -> G`. Outside `wasm32` it only checks `create`'s type, which also keeps it used. `#[unsafe(no_mangle)]` is `unsafe` the Design does not name besides the imports' calls; none of it runs under Miri, being `wasm32` only.
+  - The exports' messages are those step 4's test crossed: `hive_init` takes `(Options, TickRate)` and replies `Result<Declarations, SetupError>`, a tick replies nothing, `present` a whole `Frame`. `hive.panic` (`PANIC_IMPORT`) carries the message as UTF-8 with no count and has no reply; the engine reads it lossily, the module being at fault already.
+  - `Program` is sealed by a supertrait `Run` in the private `program.rs`, so its methods are not API. Its associated `StartError` is `SetupError` for a linked game, so `Runner::new` and `Simulation::new` keep their type for every caller, and `GameFault` for a hosted one. `OpenError` got `Fault`, and `From` both.
+  - `GameFault` is `Abi`, `Module`, `Panic`, `Reply` (its error as text) and `Setup`, the last so that a hosted start has one error type. A panic replaces the trap it ends in. The ABI's number is compared as the game starts, not in `ModuleGame::new`, whose error is `ModuleError`.
+  - The engine's operations are answered during `hive_tick` only, and refused elsewhere as an import's fault: `present` and `init` have no world.
+  - `Home` holds the boxed `WorldState` and derefs to it, `None` only inside a hosted tick, so `Simulation` reads it as before.
+  - A tick that faults counts, and the stream is updated after it, so the world stays whole; a paused runner's clock stands and `frame` returns 0. The fault is in a `OnceCell`, the first one winning.
+  - `Runner::present` leaves the caller's frame alone on a fault: a module sends a whole frame, which replaces it, and only a linked game has it reset first. So "the last picture" is the one of a caller that keeps its frame, as the window does.
+  - State is taken of hosted games only (a linked one has no reload, and its `save` may cost): after `init` and `restore`, then every `TickRate::hz` ticks, into a second buffer so that a failed take keeps the last. `Runner::save` does not update it. Only tests read it until step 7 (`Simulation::last_state` is `cfg(test)`).
+  - The fixture's options are in its module docs. It writes at `(tick % 1024, 0, 0)`, so a benchmark fills 32 chunks at most. Tests and benchmark link it by `#[path]`, and build it through `crates/hive/tests/support/fixture.rs`: cargo from inside the test, in release, into the workspace's target directory as `cargo metadata` gives it.
+  - What a built module cannot do (another ABI number, a missing import or export, bad bytes and addresses, a call outside a tick) is tested with modules in the text format. `hive-module` got a feature `wat` that `hive`'s dev-dependencies turn on, so wasmtime stays in one crate (ADR 0034).
+  - The gate's `clippy-wasm` became a function that also names the fixture, and `headless` allows `hive-module`.
+  - `sandbox-game` has no feature `module` yet: nothing builds it as a module before step 9. `run`, `benchmark` and `screenshot` still take a `Game`: step 8.
+  - Benchmarks (development machine, release, `cargo bench -p hive --bench module`): a tick with 10 calls 0.53 µs linked and 2.16 µs hosted (+1.6 µs, budget 20 µs); a `present` with one cube 8 ns and 398 ns (+0.39 µs, budget 10 µs).
 
 ## 7. feat(hive): swap a game's module between ticks
 - Status: todo

@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use super::*;
 use crate::{
-    BlockDef, BlockId, CHUNK_SIZE, PresentInput, Setup, StreamArea, TerrainDef, TickInput, World,
-    WorldGenDef, WorldPos,
+    BlockDef, BlockId, CHUNK_SIZE, Game, PresentInput, Setup, StreamArea, TerrainDef, TickInput,
+    World, WorldGenDef, WorldPos,
 };
 
 /// What the test has the game do, and what the game was asked to restore.
