@@ -1,0 +1,627 @@
+//! What the sandbox saves of itself (ADR 0032) and which save it opens.
+//!
+//! The engine saves the blocks and the parameters; here is the rest: where the
+//! player is and how it looks, the body, the hue, the pause and the
+//! interpolation, the chosen block and whether the shapes were written. The
+//! beacon, a playing flight and the mouse capture are not saved.
+//!
+//! The bytes, version 1, numbers little-endian, a `bool` one byte, 0 or 1:
+//!
+//! | What | As |
+//! |---|---|
+//! | version | `u8` |
+//! | world | `u8`: 0 terrain, 1 shapes |
+//! | mode | `u8`: 0 flying, 1 landing, 2 walking |
+//! | camera position, yaw, pitch | 5 `f32` |
+//! | whether there is a body | `bool` |
+//! | the body: position, velocity, on the ground | 6 `f32` and a `bool`, only if there is one |
+//! | hue, as a fraction of a turn, since its ticks depend on the tick rate | `f32` |
+//! | paused, interpolate | 2 `bool` |
+//! | chosen block's name | `u8` length, then UTF-8 |
+//! | whether the shapes were written | `bool`, only in the shapes |
+
+use hive::math::Vec3;
+use hive::{BlockId, RestoreError, SaveName, SaveNameError};
+
+use super::player::Body;
+use super::{Blocks, MAX_PITCH, Mode, Sandbox, Scenery, WorldKind};
+
+/// The version of the bytes [`Sandbox::save_state`] writes, the first of them.
+const VERSION: u8 = 1;
+
+/// The sandbox's name among the games that store saves.
+const GAME: &str = "sandbox";
+
+/// The save of `world` that `--save name` asks for, or without one the world's
+/// own, so that a save is never opened by the other world: `terrain`, or
+/// `terrain-name`.
+///
+/// # Errors
+///
+/// A [`SaveNameError`] if `name` cannot name a save, or is too long once the
+/// world's name is put before it.
+pub(super) fn save_name(world: WorldKind, name: Option<&str>) -> Result<SaveName, SaveNameError> {
+    match name {
+        None => SaveName::new(GAME, world.name()),
+        Some(name) => {
+            // By itself first: an empty one would pass with the world's before
+            // it.
+            SaveName::new(GAME, name)?;
+            SaveName::new(GAME, &format!("{}-{name}", world.name()))
+        }
+    }
+}
+
+/// The blocks that can be saved as chosen, with their names in the bytes.
+fn choices(blocks: Blocks) -> [(&'static str, BlockId); 4] {
+    [
+        ("sandbox:stone", blocks.stone),
+        ("sandbox:dirt", blocks.dirt),
+        ("sandbox:brick", blocks.brick),
+        ("sandbox:grass", blocks.grass),
+    ]
+}
+
+impl Sandbox {
+    fn world_byte(&self) -> u8 {
+        match self.scenery {
+            Scenery::Terrain(_) => 0,
+            Scenery::Shapes { .. } => 1,
+        }
+    }
+
+    /// Appends the game's state to `out`, as the module's table says.
+    pub(super) fn save_state(&self, out: &mut Vec<u8>) {
+        let mode = match self.mode {
+            Mode::Flying => 0,
+            Mode::Landing => 1,
+            Mode::Walking => 2,
+        };
+        out.extend([VERSION, self.world_byte(), mode]);
+        put_vec3(out, self.position);
+        put_f32(out, self.yaw);
+        put_f32(out, self.pitch);
+        out.push(u8::from(self.body.is_some()));
+        if let Some(body) = self.body {
+            put_vec3(out, body.position);
+            put_vec3(out, body.velocity);
+            out.push(u8::from(body.on_ground));
+        }
+        put_f32(out, self.hue as f32 / self.turn as f32);
+        out.extend([u8::from(self.paused), u8::from(self.interpolate)]);
+        // A block the keys do not choose, which the middle button can copy,
+        // is saved as stone, the block a new game has.
+        let name = self
+            .blocks
+            .zip(self.editing.as_ref())
+            .and_then(|(blocks, editing)| {
+                choices(blocks)
+                    .into_iter()
+                    .find(|&(_, id)| id == editing.chosen())
+            })
+            .map_or("sandbox:stone", |(name, _)| name);
+        // The four names are a few bytes each.
+        out.push(name.len() as u8);
+        out.extend_from_slice(name.as_bytes());
+        if let Scenery::Shapes { filled } = self.scenery {
+            out.push(u8::from(filled));
+        }
+    }
+
+    /// Takes back the state [`save_state`](Self::save_state) wrote. For after
+    /// `init`, which declares the blocks and sets the length of a turn.
+    ///
+    /// # Errors
+    ///
+    /// A [`RestoreError`], with the game unchanged, for bytes of another
+    /// version or of another world, cut short or too long, or with a number
+    /// that is not finite or a value that means nothing.
+    pub(super) fn restore_state(&mut self, saved: &[u8]) -> Result<(), RestoreError> {
+        let mut bytes = Reader(saved);
+        let version = bytes.byte()?;
+        if version != VERSION {
+            return Err(error(format!("version {version} of the state is unknown")));
+        }
+        if bytes.byte()? != self.world_byte() {
+            return Err(error("the state is of another world"));
+        }
+        let mode = match bytes.byte()? {
+            0 => Mode::Flying,
+            1 => Mode::Landing,
+            2 => Mode::Walking,
+            other => return Err(error(format!("{other} is no way of moving"))),
+        };
+        let position = bytes.vec3()?;
+        let yaw = bytes.f32()?;
+        let pitch = bytes.f32()?.clamp(-MAX_PITCH, MAX_PITCH);
+        let body = if bytes.bool()? {
+            Some(Body {
+                position: bytes.vec3()?,
+                velocity: bytes.vec3()?,
+                on_ground: bytes.bool()?,
+            })
+        } else {
+            None
+        };
+        let fraction = bytes.f32()?;
+        let paused = bytes.bool()?;
+        let interpolate = bytes.bool()?;
+        let length = bytes.byte()?;
+        let name = bytes.take(usize::from(length))?;
+        let filled = match self.scenery {
+            Scenery::Terrain(_) => false,
+            Scenery::Shapes { .. } => bytes.bool()?,
+        };
+        if !bytes.0.is_empty() {
+            return Err(error("the state is longer than it should be"));
+        }
+
+        self.mode = mode;
+        (self.position, self.previous_position) = (position, position);
+        (self.yaw, self.pitch) = (yaw, pitch);
+        self.body = body;
+        // The nearest tick of this run's turn.
+        let hue = (fraction.rem_euclid(1.0) * self.turn as f32).round() as u32 % self.turn;
+        (self.hue, self.previous_hue) = (hue, hue);
+        (self.paused, self.interpolate) = (paused, interpolate);
+        if let Some((blocks, editing)) = self.blocks.zip(self.editing.as_mut()) {
+            let chosen = choices(blocks)
+                .into_iter()
+                .find(|(known, _)| known.as_bytes() == name)
+                .map_or(blocks.stone, |(_, id)| id);
+            editing.choose(chosen);
+        }
+        if let Scenery::Shapes { filled: written } = &mut self.scenery {
+            *written = filled;
+        }
+        self.resumed = true;
+        Ok(())
+    }
+}
+
+fn put_f32(out: &mut Vec<u8>, value: f32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+fn put_vec3(out: &mut Vec<u8>, value: Vec3) {
+    for part in value.to_array() {
+        put_f32(out, part);
+    }
+}
+
+fn error(reason: impl Into<String>) -> RestoreError {
+    RestoreError(reason.into())
+}
+
+/// What is left to read of a saved state.
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, length: usize) -> Result<&'a [u8], RestoreError> {
+        let (taken, rest) = self
+            .0
+            .split_at_checked(length)
+            .ok_or_else(|| error("the state is cut short"))?;
+        self.0 = rest;
+        Ok(taken)
+    }
+
+    fn byte(&mut self) -> Result<u8, RestoreError> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn bool(&mut self) -> Result<bool, RestoreError> {
+        match self.byte()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            other => Err(error(format!("{other} is neither yes nor no"))),
+        }
+    }
+
+    /// A finite number.
+    fn f32(&mut self) -> Result<f32, RestoreError> {
+        let mut bytes = [0; 4];
+        bytes.copy_from_slice(self.take(4)?);
+        let value = f32::from_le_bytes(bytes);
+        if value.is_finite() {
+            Ok(value)
+        } else {
+            Err(error("a number of the state is not finite"))
+        }
+    }
+
+    fn vec3(&mut self) -> Result<Vec3, RestoreError> {
+        Ok(Vec3::new(self.f32()?, self.f32()?, self.f32()?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use hive::math::Vec2;
+    use hive::{
+        Button, Frame, Game, OpenError, PresentInput, Ray, Runner, Setup, SetupError, TickInput,
+        TickRate, World, WorldPos,
+    };
+
+    use super::*;
+    use crate::terrain::tests::id_of;
+    use crate::tests::{camera_of, fly};
+
+    const HZ: u32 = 30;
+
+    /// A save as its files stand: each the latest written.
+    type Files = BTreeMap<String, Vec<u8>>;
+
+    /// Takes what changed into `files`.
+    fn store(r: &mut Runner<Sandbox>, files: &mut Files) {
+        for file in r.save() {
+            files.insert(
+                file.name,
+                file.parts.iter().flat_map(|part| part.to_vec()).collect(),
+            );
+        }
+    }
+
+    fn open(game: Sandbox, hz: u32, files: &Files) -> Runner<Sandbox> {
+        let files = files.clone().into_iter().collect();
+        Runner::open(game, TickRate::new(hz).unwrap(), files).unwrap()
+    }
+
+    /// Presses and releases `button` within one tick, and runs it.
+    fn tap(r: &mut Runner<Sandbox>, button: Button) {
+        r.input_button(button, true, false);
+        r.input_button(button, false, false);
+        r.step();
+    }
+
+    fn chosen(r: &Runner<Sandbox>) -> BlockId {
+        r.simulation().game().editing.as_ref().unwrap().chosen()
+    }
+
+    /// The hit of the block under the crosshair.
+    fn target(r: &Runner<Sandbox>) -> hive::RayHit {
+        let camera = camera_of(r, 1.0, Vec2::ZERO);
+        r.world()
+            .raycast(&Ray {
+                origin: camera.position,
+                direction: camera.forward(),
+                reach: 8.0,
+            })
+            .expect("the ground is in reach")
+    }
+
+    /// The state that comes back, to compare two games by.
+    fn player(r: &Runner<Sandbox>) -> impl PartialEq + std::fmt::Debug + use<> {
+        let game = r.simulation().game();
+        (
+            (game.mode, game.body, game.position),
+            (game.yaw, game.pitch),
+            (game.paused, game.interpolate),
+            chosen(r),
+        )
+    }
+
+    /// The values of the game's and the terrain's parameters.
+    fn params(r: &Runner<Sandbox>) -> Vec<f32> {
+        let own = r.simulation().game().params.unwrap();
+        let terrain = [
+            "sandbox:seed",
+            "sandbox:amplitude",
+            "sandbox:wavelength",
+            "sandbox:octaves",
+            "sandbox:roughness",
+            "sandbox:view_distance",
+        ]
+        .map(|name| id_of(r, name));
+        [
+            own.saturation,
+            own.value,
+            own.speed,
+            own.sensitivity,
+            own.walk_speed,
+            own.jump_height,
+            own.gravity,
+        ]
+        .into_iter()
+        .chain(terrain)
+        .map(|id| r.param_value(id))
+        .collect()
+    }
+
+    /// Edits in two terrains, the player and the parameters are all there in a
+    /// second run over the files (the M11 plan's "Done when").
+    #[test]
+    fn a_second_run_finds_the_blocks_the_player_and_the_parameters() {
+        let mut r = Runner::new(
+            Sandbox::in_window(WorldKind::Terrain),
+            TickRate::new(HZ).unwrap(),
+        )
+        .unwrap();
+        // Flat ground and little of it, quick to generate.
+        r.input_param(id_of(&r, "sandbox:amplitude"), 0.0);
+        r.input_param(id_of(&r, "sandbox:view_distance"), 4.0);
+        let load = |r: &mut Runner<Sandbox>| {
+            r.step();
+            r.finish_loading();
+        };
+        load(&mut r);
+        // Lands, then looks 45 degrees down at the ground ahead.
+        r.step();
+        assert_eq!(r.simulation().game().mode, Mode::Walking);
+        r.input_look(Vec2::new(0.0, 45.0_f32.to_radians() / 0.002));
+        r.step();
+
+        // In the first terrain, a block broken.
+        let broken = target(&r).block;
+        tap(&mut r, Button::MouseLeft);
+        assert_eq!(r.world().block(broken), BlockId::AIR);
+
+        // In the second, which is as flat, a brick placed to the side.
+        r.input_param(id_of(&r, "sandbox:seed"), 8.0);
+        load(&mut r);
+        assert_ne!(r.world().block(broken), BlockId::AIR);
+        for _ in 0..HZ {
+            fly(&mut r, &[Button::D], Vec2::ZERO);
+        }
+        let placed = target(&r).before.expect("above the ground");
+        tap(&mut r, Button::Digit3);
+        tap(&mut r, Button::MouseRight);
+        let brick = r.simulation().game().blocks.unwrap().brick;
+        assert_eq!(r.world().block(placed), brick);
+
+        let saturation = r.simulation().game().params.unwrap().saturation;
+        r.input_param(saturation, 0.25);
+        tap(&mut r, Button::P);
+        for _ in 0..5 {
+            r.step();
+        }
+        let mut files = Files::new();
+        store(&mut r, &mut files);
+        assert!(files.keys().any(|name| name.starts_with("region.1.")));
+        assert!(files.keys().any(|name| name.starts_with("region.2.")));
+
+        let mut again = open(Sandbox::in_window(WorldKind::Terrain), HZ, &files);
+        assert_eq!(player(&again), player(&r));
+        assert_eq!(again.simulation().game().hue, r.simulation().game().hue);
+        assert_eq!(params(&again), params(&r));
+        assert_eq!(chosen(&again), brick);
+        // The body does not move while its ground loads, nor after.
+        load(&mut again);
+        load(&mut again);
+        let (before, after) = (r.simulation().game(), again.simulation().game());
+        assert_eq!(after.body.unwrap().position, before.body.unwrap().position);
+        assert_eq!(after.position, before.position);
+        assert!(after.body.unwrap().on_ground);
+        assert_eq!(again.world().block(placed), brick);
+        assert_ne!(again.world().block(broken), BlockId::AIR);
+        again.input_param(id_of(&again, "sandbox:seed"), 7.0);
+        load(&mut again);
+        assert_eq!(again.world().block(broken), BlockId::AIR);
+        assert_ne!(again.world().block(placed), brick);
+    }
+
+    /// A game in the shapes with its body standing on the floor, clear of the
+    /// stairs and the sphere.
+    fn walking(hz: u32) -> Runner<Sandbox> {
+        let mut game = Sandbox::new(WorldKind::Shapes);
+        let body = Body::at(Vec3::new(25.5, 1.0, 5.5));
+        (game.mode, game.body) = (Mode::Walking, Some(body));
+        (game.position, game.previous_position) = (body.eyes(), body.eyes());
+        let mut r = Runner::new(game, TickRate::new(hz).unwrap()).unwrap();
+        r.step();
+        r
+    }
+
+    /// Walking, flying and landing each come back, also at another tick rate,
+    /// with the hue at the same point of its turn.
+    #[test]
+    fn every_way_of_moving_comes_back_at_any_tick_rate() {
+        let walking = walking(HZ);
+        let mut flying = self::walking(HZ);
+        tap(&mut flying, Button::G);
+        for _ in 0..10 {
+            fly(&mut flying, &[Button::Space], Vec2::new(30.0, 10.0));
+        }
+        tap(&mut flying, Button::I);
+        let mut landing = Runner::new(
+            Sandbox::in_window(WorldKind::Terrain),
+            TickRate::new(HZ).unwrap(),
+        )
+        .unwrap();
+        landing.input_look(Vec2::new(100.0, 50.0));
+        landing.step();
+
+        for (mut r, world, mode) in [
+            (walking, WorldKind::Shapes, Mode::Walking),
+            (flying, WorldKind::Shapes, Mode::Flying),
+            (landing, WorldKind::Terrain, Mode::Landing),
+        ] {
+            assert_eq!(r.simulation().game().mode, mode);
+            let mut files = Files::new();
+            store(&mut r, &mut files);
+            for hz in [HZ, 144] {
+                let again = open(Sandbox::in_window(world), hz, &files);
+                assert_eq!(player(&again), player(&r), "{mode:?} at {hz} Hz");
+                let turn = |r: &Runner<Sandbox>| {
+                    let game = r.simulation().game();
+                    game.hue as f32 / game.turn as f32
+                };
+                assert!(
+                    (turn(&again) - turn(&r)).abs() < 0.5 / (10 * hz) as f32 + 1e-6,
+                    "{} and {}",
+                    turn(&again),
+                    turn(&r)
+                );
+                let game = again.simulation().game();
+                assert_eq!(game.previous_hue, game.hue);
+                assert_eq!(game.previous_position, game.position);
+            }
+        }
+    }
+
+    /// A flying player that left its body behind finds it there.
+    #[test]
+    fn a_body_left_behind_stays_behind() {
+        let mut r = walking(HZ);
+        tap(&mut r, Button::G);
+        for _ in 0..30 {
+            fly(&mut r, &[Button::Space], Vec2::ZERO);
+        }
+        let mut files = Files::new();
+        store(&mut r, &mut files);
+        let mut again = open(Sandbox::in_window(WorldKind::Shapes), HZ, &files);
+        for _ in 0..3 {
+            again.step();
+        }
+        let game = again.simulation().game();
+        assert_eq!(game.body, r.simulation().game().body);
+        assert_eq!(game.position, r.simulation().game().position);
+    }
+
+    /// The shapes are written by a new game only: what was broken out of them
+    /// stays broken.
+    #[test]
+    fn the_shapes_are_not_written_a_second_time() {
+        let mut r = walking(HZ);
+        // Down at the floor.
+        r.input_look(Vec2::new(0.0, 45.0_f32.to_radians() / 0.002));
+        r.step();
+        let broken = target(&r).block;
+        tap(&mut r, Button::MouseLeft);
+        assert_eq!(r.world().block(broken), BlockId::AIR);
+        let mut files = Files::new();
+        store(&mut r, &mut files);
+        let mut again = open(Sandbox::in_window(WorldKind::Shapes), HZ, &files);
+        again.step();
+        assert_eq!(again.world().block(broken), BlockId::AIR);
+        assert_ne!(again.world().block(WorldPos::new(0, 0, 0)), BlockId::AIR);
+    }
+
+    /// A game that saves the bytes it is given, to hand the sandbox any state.
+    struct Forged(Vec<u8>);
+
+    impl Game for Forged {
+        fn init(&mut self, _: &mut Setup) -> Result<(), SetupError> {
+            Ok(())
+        }
+
+        fn tick(&mut self, _: &TickInput, _: &mut World) {}
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+
+        fn save(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(&self.0);
+        }
+    }
+
+    /// The sandbox's `world` opened over a save whose game state is `state`.
+    fn open_over(world: WorldKind, state: &[u8]) -> Result<Runner<Sandbox>, OpenError> {
+        let mut forged = Runner::new(Forged(state.to_vec()), TickRate::DEFAULT).unwrap();
+        let files = forged
+            .save()
+            .into_iter()
+            .map(|file| (file.name, file.parts.concat()))
+            .collect();
+        Runner::open(Sandbox::new(world), TickRate::DEFAULT, files)
+    }
+
+    /// The state of a walking game in the shapes, as it saves it.
+    fn state_of(r: &Runner<Sandbox>) -> Vec<u8> {
+        let mut state = Vec::new();
+        r.simulation().game().save(&mut state);
+        state
+    }
+
+    /// The chosen block comes back by name; a name the keys do not choose
+    /// comes back as stone, and so does a chosen block of another kind.
+    #[test]
+    fn the_chosen_block_comes_back_by_name() {
+        let mut r = walking(HZ);
+        let blocks = r.simulation().game().blocks.unwrap();
+        for (button, block) in [
+            (Button::Digit2, blocks.dirt),
+            (Button::Digit3, blocks.brick),
+            (Button::Digit4, blocks.grass),
+            (Button::Digit1, blocks.stone),
+        ] {
+            tap(&mut r, button);
+            let again = open_over(WorldKind::Shapes, &state_of(&r)).unwrap();
+            assert_eq!(chosen(&again), block);
+        }
+        tap(&mut r, Button::Digit3);
+        // The name is before the last byte, `filled`.
+        let mut state = state_of(&r);
+        let end = state.len() - 1;
+        state[end - 1] = b'z';
+        let again = open_over(WorldKind::Shapes, &state).unwrap();
+        assert_eq!(chosen(&again), blocks.stone);
+
+        let mut game = Sandbox::new(WorldKind::Shapes);
+        game.blocks = Some(blocks);
+        let mut unnamed = Vec::new();
+        game.save(&mut unnamed);
+        assert!(unnamed.windows(13).any(|bytes| bytes == b"sandbox:stone"));
+    }
+
+    /// Bytes of another version or world, cut, too long or with a number that
+    /// is not finite are refused, leave the game as it was and keep the save
+    /// from opening.
+    #[test]
+    fn bad_bytes_are_refused() {
+        let state = state_of(&walking(HZ));
+        let check = |bytes: &[u8], want: &str| {
+            let mut game = Sandbox::new(WorldKind::Shapes);
+            let refused = game.restore(bytes).unwrap_err().to_string();
+            assert!(refused.contains(want), "{want}: {refused}");
+            let new = Sandbox::new(WorldKind::Shapes);
+            assert_eq!(
+                (game.mode, game.body, game.position, game.yaw, game.hue),
+                (new.mode, new.body, new.position, new.yaw, new.hue)
+            );
+        };
+        for length in 0..state.len() {
+            check(&state[..length], "cut short");
+        }
+        check(&[state.as_slice(), &[0]].concat(), "longer");
+        let with = |at: usize, value: u8| {
+            let mut bytes = state.clone();
+            bytes[at] = value;
+            bytes
+        };
+        check(&with(0, 2), "version 2");
+        check(&with(1, 0), "another world");
+        check(&with(2, 3), "way of moving");
+        // Whether there is a body, after the position, yaw and pitch.
+        check(&with(23, 2), "neither yes nor no");
+        // Where the module's table puts each number of a state with a body.
+        for at in [3, 7, 11, 15, 19, 24, 28, 32, 36, 40, 44, 49] {
+            for number in [f32::NAN, f32::INFINITY] {
+                let mut bytes = state.clone();
+                bytes[at..at + 4].copy_from_slice(&number.to_le_bytes());
+                check(&bytes, "not finite");
+            }
+        }
+        let opened = open_over(WorldKind::Terrain, &state);
+        assert!(matches!(opened, Err(OpenError::Game(_))), "{opened:?}");
+    }
+
+    #[test]
+    fn a_save_is_named_after_its_world() {
+        for (world, name, want) in [
+            (WorldKind::Terrain, None, "terrain"),
+            (WorldKind::Shapes, None, "shapes"),
+            (WorldKind::Terrain, Some("castle"), "terrain-castle"),
+            (WorldKind::Shapes, Some("castle"), "shapes-castle"),
+        ] {
+            let save = save_name(world, name).unwrap();
+            assert_eq!((save.game(), save.name()), ("sandbox", want));
+        }
+        let long = "a".repeat(57);
+        for bad in ["", "My Save", "a/b", "con", &long] {
+            assert!(save_name(WorldKind::Terrain, Some(bad)).is_err(), "{bad}");
+        }
+        assert!(save_name(WorldKind::Terrain, Some(&long[1..])).is_ok());
+    }
+}

@@ -67,8 +67,15 @@
 //! reaching `sandbox:shout` percent, and again only after 0.2 s under half of
 //! it. While a flight plays there is no editing,
 //! outline, crosshair or cube. What the player changed in the terrain stays
-//! when its chunk unloads and returns, until a slider of the terrain is moved
-//! (ADR 0025).
+//! with the terrain it was made on: a slider of the terrain shows new hills
+//! without it, and moving it back brings it again (ADR 0031).
+//!
+//! The window saves (ADR 0032, `saving.rs`): the engine the blocks and the
+//! sliders, the game where the player is and how it looks, the body, the hue,
+//! the pause, the interpolation, the chosen block and whether the shapes were
+//! written. The save is `terrain` or `shapes`; `--save <name>` uses another,
+//! `terrain-<name>` or `shapes-<name>`, and `--no-save` plays without one.
+//! `--record`, `--benchmark` and `--screenshot` never open a save.
 //!
 //! The game is heard (ADR 0027, `sounds.rs`): a step every 2.2 m walked, of
 //! the block under the feet, a louder one on landing from 2 m or more, the
@@ -120,6 +127,7 @@
 mod editing;
 mod flight;
 mod player;
+mod saving;
 mod shapes;
 mod sounds;
 mod terrain;
@@ -136,8 +144,8 @@ use std::time::Duration;
 use hive::math::{Quat, Vec2, Vec3};
 use hive::{
     ActionId, Benchmark, BlockDef, BlockId, BlockTextures, Button, Camera, ChunkDrawing, Color,
-    Config, Frame, Game, Look, ParamId, PresentInput, SaveStatus, Screenshot, Setup, SetupError,
-    TickInput, TickRate, Wireframe, World,
+    Config, Frame, Game, Look, ParamId, PresentInput, RestoreError, SaveName, SaveStatus,
+    Screenshot, Setup, SetupError, TickInput, TickRate, Wireframe, World,
 };
 
 use editing::{Editing, SCENE_STEPS, Step};
@@ -405,6 +413,8 @@ struct Sandbox {
     /// What is left of the edits of the scene `editing`, one a tick; empty in
     /// the window and in the other scenes.
     script: &'static [Step],
+    /// Set when a save is restored, until the first tick.
+    resumed: bool,
 }
 
 impl Sandbox {
@@ -450,6 +460,7 @@ impl Sandbox {
             editing: None,
             sounds: None,
             script: &[],
+            resumed: false,
         }
     }
 
@@ -630,6 +641,16 @@ impl Game for Sandbox {
             }
         }
         self.read_params(input);
+        // A restored body stands on ground that is not there yet. Until the
+        // first request the whole world counts as loaded air, into which it
+        // would fall for a tick, so the terrain is asked for before the body
+        // moves.
+        if std::mem::take(&mut self.resumed)
+            && let Some(blocks) = self.blocks
+            && let Scenery::Terrain(terrain) = &mut self.scenery
+        {
+            terrain.tick(input, blocks, self.position, world);
+        }
         if let Some(editing) = &mut self.editing {
             editing.read_params(input);
         }
@@ -676,6 +697,14 @@ impl Game for Sandbox {
         // After the edits, so that a beacon whose block was broken goes on the
         // same tick.
         self.beacon(input, world);
+    }
+
+    fn save(&self, out: &mut Vec<u8>) {
+        self.save_state(out);
+    }
+
+    fn restore(&mut self, saved: &[u8]) -> Result<(), RestoreError> {
+        self.restore_state(saved)
     }
 
     fn present(&self, input: &PresentInput, frame: &mut Frame) {
@@ -963,14 +992,17 @@ impl fmt::Debug for UsageError {
 
 impl Error for UsageError {}
 
-/// What the window starts with: the tick rate (`--tick-rate <hz>`) and the
-/// world (`--world <name>`), or their defaults. On the web there are no
-/// arguments, so they are always the defaults.
+/// What the window starts with: the tick rate (`--tick-rate <hz>`), the world
+/// (`--world <name>`) and the save (`--save <name>` or `--no-save`), or their
+/// defaults. On the web there are no arguments, so they are always the
+/// defaults.
 fn parse_window(
     args: impl IntoIterator<Item = String>,
-) -> Result<(TickRate, WorldKind), UsageError> {
+) -> Result<(TickRate, WorldKind, Option<SaveName>), UsageError> {
     let mut rate = TickRate::DEFAULT;
     let mut world = WorldKind::default();
+    let mut save = None;
+    let mut unsaved = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -998,10 +1030,29 @@ fn parse_window(
                     ))
                 })?;
             }
+            "--save" => {
+                // `--no-save` could name a save, so a flag is never one.
+                let name = args.next().filter(|name| !name.starts_with("--"));
+                save = Some(name.ok_or_else(|| UsageError("--save expects a name".to_owned()))?);
+            }
+            "--no-save" => unsaved = true,
             _ => return Err(UsageError(format!("unknown argument {arg:?}"))),
         }
     }
-    Ok((rate, world))
+    if unsaved && save.is_some() {
+        return Err(UsageError(
+            "--save and --no-save cannot go together".to_owned(),
+        ));
+    }
+    let save = if unsaved {
+        None
+    } else {
+        // After the loop: the name depends on the world, wherever it stands.
+        let name = saving::save_name(world, save.as_deref())
+            .map_err(|error| UsageError(error.to_string()))?;
+        Some(name)
+    };
+    Ok((rate, world, save))
 }
 
 /// A picture `--screenshot` can take: a fixed state of the game, so the same
@@ -1221,8 +1272,8 @@ fn benchmark_of(flight: &Flight) -> Benchmark {
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
-    /// Open the window at this tick rate, on this world.
-    Run(TickRate, WorldKind),
+    /// Open the window at this tick rate, on this world, with this save.
+    Run(TickRate, WorldKind, Option<SaveName>),
     /// Render a scene to a file and exit.
     Screenshot(Scene),
     /// Fly a flight, the recorded one or the vertical one, and print how long
@@ -1232,8 +1283,8 @@ enum Command {
     Record(PathBuf),
 }
 
-/// Reads the command line: `--tick-rate <hz>` and `--world <name>` for the
-/// window, or one of `--screenshot <scene>`, `--benchmark [vertical]` and
+/// Reads the command line: `--tick-rate <hz>`, `--world <name>` and
+/// `--save <name>` or `--no-save` for the window, or one of `--screenshot <scene>`, `--benchmark [vertical]` and
 /// `--record <file>` alone.
 fn parse_command(args: impl IntoIterator<Item = String>) -> Result<Command, UsageError> {
     let args: Vec<String> = args.into_iter().collect();
@@ -1262,7 +1313,7 @@ fn parse_command(args: impl IntoIterator<Item = String>) -> Result<Command, Usag
                 )),
             };
         }
-        return parse_window(args).map(|(rate, world)| Command::Run(rate, world));
+        return parse_window(args).map(|(rate, world, save)| Command::Run(rate, world, save));
     }
     match args.as_slice() {
         [flag, name] if flag == "--screenshot" => Scene::from_name(name)
@@ -1295,11 +1346,12 @@ fn take_screenshot(scene: Scene) -> Result<PathBuf, Box<dyn Error>> {
     Ok(path)
 }
 
-/// The window of the sandbox at `tick_rate`.
-fn window(tick_rate: TickRate) -> Config {
+/// The window of the sandbox at `tick_rate`, over `save` if there is one.
+fn window(tick_rate: TickRate, save: Option<SaveName>) -> Config {
     Config {
         title: "HIVE sandbox".to_owned(),
         tick_rate,
+        save,
         ..Config::default()
     }
 }
@@ -1309,7 +1361,8 @@ fn window(tick_rate: TickRate) -> Config {
 fn record(path: &Path) -> Result<(), Box<dyn Error>> {
     let recording = Recording::default();
     let game = Sandbox::new(WorldKind::Terrain).recording_into(Arc::clone(&recording));
-    let ran = hive::run(game, window(TickRate::DEFAULT));
+    // A recording is not play: it opens no save.
+    let ran = hive::run(game, window(TickRate::DEFAULT, None));
     // Written even if the window failed: the flight is the user's work.
     let message = match flight::save(&recording, TickRate::DEFAULT, path)? {
         Some(poses) => format!("{}: {poses} ticks recorded", path.display()),
@@ -1321,8 +1374,8 @@ fn record(path: &Path) -> Result<(), Box<dyn Error>> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     match parse_command(std::env::args().skip(1))? {
-        Command::Run(tick_rate, world) => {
-            hive::run(Sandbox::in_window(world), window(tick_rate))?;
+        Command::Run(tick_rate, world, save) => {
+            hive::run(Sandbox::in_window(world), window(tick_rate, save))?;
         }
         Command::Benchmark { vertical } => {
             let (name, flight) = benchmark_flight(vertical);
@@ -1503,7 +1556,8 @@ mod tests {
                 WorldKind::Shapes,
             ),
         ] {
-            assert_eq!(parse_window(args(line)).unwrap(), (rate, world), "{line:?}");
+            let (got_rate, got_world, _) = parse_window(args(line)).unwrap();
+            assert_eq!((got_rate, got_world), (rate, world), "{line:?}");
         }
         for (line, want) in [
             (&["--world", "nope"][..], "unknown world \"nope\""),
@@ -1522,15 +1576,80 @@ mod tests {
         a.iter().map(|s| (*s).to_owned()).collect()
     }
 
+    fn save(name: &str) -> SaveName {
+        SaveName::new("sandbox", name).unwrap()
+    }
+
+    /// `--save` names a save of the world chosen, wherever it stands, and
+    /// `--no-save` takes it away; without them each world has its own.
+    #[test]
+    fn the_save_arguments() {
+        for (line, want) in [
+            (&[][..], Some("terrain")),
+            (&["--world", "shapes"], Some("shapes")),
+            (&["--save", "castle"], Some("terrain-castle")),
+            (
+                &["--save", "castle", "--world", "shapes"],
+                Some("shapes-castle"),
+            ),
+            (
+                &["--world", "shapes", "--save", "castle", "--tick-rate", "2"],
+                Some("shapes-castle"),
+            ),
+            (&["--no-save"], None),
+            (&["--no-save", "--world", "shapes"], None),
+        ] {
+            let (.., got) = parse_window(args(line)).unwrap();
+            assert_eq!(got, want.map(save), "{line:?}");
+        }
+        for (line, want) in [
+            (&["--save"][..], "expects a name"),
+            (&["--save", "--no-save"], "expects a name"),
+            (&["--save", "Castle"], "cannot name a save"),
+            (&["--save", ""], "cannot name a save"),
+            (&["--save", "a", "--no-save"], "cannot go together"),
+            (&["--no-save", "--save", "a"], "cannot go together"),
+        ] {
+            let message = parse_command(args(line)).unwrap_err().to_string();
+            assert!(message.contains(want), "{line:?}: {message}");
+        }
+    }
+
+    /// The other commands take no `--save`, and what they run has no save:
+    /// the recording's window is given none, the screenshots and the benchmark
+    /// have no place for one.
+    #[test]
+    fn only_the_window_has_a_save() {
+        for line in [
+            &["--screenshot", "chunk", "--save", "a"][..],
+            &["--screenshot", "chunk", "--no-save"],
+            &["--benchmark", "--save", "a"],
+            &["--benchmark", "--no-save"],
+            &["--record", "a.flight", "--save", "a"],
+            &["--record", "a.flight", "--no-save"],
+        ] {
+            assert!(parse_command(args(line)).is_err(), "{line:?}");
+        }
+        assert_eq!(window(TickRate::DEFAULT, None).save, None);
+        assert_eq!(
+            window(TickRate::DEFAULT, Some(save("terrain"))).save,
+            Some(save("terrain"))
+        );
+    }
+
     #[test]
     fn command_line_picks_the_window_or_a_scene() {
         assert_eq!(
             parse_command(args(&[])).unwrap(),
-            Command::Run(TickRate::DEFAULT, WorldKind::Terrain)
+            Command::Run(TickRate::DEFAULT, WorldKind::Terrain, Some(save("terrain")))
         );
         assert_eq!(
             parse_command(args(&["--tick-rate", "2"])).unwrap(),
-            Command::Run(TickRate::new(2).unwrap(), WorldKind::Terrain)
+            Command::Run(
+                TickRate::new(2).unwrap(),
+                WorldKind::Terrain,
+                Some(save("terrain"))
+            )
         );
         assert_eq!(
             parse_command(args(&["--screenshot", "chunk"])).unwrap(),

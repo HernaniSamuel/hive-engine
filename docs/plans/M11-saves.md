@@ -475,9 +475,37 @@ and the declared lock were compiled for `wasm32-unknown-unknown` while planning,
   - The scene `saving` shows a full disk's message, as a `StorageError::Failed` reads.
 
 ## 7. feat(sandbox): come back to where you were
-- Status: todo
+- Status: done
 - Changes: `examples/sandbox` (`saving.rs`, `main.rs`, `editing.rs`, `player.rs`),
   `README.md`. Look at `editing` and `terrain`.
 - Tests: that of "Done when"; walking, flying and landing come back, also at another tick rate; the shapes are not
   written over a second time; bad bytes are refused; the arguments, and that `--screenshot`,
   `--benchmark` and `--record` have no save.
+- Decisions:
+  - `saving.rs` has the bytes (laid out in its `//!` table) and `save_name`; `main.rs` keeps
+    the command line. `player.rs` needed no change: `Body`'s fields were already visible.
+  - The state is version 1; the world is 0 terrain or 1 shapes, the mode 0 flying, 1 landing
+    or 2 walking, a `bool` one byte that is 0 or 1. The body follows a `bool` that says there
+    is one. The hue is an `f32` fraction, the block's name has a `u8` length, and `filled` is
+    written only for the shapes, so the terrain has no byte without a meaning.
+  - `restore` changes nothing unless all the bytes are good. It also refuses an unknown mode
+    and a `bool` that is neither 0 nor 1. A pitch past the limit is held to it, since the
+    game relies on the limit; a walking state without a body is not refused, G gets out of it.
+  - The hue is restored to the nearest tick of the run's turn, with `previous_hue` and
+    `previous_position` equal to the current ones, so the first frames do not interpolate
+    from a new game's.
+  - On the first tick after a restore the terrain is asked for before the player moves
+    (`Sandbox::resumed`). The engine counts the whole world as loaded air until the first
+    request, so a restored body would otherwise fall 2 cm into the missing ground and be
+    lifted out as from inside a block, off the ground for a moment.
+  - `editing.rs` gained `chosen` and `choose`, for a module beside it.
+  - `--save` refuses a value that starts with `--`, so `--save --no-save` is not a save of that
+    name, and `--save` with `--no-save` is refused; a repeated `--save` takes the last, as
+    `--world` does. The name is checked alone and then after the world's, so an empty one
+    does not pass as `terrain-`, and the whole is held to 64 (56 for the user's in the
+    terrain, 57 in the shapes).
+  - The window of `--record` is given no save. That of `--benchmark` and the screenshots
+    never had a place for one.
+  - The test of "Done when" uses two flat terrains (amplitude 0, seeds 7 and 8), so the
+    player stands at the same height in both. Bad bytes reach `Runner::open` through a test
+    game that saves what it is given, since the files have checksums.

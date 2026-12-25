@@ -850,6 +850,11 @@ run their tests under Miri.
   (`walk`, a function of the body, the input and the tick), lands it on the
   ground and brings it to the camera; the window's terrain starts by landing,
   and G switches between walking and flying.
+  `saving.rs` is what the game itself saves (`Game::save` and `restore`: where
+  the player is and how it looks, the body, the hue, the pause, the
+  interpolation, the chosen block and whether the shapes were written) and
+  names the window's save: `terrain` or `shapes`, `terrain-<name>` or
+  `shapes-<name>` with `--save <name>`, and none with `--no-save`.
   `flight.rs` plays, records and reads camera flights;
   the one in `assets/flights/default.flight` is what F plays and `--benchmark`
   flies, the engine's frame-time benchmark, and `--benchmark vertical` flies
