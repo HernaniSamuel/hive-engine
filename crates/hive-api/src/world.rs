@@ -1,13 +1,17 @@
 //! The world as a game sees it: blocks read and written by position, rays
-//! cast and boxes moved through them, terrain streamed around a centre and
-//! sounds asked for, in `Game::tick` only (ADR 0013, 0022, 0025, 0026, 0027).
+//! cast and boxes moved through them, terrain streamed around a centre, and
+//! sounds and the engine's settings asked for, in `Game::tick` only (ADR 0013,
+//! 0022, 0025, 0026, 0027, 0038).
 //!
 //! [`World`] is what a game holds; [`Host`] is what the engine implements
 //! behind it (ADR 0035).
 
 use std::fmt;
 
-use crate::{BlockId, BoxMove, Moved, PlayError, Ray, RayHit, SoundPlay, WorldGenDef, WorldPos};
+use crate::{
+    BlockId, BoxMove, Moved, PlayError, Ray, RayHit, Setting, SettingError, SoundPlay, WorldGenDef,
+    WorldPos,
+};
 
 /// Why [`World::set_block`] or [`World::set_blocks`] refused a write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +113,16 @@ pub trait Host {
     ///
     /// Those of [`World::play_sound`].
     fn play_sound(&mut self, play: &SoundPlay) -> Result<(), PlayError>;
+
+    /// [`World::setting`].
+    fn setting(&self, setting: Setting) -> f32;
+
+    /// [`World::set_settings`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`World::set_settings`].
+    fn set_settings(&mut self, values: &[(Setting, f32)]) -> Result<(), SettingError>;
 }
 
 /// The blocks of the game's world, which the engine owns.
@@ -235,6 +249,43 @@ impl<'a> World<'a> {
         self.host.play_sound(play)
     }
 
+    /// The value of `setting` that was asked for so far in this tick, or else
+    /// its [default](Setting::default_value): a later game in the same tick can
+    /// so build on an earlier one's (ADR 0038). What the player chose is never
+    /// shown.
+    pub fn setting(&self, setting: Setting) -> f32 {
+        self.host.setting(setting)
+    }
+
+    /// Asks the engine for `value` for one setting, **for this tick alone**
+    /// (ADR 0038): before the next tick every setting goes back to its default,
+    /// so a game asks for what it wants on every tick, and a value asked once is
+    /// heard for one tick. What the last tick left stays in force until the next
+    /// one. A value outside [`Setting::range`] is clamped to it. It is a
+    /// request, which [`setting`](Self::setting) reads back: a value the player
+    /// set on the debug panel wins over it until the player lets go.
+    ///
+    /// # Errors
+    ///
+    /// [`SettingError::NotFinite`] if `value` is NaN or infinite; nothing is
+    /// set.
+    pub fn set_setting(&mut self, setting: Setting, value: f32) -> Result<(), SettingError> {
+        self.set_settings(&[(setting, value)])
+    }
+
+    /// Asks for many settings in one call, as
+    /// [`set_setting`](Self::set_setting) does for one, in order, so a later
+    /// entry for a setting wins.
+    ///
+    /// # Errors
+    ///
+    /// [`SettingError::NotFinite`] with the setting of the first entry of the
+    /// slice whose value is not finite; the batch is checked whole first, so
+    /// nothing is set.
+    pub fn set_settings(&mut self, values: &[(Setting, f32)]) -> Result<(), SettingError> {
+        self.host.set_settings(values)
+    }
+
     /// Writes one block.
     ///
     /// # Errors
@@ -269,6 +320,7 @@ mod tests {
     #[derive(Default)]
     struct Recording {
         writes: Vec<Vec<(WorldPos, BlockId)>>,
+        settings: Vec<Vec<(Setting, f32)>>,
     }
 
     impl Host for Recording {
@@ -307,6 +359,15 @@ mod tests {
         fn play_sound(&mut self, _: &SoundPlay) -> Result<(), PlayError> {
             Err(PlayError::NotFinite)
         }
+
+        fn setting(&self, setting: Setting) -> f32 {
+            setting.default_value()
+        }
+
+        fn set_settings(&mut self, values: &[(Setting, f32)]) -> Result<(), SettingError> {
+            self.settings.push(values.to_vec());
+            Ok(())
+        }
     }
 
     #[test]
@@ -328,6 +389,13 @@ mod tests {
             Err(EditError::NotLoaded(at))
         );
         assert_eq!(host.writes, [vec![(at, BlockId::AIR)]]);
+
+        // One setting is a batch of one, too.
+        let mut world = World::new(&mut host);
+        let level = Setting::EchoLevel;
+        assert_eq!(world.setting(level).to_bits(), 1.0_f32.to_bits());
+        assert_eq!(world.set_setting(level, 0.5), Ok(()));
+        assert_eq!(host.settings, [vec![(level, 0.5)]]);
     }
 
     #[test]
@@ -343,5 +411,9 @@ mod tests {
         );
         assert!(StreamError::UnknownBlock(id).to_string().contains('9'));
         assert!(StreamError::RadiusTooLarge.to_string().contains("16"));
+        assert_eq!(
+            SettingError::NotFinite(Setting::GameVolume).to_string(),
+            "the value for game_volume is not finite"
+        );
     }
 }

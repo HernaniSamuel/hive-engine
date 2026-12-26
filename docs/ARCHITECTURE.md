@@ -106,13 +106,19 @@ Each is defined (in code, with docs) by the milestone listed.
    gathered by `hive`. The pattern lives in `hive-diagnostics`, the one layer
    every crate sees: a struct implements `Settings` and lists its fields (a
    toggle, a `Quality`, one of a fixed list of options as an index, a time
-   budget keyed by the `Metric` it limits, a number in a range with its
-   default) to a `SettingsVisitor`, which the debug panel implements, so no
-   crate knows the UI. A visitor may write any value: a struct with a choice
-   maps an index out of range to its default, and one with a number clamps it
-   to the range and takes one that is not finite as the default. The panel
-   draws such a number as a slider, and under a group that has one a button
-   that writes the default of each of its sliders.
+   budget keyed by the `Metric` it limits, a number in a range described by a
+   `Slider`: label, range, default, whether it is logarithmic and whether the
+   player holds it) to a
+   `SettingsVisitor`, which the debug panel implements, so no crate knows the
+   UI. A visitor may write any value: a struct with a choice maps an index out
+   of range to its default, and one with a number clamps it to the range and
+   takes one that is not finite as the default. `Settings::reset` writes the
+   default of each slider. The panel draws such a number as a slider, marked
+   `*` when it is held, and under a group that has one a button, `reset
+   sliders`, that resets the group. A struct knows nothing of games: `hive`
+   lays over its sliders what a game asked for and what the player holds (see
+   "Simulation and presentation"), and the default it shows is then what the
+   game asks for.
 5. **Metrics** (`hive-diagnostics`, M1). Every system reports its time per frame
    under a stable name (`mesh`, `render.shadows`, ...): a `Metric` constant,
    checked at compile time, recorded into the `Metrics` that the caller passes
@@ -129,6 +135,14 @@ Each is defined (in code, with docs) by the milestone listed.
    takes it back in `Game::restore` (both optional, ADR 0032). These rules hold for everything
    `hive` offers games from M0 on, so that moving games into hot-reloadable
    modules at M12 changes no engine system.
+
+   A game also **asks for the engine's values** (ADR 0038): in `tick`,
+   `World::set_setting` or `set_settings` (a batch, checked whole first) with a
+   `Setting` of `hive-api`, which has a name, a range and a default, and
+   `World::setting` reads it back. A value out of range is clamped, one that is
+   not finite is a `SettingError`. A setting crosses the module boundary as one
+   byte, its place in `Setting::ALL`, so a new one goes at the end and leaves
+   `wire::ABI` alone. What is the player's alone has no `Setting`.
 
    A game runs **linked** or **hosted** (ADR 0035), from the same source. A
    `hive::Runner` runs a `Program`, which is every `Game` and `ModuleGame`, an
@@ -300,7 +314,7 @@ The window does both for a game that names a save in `Config::save`
 (`client/saving.rs`). It opens the storage before the window, on the web in a
 task that then starts the rest, and goes through `Runner::open`. After the ticks
 of a frame it saves once the interval of the panel's group `save` has passed (5 s
-by default, 1 to 60); it saves too when the loop falls asleep or the window is
+by default, 1 to 60, which a game may ask for, `Setting::SaveInterval`); it saves too when the loop falls asleep or the window is
 hidden, and as the loop ends, where native waits for the storage. A write that
 fails stays on the panel in red and is tried again at the next save. With
 nowhere to store saves (`StorageError::Unavailable`) the game runs unsaved and
@@ -415,6 +429,23 @@ each frame (`client/target.rs`), in the window and in screenshots, so it does
 not trail the view by a tick; the box is the block grown by 0.002 on every
 side. `Frame::crosshair` (a color) asks for the cross in the middle. Both are
 `None` by default.
+
+The settings a game asked for (`Setting`, contract 6) are held by the
+`WorldState`, one `f32` each, for one tick: `Simulation::step` puts back the
+defaults before `Game::tick`, as it clears the moves. So a frame that owes no
+tick, a paused game, a sleeping window and a reload keep what the last tick left
+(after a fault, what the failed tick had set) until a tick runs, and before the
+first tick there are the defaults. Nothing saves them. `WorldState::setting`
+reads them from outside.
+
+The window and screenshots apply them (`client/tuning.rs`). `Tuning` takes the
+values from the world after the ticks of each frame and keeps those the player
+holds: one edited on the panel stays until the group's `reset sliders` or the
+end of the program, over a reload too. It lays both over the crates' settings
+structs, which know neither: `Tuning::over` gives a `Settings` whose sliders
+that have a `Setting` show the held value or the game's, and `Tuning::settle`
+writes them into the structs before the save and the sound read them, with the
+panel hidden too.
 
 With `collision boxes` on (the panel's `physics` settings group,
 `PhysicsSettings`, the app's like `chunks`; off by default, ADR 0026) the
@@ -760,7 +791,9 @@ by the window and by `screenshot`. In the window, every event goes to
 reach the game, except button releases (the collector ignores those of buttons
 not held) and keys while no text field has the focus. Tab and the toggle key
 (`Backquote`, the key left of `1`) never reach egui, and the toggle key never
-reaches the game. A changed parameter reaches the game through
+reaches the game. The settings structs it is given are under `Tuning`
+(`client/tuning.rs`), which lays the game's values and the player's over them.
+A changed parameter reaches the game through
 `Runner::input_param` on the next tick; a changed setting is applied with
 `Renderer::apply_settings`. The panel graphs the frame times
 (`client/history.rs`, `FrameHistory`), a bar each, with the frame budget as a
@@ -882,6 +915,8 @@ run their tests under Miri.
   the files of a save.
 - `crates/hive/src/client/saving.rs`: the window's save, from opening it to
   the last write; when it is written, and what the panel says of it.
+- `crates/hive/src/client/tuning.rs`: how what a game asks of the engine's
+  settings, and what the player holds, reach the crates' settings structs.
 - The debug panel (`crates/hive/src/client/panel.rs`, run by `debug.rs`): what
   the window and `hive::screenshot` show of `hive_diagnostics::Metrics`, the
   crates' settings and the game's parameters.
@@ -956,25 +991,30 @@ run their tests under Miri.
 - `examples/sandbox-game` (`examples/sandbox-game/src/lib.rs`): the smallest
   game, and the model for the next ones, made from the launcher's `Options` by
   `create`; it declares four blocks and their five textures
-  (`examples/sandbox-game/assets/textures/`) and has two worlds. The
+  (`examples/sandbox-game/assets/textures/`) and has three worlds. The
   default, `terrain.rs`, asks the engine to stream hills around the camera,
   shaped by five sliders (`--screenshot terrain`, and `mountains` with tall
   ones); `--world shapes` writes one chunk
   of test shapes itself, `shapes.rs` (`--screenshot chunk`, `panel`,
   `wireframe`, `xray`; `collision` shows the player's collision box against
-  the stairs). `editing.rs` breaks and places blocks in both worlds:
+  the stairs); `--world rooms` writes two closed rooms, of brick and of dirt,
+  joined by a corridor, `rooms.rs` (`--screenshot rooms`).
+  `editing.rs` breaks and places blocks in every world:
   the buttons and their repeat, the shout that breaks (`TickInput::voice`), the chosen block, the outline, crosshair and
   cube a frame gets, and the fixed edits of `--screenshot editing`.
   `sounds.rs` declares its sounds (`assets/sounds/`, written by
   `scripts/make-sounds.mjs`) and asks for them: the steps and landings of the
   walking player, the blocks broken and placed, and the beacon of T.
+  `echo.rs` casts six rays from the camera on every tick and asks for the echo
+  by the material they hit (`World::set_settings`, ADR 0038).
   `player.rs` walks and jumps the player's body with `World::move_box`
   (`walk`, a function of the body, the input and the tick), lands it on the
   ground and brings it to the camera; the window's terrain starts by landing,
   and G switches between walking and flying.
   `saving.rs` is what the game itself saves (`Game::save` and `restore`: where
   the player is and how it looks, the body, the hue, the pause, the
-  interpolation, the chosen block and whether the shapes were written).
+  interpolation, the chosen block and whether the shapes or the rooms were
+  written).
   `flight.rs` plays, records and reads camera flights;
   the one in `assets/flights/default.flight` is what F plays and `--benchmark`
   flies, the engine's frame-time benchmark, and `--benchmark vertical` flies
@@ -988,8 +1028,8 @@ run their tests under Miri.
   renders the screenshot scenes
   (the `--screenshot` names above, `reload` being the panel with a failed
   build, and `--hosted` taking any of them of the game as a module), names the
-  window's save (`terrain` or `shapes`,
-  `terrain-<name>` or `shapes-<name>` with `--save <name>`, and none with
+  window's save (`terrain`, `shapes` or `rooms`,
+  the same with `-<name>` after it with `--save <name>`, and none with
   `--no-save`) and writes what `--record` recorded.
 
 This section lists more entry points as code appears.

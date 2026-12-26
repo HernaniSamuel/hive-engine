@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use glam::Vec3;
 use hive_api::{
-    BlockId, BoxMove, EditError, Host, MoveStart, Moved, PlayError, Ray, RayHit, SoundPlay,
-    StreamArea, StreamError, WorldGenDef, WorldPos,
+    BlockId, BoxMove, EditError, Host, MoveStart, Moved, PlayError, Ray, RayHit, Setting,
+    SettingError, SoundPlay, StreamArea, StreamError, WorldGenDef, WorldPos,
 };
 use hive_jobs::Jobs;
 use hive_persistence::{Save, SaveFile, TerrainId};
@@ -19,6 +19,7 @@ use hive_world::{BlockRegistry, ChunkPos, WorldError};
 use hive_worldgen::GENERATOR_VERSION;
 
 use crate::convert;
+use crate::settings::SettingRequests;
 use crate::sound::SoundRequests;
 use crate::streaming::{ChunkStatus, Slice, Streaming};
 
@@ -37,8 +38,8 @@ pub(crate) struct MoveRecord {
 }
 
 /// The game's world as the engine holds it: the blocks, the terrain streamed
-/// around them, their saved edits and what the debug views show of the latest
-/// tick.
+/// around them, their saved edits, the engine's settings asked for and what the
+/// debug views show of the latest tick.
 ///
 /// A game never sees it: it gets a [`World`](crate::World) over it in
 /// [`Game::tick`](crate::Game::tick). Whoever runs the loop reads it through
@@ -58,6 +59,8 @@ pub struct WorldState {
     contacts: Vec<hive_world::WorldPos>,
     /// The sounds asked for and not yet taken, of any number of ticks.
     sounds: SoundRequests,
+    /// The settings asked for in the latest tick.
+    settings: SettingRequests,
     /// The batch being written, in the engine's types; kept for its
     /// allocation, since a game writes every tick it edits.
     batch: Vec<(hive_world::WorldPos, hive_world::BlockId)>,
@@ -79,6 +82,7 @@ impl WorldState {
             moves: Vec::new(),
             contacts: Vec::new(),
             sounds: SoundRequests::default(),
+            settings: SettingRequests::default(),
             batch: Vec::new(),
             registry_number: 0,
         }
@@ -122,6 +126,29 @@ impl WorldState {
     pub(crate) fn with_sounds(mut self, declared: usize) -> Self {
         self.sounds = SoundRequests::new(declared);
         self
+    }
+
+    /// The value of `setting` asked for in the latest tick, clamped to its
+    /// range, or else its default, as
+    /// [`World::setting`](crate::World::setting). It is kept until the next
+    /// tick (ADR 0038); nothing saves it.
+    pub fn setting(&self, setting: Setting) -> f32 {
+        self.settings.get(setting)
+    }
+
+    /// Puts every setting back to its default. The simulation calls it before
+    /// each [`Game::tick`](crate::Game::tick).
+    pub(crate) fn reset_settings(&mut self) {
+        self.settings.reset();
+    }
+
+    /// [`World::set_settings`](crate::World::set_settings).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`World::set_settings`](crate::World::set_settings).
+    pub(crate) fn set_settings(&mut self, values: &[(Setting, f32)]) -> Result<(), SettingError> {
+        self.settings.set(values)
     }
 
     /// Makes `save` the world's, and puts the chunks of a world that never
@@ -429,6 +456,14 @@ impl Host for WorldState {
 
     fn play_sound(&mut self, play: &SoundPlay) -> Result<(), PlayError> {
         self.play_sound(play)
+    }
+
+    fn setting(&self, setting: Setting) -> f32 {
+        self.setting(setting)
+    }
+
+    fn set_settings(&mut self, values: &[(Setting, f32)]) -> Result<(), SettingError> {
+        self.set_settings(values)
     }
 }
 

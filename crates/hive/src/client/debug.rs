@@ -151,7 +151,7 @@ pub(super) struct Failed<'a> {
 
 /// What the loop knows and the panel shows, besides the metrics and the game.
 #[derive(Debug)]
-pub(super) struct Shown<'a> {
+pub(super) struct Shown<'a, 's> {
     /// The last frame times, for the graph.
     pub(super) history: &'a FrameHistory,
     /// The reloads listed in red.
@@ -162,7 +162,7 @@ pub(super) struct Shown<'a> {
     /// The group `game` of a hosted game; `None` for a linked one.
     pub(super) game: Option<&'a GameStatus>,
     /// The group `save`; `None` without a save.
-    pub(super) save: Option<SavePanel<'a>>,
+    pub(super) save: Option<SavePanel<'a, 's>>,
 }
 
 /// What the panel drew in one frame, ready for `render` to paint.
@@ -262,7 +262,7 @@ impl DebugPanel {
         runner: &mut Runner<P>,
         metrics: &mut Metrics,
         settings: &mut [&mut dyn Settings],
-        shown: Shown<'_>,
+        shown: Shown<'_, '_>,
     ) -> PanelFrame {
         let stopwatch = Stopwatch::start();
         let mut output = self.show(input, runner, metrics, settings, shown);
@@ -288,7 +288,7 @@ impl DebugPanel {
         runner: &mut Runner<P>,
         metrics: &Metrics,
         settings: &mut [&mut dyn Settings],
-        shown: Shown<'_>,
+        shown: Shown<'_, '_>,
     ) -> egui::FullOutput {
         let count = runner.simulation().params().len();
         self.before.clear();

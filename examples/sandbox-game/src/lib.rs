@@ -20,12 +20,12 @@
 //!
 //! # Invariants
 //!
-//! The blocks are declared in the same order in both worlds, and every change
+//! The blocks are declared in the same order in every world, and every change
 //! of the game's state happens in [`Game::tick`] or [`Game::restore`].
 //!
 //! # The game
 //!
-//! It has two worlds, [`WorldKind`]; both are lit by the fixed sun of
+//! It has three worlds, [`WorldKind`]; all are lit by the fixed sun of
 //! the renderer's shaders and use the same blocks. Each block has 16×16
 //! textures, the PNGs in `assets/textures/` (ADR 0016): the same one on every
 //! face, except for grass, with a green top, a grass-over-dirt side and a dirt
@@ -42,6 +42,8 @@
 //! - `shapes`: one chunk of test shapes, a checkerboard floor of stone and
 //!   dirt, a staircase of brick and a sphere of grass (`shapes.rs`), written in
 //!   one batch on the first tick (ADR 0013).
+//! - `rooms`: two closed rooms of the same size, one of brick and one of
+//!   dirt, joined by a corridor (`rooms.rs`), written the same way.
 //!
 //! The engine meshes the chunks and draws the mesh of the face-culling mesher
 //! (ADR 0014); the `chunks` group of the debug panel switches live between
@@ -64,8 +66,9 @@
 //! and Left Shift runs. G switches between walking and flying: flying leaves
 //! the body behind, still falling and standing by its own rules, and G again
 //! brings it to the camera. Flying, W/A/S/D go along the view, Space and Left
-//! Shift up and down, E four times faster. The shapes, a recording, the
-//! benchmark and every screenshot start flying.
+//! Shift up and down, E four times faster. In the window the rooms start
+//! walking, in the middle of the brick one, and have no flight. The shapes, a
+//! recording, the benchmark and every screenshot start flying.
 //!
 //! The mouse turns the view once the window has captured it (a left click; ADR
 //! 0009). The tick turns first and then moves, both in the game's state;
@@ -97,7 +100,8 @@
 //!
 //! It saves (ADR 0032, `saving.rs`) where the player is and how it looks, the
 //! body, the hue, the pause, the interpolation, the chosen block and whether
-//! the shapes were written; the engine keeps the blocks and the sliders.
+//! the shapes or the rooms were written; the engine keeps the blocks and the
+//! sliders.
 //!
 //! The game is heard (ADR 0027, `sounds.rs`): a step every 2.2 m walked, of
 //! the block under the feet, a louder one on landing from 2 m or more, the
@@ -107,6 +111,11 @@
 //! sounds are the WAV files in `assets/sounds/`, written by
 //! `scripts/make-sounds.mjs`.
 //!
+//! The echo follows the material around (`echo.rs`): on every tick the game
+//! asks the engine for a louder and longer one among stone and brick, and a
+//! duller one among dirt and grass (ADR 0038). The panel's sliders `echo
+//! level`, `echo shortest (s)` and `echo per metre (s)` show it.
+//!
 //! F plays the recorded flight of the terrain (`flight.rs`,
 //! `assets/flights/default.flight`) and stops it, leaving the camera there; it
 //! repeats from the start, and while it plays the movement keys and the mouse
@@ -115,9 +124,11 @@
 //! recorded flight once, or one computed in code ([`Flight::vertical`]), down
 //! through the ground and up into the sky. All use the terrain.
 
+mod echo;
 mod editing;
 mod flight;
 mod player;
+mod rooms;
 mod saving;
 mod shapes;
 mod sounds;
@@ -131,10 +142,12 @@ use hive_api::{
     ParamId, PresentInput, RestoreError, Setup, SetupError, TickInput, TickRate, World,
 };
 
+use echo::Echo;
 use editing::{Editing, SCENE_STEPS, Step};
 pub use flight::{Flight, HOLD_TICKS, Recording};
 use flight::{Pilot, Pose};
 use player::{Body, GRAVITY, Gait, JUMP_HEIGHT, Stride, WALK_SPEED};
+use rooms::rooms;
 use shapes::shapes;
 use sounds::{Materials, Sounds};
 use terrain::{MOUNTAINS, TerrainWorld};
@@ -160,7 +173,7 @@ const MAX_PITCH: f32 = 89.0_f32.to_radians();
 
 /// Defaults and ranges of `sandbox:speed` (metres per second) and
 /// `sandbox:sensitivity` (radians per unit of mouse motion). The speed's default
-/// is that of the shapes world (the terrain has its own). Chosen by eye: 10
+/// is that of the shapes and the rooms (the terrain has its own). Chosen by eye: 10
 /// m/s crosses the 32-block chunk in about 3 seconds; 0.002 rad per unit turns
 /// about 11 degrees per 100 units, a usual mouse feel. The ranges are 1 to 50
 /// m/s and 0.0001 to 0.01 rad per unit: each spans a factor of 50 or 100 from
@@ -228,7 +241,7 @@ struct Params {
 }
 
 /// The blocks the game declares in `init`, in this order, so their ids are 1 to
-/// 4 (0 is `hive:air`), in both worlds.
+/// 4 (0 is `hive:air`), in every world.
 #[derive(Clone, Copy, Debug)]
 struct Blocks {
     /// The terrain's rock; the shapes' floor where `x + z` is even.
@@ -274,16 +287,19 @@ pub enum WorldKind {
     Terrain,
     /// One chunk of test shapes, M5's world.
     Shapes,
+    /// Two closed rooms, of brick and of dirt, joined by a corridor.
+    Rooms,
 }
 
 impl WorldKind {
-    const ALL: [Self; 2] = [Self::Terrain, Self::Shapes];
+    const ALL: [Self; 3] = [Self::Terrain, Self::Shapes, Self::Rooms];
 
     /// Its name, in [`Options`] and on the launcher's command line.
     pub fn name(self) -> &'static str {
         match self {
             Self::Terrain => "terrain",
             Self::Shapes => "shapes",
+            Self::Rooms => "rooms",
         }
     }
 
@@ -306,6 +322,16 @@ impl WorldKind {
                 target: START_TARGET,
                 speed: DEFAULT_SPEED,
             },
+            // At the eyes of the body the window starts with, looking along
+            // +X.
+            Self::Rooms => {
+                let position = Body::at(rooms::FEET).eyes();
+                Start {
+                    position,
+                    target: position + Vec3::X,
+                    speed: DEFAULT_SPEED,
+                }
+            }
         }
     }
 }
@@ -332,12 +358,16 @@ enum Mode {
     Walking,
 }
 
-/// The state that only one of the worlds has.
+/// The state that depends on which world it is.
 #[derive(Debug)]
 enum Scenery {
     Terrain(TerrainWorld),
     Shapes {
         /// Whether the first tick has filled the chunk.
+        filled: bool,
+    },
+    Rooms {
+        /// Whether the first tick has written the rooms.
         filled: bool,
     },
 }
@@ -349,7 +379,7 @@ pub enum Opening {
     #[default]
     View,
     /// As the window starts it: the terrain waits to put the player on the
-    /// ground; the shapes fly.
+    /// ground; the shapes fly; the rooms walk.
     Window,
     /// As the scene `editing`: the first ticks each move the camera and edit.
     Editing,
@@ -475,6 +505,8 @@ pub struct Sandbox {
     editing: Option<Editing>,
     /// The footsteps and the beacon; `None` before `init`.
     sounds: Option<Sounds>,
+    /// The echo asked for, by the material around.
+    echo: Echo,
     /// What is left of the edits of the scene `editing`, one a tick; empty in
     /// the window and in the other scenes.
     script: &'static [Step],
@@ -517,26 +549,37 @@ impl Sandbox {
             scenery: match world {
                 WorldKind::Terrain => Scenery::Terrain(TerrainWorld::new()),
                 WorldKind::Shapes => Scenery::Shapes { filled: false },
+                WorldKind::Rooms => Scenery::Rooms { filled: false },
             },
             pilot: Pilot::new(match world {
                 WorldKind::Terrain => Some(Flight::embedded()),
-                WorldKind::Shapes => None,
+                WorldKind::Shapes | WorldKind::Rooms => None,
             }),
             editing: None,
             sounds: None,
+            echo: Echo::new(),
             script: &[],
             resumed: false,
         }
     }
 
     /// The game as the window starts it: the terrain lands the player, the
-    /// shapes fly.
+    /// shapes fly, the rooms walk.
     fn in_window(world: WorldKind) -> Self {
         let game = Self::new(world);
         match world {
             WorldKind::Terrain => game.landing(),
             WorldKind::Shapes => game,
+            WorldKind::Rooms => game.standing(),
         }
+    }
+
+    /// The game with the player walking in the brick room. Its floor is
+    /// written by the first tick, before the body moves.
+    fn standing(mut self) -> Self {
+        self.mode = Mode::Walking;
+        self.body = Some(Body::at(rooms::FEET));
+        self
     }
 
     /// The game with the player waiting to be put on the ground.
@@ -689,17 +732,7 @@ impl Game for Sandbox {
     }
 
     fn tick(&mut self, input: &TickInput, world: &mut World) {
-        if let Some(blocks) = self.blocks
-            && let Scenery::Shapes { filled } = &mut self.scenery
-            && !*filled
-        {
-            // One batch, so the engine sees one change and the chunk is
-            // uploaded once. Every id is one `init` declared and the world does
-            // not stream, so the batch cannot be refused.
-            let written = world.set_blocks(&shapes(blocks));
-            debug_assert!(written.is_ok(), "{written:?}");
-            *filled = true;
-        }
+        self.fill(world);
         self.previous_hue = self.hue;
         self.previous_position = self.position;
         if let Some(actions) = self.actions {
@@ -767,6 +800,11 @@ impl Game for Sandbox {
         // After the edits, so that a beacon whose block was broken goes on the
         // same tick.
         self.beacon(input, world);
+        // Last, so that it hears the blocks as this tick leaves them, from
+        // where the camera ends it.
+        if let Some(blocks) = self.blocks {
+            self.echo.tick(blocks, self.position, self.dt(), world);
+        }
     }
 
     fn save(&self, out: &mut Vec<u8>) {
@@ -821,6 +859,27 @@ impl Game for Sandbox {
 }
 
 impl Sandbox {
+    /// Writes the blocks of the shapes or of the rooms, on the first tick of a
+    /// new game.
+    fn fill(&mut self, world: &mut World) {
+        let Some(blocks) = self.blocks else {
+            return;
+        };
+        let (edits, filled): (fn(Blocks) -> _, _) = match &mut self.scenery {
+            Scenery::Terrain(_) => return,
+            Scenery::Shapes { filled } => (shapes, filled),
+            Scenery::Rooms { filled } => (rooms, filled),
+        };
+        if !*filled {
+            // One batch, so the engine sees one change and the chunk is
+            // uploaded once. Every id is one `init` declared and the world does
+            // not stream, so the batch cannot be refused.
+            let written = world.set_blocks(&edits(blocks));
+            debug_assert!(written.is_ok(), "{written:?}");
+            *filled = true;
+        }
+    }
+
     /// Takes the parameters that changed. `param` is `Some` on the first tick
     /// (the defaults) and on the tick that follows a change; the game keeps the
     /// value in between.
@@ -1254,6 +1313,12 @@ mod tests {
             Mode::Landing
         );
         assert_eq!(game(WorldKind::Shapes, Opening::Window).mode, Mode::Flying);
+        let rooms = game(WorldKind::Rooms, Opening::Window);
+        assert_eq!(
+            (rooms.mode, rooms.body),
+            (Mode::Walking, Some(Body::at(rooms::FEET)))
+        );
+        assert_eq!(rooms.position, Body::at(rooms::FEET).eyes());
         let flying = |game: Sandbox| assert_eq!((game.mode, game.body), (Mode::Flying, None));
         for world in WorldKind::ALL {
             for opening in [Opening::View, Opening::Editing, Opening::Mountains] {
@@ -1286,7 +1351,12 @@ mod tests {
                 let shapes = matches!(game.scenery, Scenery::Shapes { .. });
                 assert_eq!(shapes, world == WorldKind::Shapes);
                 assert_eq!(!game.script.is_empty(), opening == Opening::Editing);
-                assert_eq!(game.body.is_some(), opening == Opening::Collision);
+                assert_eq!(
+                    matches!(game.scenery, Scenery::Rooms { .. }),
+                    world == WorldKind::Rooms
+                );
+                let walks = world == WorldKind::Rooms && opening == Opening::Window;
+                assert_eq!(game.body.is_some(), opening == Opening::Collision || walks);
                 let mountains = opening == Opening::Mountains && world == WorldKind::Terrain;
                 assert_eq!(game.position == MOUNTAINS.position, mountains);
             }

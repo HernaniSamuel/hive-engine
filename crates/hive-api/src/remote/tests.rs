@@ -10,9 +10,9 @@ use crate::wire::Wire;
 use crate::{
     ActionId, BlockDef, BlockId, BlockTextures, BoxMove, Button, Color, Cube, Declarations,
     EditError, Frame, Game, Host, KnownNames, Look, MoveStart, Moved, Op, Options, ParamId,
-    PlayError, PresentInput, Ray, RayHit, RestoreError, Setup, SetupError, SoundDef, SoundId,
-    SoundPlay, StreamArea, StreamError, Target, TerrainDef, TextureDef, Tick, TickInput, TickRate,
-    World, WorldGenDef, WorldPos, dispatch,
+    PlayError, PresentInput, Ray, RayHit, RestoreError, Setting, SettingError, Setup, SetupError,
+    SoundDef, SoundId, SoundPlay, StreamArea, StreamError, Target, TerrainDef, TextureDef, Tick,
+    TickInput, TickRate, World, WorldGenDef, WorldPos, dispatch,
 };
 
 /// An engine of a few rules: ground below 0, chunks loaded within 64 blocks of
@@ -24,6 +24,8 @@ struct Toy {
     declared_sounds: usize,
     streamed: Vec<(u64, u32)>,
     sounds: Vec<(usize, [u32; 3])>,
+    /// The bits of the values asked for.
+    settings: BTreeMap<usize, u32>,
 }
 
 impl Toy {
@@ -138,6 +140,22 @@ impl Host for Toy {
             play.sound.index(),
             play.position.to_array().map(f32::to_bits),
         ));
+        Ok(())
+    }
+
+    fn setting(&self, setting: Setting) -> f32 {
+        self.settings
+            .get(&(setting as usize))
+            .map_or(setting.default_value(), |&bits| f32::from_bits(bits))
+    }
+
+    fn set_settings(&mut self, values: &[(Setting, f32)]) -> Result<(), SettingError> {
+        if let Some(&(setting, _)) = values.iter().find(|(_, value)| !value.is_finite()) {
+            return Err(SettingError::NotFinite(setting));
+        }
+        for &(setting, value) in values {
+            self.settings.insert(setting as usize, value.to_bits());
+        }
         Ok(())
     }
 }
@@ -279,6 +297,26 @@ impl Game for Walker {
             volume: f32::NAN,
             ..play
         }));
+
+        // A read before and after a write, a setting twice in a batch and a
+        // batch refused whole.
+        let level = Setting::EchoLevel;
+        self.answer(world.setting(level));
+        self.answer(world.set_setting(level, 1.0 + input.tick.0 as f32 / 64.0));
+        self.answer(world.setting(level));
+        self.answer(world.set_settings(&[
+            (Setting::GameVolume, 0.25),
+            (Setting::SaveInterval, 9.0),
+            (Setting::GameVolume, 0.5),
+        ]));
+        self.answer(world.set_settings(&[
+            (Setting::MuffledLevel, 0.1),
+            (Setting::EchoShortest, f32::NAN),
+            (Setting::EchoPerMetre, f32::INFINITY),
+        ]));
+        for setting in Setting::ALL {
+            self.answer(world.setting(setting));
+        }
     }
 
     fn present(&self, input: &PresentInput, frame: &mut Frame) {
@@ -404,6 +442,7 @@ fn a_game_played_through_dispatch_matches_the_linked_one() {
         "UnknownBlock(BlockId(500))",
         "UnknownSound",
         "NotFinite",
+        "NotFinite(EchoShortest)",
         "Invalid",
     ] {
         assert!(
@@ -432,7 +471,8 @@ fn a_request_that_is_not_the_arguments_leaves_the_host_alone() {
     };
     let mut reply = vec![9];
     for op in Op::ALL {
-        for request in [&[][..], &[7], &[0xFF; 200]] {
+        // 127 is no setting, and too short for every other request.
+        for request in [&[][..], &[0x7F], &[0xFF; 200]] {
             assert!(
                 dispatch(op, request, &mut host, &mut reply).is_err(),
                 "{op:?} {request:?}"
@@ -462,7 +502,9 @@ fn the_imports_have_these_names_and_numbers() {
             "raycast",
             "move_box",
             "stream",
-            "play_sound"
+            "play_sound",
+            "setting",
+            "set_settings"
         ]
     );
     for (number, op) in Op::ALL.into_iter().enumerate() {
@@ -498,6 +540,10 @@ fn the_largest_reply_of_each_operation_is_its_maximum() {
         }),
         len(&Err::<(), _>(StreamError::UnknownBlock(id))),
         len(&Err::<(), _>(PlayError::UnknownSound(SoundId::new(1)))),
+        len(&1.0_f32),
+        len(&Err::<(), _>(SettingError::NotFinite(
+            Setting::SaveInterval,
+        ))),
     ];
     assert_eq!(largest, Op::ALL.map(Op::max_reply));
 }

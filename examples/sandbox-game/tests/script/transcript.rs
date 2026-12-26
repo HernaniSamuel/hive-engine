@@ -42,7 +42,8 @@ pub(crate) fn record(module: &Module) -> (Played, Vec<SaveFile>) {
     (played, files)
 }
 
-/// One line per camera, per sound and per file of the save.
+/// One line per camera, per sound, per tick's settings and per file of the
+/// save.
 pub(crate) fn text(played: &Played, files: &[SaveFile]) -> String {
     let mut text = String::new();
     // Writing to a `String` cannot fail.
@@ -59,6 +60,13 @@ pub(crate) fn text(played: &Played, files: &[SaveFile]) -> String {
             sound.volume.to_bits(),
             sound.pitch.to_bits(),
         );
+    }
+    for (tick, settings) in played.settings.iter().enumerate() {
+        let _ = write!(text, "settings {tick}:");
+        for value in settings {
+            let _ = write!(text, " {:08x}", value.to_bits());
+        }
+        text.push('\n');
     }
     for file in files {
         let _ = write!(text, "file {}: ", file.name);

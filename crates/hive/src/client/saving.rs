@@ -2,7 +2,8 @@
 //! changed by itself (ADR 0032).
 //!
 //! [`open`] takes hold of the save a game names and starts the game over it.
-//! [`Saving`] writes every `interval (s)` of the panel's group `save`, when the
+//! [`Saving`] writes every `interval (s)` of the panel's group `save`, which a
+//! game may ask for ([`tuning`](super::tuning)), when the
 //! loop falls asleep or the window becomes hidden, and when it closes. Between
 //! the ticks only: the loop calls it outside them. It reaches the storage
 //! through [`Store`], so that the tests can fake it.
@@ -10,7 +11,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hive_diagnostics::{Settings, SettingsVisitor, Stopwatch};
+use hive_diagnostics::{Settings, SettingsVisitor, Slider, Stopwatch};
 use hive_platform::storage::{SaveName, Storage, StorageError};
 use hive_platform::time::Instant;
 use hive_worldgen::GENERATOR_VERSION;
@@ -71,7 +72,10 @@ impl Settings for SaveSettings {
     }
 
     fn visit(&mut self, visitor: &mut dyn SettingsVisitor) {
-        visitor.slider("interval (s)", INTERVAL_RANGE, INTERVAL, &mut self.interval);
+        visitor.slider(
+            &Slider::new("interval (s)", INTERVAL_RANGE, INTERVAL),
+            &mut self.interval,
+        );
     }
 }
 
@@ -208,7 +212,7 @@ impl Saving {
         &'a mut self,
         status: Option<&'a SaveStatus>,
         paused: bool,
-    ) -> SavePanel<'a> {
+    ) -> SavePanel<'a, 'a> {
         SavePanel {
             paused,
             settings: &mut self.settings,
@@ -318,8 +322,10 @@ mod tests {
 
     use hive_persistence::{Save, TerrainRecord};
 
+    use super::super::tuning::Tuning;
     use super::*;
     use crate::Game;
+    use crate::Setting;
     use crate::streaming::terrain_record;
     use crate::{
         BlockDef, BlockId, Frame, PresentInput, RestoreError, Setup, SetupError, StreamArea,
@@ -464,6 +470,36 @@ mod tests {
         f.saving.settings.interval = 60.0;
         assert!(!f.frame(79.0));
         assert!(f.frame(80.0));
+    }
+
+    /// A game that asks for a save every 20 s.
+    struct Patient;
+
+    impl Game for Patient {
+        fn init(&mut self, _: &mut Setup) -> Result<(), SetupError> {
+            Ok(())
+        }
+
+        fn tick(&mut self, _: &TickInput, world: &mut World) {
+            world.set_setting(Setting::SaveInterval, 20.0).unwrap();
+        }
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+    }
+
+    #[test]
+    fn the_interval_a_game_asks_for_is_the_one_saved_at() {
+        let start = Instant::now();
+        let desk = Rc::new(RefCell::new(Desk::default()));
+        let mut saving = Saving::new(Some(fake(&desk)), None, start);
+        let mut runner = Runner::new(Patient, TickRate::DEFAULT).unwrap();
+        runner.step();
+        let mut tuning = Tuning::default();
+        tuning.follow(runner.world());
+        tuning.settle(&mut [&mut saving.settings]);
+        let at = |seconds| start + Duration::from_secs(seconds);
+        assert!(saving.frame(at(19), &mut runner).is_none());
+        assert!(saving.frame(at(20), &mut runner).is_some());
     }
 
     #[test]

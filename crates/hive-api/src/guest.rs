@@ -28,6 +28,9 @@ mod imports {
         pub(super) fn move_box(req: *const u8, len: usize, reply: *mut u8, cap: usize) -> usize;
         pub(super) fn stream(req: *const u8, len: usize, reply: *mut u8, cap: usize) -> usize;
         pub(super) fn play_sound(req: *const u8, len: usize, reply: *mut u8, cap: usize) -> usize;
+        pub(super) fn setting(req: *const u8, len: usize, reply: *mut u8, cap: usize) -> usize;
+        pub(super) fn set_settings(req: *const u8, len: usize, reply: *mut u8, cap: usize)
+        -> usize;
         pub(super) fn panic(req: *const u8, len: usize, reply: *mut u8, cap: usize) -> usize;
     }
 }
@@ -42,6 +45,8 @@ fn send(op: Op, request: &[u8], reply: &mut Vec<u8>) {
         Op::MoveBox => imports::move_box,
         Op::Stream => imports::stream,
         Op::PlaySound => imports::play_sound,
+        Op::Setting => imports::setting,
+        Op::SetSettings => imports::set_settings,
     };
     reply.clear();
     reply.resize(op.max_reply(), 0);

@@ -182,7 +182,9 @@ impl<P: Program> Simulation<P> {
     /// ([`World::stream`](crate::World::stream)): before it, the chunks whose
     /// jobs are done come into the world; after it, far ones leave and jobs are
     /// submitted. The world remembers the boxes moved
-    /// ([`World::move_box`](crate::World::move_box)) from this tick alone.
+    /// ([`World::move_box`](crate::World::move_box)) from this tick alone, and
+    /// every setting goes back to its default before the game's tick, so the
+    /// values asked for ([`WorldState::setting`]) are this tick's (ADR 0038).
     ///
     /// `input` is handed to the game as it is: unlike
     /// [`Runner::step`](crate::Runner::step), which takes it from its
@@ -199,6 +201,7 @@ impl<P: Program> Simulation<P> {
         }
         self.world.receive_chunks();
         self.world.clear_moves();
+        self.world.reset_settings();
         let result = self.game.run_tick(input, &mut self.world);
         self.world.update_stream();
         self.tick = Tick(self.tick.0 + 1);

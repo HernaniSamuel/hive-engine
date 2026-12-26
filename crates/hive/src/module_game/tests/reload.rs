@@ -322,3 +322,18 @@ fn held_buttons_and_waiting_sounds_are_forgotten() {
     assert_eq!(cube(&runner).0.y.to_bits(), 0.0_f32.to_bits());
     assert_eq!(runner.tick(), Tick(8));
 }
+
+#[test]
+fn a_reload_keeps_the_settings_until_the_next_tick() {
+    let pairs = [("echo", "1.5")];
+    let mut runner = start(&pairs);
+    runner.step();
+    assert_eq!(echo(&runner), (1.5, 1.5));
+
+    assert_eq!(reload(&mut runner, &pairs), Ok(()));
+    assert_eq!(echo(&runner), (1.5, 1.5));
+    // The new game, with the state of one tick run, asks for nothing now.
+    runner.step();
+    assert_eq!(echo(&runner), NO_ECHO_ASKED);
+    assert_eq!(runner.fault(), None);
+}

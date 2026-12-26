@@ -3,15 +3,16 @@
 //!
 //! The engine saves the blocks and the parameters; here is the rest: where the
 //! player is and how it looks, the body, the hue, the pause and the
-//! interpolation, the chosen block and whether the shapes were written. The
-//! beacon, a playing flight and the mouse capture are not saved.
+//! interpolation, the chosen block and whether the shapes or the rooms were
+//! written. The beacon, a playing flight, the mouse capture and the echo in force
+//! are not saved.
 //!
 //! The bytes, version 1, numbers little-endian, a `bool` one byte, 0 or 1:
 //!
 //! | What | As |
 //! |---|---|
 //! | version | `u8` |
-//! | world | `u8`: 0 terrain, 1 shapes |
+//! | world | `u8`: 0 terrain, 1 shapes, 2 rooms |
 //! | mode | `u8`: 0 flying, 1 landing, 2 walking |
 //! | camera position, yaw, pitch | 5 `f32` |
 //! | whether there is a body | `bool` |
@@ -19,7 +20,7 @@
 //! | hue, as a fraction of a turn, since its ticks depend on the tick rate | `f32` |
 //! | paused, interpolate | 2 `bool` |
 //! | chosen block's name | `u8` length, then UTF-8 |
-//! | whether the shapes were written | `bool`, only in the shapes |
+//! | whether the shapes or the rooms were written | `bool`, only in those two |
 
 use hive_api::math::Vec3;
 use hive_api::{BlockId, RestoreError};
@@ -45,6 +46,7 @@ impl Sandbox {
         match self.scenery {
             Scenery::Terrain(_) => 0,
             Scenery::Shapes { .. } => 1,
+            Scenery::Rooms { .. } => 2,
         }
     }
 
@@ -81,7 +83,7 @@ impl Sandbox {
         // The four names are a few bytes each.
         out.push(name.len() as u8);
         out.extend_from_slice(name.as_bytes());
-        if let Scenery::Shapes { filled } = self.scenery {
+        if let Scenery::Shapes { filled } | Scenery::Rooms { filled } = self.scenery {
             out.push(u8::from(filled));
         }
     }
@@ -128,7 +130,7 @@ impl Sandbox {
         let name = bytes.take(usize::from(length))?;
         let filled = match self.scenery {
             Scenery::Terrain(_) => false,
-            Scenery::Shapes { .. } => bytes.bool()?,
+            Scenery::Shapes { .. } | Scenery::Rooms { .. } => bytes.bool()?,
         };
         if !bytes.0.is_empty() {
             return Err(error("the state is longer than it should be"));
@@ -149,7 +151,9 @@ impl Sandbox {
                 .map_or(blocks.stone, |(_, id)| id);
             editing.choose(chosen);
         }
-        if let Scenery::Shapes { filled: written } = &mut self.scenery {
+        if let Scenery::Shapes { filled: written } | Scenery::Rooms { filled: written } =
+            &mut self.scenery
+        {
             *written = filled;
         }
         self.resumed = true;
@@ -476,6 +480,72 @@ mod tests {
         again.step();
         assert_eq!(again.world().block(broken), BlockId::AIR);
         assert_ne!(again.world().block(WorldPos::new(0, 0, 0)), BlockId::AIR);
+    }
+
+    /// A save of the rooms opens again as it was left, its broken block not
+    /// written anew, and as no other world; nor do the rooms open theirs.
+    #[test]
+    fn a_save_of_the_rooms_opens_as_the_rooms_only() {
+        let mut r = Runner::new(
+            Sandbox::in_window(WorldKind::Rooms),
+            TickRate::new(HZ).unwrap(),
+        )
+        .unwrap();
+        r.step();
+        // Down at the floor.
+        r.input_look(Vec2::new(0.0, 45.0_f32.to_radians() / 0.002));
+        r.step();
+        let broken = target(&r).block;
+        tap(&mut r, Button::MouseLeft);
+        assert_eq!(r.world().block(broken), BlockId::AIR);
+        let mut files = Files::new();
+        store(&mut r, &mut files);
+
+        let mut again = open(Sandbox::in_window(WorldKind::Rooms), HZ, &files);
+        assert_eq!(player(&again), player(&r));
+        again.step();
+        assert_eq!(again.world().block(broken), BlockId::AIR);
+        assert_ne!(again.world().block(WorldPos::new(0, 0, 0)), BlockId::AIR);
+
+        let rooms = state_of(&r);
+        for other in [WorldKind::Terrain, WorldKind::Shapes] {
+            let opened = open_over(other, &rooms);
+            assert!(matches!(opened, Err(OpenError::Game(_))), "{opened:?}");
+        }
+        for other in [
+            walking(HZ),
+            Runner::new(Sandbox::new(WorldKind::Terrain), TickRate::new(HZ).unwrap()).unwrap(),
+        ] {
+            let opened = open_over(WorldKind::Rooms, &state_of(&other));
+            assert!(matches!(opened, Err(OpenError::Game(_))), "{opened:?}");
+        }
+    }
+
+    /// The bytes of the terrain and of the shapes, written out by hand: a
+    /// third world changes neither.
+    #[test]
+    fn the_other_worlds_save_the_bytes_they_did() {
+        let bytes = |world, world_byte: u8| {
+            let mut game = Sandbox::new(world);
+            game.position = Vec3::new(1.0, 2.0, 3.0);
+            (game.yaw, game.pitch) = (0.5, -0.25);
+            let mut got = Vec::new();
+            game.save(&mut got);
+            // Version 1, the world, flying; then position, yaw and pitch; no
+            // body; hue 0, not paused, interpolating; the chosen block.
+            let mut want = vec![1, world_byte, 0];
+            want.extend([0, 0, 0x80, 0x3f, 0, 0, 0, 0x40, 0, 0, 0x40, 0x40]);
+            want.extend([0, 0, 0, 0x3f, 0, 0, 0x80, 0xbe]);
+            want.extend([0, 0, 0, 0, 0, 0, 1, 13]);
+            want.extend_from_slice(b"sandbox:stone");
+            (got, want)
+        };
+        let (got, want) = bytes(WorldKind::Terrain, 0);
+        assert_eq!(got, want);
+        // The shapes add whether they were written.
+        let (got, mut want) = bytes(WorldKind::Shapes, 1);
+        want.push(0);
+        assert_eq!(got, want);
     }
 
     /// A game that saves the bytes it is given, to hand the sandbox any state.

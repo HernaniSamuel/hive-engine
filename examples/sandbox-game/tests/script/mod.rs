@@ -5,7 +5,7 @@
 //! `hive` without its `client` feature.
 
 use hive::math::{Vec2, Vec3};
-use hive::{Button, Frame, ParamId, Program, Runner, SoundPlay};
+use hive::{Button, Frame, ParamId, Program, Runner, Setting, SoundPlay};
 
 /// Ticks of the script: the M12a plan's "Done when".
 const TICKS: u32 = 300;
@@ -16,6 +16,9 @@ pub(crate) struct Played {
     pub(crate) cameras: Vec<Vec3>,
     /// The sounds asked for, each with the tick it was taken after.
     pub(crate) sounds: Vec<(u32, SoundPlay)>,
+    /// What each setting of the engine was asked to be after each tick, in the
+    /// order of [`Setting::ALL`].
+    pub(crate) settings: Vec<[f32; Setting::ALL.len()]>,
 }
 
 /// The parameter `name` of the game `runner` runs.
@@ -68,6 +71,7 @@ pub(crate) fn play<P: Program>(
     let mut played = Played {
         cameras: Vec::new(),
         sounds: Vec::new(),
+        settings: Vec::new(),
     };
     let mut frame = Frame::default();
     let mut sounds = Vec::new();
@@ -97,6 +101,9 @@ pub(crate) fn play<P: Program>(
             "tick {tick}: {:?}",
             runner.fault()
         );
+        played
+            .settings
+            .push(Setting::ALL.map(|setting| runner.world().setting(setting)));
         runner.finish_loading();
         runner.present(&mut frame);
         played.cameras.push(frame.camera.position);

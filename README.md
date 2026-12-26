@@ -30,7 +30,9 @@ turns once every 10 seconds. The debug panel has sliders for the terrain's seed,
 amplitude, wavelength, octaves and roughness, which regenerate it from the
 camera outwards, and for the view distance (4 to 16 chunks of 32 m).
 `--world shapes` opens one chunk of test shapes instead (a checkerboard
-floor, a staircase and a sphere, textured: stone, dirt, brick and grass). The
+floor, a staircase and a sphere, textured: stone, dirt, brick and grass).
+`--world rooms` opens two closed rooms of the same size, one of brick and one of
+dirt, joined by a corridor: you start walking in the brick one. The
 debug panel's `chunk borders` toggle shows or hides the chunks' edges, and
 `textures` off shows each block type in a flat color. P pauses and resumes the
 hue; I turns interpolation between ticks off and on. A left click captures the
@@ -42,7 +44,7 @@ climbs the hills; a step of one block needs a jump) and Left Shift runs. G
 switches between walking and flying. Flying leaves your body behind, standing
 where it was, and G again brings it to the camera. Flying, W/A/S/D go where you
 look, Space and Left Shift go up and down and E is four times faster.
-The shapes world starts flying. The panel has sliders for the walking speed
+The shapes world starts flying and the rooms walking. The panel has sliders for the walking speed
 (`sandbox:walk_speed`), the jump height (`sandbox:jump_height`) and the gravity
 (`sandbox:gravity`), `sandbox:speed` being the flying speed, and its `physics`
 group has `collision boxes`, which draws your body's box in yellow and the
@@ -59,12 +61,16 @@ them, and moving it back brings them again.
 You hear your steps, quicker when you run and different on stone, dirt, brick
 and grass, a louder one when you land from 2 m or more, and each block you break
 or place, from where it is. Sounds behind blocks are dull, and inside a hill
-they echo. T makes the targeted block tick once a second, until T again or the
+they echo, long and loud among stone and brick and dull among dirt: the game
+asks for it by the material around you, so the three sliders of the echo move by
+themselves, and one you drag stays where you put it, marked `*`. T makes the targeted block tick once a second, until T again or the
 block is gone: walk around it, and put a wall between. The panel's `audio` group
-has `volume`, `reverb` and `occlusion`, and three sliders for the echo:
+has `volume`, `reverb` and `occlusion`; `game volume`, which only lowers
+`volume`; `muffled level` and `muffled cutoff (Hz)`, what a sound behind blocks
+keeps of its loudness and of its high tones; and three sliders for the echo:
 `echo level`, `echo shortest (s)`, the decay time in the smallest closed space,
 and `echo per metre (s)`, what each metre of the space adds to it.
-`reset to default` puts the three back. In a browser, sound starts with the
+`reset sliders` puts the sliders back. In a browser, sound starts with the
 first click or key. The sandbox's sounds are written by
 `node scripts/make-sounds.mjs`.
 
@@ -99,6 +105,7 @@ Desktop:
 ```sh
 cargo run -p sandbox
 cargo run -p sandbox -- --world shapes  # the chunk of test shapes
+cargo run -p sandbox -- --world rooms   # two rooms, of brick and of dirt
 cargo run -p sandbox -- --tick-rate 2   # 2 ticks/s: the steps show
 cargo run -p sandbox -- --save castle   # another world, saved as terrain-castle
 cargo run -p sandbox -- --no-save       # a new world, never saved

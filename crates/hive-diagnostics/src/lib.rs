@@ -17,10 +17,10 @@
 //!   [`Metrics::end_frame`] closes the frame, and [`Metrics::timings`] and
 //!   [`Metrics::gauges`] give the mean and maximum of each name over the last
 //!   second ([`TimingStats`], [`GaugeStats`]).
-//! - [`Settings`], [`SettingsVisitor`] and [`Quality`]: the pattern a crate
-//!   follows to expose its quality levels, numbers and time budgets. The crate's
-//!   settings struct lists its fields to a visitor; whoever draws them (the
-//!   debug panel) implements the visitor, so no crate knows the UI.
+//! - [`Settings`], [`SettingsVisitor`], [`Slider`] and [`Quality`]: the pattern
+//!   a crate follows to expose its quality levels, numbers and time budgets. The
+//!   crate's settings struct lists its fields to a visitor; whoever draws them
+//!   (the debug panel) implements the visitor, so no crate knows the UI.
 //!
 //! # What it deliberately does not do
 //!
@@ -48,5 +48,5 @@ mod settings;
 
 pub use metric::Metric;
 pub use metrics::{GaugeStats, Metrics, Stopwatch, TimingStats};
-pub use settings::{Quality, Settings, SettingsVisitor};
+pub use settings::{Quality, Settings, SettingsVisitor, Slider};
 pub use web_time::Instant;

@@ -92,6 +92,19 @@ fn numbers_flags_and_names() {
 }
 
 #[test]
+fn every_setting_crosses_as_its_place_in_all() {
+    for (number, setting) in Setting::ALL.into_iter().enumerate() {
+        check(&setting, &[&[number as u8]]);
+    }
+    check(&(Setting::EchoShortest, 2.0_f32), &[&[1], &TWO]);
+    check(&SettingError::NotFinite(Setting::SaveInterval), &[&[0, 6]]);
+    let past = Setting::ALL.len() as u8;
+    assert_eq!(Setting::decode(&[past]), Err(WireError::BadTag));
+    assert_eq!(SettingError::decode(&[0, past]), Err(WireError::BadTag));
+    assert_eq!(SettingError::decode(&[1, 0]), Err(WireError::BadTag));
+}
+
+#[test]
 fn every_button_is_numbered_by_its_place() {
     // That none is missing is checked as `BUTTONS` compiles.
     for (number, &button) in BUTTONS.iter().enumerate() {

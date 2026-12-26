@@ -64,11 +64,12 @@ use super::debug::{
 use super::drawing::ChunkSettings;
 use super::history::FrameSettings;
 use super::modules::Hosting;
-use super::panel::{JOBS, PRESENT, RENDER, ReloadFailures, SAVE, SIM};
+use super::panel::{JOBS, PRESENT, RENDER, ReloadFailures, SAVE, SIM, SavePanel};
 use super::saving::Saving;
 use super::scene::scene_of;
 use super::stats::FrameStats;
 use super::textures;
+use super::tuning::Tuning;
 use super::{RunError, UserEvent};
 use crate::math::Vec2;
 use crate::{Frame, Program, Runner, TextureDef, TickRate};
@@ -296,6 +297,9 @@ pub(super) struct App<P: Program> {
     audio: Audio,
     /// The settings of sound, which the panel edits and `audio` reads.
     audio_settings: AudioSettings,
+    /// What the game asks of those settings and of the save's, and what the
+    /// player holds of them.
+    tuning: Tuning,
     /// Whether the mouse is captured for mouse look (see [`super::capture`]).
     capture: CursorCapture,
     /// The shader files watched for hot reload; `None` when it is off.
@@ -361,6 +365,7 @@ impl<P: Program> App<P> {
             frame_settings: FrameSettings::default(),
             audio: Audio::new(assets.sounds),
             audio_settings: AudioSettings::default(),
+            tuning: Tuning::default(),
             capture: CursorCapture::new(),
             shader_watch: watching.then(ShaderWatch::new).flatten(),
             shader_errors: ReloadFailures::default(),
@@ -539,6 +544,27 @@ impl<P: Program> App<P> {
         ticks
     }
 
+    /// Writes the game's values and the player's into the settings structs, so
+    /// that they are in force with the panel hidden too. Returns the
+    /// renderer's settings from before, which tell whether to apply them.
+    fn settle(&mut self) -> RenderSettings {
+        let before = self.render_settings;
+        self.tuning.follow(self.runner.world());
+        // Every group the panel shows, so that a setting placed later in any
+        // of them needs nothing here.
+        self.tuning.settle(&mut [
+            &mut self.render_settings,
+            &mut self.chunk_settings,
+            &mut self.frame_settings,
+            &mut self.physics_settings,
+            &mut self.audio_settings,
+        ]);
+        if let Some(saving) = &mut self.saving {
+            self.tuning.settle(&mut [&mut saving.settings]);
+        }
+        before
+    }
+
     /// Gives this frame to the benchmark, if this is one, and says whether the
     /// loop goes on: `false` once it has its last frame or has failed.
     fn benchmark_frame(&mut self, event_loop: &ActiveEventLoop, now: Instant) -> bool {
@@ -595,6 +621,8 @@ impl<P: Program> App<P> {
         self.audio
             .listen(now, &mut self.audio_settings, &mut self.runner);
         let ticks = self.tick(elapsed);
+        // Before the save and the sound, which read what the ticks asked for.
+        let settings_before = self.settle();
         if let Some(saving) = &mut self.saving
             && let Some(time) = saving.frame(now, &mut self.runner)
         {
@@ -631,7 +659,6 @@ impl<P: Program> App<P> {
         // No panel while the window is hidden (nobody sees it) or before the
         // renderer exists (nothing could draw it, and the first texture
         // upload, sent once, must meet a renderer).
-        let settings_before = self.render_settings;
         let panel = if self.panel.is_visible() && !self.hidden && self.renderer.is_some() {
             self.run_panel()
         } else {
@@ -725,13 +752,29 @@ impl<P: Program> App<P> {
             .as_ref()
             .and_then(|saving| saving.status(Instant::now()));
         let paused = self.runner.fault().is_some();
-        let mut settings: [&mut dyn Settings; 5] = [
-            &mut self.render_settings,
-            &mut self.chunk_settings,
-            &mut self.frame_settings,
-            &mut self.physics_settings,
-            &mut self.audio_settings,
+        let mut layered = [
+            self.tuning.over(&mut self.render_settings),
+            self.tuning.over(&mut self.chunk_settings),
+            self.tuning.over(&mut self.frame_settings),
+            self.tuning.over(&mut self.physics_settings),
+            self.tuning.over(&mut self.audio_settings),
         ];
+        let mut settings = layered.each_mut().map(|group| group as &mut dyn Settings);
+        let save = self
+            .saving
+            .as_mut()
+            .map(|saving| saving.panel(status.as_ref(), paused));
+        let mut save_layer;
+        let save = match save {
+            Some(panel) => {
+                save_layer = self.tuning.over(panel.settings);
+                Some(SavePanel {
+                    settings: &mut save_layer,
+                    ..panel
+                })
+            }
+            None => None,
+        };
         let mut frame = self.panel.run(
             input,
             &mut self.runner,
@@ -747,10 +790,7 @@ impl<P: Program> App<P> {
                 // after the panel.
                 chunks: &self.chunk_cache,
                 game: self.hosting.as_ref().map(|h| h.modules.status()),
-                save: self
-                    .saving
-                    .as_mut()
-                    .map(|saving| saving.panel(status.as_ref(), paused)),
+                save,
             },
         );
         state.handle_platform_output(window, std::mem::take(&mut frame.platform_output));

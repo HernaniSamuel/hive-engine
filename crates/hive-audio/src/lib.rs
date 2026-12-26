@@ -32,7 +32,9 @@
 //! caller casts for it, into the [`RoomSound`] that [`Voices::update`] takes,
 //! as strong and long as [`AudioSettings`] says.
 //!
-//! [`AudioSettings`] is what the player can change.
+//! [`AudioSettings`] is what can be changed while it runs: the player's volume
+//! and a second one that only lowers it, how a sound behind blocks is muffled,
+//! the echo and the microphone.
 //!
 //! # What it deliberately does not do
 //!
