@@ -151,7 +151,7 @@ records how. The first to need a decision writes the ADR.
   *You see:* change the game's code while it runs; the open game picks up the change, with the world and the player where they were.
 - [x] **M12b Modules on the web.** The browser hosts the same module file, and reloads it.
   *You see:* the same, in a browser.
-- [ ] **M12c Engine settings from games.** A game reads and sets the engine's values (sound, echo, the save interval, ...) while it runs; what is the player's alone stays out. Its plan says who wins when two mods set the same value.
+- [x] **M12c Engine settings from games.** A game reads and sets the engine's values (sound, echo, the save interval, ...) while it runs; what is the player's alone stays out. Its plan says who wins when two mods set the same value.
   *You hear:* the game's own code changes the echo from one place to another.
 
 ## Phase 2 — Performance (any order; one module per milestone)
