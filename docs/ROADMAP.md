@@ -201,9 +201,18 @@ run. It has no number, so that what already says "phase 4" stays right.
 - Entities: kinds declared by mods (ADR 0012), stored, moved and drawn by the
   engine; then NPCs, many at once
 - The sandbox split into mods, as the base game
+- A mod manager inside the game, on desktop and web: turn mods on and off, set
+  their values, resolve dependencies and load order, and show conflicts before a
+  world opens (two mods that both want the camera: choose one). Each mod
+  declares what it uses, so the engine knows without guessing
+- The list of mods and their versions kept with the world, so that it opens the
+  same on another computer, and exported as a game to share
+- Mods of data only (a block with its texture and properties, no code), the first
+  step for people who do not program; a simpler language or a visual editor may
+  come later
 
-*You see:* the base game with a list of its mods; turn one off and play without
-it, and add one that somebody else wrote.
+*You see:* the base game with its mods in the manager; turn one off and play
+without it, and add one that somebody else wrote.
 
 ## Phase 4 — Multiplayer (sketch; planned when phase 1 is done)
 
