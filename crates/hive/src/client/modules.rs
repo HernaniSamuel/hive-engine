@@ -127,6 +127,10 @@ impl Modules {
                         }
                         Err(why) => {
                             log::error!("the game's module was not swapped: {why}");
+                            // The old module may have failed as its state was
+                            // saved for the new one. Seen here, it does not
+                            // take the place of why the new one was refused.
+                            self.observe(runner.fault());
                             self.status = GameStatus::Failed(why);
                         }
                     }

@@ -175,3 +175,22 @@ fn a_fault_shows_until_something_else_happens_and_a_swap_ends_it() {
     rig.modules.observe(rig.runner.fault());
     assert!(matches!(rig.modules.status(), GameStatus::Paused(_)));
 }
+
+#[test]
+fn a_refusal_is_not_hidden_by_the_fault_the_old_module_had_saving() {
+    // The old module runs until it is asked for its state, by the reload.
+    let mut rig = Rig::new(&[("sounds", ""), ("panic", "save"), ("at", "5")]);
+    for _ in 0..8 {
+        rig.runner.step();
+    }
+    rig.modules.observe(rig.runner.fault());
+    assert_eq!(*rig.modules.status(), GameStatus::Running);
+
+    let status = rig.ready(&[("sounds", ""), ("panic", "init")]);
+    rig.modules.observe(rig.runner.fault());
+
+    let fault = rig.runner.fault().expect("paused").to_string();
+    assert!(fault.contains("panics in save"), "{fault}");
+    assert!(failure(&status).contains("panics in init"), "{status:?}");
+    assert_eq!(*rig.modules.status(), status);
+}
