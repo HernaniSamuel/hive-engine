@@ -190,6 +190,12 @@ only, ...) and its quality levels to the panel.
 Before multiplayer, since a server and its clients must agree on which mods
 run. It has no number, so that what already says "phase 4" stays right.
 
+- Game UI, first, since the mod manager below is built with it: the engine gives
+  the pieces (text, images, buttons, and clicks and keys that go to the UI
+  instead of the player), on desktop and web, through the Game API; games and
+  mods build their menus, inventories and HUD with them, in their own style. The
+  debug panel stays the engine's (ADR 0006). *You see:* a start menu, a pause
+  menu and a hotbar, all made by the sandbox's own code
 - Several modules at once: a list of mods, their load order and dependencies
 - Conflicts: what adds up, what has one owner, and the same result every time
   when two mods change the same block
