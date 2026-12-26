@@ -201,13 +201,29 @@ Dependencies: none.
     the pixels the click may be off by; a linear slider gives about 5 050.
 
 ## 2. feat(audio): make muffling and a second volume settings
-- Status: todo
+- Status: done
 - Changes: `hive-audio` (`settings.rs`, `voices.rs`, docs); in `examples/sandbox` the
   height of the scenes `sound` and `saving` if the panel no longer fits, with CLAUDE.md.
 - Tests: the group lists the three with their ranges; wild values are clamped; at the
   defaults the targets of a muffled sound are what they were, and they follow the two
   settings; the master volume is the product, in `play` before the first `update` too, and
   never above the player's.
+- Decisions:
+  - The guard is a free function `within` in `settings.rs`, which the echo's closure became, and
+    the values as used come from `AudioSettings::master_volume` and `AudioSettings::muffling` (a
+    `Muffling { level, cutoff }`), beside `echo`, so that the voices never read the raw fields.
+  - `targets` takes `Option<Muffling>` in place of its `bool`: one argument says both whether a
+    sound is muffled and how.
+  - The ranges are inclusive at both ends, so a level of 0 makes a muffled sound's direct part
+    silent; its echo stays, as the send to the reverb does not change with muffling.
+  - The defaults and ranges are constants in `settings.rs`, those of the plan's table; 0.4 and
+    800 Hz are M10a's `OCCLUDED_GAIN` and `OCCLUDED_CUTOFF`.
+  - README.md, which lists the sliders of the `audio` group, names the three new ones.
+  - The scenes `sound` and `saving` keep their height of 1280×1600: both were rendered and the
+    whole panel fits (`saving`, the longer, ends some 18 px above the edge), so `desktop.rs`
+    and CLAUDE.md are unchanged.
+  - ARCHITECTURE.md is unchanged: it does not list the fields of `AudioSettings`, and neither
+    the crate's status nor its contract changes.
 
 ## 3. feat(api): let a game ask for the engine's settings
 - Status: todo

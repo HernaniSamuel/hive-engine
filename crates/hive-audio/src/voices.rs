@@ -11,7 +11,7 @@ use hive_assets::SoundClip;
 
 use crate::microphone::MicrophoneJack;
 use crate::mixer::Mixer;
-use crate::settings::AudioSettings;
+use crate::settings::{AudioSettings, Muffling};
 use crate::shared::{SLOTS, Shared, Start, Targets};
 
 /// A sound farther than this, in blocks (metres), is not heard (the plan of
@@ -21,11 +21,6 @@ const MAX_DISTANCE: f32 = 48.0;
 /// The distance within which a sound gets no louder as it gets closer: without
 /// it the gain at the listener would be unbounded.
 const NEAR_DISTANCE: f32 = 1.0;
-
-/// What a sound behind blocks keeps of its gain, and the cutoff of its
-/// low-pass: starting points of the plan, tuned by ear.
-const OCCLUDED_GAIN: f32 = 0.4;
-const OCCLUDED_CUTOFF: f32 = 800.0;
 
 /// The cutoff of a sound in the open: above what is heard.
 const CLEAR_CUTOFF: f32 = 20_000.0;
@@ -154,11 +149,11 @@ impl Voices {
             position,
             volume: volume.clamp(0.0, MAX_VOLUME),
         };
-        let muffled = settings.occlusion && occluded(position);
+        let muffled = (settings.occlusion && occluded(position)).then(|| settings.muffling());
         slot.store(targets(view, source.volume, muffled));
         // The master volume too, or a sound started before the first `update`
         // would not follow the settings.
-        self.shared.volume.store(settings.volume.factor());
+        self.shared.volume.store(settings.master_volume());
         slot.busy.store(true, Ordering::Release);
         let start = Start {
             slot: index,
@@ -196,7 +191,7 @@ impl Voices {
         room: RoomSound,
         mut occluded: impl FnMut(Vec3) -> bool,
     ) {
-        self.shared.volume.store(settings.volume.factor());
+        self.shared.volume.store(settings.master_volume());
         self.shared
             .wet
             .store(if settings.reverb { room.wet } else { 0.0 });
@@ -210,7 +205,8 @@ impl Voices {
             if !slot.busy.load(Ordering::Acquire) {
                 continue;
             }
-            let muffled = settings.occlusion && occluded(source.position);
+            let muffled =
+                (settings.occlusion && occluded(source.position)).then(|| settings.muffling());
             slot.store(targets(
                 hearing.view(source.position),
                 source.volume,
@@ -229,14 +225,11 @@ impl Voices {
     }
 }
 
-/// How a sound of `volume` at `view`, in the listener's axes, is heard.
-fn targets(view: Vec3, volume: f32, muffled: bool) -> Targets {
+/// How a sound of `volume` at `view`, in the listener's axes, is heard;
+/// `muffled` says how blocks muffle it, if any are in the way.
+fn targets(view: Vec3, volume: f32, muffled: Option<Muffling>) -> Targets {
     let distance = view.length();
-    let cutoff = if muffled {
-        OCCLUDED_CUTOFF
-    } else {
-        CLEAR_CUTOFF
-    };
+    let cutoff = muffled.map_or(CLEAR_CUTOFF, |muffling| muffling.cutoff);
     if distance.is_nan() || distance > MAX_DISTANCE {
         return Targets {
             cutoff,
@@ -249,7 +242,7 @@ fn targets(view: Vec3, volume: f32, muffled: bool) -> Targets {
     // Constant power: -1 is all left, 0 is both at 0.707, 1 is all right.
     let pan = (view.x / near).clamp(-1.0, 1.0);
     let (sin, cos) = ((pan + 1.0) * FRAC_PI_4).sin_cos();
-    let direct = if muffled { OCCLUDED_GAIN } else { 1.0 };
+    let direct = muffled.map_or(1.0, |muffling| muffling.level);
     Targets {
         left: gain * cos * direct,
         right: gain * sin * direct,
@@ -279,21 +272,22 @@ mod tests {
 
     #[test]
     fn the_targets_follow_distance_side_and_occlusion() {
-        let clear = targets(Vec3::new(2.0, 0.0, 0.0), 1.0, false);
+        let clear = targets(Vec3::new(2.0, 0.0, 0.0), 1.0, None);
         let gain = (1.0 - (2.0_f32 / 48.0).powi(2)) / 2.0;
         assert!(close(clear.left, 0.0) && close(clear.right, gain));
         assert!(close(clear.send, gain) && close(clear.cutoff, 20_000.0));
 
-        let muffled = targets(Vec3::new(2.0, 0.0, 0.0), 1.0, true);
+        let defaults = Some(AudioSettings::default().muffling());
+        let muffled = targets(Vec3::new(2.0, 0.0, 0.0), 1.0, defaults);
         assert!(close(muffled.right, gain * 0.4) && close(muffled.cutoff, 800.0));
         assert!(close(muffled.send, gain), "the room still carries it");
 
         // At the listener: in the middle, and no louder than at 1 m.
-        let at_ears = targets(Vec3::ZERO, 1.0, false);
+        let at_ears = targets(Vec3::ZERO, 1.0, None);
         assert!(close(at_ears.send, 1.0) && close(at_ears.left, at_ears.right));
-        assert!(close(targets(Vec3::Z * 48.0, 1.0, false).send, 0.0));
-        assert!(close(targets(Vec3::Z * 60.0, 1.0, false).send, 0.0));
-        assert!(close(targets(Vec3::NAN, 1.0, false).left, 0.0));
+        assert!(close(targets(Vec3::Z * 48.0, 1.0, None).send, 0.0));
+        assert!(close(targets(Vec3::Z * 60.0, 1.0, None).send, 0.0));
+        assert!(close(targets(Vec3::NAN, 1.0, None).left, 0.0));
     }
 
     #[test]
@@ -314,6 +308,58 @@ mod tests {
         settings.reverb = false;
         voices.update(&HERE, &settings, room, |_| false);
         assert!(close(voices.shared.wet.load(), 0.0));
+    }
+
+    #[test]
+    fn muffled_sounds_follow_the_level_and_the_cutoff() {
+        let (mut voices, _mixer) = channel(48_000);
+        let mut settings = AudioSettings {
+            muffled_level: 0.7,
+            muffled_cutoff: 3_000.0,
+            ..AudioSettings::default()
+        };
+        let at = Vec3::new(2.0, 0.0, 0.0);
+        let gain = (1.0 - (2.0_f32 / 48.0).powi(2)) / 2.0;
+        assert!(voices.play(&clip(), at, 1.0, 1.0, &HERE, &settings, |_| true));
+        let started = voices.shared.slots[0].load();
+        assert!(close(started.right, gain * 0.7) && close(started.cutoff, 3_000.0));
+        assert!(close(started.send, gain), "the room still carries it");
+
+        settings.muffled_level = 0.1;
+        settings.muffled_cutoff = 200.0;
+        voices.update(&HERE, &settings, RoomSound::default(), |_| true);
+        let moved = voices.shared.slots[0].load();
+        assert!(close(moved.right, gain * 0.1) && close(moved.cutoff, 200.0));
+
+        // In the open neither setting is heard.
+        voices.update(&HERE, &settings, RoomSound::default(), |_| false);
+        let clear = voices.shared.slots[0].load();
+        assert!(close(clear.right, gain) && close(clear.cutoff, 20_000.0));
+    }
+
+    #[test]
+    fn the_master_volume_is_the_players_times_the_games() {
+        let (mut voices, _mixer) = channel(48_000);
+        for (volume, game, master) in [
+            (Volume::Half, 0.5, 0.25),
+            (Volume::Half, 9.0, 0.5),
+            (Volume::Full, 0.0, 0.0),
+            (Volume::Off, 1.0, 0.0),
+            (Volume::ThreeQuarters, f32::NAN, 0.75),
+        ] {
+            let settings = AudioSettings {
+                volume,
+                game_volume: game,
+                ..AudioSettings::default()
+            };
+            // Before the first `update`, and then again by it.
+            voices.shared.volume.store(-1.0);
+            assert!(voices.play(&clip(), Vec3::ZERO, 1.0, 1.0, &HERE, &settings, |_| false));
+            assert!(close(voices.shared.volume.load(), master), "{game}");
+            voices.shared.volume.store(-1.0);
+            voices.update(&HERE, &settings, RoomSound::default(), |_| false);
+            assert!(close(voices.shared.volume.load(), master), "{game}");
+        }
     }
 
     #[test]

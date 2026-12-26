@@ -61,10 +61,12 @@ and grass, a louder one when you land from 2 m or more, and each block you break
 or place, from where it is. Sounds behind blocks are dull, and inside a hill
 they echo. T makes the targeted block tick once a second, until T again or the
 block is gone: walk around it, and put a wall between. The panel's `audio` group
-has `volume`, `reverb` and `occlusion`, and three sliders for the echo:
+has `volume`, `reverb` and `occlusion`; `game volume`, which only lowers
+`volume`; `muffled level` and `muffled cutoff (Hz)`, what a sound behind blocks
+keeps of its loudness and of its high tones; and three sliders for the echo:
 `echo level`, `echo shortest (s)`, the decay time in the smallest closed space,
 and `echo per metre (s)`, what each metre of the space adds to it.
-`reset sliders` puts the three back. In a browser, sound starts with the
+`reset sliders` puts the sliders back. In a browser, sound starts with the
 first click or key. The sandbox's sounds are written by
 `node scripts/make-sounds.mjs`.
 
