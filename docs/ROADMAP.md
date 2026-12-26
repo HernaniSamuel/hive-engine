@@ -164,13 +164,26 @@ comparison.
 - [ ] **M13 Frustum culling.** Chunks wholly outside the camera's view are not drawn; today the renderer draws every chunk mesh it is given.
   *You see:* the triangles and drawn chunks on the panel fall and rise as the camera turns, with the same picture; culling switched on and off live.
 
-Not numbered yet; each gets its number when it is chosen:
+Not numbered yet, in the order suggested today; each gets its number when it is
+chosen:
 
 - Binary greedy meshing
 - Packed vertex format (one `u32` per vertex)
+- Mass edits: a game or mod changes a whole region with one small order through
+  the Game API (a shape, what to write, which blocks to spare) instead of a list
+  of blocks, and the engine carries it out: a nuclear bomb as easy to ask for as
+  TNT, but also filling, replacing one block with another, or clearing land.
+  Chunks wholly inside cost next to nothing, and the result appears at once,
+  without gaps while its chunks are remeshed (ADR 0023 lets a large edit show
+  them). Its planner settles which shapes and rules an order has, and what
+  becomes of the part that is not loaded, which `set_blocks` refuses today.
+  Before level of detail, since distant terrain must show the result too
+- Level of detail for distant chunks, to see many times farther than today's 16
+  chunks. More than simpler meshes: distant terrain generated coarse from the
+  start, edits still seen from afar, no gaps where two levels meet. Probably
+  more than one milestone
 - Palette-compressed chunk storage
 - Multi-draw indirect rendering
-- Level of detail for distant chunks
 
 ## Phase 3 — Graphics (roughly in this order)
 
