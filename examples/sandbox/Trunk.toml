@@ -1,0 +1,9 @@
+# Read by Trunk in `trunk -C examples/sandbox serve` and `build`.
+
+[watch]
+# By default Trunk watches only the folder of `index.html`, this one. The
+# game's code and assets are in `sandbox-game`, so without it here saving the
+# game would neither rebuild the web build nor reload the page. A list takes
+# the place of the default, hence ".". Paths are relative to this file's
+# folder. Trunk always ignores its own output (`dist`).
+watch = [".", "../sandbox-game"]

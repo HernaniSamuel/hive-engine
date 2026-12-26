@@ -151,6 +151,11 @@ the repository root:
 trunk -C examples/sandbox serve
 ```
 
+While it serves, saving a file of `examples/sandbox-game/` (or of
+`examples/sandbox/`) rebuilds the web build and reloads the page. Unlike on
+desktop, where the open game takes the new code and goes on, the reload starts
+the game again from its save.
+
 This repository pins Rust 1.95.0 (`rust-toolchain.toml`), older than the Rust
 that current Trunk releases need to compile, so `cargo install trunk` run
 inside it fails. Install Trunk instead from its prebuilt binary (the
