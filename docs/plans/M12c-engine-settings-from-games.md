@@ -181,12 +181,24 @@ world of the tick. Two mods at once: ADR 0038. Values left as constants, and why
 Dependencies: none.
 
 ## 1. refactor(diagnostics): describe a slider in a struct
-- Status: todo
+- Status: done
 - Changes: `hive-diagnostics` (`Slider` without `held`, `Settings::reset`), its visitors in
   `hive-audio`, `hive-render` and `hive`, the panel (the scale, the button's name),
   ARCHITECTURE.md's contract 4.
 - Tests: the existing ones; `reset` writes the sliders' defaults and nothing else; in egui,
   the middle of a logarithmic slider from 100 to 10 000 is about 1 000.
+- Decisions:
+  - `Slider` has public fields and is not `non_exhaustive`: the struct update from `Slider::new`,
+    the way to a logarithmic one, needs that outside the crate. It is `Clone`, not `Copy`, as
+    its range is not.
+  - `reset` is a provided method that runs a private visitor in `hive-diagnostics`, so a struct
+    that clamps or converts in `visit` treats a reset as any other write.
+  - The structs build their `Slider` in `visit`, from the constants they had: no new ones.
+  - The button is named `reset sliders`, as "You see" calls it; README.md, which named the old
+    button, follows.
+  - The egui test clicks half of `slider_width` from the group's left edge (the handle's margin
+    is the same at both ends, so that is the middle of the track) and takes 900 to 1 100, for
+    the pixels the click may be off by; a linear slider gives about 5 050.
 
 ## 2. feat(audio): make muffling and a second volume settings
 - Status: todo

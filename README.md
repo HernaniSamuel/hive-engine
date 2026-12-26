@@ -64,7 +64,7 @@ block is gone: walk around it, and put a wall between. The panel's `audio` group
 has `volume`, `reverb` and `occlusion`, and three sliders for the echo:
 `echo level`, `echo shortest (s)`, the decay time in the smallest closed space,
 and `echo per metre (s)`, what each metre of the space adds to it.
-`reset to default` puts the three back. In a browser, sound starts with the
+`reset sliders` puts the three back. In a browser, sound starts with the
 first click or key. The sandbox's sounds are written by
 `node scripts/make-sounds.mjs`.
 

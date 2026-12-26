@@ -2,7 +2,7 @@
 
 use std::ops::RangeInclusive;
 
-use hive_diagnostics::{Settings, SettingsVisitor};
+use hive_diagnostics::{Settings, SettingsVisitor, Slider};
 
 use crate::room::{MAX_DECAY, MAX_WET, MIN_DECAY};
 
@@ -95,17 +95,16 @@ impl Settings for AudioSettings {
         self.volume = Volume::from_index(selected);
         visitor.toggle("reverb", &mut self.reverb);
         visitor.toggle("occlusion", &mut self.occlusion);
-        visitor.slider("echo level", LEVEL_RANGE, LEVEL, &mut self.echo_level);
         visitor.slider(
-            "echo shortest (s)",
-            SHORTEST_RANGE,
-            SHORTEST,
+            &Slider::new("echo level", LEVEL_RANGE, LEVEL),
+            &mut self.echo_level,
+        );
+        visitor.slider(
+            &Slider::new("echo shortest (s)", SHORTEST_RANGE, SHORTEST),
             &mut self.echo_shortest,
         );
         visitor.slider(
-            "echo per metre (s)",
-            PER_METRE_RANGE,
-            PER_METRE,
+            &Slider::new("echo per metre (s)", PER_METRE_RANGE, PER_METRE),
             &mut self.echo_per_metre,
         );
         let echo = self.echo();
@@ -265,14 +264,9 @@ mod tests {
             *selected = self.write.unwrap_or(*selected);
         }
 
-        fn slider(
-            &mut self,
-            label: &'static str,
-            range: RangeInclusive<f32>,
-            default: f32,
-            value: &mut f32,
-        ) {
-            let (low, high) = (range.start(), range.end());
+        fn slider(&mut self, slider: &Slider, value: &mut f32) {
+            let Slider { label, default, .. } = slider;
+            let (low, high) = (slider.range.start(), slider.range.end());
             self.seen
                 .push(format!("{label} {value} in {low}..{high} ({default})"));
             *value = self.slide.unwrap_or(*value);

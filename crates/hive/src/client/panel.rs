@@ -11,10 +11,9 @@
 //! and [`screenshot`](super::screenshot) share it (ADR 0006). The loop's own
 //! metric names are here too, because the panel is their reader.
 
-use std::ops::RangeInclusive;
 use std::time::Duration;
 
-use hive_diagnostics::{Metric, Metrics, Quality, Settings, SettingsVisitor};
+use hive_diagnostics::{Metric, Metrics, Quality, Settings, SettingsVisitor, Slider};
 use hive_render::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, pos2, vec2};
 
 use super::drawing::{ChunkSettings, MAX_DEBUG_DRAWING_CHUNKS};
@@ -113,7 +112,7 @@ const BAR: Color32 = Color32::from_rgb(112, 160, 112);
 const BUDGET_LINE: Color32 = Color32::from_rgb(255, 208, 64);
 
 /// The button that puts a group's sliders back to their defaults.
-const RESET: &str = "reset to default";
+const RESET: &str = "reset sliders";
 
 /// The name of the group of a hosted game.
 const GAME_GROUP: &str = "game";
@@ -311,13 +310,13 @@ fn contents(ui: &mut egui::Ui, data: &mut PanelData<'_, '_>, budgets: &Budgets) 
 }
 
 /// The widgets of one group's fields, and under them, if it has a slider,
-/// `reset to default`, which writes the default of each of its sliders and
-/// nothing else.
+/// `reset sliders`, which writes the default of each of its sliders and
+/// nothing else ([`Settings::reset`]).
 fn settings_group(ui: &mut egui::Ui, group: &mut dyn Settings) {
     let mut visitor = PanelVisitor { ui, sliders: false };
     group.visit(&mut visitor);
     if visitor.sliders && visitor.ui.button(RESET).clicked() {
-        group.visit(&mut ResetSliders);
+        group.reset();
     }
 }
 
@@ -506,24 +505,7 @@ impl SettingsVisitor for Budgets {
 
     fn choice(&mut self, _: &'static str, _: &'static [&'static str], _: &mut usize) {}
 
-    fn slider(&mut self, _: &'static str, _: RangeInclusive<f32>, _: f32, _: &mut f32) {}
-}
-
-/// Writes its default into each slider and leaves every other field as it is.
-struct ResetSliders;
-
-impl SettingsVisitor for ResetSliders {
-    fn toggle(&mut self, _: &'static str, _: &mut bool) {}
-
-    fn quality(&mut self, _: &'static str, _: &mut Quality) {}
-
-    fn budget(&mut self, _: Metric, _: &mut Duration) {}
-
-    fn choice(&mut self, _: &'static str, _: &'static [&'static str], _: &mut usize) {}
-
-    fn slider(&mut self, _: &'static str, _: RangeInclusive<f32>, default: f32, value: &mut f32) {
-        *value = default;
-    }
+    fn slider(&mut self, _: &Slider, _: &mut f32) {}
 }
 
 /// Draws each settings field as the widget of its kind.
@@ -591,13 +573,14 @@ impl SettingsVisitor for PanelVisitor<'_> {
         });
     }
 
-    fn slider(&mut self, label: &'static str, range: RangeInclusive<f32>, _: f32, value: &mut f32) {
+    fn slider(&mut self, slider: &Slider, value: &mut f32) {
         self.sliders = true;
         // Only an edit writes: a value set in code outside the range stays.
         self.ui.add(
-            egui::Slider::new(value, range)
+            egui::Slider::new(value, slider.range.clone())
+                .logarithmic(slider.logarithmic)
                 .clamping(egui::SliderClamping::Edits)
-                .text(label),
+                .text(slider.label),
         );
     }
 }
@@ -1019,7 +1002,7 @@ mod tests {
             for ((label, value), default) in
                 self.labels.iter().zip(&mut self.values).zip(Self::DEFAULTS)
             {
-                visitor.slider(label, 0.0..=10.0, default, value);
+                visitor.slider(&Slider::new(label, 0.0..=10.0, default), value);
             }
         }
     }
@@ -1087,6 +1070,45 @@ mod tests {
             groups_frame(&ctx, vec![event], &mut [&mut settings]);
         }
         assert_eq!(bits(settings.values), bits([0.0, 7.5]));
+    }
+
+    /// A group of one logarithmic slider, from 100 to 10 000.
+    struct LogSettings(f32);
+
+    impl Settings for LogSettings {
+        fn name(&self) -> &'static str {
+            "filter"
+        }
+
+        fn visit(&mut self, visitor: &mut dyn SettingsVisitor) {
+            let slider = Slider {
+                logarithmic: true,
+                ..Slider::new("cutoff", 100.0..=10_000.0, 800.0)
+            };
+            visitor.slider(&slider, &mut self.0);
+        }
+    }
+
+    #[test]
+    fn the_middle_of_a_logarithmic_slider_is_the_geometric_mean_of_its_range() {
+        let ctx = egui::Context::default();
+        let mut settings = LogSettings(100.0);
+        let texts = groups_frame(&ctx, vec![], &mut [&mut settings]);
+        // The rail starts where the group's widgets do and is
+        // `slider_width` long, with the same margin for the handle at both
+        // ends, so its middle is half of that along.
+        let width = ctx.global_style().spacing.slider_width;
+        let at = pos2(
+            position(&texts, "filter", 0).x + width / 2.0,
+            position(&texts, "cutoff", 0).y + 6.0,
+        );
+        groups_frame(&ctx, vec![Event::PointerMoved(at)], &mut [&mut settings]);
+        for event in click_at(at) {
+            groups_frame(&ctx, vec![event], &mut [&mut settings]);
+        }
+        // The square root of 100 times 10 000, to within the two points or so
+        // the click may be off by; a linear slider would give about 5 050.
+        assert!((900.0..=1100.0).contains(&settings.0), "{}", settings.0);
     }
 
     #[test]

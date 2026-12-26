@@ -10,7 +10,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hive_diagnostics::{Settings, SettingsVisitor, Stopwatch};
+use hive_diagnostics::{Settings, SettingsVisitor, Slider, Stopwatch};
 use hive_platform::storage::{SaveName, Storage, StorageError};
 use hive_platform::time::Instant;
 use hive_worldgen::GENERATOR_VERSION;
@@ -71,7 +71,10 @@ impl Settings for SaveSettings {
     }
 
     fn visit(&mut self, visitor: &mut dyn SettingsVisitor) {
-        visitor.slider("interval (s)", INTERVAL_RANGE, INTERVAL, &mut self.interval);
+        visitor.slider(
+            &Slider::new("interval (s)", INTERVAL_RANGE, INTERVAL),
+            &mut self.interval,
+        );
     }
 }
 
