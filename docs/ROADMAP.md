@@ -184,6 +184,10 @@ only, ...) and its quality levels to the panel.
 - Temporal anti-aliasing, upscaling
 - Water: reflection, refraction, waves
 - Volumetric clouds and light shafts
+- Short-lived visual effects: particles and glowing shapes that last from a
+  fraction of a second to a few seconds (rain, sparks, smoke, the dust of a broken
+  block, a bolt of lightning). The engine draws and ages them; the game says
+  which, where and when, and they are neither entities nor saved
 
 ## Mods and entities (sketch; a phase of its own, after phase 1 and before phase 4)
 
@@ -206,10 +210,16 @@ run. It has no number, so that what already says "phase 4" stays right.
   (ADR 0034), how long an old ABI version is supported (ADR 0033)
 - Entities: kinds declared by mods (ADR 0012), stored, moved and drawn by the
   engine; then NPCs, many at once
+- Each sound declares its own reach, 48 m by default: thunder carries hundreds of
+  metres, a footstep a few. Today one constant in `hive-audio` sets it for every
+  sound, and the fall of volume with distance depends on it
 - Showcases of scale that set the targets: a full stadium (a crowd driven in
   batches, not one call per NPC) and an orchestra of NPCs (notes that start at an
   exact time, not at the next tick)
 - The sandbox split into mods, as the base game
+- Weather as an example mod, not a part of the engine: it keeps whether it rains
+  and when lightning strikes, and uses sounds with their own reach (thunder), the
+  sky and light, and the short-lived effects of phase 3
 - A mod manager inside the game, on desktop and web: turn mods on and off, set
   their values, resolve dependencies and load order, and show conflicts before a
   world opens (two mods that both want the camera: choose one). Each mod
