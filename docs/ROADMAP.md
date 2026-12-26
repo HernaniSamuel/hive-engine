@@ -200,6 +200,9 @@ run. It has no number, so that what already says "phase 4" stays right.
   (ADR 0034), how long an old ABI version is supported (ADR 0033)
 - Entities: kinds declared by mods (ADR 0012), stored, moved and drawn by the
   engine; then NPCs, many at once
+- Showcases of scale that set the targets: a full stadium (a crowd driven in
+  batches, not one call per NPC) and an orchestra of NPCs (notes that start at an
+  exact time, not at the next tick)
 - The sandbox split into mods, as the base game
 - A mod manager inside the game, on desktop and web: turn mods on and off, set
   their values, resolve dependencies and load order, and show conflicts before a
