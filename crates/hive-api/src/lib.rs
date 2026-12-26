@@ -31,6 +31,8 @@
 //! - presentation: [`Frame`], [`Camera`], [`Cube`], [`Color`] and [`Target`];
 //! - sounds: [`SoundDef`], [`SoundId`], [`SoundPlay`], [`PlayError`] and
 //!   [`sound!`] (ADR 0027);
+//! - the engine's values a game may ask for: [`Setting`] and [`SettingError`]
+//!   (ADR 0038);
 //! - declarations: [`ActionDef`], [`TextureDef`] and [`texture!`] (ADR 0016),
 //!   and [`TickRate`];
 //! - [`math`], the glam types the API uses.
@@ -77,6 +79,7 @@ mod param;
 mod physics;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod remote;
+mod setting;
 mod setup;
 mod sound;
 mod terrain;
@@ -96,6 +99,7 @@ pub use input::{
 pub use options::Options;
 pub use param::{MAX_PARAMS, ParamChanges, ParamDef, ParamId};
 pub use physics::{BoxMove, MoveStart, Moved, Ray, RayHit};
+pub use setting::{Setting, SettingError};
 pub use setup::{ActionDef, BlockDef, Declarations, KnownNames, Setup, SetupError, TextureDef};
 pub use sound::{MAX_SOUNDS, PlayError, SoundDef, SoundId, SoundPlay};
 pub use terrain::{TerrainDef, WorldGenDef};

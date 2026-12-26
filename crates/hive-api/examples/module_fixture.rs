@@ -17,6 +17,7 @@
 //! | `at` | the number of ticks run before `tick`, `present` and `save` panic |
 //! | `refuse` | `init` or `restore`: an error of the game's, not a fault |
 //! | `bad_ids` | any: each tick also gives the engine ids it did not declare |
+//! | `echo` | a number: the ticks `0`, `2`, `4`, ... ask for it as the echo level, and for what they read back of that level as the shortest echo |
 //!
 //! The calls of a tick go round writing a block, reading it back, a ray, a box,
 //! a sound and a question of whether a chunk is loaded. Tick `n` writes at
@@ -29,8 +30,8 @@
 use hive_api::math::Vec3;
 use hive_api::{
     ActionId, BlockDef, BlockId, BlockTextures, BoxMove, Button, Cube, Frame, Game, Options,
-    ParamId, PresentInput, Ray, RestoreError, Setup, SetupError, SoundDef, SoundId, SoundPlay,
-    StreamArea, TerrainDef, TextureDef, TickInput, World, WorldGenDef, WorldPos,
+    ParamId, PresentInput, Ray, RestoreError, Setting, Setup, SetupError, SoundDef, SoundId,
+    SoundPlay, StreamArea, TerrainDef, TextureDef, TickInput, World, WorldGenDef, WorldPos,
 };
 
 /// The fixture game.
@@ -251,6 +252,13 @@ impl Game for Fixture {
             if world.play_sound(&play).is_err() {
                 self.refused += 1;
             }
+        }
+        if self.ticks.is_multiple_of(2)
+            && let Some(level) = self.options.get("echo").and_then(|text| text.parse().ok())
+            && world.set_setting(Setting::EchoLevel, level).is_ok()
+        {
+            let heard = world.setting(Setting::EchoLevel);
+            let _ = world.set_setting(Setting::EchoShortest, heard);
         }
         if self.jump.is_some_and(|jump| input.down(jump)) {
             self.jumps += 1;

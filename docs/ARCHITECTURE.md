@@ -131,6 +131,14 @@ Each is defined (in code, with docs) by the milestone listed.
    `hive` offers games from M0 on, so that moving games into hot-reloadable
    modules at M12 changes no engine system.
 
+   A game also **asks for the engine's values** (ADR 0038): in `tick`,
+   `World::set_setting` or `set_settings` (a batch, checked whole first) with a
+   `Setting` of `hive-api`, which has a name, a range and a default, and
+   `World::setting` reads it back. A value out of range is clamped, one that is
+   not finite is a `SettingError`. A setting crosses the module boundary as one
+   byte, its place in `Setting::ALL`, so a new one goes at the end and leaves
+   `wire::ABI` alone. What is the player's alone has no `Setting`.
+
    A game runs **linked** or **hosted** (ADR 0035), from the same source. A
    `hive::Runner` runs a `Program`, which is every `Game` and `ModuleGame`, an
    instance of the game built as a module. A module exports `hive_abi`,
@@ -416,6 +424,15 @@ each frame (`client/target.rs`), in the window and in screenshots, so it does
 not trail the view by a tick; the box is the block grown by 0.002 on every
 side. `Frame::crosshair` (a color) asks for the cross in the middle. Both are
 `None` by default.
+
+The settings a game asked for (`Setting`, contract 6) are held by the
+`WorldState`, one `f32` each, for one tick: `Simulation::step` puts back the
+defaults before `Game::tick`, as it clears the moves. So a frame that owes no
+tick, a paused game, a sleeping window and a reload keep what the last tick left
+(after a fault, what the failed tick had set) until a tick runs, and before the
+first tick there are the defaults. Nothing saves them. `WorldState::setting`
+reads them from outside. Nothing applies them yet: the sound, the echo and the
+save interval are still the panel's.
 
 With `collision boxes` on (the panel's `physics` settings group,
 `PhysicsSettings`, the app's like `chunks`; off by default, ADR 0026) the

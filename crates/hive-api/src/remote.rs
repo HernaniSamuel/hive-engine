@@ -10,8 +10,8 @@ use std::cell::RefCell;
 
 use crate::wire::{Wire, encode_slice};
 use crate::{
-    BlockId, BoxMove, EditError, Host, Moved, Op, PlayError, Ray, RayHit, SoundPlay, StreamArea,
-    StreamError, WorldGenDef, WorldPos,
+    BlockId, BoxMove, EditError, Host, Moved, Op, PlayError, Ray, RayHit, Setting, SettingError,
+    SoundPlay, StreamArea, StreamError, WorldGenDef, WorldPos,
 };
 
 /// The engine at the other end of `send`, which takes an operation and its
@@ -80,6 +80,14 @@ impl<F: FnMut(Op, &[u8], &mut Vec<u8>)> Host for Remote<F> {
 
     fn play_sound(&mut self, play: &SoundPlay) -> Result<(), PlayError> {
         self.call(Op::PlaySound, |out| play.encode(out))
+    }
+
+    fn setting(&self, setting: Setting) -> f32 {
+        self.call(Op::Setting, |out| setting.encode(out))
+    }
+
+    fn set_settings(&mut self, values: &[(Setting, f32)]) -> Result<(), SettingError> {
+        self.call(Op::SetSettings, |out| encode_slice(values, out))
     }
 }
 

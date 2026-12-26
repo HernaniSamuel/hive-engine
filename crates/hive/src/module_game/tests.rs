@@ -11,7 +11,7 @@ use hive_api::{BlockDef, BlockTextures, Declarations, TextureId};
 use hive_jobs::Jobs;
 
 use super::*;
-use crate::{BlockId, Button, Program, Runner, Tick, WorldPos};
+use crate::{BlockId, Button, Program, Runner, Setting, Tick, WorldPos};
 
 mod reload;
 
@@ -299,6 +299,8 @@ struct Text {
     declared: Vec<u8>,
     /// Run by `hive_init` before it replies.
     init: &'static str,
+    /// The body of `hive_present`, which leaves the reply's length.
+    present: &'static str,
     /// The body of `hive_tick`, which leaves the reply's length.
     tick: &'static str,
     /// The bytes at 8192, for the request of an import.
@@ -314,6 +316,7 @@ impl Default for Text {
             imports: "",
             declared,
             init: "",
+            present: "(i32.const 0)",
             tick: "(i32.const 0)",
             request: Vec::new(),
         }
@@ -337,6 +340,7 @@ impl Text {
             imports,
             init,
             tick,
+            present,
             ..
         } = self;
         let len = self.declared.len();
@@ -353,7 +357,7 @@ impl Text {
                     (memory.copy (i32.const 1024) (i32.const 4096) (i32.const {len}))
                     (i32.const {len}))
                 (func (export "hive_tick") (param i32) (result i32) {tick})
-                (func (export "hive_present") (param i32) (result i32) (i32.const 0))
+                (func (export "hive_present") (param i32) (result i32) {present})
                 (func (export "hive_save") (param i32) (result i32) (i32.const 0)))"#
         );
         Module::compile(text.as_bytes()).expect("the text compiles")
@@ -565,4 +569,81 @@ fn bad_bytes_lengths_and_addresses_pause_the_game() {
     let runner = Text::default().start().expect("it starts");
     runner.present(&mut Frame::default());
     assert!(matches!(runner.fault(), Some(GameFault::Reply(_))));
+}
+
+/// What the engine holds of the two settings the fixture asks for.
+fn echo<P: Program>(runner: &Runner<P>) -> (f32, f32) {
+    let world = runner.world();
+    (
+        world.setting(Setting::EchoLevel),
+        world.setting(Setting::EchoShortest),
+    )
+}
+
+/// The same when no game asks.
+const NO_ECHO_ASKED: (f32, f32) = (
+    Setting::EchoLevel.default_value(),
+    Setting::EchoShortest.default_value(),
+);
+
+/// Runs `runner`, whose fixture asks for a level of 5 on every other tick: the
+/// value is clamped, kept by a frame that owes no tick and gone after the next.
+fn a_value_lasts_one_tick<P: Program>(runner: &mut Runner<P>) {
+    assert_eq!(echo(runner), NO_ECHO_ASKED);
+    for _ in 0..2 {
+        runner.step();
+        // Clamped, and read back so by the game, which asked it as the
+        // shortest.
+        assert_eq!(echo(runner), (2.0, 2.0));
+        assert_eq!(runner.frame(Duration::from_millis(1)), 0);
+        assert_eq!(echo(runner), (2.0, 2.0));
+        runner.step();
+        assert_eq!(echo(runner), NO_ECHO_ASKED);
+    }
+    assert_eq!(runner.fault(), None);
+}
+
+#[test]
+fn a_setting_is_clamped_and_lasts_one_tick_linked_and_hosted() {
+    let pairs = [("echo", "5")];
+    a_value_lasts_one_tick(&mut start(&pairs));
+    let mut linked = Runner::with_jobs(
+        fixture::create(&options(&pairs)),
+        TickRate::DEFAULT,
+        Jobs::inline(),
+    )
+    .expect("the game starts");
+    a_value_lasts_one_tick(&mut linked);
+}
+
+#[test]
+fn a_fault_keeps_the_settings_the_failed_tick_had_set() {
+    let mut runner = start(&[("echo", "1.5"), ("panic", "tick"), ("at", "2")]);
+    steps(&mut runner, 2);
+    assert_eq!(echo(&runner), NO_ECHO_ASKED);
+    runner.step();
+    assert!(runner.fault().is_some());
+    assert_eq!(echo(&runner), (1.5, 1.5));
+    assert_paused(&mut runner);
+    assert_eq!(echo(&runner), (1.5, 1.5));
+}
+
+#[test]
+fn a_setting_cannot_be_read_in_present() {
+    let module = Text {
+        imports: r#"(import "hive" "setting"
+            (func $setting (param i32 i32 i32 i32) (result i32)))"#,
+        present: "(drop (call $setting (i32.const 8192) (i32.const 1)
+                      (i32.const 64) (i32.const 4)))
+                  (i32.const 0)",
+        request: vec![0],
+        ..Text::default()
+    };
+    let runner = module.start().expect("it starts");
+    runner.present(&mut Frame::default());
+    let Some(GameFault::Module(ModuleError::Import { import, message })) = runner.fault() else {
+        panic!("an import's refusal: {:?}", runner.fault());
+    };
+    assert_eq!(*import, "setting");
+    assert!(message.contains("tick"), "{message}");
 }

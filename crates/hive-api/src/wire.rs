@@ -26,8 +26,8 @@ use crate::{
     ActionDef, ActionSet, BlockDef, BlockId, BlockTextures, BoxMove, Button, Camera, Color, Cube,
     Declarations, EditError, Frame, KnownNames, Look, Loudness, MAX_PARAMS, MoveStart, Moved,
     Options, ParamChanges, ParamDef, ParamId, PlayError, PresentInput, Ray, RayHit, RestoreError,
-    SetupError, SoundDef, SoundId, SoundPlay, StreamArea, StreamError, Target, TerrainDef,
-    TextureDef, TextureId, Tick, TickInput, TickRate, WorldGenDef, WorldPos,
+    Setting, SettingError, SetupError, SoundDef, SoundId, SoundPlay, StreamArea, StreamError,
+    Target, TerrainDef, TextureDef, TextureId, Tick, TickInput, TickRate, WorldGenDef, WorldPos,
 };
 
 /// The number of the module's ABI (ADR 0033): the engine refuses a module with
@@ -553,6 +553,19 @@ impl Wire for Button {
     }
 }
 
+impl Wire for Setting {
+    fn encode(&self, out: &mut Vec<u8>) {
+        (*self as u8).encode(out);
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        Self::ALL
+            .get(usize::from(input.value::<u8>()?))
+            .copied()
+            .ok_or(WireError::BadTag)
+    }
+}
+
 impl Wire for ActionSet {
     fn encode(&self, out: &mut Vec<u8>) {
         for word in self.words() {
@@ -778,6 +791,24 @@ impl Wire for PlayError {
         match input.value::<u8>()? {
             0 => Ok(Self::UnknownSound(input.value()?)),
             1 => Ok(Self::NotFinite),
+            _ => Err(WireError::BadTag),
+        }
+    }
+}
+
+impl Wire for SettingError {
+    fn encode(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::NotFinite(setting) => {
+                0_u8.encode(out);
+                setting.encode(out);
+            }
+        }
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        match input.value::<u8>()? {
+            0 => Ok(Self::NotFinite(input.value()?)),
             _ => Err(WireError::BadTag),
         }
     }

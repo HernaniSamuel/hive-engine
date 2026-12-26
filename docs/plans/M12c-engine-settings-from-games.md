@@ -226,7 +226,7 @@ Dependencies: none.
     the crate's status nor its contract changes.
 
 ## 3. feat(api): let a game ask for the engine's settings
-- Status: todo
+- Status: done
 - Changes: `hive-api` (`setting.rs`, `world.rs`, `dispatch.rs`, `remote.rs`, `guest.rs`,
   `wire.rs`, the fixture's option `echo`, docs), `hive` (`settings.rs`, `world.rs`,
   `simulation.rs`, re-exports, docs), ARCHITECTURE.md's contract 6 and "Simulation and
@@ -237,6 +237,26 @@ Dependencies: none.
   lasts one tick, is clamped and is kept by a frame without ticks. Hosted: a reload keeps it
   until the next tick; a fault keeps what the failed tick had set; the import called in
   `present` is a fault (a linked `present` has no `World`).
+- Decisions:
+  - `Setting::ALL` and a `match` with no other arm come from one list, a macro in `setting.rs`
+    beside the enum rather than in `wire.rs` as the buttons' table: `ALL` is public and is the
+    table itself. It crosses as `*self as u8`, so a test checks that each is at its number.
+  - The ranges and defaults are written as numbers in `hive-api`, which depends on no crate that
+    has them (`hive-audio`, the save panel); step 4's test compares them with the real sliders.
+  - `SettingError` is written as a tag (0 for `NotFinite`) and the setting, as the other errors
+    that carry a value are, which gives the plan's 3 bytes.
+  - `hive` keeps them in `SettingRequests` (`settings.rs`), named like `SoundRequests` and not
+    `Settings`, which is `hive-diagnostics`' trait. It is an array indexed by the setting.
+  - A value out of range is clamped with `f32::clamp`, after the whole batch was checked.
+  - `World::setting`'s docs say the player's choice is never shown, and do not yet say that the
+    player's hand wins over a request: nothing does that before step 4.
+  - The fixture's option `echo` is a number, asked for as the echo level on the ticks of an even
+    number, so that the next one shows the default; what `World::setting` then reads is asked as
+    the shortest echo, which takes the read through a built module too.
+  - The test of requests that are not the arguments of their operation sends 0x7F where it sent
+    7, which would be a setting once there are eight.
+  - The text module of `module_game/tests.rs` gained the body of `hive_present`, for the import
+    called there.
 
 ## 4. feat(hive): follow the settings a game asks for
 - Status: todo

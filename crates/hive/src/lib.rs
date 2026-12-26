@@ -92,6 +92,11 @@
 //!   them, and it plays them as heard from the frame's camera: placed left and
 //!   right, fainter with distance, muffled behind blocks, with reverb from the
 //!   surroundings (`hive-audio`, ADR 0028).
+//! - **Settings** (ADR 0038): in a tick a game asks with [`World::set_setting`]
+//!   or [`World::set_settings`] for values of the engine ([`Setting`]: the echo,
+//!   muffling, the game's volume, the save interval), clamped to their ranges
+//!   ([`SettingError`] for one that is not finite). A request holds for one
+//!   tick; [`WorldState::setting`] reads it. Nothing applies it yet.
 //! - **Parameters** (ADR 0007): `f32` values with a range that a game declares
 //!   with [`Setup::param`] and tools change; a change reaches the game as
 //!   [`TickInput::param`] on the next tick.
@@ -165,6 +170,7 @@ mod convert;
 mod module_game;
 mod program;
 mod runner;
+mod settings;
 mod simulation;
 mod sound;
 mod streaming;
@@ -182,9 +188,9 @@ pub use hive_api::{
     ActionDef, ActionId, ActionSet, BlockDef, BlockId, BlockTextures, BoxMove, Button, CHUNK_SIZE,
     Camera, ChunkPos, Color, Cube, EditError, Frame, Game, Host, LocalPos, Look, Loudness,
     MoveStart, Moved, Options, ParamChanges, ParamDef, ParamId, PlayError, PresentInput, Ray,
-    RayHit, RestoreError, Setup, SetupError, SoundDef, SoundId, SoundPlay, StreamArea, StreamError,
-    Target, TerrainDef, TextureDef, TextureId, Tick, TickInput, TickRate, World, WorldGenDef,
-    WorldPos, math, sound, texture,
+    RayHit, RestoreError, Setting, SettingError, Setup, SetupError, SoundDef, SoundId, SoundPlay,
+    StreamArea, StreamError, Target, TerrainDef, TextureDef, TextureId, Tick, TickInput, TickRate,
+    World, WorldGenDef, WorldPos, math, sound, texture,
 };
 #[cfg(feature = "client")]
 pub use hive_assets::{SoundError, TextureError};
