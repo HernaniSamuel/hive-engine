@@ -53,6 +53,9 @@
 //! new modules while it runs ([`modules`], ADR 0036): the swap, the textures
 //! and sounds it brings, and the panel's group `game`.
 //!
+//! [`run_served`] is [`run_module`] for a page, which fetches the module and
+//! follows the builds that the server announces ([`served`], ADR 0037).
+//!
 //! [`benchmark`](benchmark()) is the same loop with frames measured and the
 //! window closed by itself ([`benchmark`](mod@benchmark), desktop only).
 
@@ -73,6 +76,7 @@ mod panel;
 mod saving;
 mod scene;
 mod screenshot;
+mod served;
 mod stats;
 mod target;
 mod textures;
@@ -96,6 +100,7 @@ pub use hive_render::Wireframe;
 pub use modules::{GameStatus, ModuleUpdate};
 pub use saving::SaveStatus;
 pub use screenshot::{Image, Screenshot, ScreenshotError, screenshot};
+pub use served::{Served, run_served};
 
 use crate::{Game, GameFault, ModuleGame, Program, Runner, SetupError, TickRate};
 use modules::{Hosting, Modules};
@@ -139,7 +144,8 @@ impl Default for Config {
     }
 }
 
-/// Why [`run`] or [`benchmark`](benchmark()) ended with an error.
+/// Why [`run`], [`run_served`] or [`benchmark`](benchmark()) ended with an
+/// error.
 #[derive(Debug)]
 pub enum RunError {
     /// The game's `init` was refused ([`SetupError`]).
@@ -166,8 +172,16 @@ pub enum RunError {
     Window(Box<dyn Error + Send + Sync>),
     /// The GPU could not be set up, or was lost.
     Render(RenderError),
-    /// A benchmark was asked for on the web, where there is none.
+    /// What was asked for does not exist on this platform: a benchmark on the
+    /// web, or [`run_served`] on desktop.
     Unsupported,
+    /// The page of [`run_served`] did not get its game's module.
+    Fetch {
+        /// The address asked for.
+        url: String,
+        /// Why there is no module.
+        reason: String,
+    },
     /// A benchmark's window did not have the size asked for when its skipped
     /// ticks ended.
     WindowSize {
@@ -197,7 +211,8 @@ impl fmt::Display for RunError {
             }
             Self::Window(e) => write!(f, "the window failed: {e}"),
             Self::Render(e) => write!(f, "the renderer failed: {e}"),
-            Self::Unsupported => write!(f, "benchmarks are not supported on the web"),
+            Self::Unsupported => write!(f, "this is not supported on this platform"),
+            Self::Fetch { url, reason } => write!(f, "cannot fetch {url}: {reason}"),
             Self::WindowSize { wanted, actual } => write!(
                 f,
                 "the window is {}x{} pixels, not the {}x{} the benchmark needs",
@@ -221,7 +236,11 @@ impl Error for RunError {
             Self::Sound { error, .. } => Some(error),
             Self::Window(e) => Some(e.as_ref()),
             Self::Render(e) => Some(e),
-            Self::Unsupported | Self::WindowSize { .. } | Self::Interrupted | Self::Save(_) => None,
+            Self::Unsupported
+            | Self::Fetch { .. }
+            | Self::WindowSize { .. }
+            | Self::Interrupted
+            | Self::Save(_) => None,
         }
     }
 }

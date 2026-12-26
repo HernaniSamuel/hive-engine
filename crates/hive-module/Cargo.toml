@@ -13,11 +13,24 @@ workspace = true
 # modules, never in a build that ships.
 wat = ["wasmtime/wat"]
 
-# A browser runs modules itself (M12b), so the web build has no runtime
-# (ADR 0034).
+# A browser runs modules itself, so the web build has no runtime (ADR 0034).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 wasmtime.workspace = true
 
-# The tests write their modules in the text format.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+
+# The tests write their modules in the text format, on both platforms.
+[dev-dependencies]
+wat.workspace = true
+
+# `tests/modules.rs` runs the cases in Node too.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-wasmtime = { workspace = true, features = ["wat"] }
+wasm-bindgen-cli-support.workspace = true
+
+# The cases of `tests/cases` for the web, which `tests/modules.rs` builds and
+# runs in Node.
+[[example]]
+name = "wasm_cases"
+crate-type = ["cdylib"]

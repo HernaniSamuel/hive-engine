@@ -3,7 +3,8 @@
 //!
 //! It is layer 0, so it depends on no HIVE crate, and it knows nothing of games
 //! or worlds: what the bytes mean is the caller's (`hive`, with the encoding of
-//! `hive-api`). On native it runs wasmtime.
+//! `hive-api`). On native it runs wasmtime (ADR 0034); in a browser, where
+//! every build also hosts modules, the browser's own engine.
 //!
 //! It implements none of the contracts of `docs/ARCHITECTURE.md`: it carries
 //! the bytes under which `hive` hosts the Game API (contract 6).
@@ -32,8 +33,25 @@
 //! - It gives a module nothing but its imports: no files, network or clock.
 //! - No limit on a module's time or memory (modding, after M12): one that never
 //!   returns hangs its caller, as linked code would.
-//! - It does not run modules on the web yet: [`SUPPORTED`] is false there and
-//!   [`Module::compile`] fails (M12b).
+//!
+//! # What the web cannot tell
+//!
+//! JavaScript does not give the types of a module's imports and exports, so a
+//! few faults that wasmtime finds at once show later or differently in a
+//! browser:
+//!
+//! | | wasmtime | web |
+//! |---|---|---|
+//! | an import asked for with another type | [`ModuleError::Link`], at the start | [`ModuleError::Trap`] when called, or its arguments are converted; ranges are checked all the same |
+//! | an export of another type | [`ModuleError::MissingExport`] | [`ModuleError::MissingExport`] for a wrong count of parameters or a result that is no number, else [`ModuleError::Trap`] |
+//! | an import called by the start function | runs | [`ModuleError::Link`]: the memory is not known yet. Rust modules have no start function |
+//! | a stack overflow inside an import's operation | [`ModuleError::Trap`]; the instance goes on | [`ModuleError::Trap`]; no import of that instance is answered from then on: each one throws |
+//!
+//! Such an overflow goes through the engine's own frames on the web without
+//! running anything of theirs. The [`Imports`] are still there to be taken
+//! back, but the operation that was cut short may be half done, and the
+//! engine's stack in its linear memory is not rewound, so each overflow loses a
+//! little of it.
 //!
 //! # Invariants
 //!
@@ -41,9 +59,14 @@
 //!   [`ModuleError`], never a panic of this crate.
 //! - An import's operation runs only after both its ranges of memory are inside
 //!   it and the module's room for the reply holds the operation's largest one
-//!   ([`Imports::max_reply`]), so nothing is cut short or done twice.
+//!   ([`Imports::max_reply`]), so nothing is cut short or done twice (a stack
+//!   overflow on the web aside, above).
 //! - After an error the instance's [`Imports`] can still be taken back, though
 //!   the module's own state may be broken.
+//! - An import at fault is the result of the call. A browser lets a module catch
+//!   the exception the fault throws, so there the first fault is recorded, later
+//!   imports throw without running, and the call fails with it whatever the
+//!   module then does.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
@@ -51,15 +74,19 @@ mod native;
 mod web;
 
 use std::fmt;
+use std::ops::Range;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{Instance, Module};
 #[cfg(target_arch = "wasm32")]
 pub use web::{Instance, Module};
 
-/// Whether this build can run modules. Where it cannot, [`Module::compile`]
-/// gives [`ModuleError::Unsupported`].
-pub const SUPPORTED: bool = cfg!(not(target_arch = "wasm32"));
+/// The module imports are taken from.
+const NAMESPACE: &str = "hive";
+/// The export that holds the bytes of requests and replies.
+const MEMORY: &str = "memory";
+/// The export that gives the buffer of requests and replies of the exports.
+const BUFFER: &str = "hive_buffer";
 
 /// What answers the imports of an [`Instance`].
 pub trait Imports: 'static {
@@ -82,8 +109,6 @@ pub trait Imports: 'static {
 /// Why a module could not be compiled, started or run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModuleError {
-    /// This build cannot run modules ([`SUPPORTED`]).
-    Unsupported,
     /// The bytes are not a WebAssembly module the runtime accepts.
     Invalid(String),
     /// The module asks for an import that is not among the names, or that is
@@ -94,8 +119,8 @@ pub enum ModuleError {
         /// The import's name.
         name: String,
     },
-    /// The module could not be instantiated: an import of the wrong type, or a
-    /// start function that failed.
+    /// The module could not be instantiated: an import of the wrong type, a
+    /// start function that failed or, on the web, one that called an import.
     Link(String),
     /// The module lacks an export, or has it with another type.
     MissingExport(String),
@@ -125,7 +150,6 @@ pub enum ModuleError {
 impl fmt::Display for ModuleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unsupported => f.write_str("this build cannot run game modules"),
             Self::Invalid(why) => write!(f, "not a WebAssembly module: {why}"),
             Self::MissingImport { module, name } => write!(
                 f,
@@ -159,3 +183,50 @@ impl fmt::Display for ModuleError {
 }
 
 impl std::error::Error for ModuleError {}
+
+/// The range of `len` bytes at `address`, if it is inside a memory of `size`
+/// bytes.
+fn range(size: usize, address: u32, len: u32) -> Result<Range<usize>, ModuleError> {
+    let start = address as usize;
+    start
+        .checked_add(len as usize)
+        .filter(|&end| end <= size)
+        .map(|end| start..end)
+        .ok_or(ModuleError::OutOfBounds)
+}
+
+/// Runs the operation of one call of an import, whose two ranges are already
+/// inside the module's memory, leaving in `reply` what fits in the `capacity`
+/// bytes of room the module gave.
+fn operate<I: Imports>(
+    imports: &mut I,
+    index: usize,
+    name: &'static str,
+    request: &[u8],
+    capacity: usize,
+    reply: &mut Vec<u8>,
+) -> Result<(), ModuleError> {
+    let needed = imports.max_reply(index);
+    if capacity < needed {
+        return Err(ModuleError::SmallReply {
+            import: name,
+            capacity,
+            needed,
+        });
+    }
+    reply.clear();
+    let refused = |message| ModuleError::Import {
+        import: name,
+        message,
+    };
+    imports.call(index, request, reply).map_err(refused)?;
+    // A mistake of the engine, not of the module: better a fault than a write
+    // past the room the module gave.
+    if reply.len() > capacity {
+        return Err(refused(format!(
+            "replied {} bytes, above its largest reply",
+            reply.len()
+        )));
+    }
+    Ok(())
+}

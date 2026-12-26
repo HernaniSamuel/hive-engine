@@ -15,6 +15,9 @@ audio = ["dep:cpal", "dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures
 # The storage of saves: files on native, IndexedDB on the web (ADRs 0030,
 # 0032). Off for a headless build, which hands the files to whoever runs it.
 storage = ["dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys"]
+# What a page asks of its server: fetching files, waiting and reloading (ADR
+# 0037). Off for a headless build.
+fetch = ["dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys"]
 # The window and the event loop. Off for a headless build (a dedicated server).
 window = ["dep:winit", "dep:pollster", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys"]
 

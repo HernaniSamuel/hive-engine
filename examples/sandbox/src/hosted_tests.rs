@@ -1,102 +1,33 @@
 //! The sandbox played as a module is the sandbox played linked (ADR 0035): the
-//! same script over both, and the same screenshot.
+//! same script over both, and the same screenshot. And the module hosted in the
+//! browser's engine plays as hosted on wasmtime (ADR 0037): the script of
+//! `examples/sandbox-game/tests/script`, run there by the example
+//! `play_module`.
 
 use std::collections::HashSet;
+use std::fs;
+use std::io::Write as _;
 
 use hive::math::{Vec2, Vec3};
-use hive::{
-    BlockId, Button, Frame, ModuleGame, ParamId, Program, Runner, SoundPlay, TickRate, WorldPos,
-};
+use hive::{BlockId, Module, ModuleGame, Runner, TickRate, WorldPos};
 use sandbox_game::{Opening, WorldKind, create, options};
 
 use super::Scene;
-use super::rebuild::tests::built_module;
+use super::rebuild::tests::{built_module, built_module_file, target_dir};
 use super::tests::{ONE_AT_A_TIME, shoot};
 
-/// Ticks of the script: the M12a plan's "Done when".
-const TICKS: u32 = 300;
+#[path = "../../../scripts/node_example.rs"]
+mod node_example;
+#[path = "../../sandbox-game/tests/script/mod.rs"]
+mod script;
+#[path = "../../sandbox-game/tests/script/transcript.rs"]
+mod transcript;
+
+use script::{param, play};
 
 /// How far around the camera the blocks are compared, in blocks: the reach of
 /// the game's editing, 8 m (ADR 0022), and one more.
 const AROUND: i64 = 9;
-
-/// What the script leaves to compare after a tick.
-struct Played {
-    cameras: Vec<Vec3>,
-    sounds: Vec<SoundPlay>,
-}
-
-fn param<P: Program>(runner: &Runner<P>, name: &str) -> ParamId {
-    let index = runner
-        .simulation()
-        .params()
-        .iter()
-        .position(|param| param.name == name)
-        .unwrap();
-    ParamId::new(index as u8)
-}
-
-/// The buttons the script holds from one tick to another.
-const HELD: [(Button, u32, u32); 4] = [
-    (Button::W, 40, 200),
-    (Button::Space, 70, 100),
-    (Button::D, 120, 160),
-    (Button::S, 230, 270),
-];
-
-/// The buttons it taps, and at which ticks: breaking, placing and choosing the
-/// block placed.
-const TAPPED: [(Button, &[u32]); 3] = [
-    (Button::MouseLeft, &[45, 80, 130, 175, 215, 250, 285]),
-    (Button::Digit3, &[60]),
-    (Button::MouseRight, &[55, 110, 150, 195, 225, 265, 295]),
-];
-
-/// Walks, jumps, looks down, breaks, places and moves sliders for [`TICKS`]
-/// ticks, with every chunk asked for loaded before each tick.
-fn play<P: Program>(runner: &mut Runner<P>) -> Played {
-    // The smallest view distance: less terrain to generate, and a slider.
-    let view = param(runner, "sandbox:view_distance");
-    runner.input_param(view, 4.0);
-    let walk_speed = param(runner, "sandbox:walk_speed");
-    let mut played = Played {
-        cameras: Vec::new(),
-        sounds: Vec::new(),
-    };
-    let mut frame = Frame::default();
-    for tick in 0..TICKS {
-        for (button, from, to) in HELD {
-            if tick == from || tick == to {
-                runner.input_button(button, tick == from, false);
-            }
-        }
-        for (button, ticks) in TAPPED {
-            if ticks.contains(&tick) {
-                runner.input_button(button, true, false);
-                runner.input_button(button, false, false);
-            }
-        }
-        match tick {
-            // Down towards the ground ahead, about 50 degrees at the default
-            // sensitivity, then to the side.
-            35 => runner.input_look(Vec2::new(0.0, 320.0)),
-            140 => runner.input_look(Vec2::new(500.0, 0.0)),
-            180 => runner.input_param(walk_speed, 7.0),
-            _ => {}
-        }
-        runner.step();
-        assert!(
-            runner.fault().is_none(),
-            "tick {tick}: {:?}",
-            runner.fault()
-        );
-        runner.finish_loading();
-        runner.present(&mut frame);
-        played.cameras.push(frame.camera.position);
-        runner.take_sounds(&mut played.sounds);
-    }
-    played
-}
 
 /// The blocks within [`AROUND`] of any of `cameras`.
 fn reached(cameras: &[Vec3]) -> HashSet<(i64, i64, i64)> {
@@ -128,8 +59,8 @@ fn the_game_hosted_plays_as_the_game_linked() {
     let hosted = ModuleGame::new(&built_module(), asked).unwrap();
     let mut hosted = Runner::new(hosted, rate).unwrap();
 
-    let want = play(&mut linked);
-    let got = play(&mut hosted);
+    let want = play(&mut linked, |runner, _| runner.step());
+    let got = play(&mut hosted, |runner, _| runner.step());
 
     for (tick, (want, got)) in want.cameras.iter().zip(&got.cameras).enumerate() {
         assert!(
@@ -172,6 +103,60 @@ fn the_game_hosted_plays_as_the_game_linked() {
         .fold(0.0, f32::max);
     assert!(farthest > 5.0, "walked {farthest} m from {start}");
     assert!(highest > start.y + 0.8, "from {start} up to {highest}");
+}
+
+/// Runs `export` of the example `play_module` in Node over the module's file.
+fn in_node(export: &str, release: bool) -> String {
+    let module = built_module_file(release);
+    let example = node_example::Example {
+        package: "sandbox-game",
+        name: "play_module",
+        export,
+        release,
+        files: &[&module],
+    };
+    // Where `CARGO_TARGET_TMPDIR` points, which unit tests are not told.
+    node_example::run(&example, &target_dir().join("tmp"))
+}
+
+/// The same module, script and reload on wasmtime and in Node give the same
+/// camera positions, sounds and save files, bit for bit: the engine's own math
+/// agrees too.
+#[test]
+fn the_module_plays_in_node_as_on_wasmtime() {
+    let module = fs::read(built_module_file(false)).unwrap();
+    let (played, files) = transcript::record(&Module::compile(&module).unwrap());
+
+    // The script did what it is here to compare, and the reload kept the game:
+    // the player went on from where it was.
+    assert!(played.sounds.len() >= 10, "{} sounds", played.sounds.len());
+    assert!(
+        files.iter().any(|file| file.name.starts_with("region.")),
+        "no edit was saved: {files:?}"
+    );
+    let at = transcript::RELOAD_AT as usize;
+    let (before, after) = (played.cameras[at - 1], played.cameras[at]);
+    assert!(before.distance(after) < 1.0, "{before} then {after}");
+
+    let want = transcript::text(&played, &files);
+    let got = in_node("run", false);
+    for (line, (want, got)) in want.lines().zip(got.lines()).enumerate() {
+        // Without the whole of a line that holds a file of the save.
+        assert!(
+            want == got,
+            "line {line} differs:\n  wasmtime {want:.200}\n  Node     {got:.200}"
+        );
+    }
+    assert_eq!(want.lines().count(), got.lines().count());
+}
+
+/// The M12b plan's "Done when" for times and memory, with the engine and the
+/// module in release, in Node: the example asserts the limits.
+#[test]
+#[ignore = "measures: cargo test -p sandbox -- --ignored --nocapture node_times"]
+fn node_times() {
+    let printed = in_node("times", true);
+    write!(std::io::stdout(), "{printed}").unwrap();
 }
 
 /// The scene `editing`, whose edits the module makes, is the same picture both

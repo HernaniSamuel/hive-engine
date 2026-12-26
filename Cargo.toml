@@ -29,6 +29,9 @@ naga = { version = "31.0.1", features = ["wgsl-in"] }
 png = "0.18.1"
 pollster = "1.0.3"
 wasm-bindgen = "0.2.130"
+# Makes the JavaScript that the tests run in Node, with no tool to install. Its
+# version must be that of `wasm-bindgen`.
+wasm-bindgen-cli-support = "=0.2.130"
 wasm-bindgen-futures = "0.4.80"
 web-sys = { version = "0.3.107", features = [
     "Window", "Document", "Element", "Event", "EventTarget", "HtmlElement", "KeyboardEvent",
@@ -40,12 +43,16 @@ web-sys = { version = "0.3.107", features = [
     # Saves on the web (ADR 0032): IndexedDB, and the wait for the Web Lock.
     "AbortSignal", "DomException", "IdbDatabase", "IdbFactory", "IdbObjectStore",
     "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "IdbTransactionMode",
+    # A page's game module and its build file (ADR 0037).
+    "Location", "Request", "RequestCache", "RequestInit", "Response",
 ] }
 # The runtime of game modules on native, a long-term support version (ADR 0034).
 # 48 is the newest that builds with our Rust 1.95.
 wasmtime = { version = "48.0.12", default-features = false, features = [
     "cranelift", "parallel-compilation", "runtime", "std",
 ] }
+# The text of the test modules to bytes, in the version wasmtime brings.
+wat = "1.264.0"
 web-time = "1.1.0"
 wgpu = "31.0.1"
 winit = "0.30.13"

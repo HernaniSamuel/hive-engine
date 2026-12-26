@@ -23,7 +23,7 @@ A crate is created by the milestone that first needs it, not before.
 |---|---|---|---|
 | 0 Foundation | `hive-diagnostics` | metric names, the stopwatch, per-frame statistics, settings types | skeleton |
 | 0 Foundation | `hive-jobs` | background work on threads (native) or time-sliced (web) | skeleton |
-| 0 Foundation | `hive-module` | compiling and running WebAssembly modules that exchange bytes with the engine, with wasmtime on native; unsupported on the web until M12b | skeleton |
+| 0 Foundation | `hive-module` | compiling and running WebAssembly modules that exchange bytes with the engine, with wasmtime on native and the browser's own engine on the web | skeleton |
 | 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | skeleton |
 | 1 Data | `hive-assets` | decoding textures, their mip levels and texture arrays, and sounds; block models later | skeleton |
 | 2 Systems | `hive-worldgen` | terrain, biomes, structures | skeleton |
@@ -32,7 +32,7 @@ A crate is created by the milestone that first needs it, not before.
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | skeleton |
 | 2 Systems | `hive-audio` | mixing sounds placed around a listener, muffled behind blocks, with reverb from the surroundings | skeleton |
 | 2 Systems | `hive-persistence` | the versioned save format: edited chunks, parameters and the game's state as files, and back | skeleton |
-| 3 Presentation | `hive-platform` | window, events, sound output, microphone, time, logging, file access and watching, the storage of saves, native/web differences | skeleton |
+| 3 Presentation | `hive-platform` | window, events, sound output, microphone, time, logging, file access and watching, a page's fetch and reload, the storage of saves, native/web differences | skeleton |
 | 3 Presentation | `hive-render` | wgpu device, surface, render graph, passes, materials | skeleton |
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
 | 5 Games | `examples/sandbox-game` | the test game, written against `hive-api` | skeleton |
@@ -173,6 +173,20 @@ Each is defined (in code, with docs) by the milestone listed.
    module that does not start ends `run_module` with `RunError::Module`
    (`RunError::Setup` for a refused declaration) before any window.
 
+   A page has no files and runs no cargo, so it takes its module from the
+   server with `hive::run_served(served, options, config)` (`client/served.rs`,
+   ADR 0037), web only: `Served` gives the addresses of the module and of the
+   *build file* beside it, text in UTF-8 with the line `hive-build 1`, the
+   page's version, the module's version and why the last build failed, if it
+   did. The page reads it as it starts and twice a second, and calls
+   `run_module` once, with the first module. A changed text with a new page
+   version reloads the page; otherwise what it brings is sent to the running game
+   as a `ModuleUpdate`: an error as `Failed`, and else the module, fetched, as
+   `Ready`. There is no `Building`. A page that finds no build file
+   in its first two looks stops looking. A first module that cannot be fetched
+   or does not start is shown in the page (`RunError::Fetch`,
+   `RunError::Module`), and the next change of the build file reloads the page.
+
    A game is a module by building its crate for `wasm32-unknown-unknown` with a
    feature that calls `hive_api::module!(create)` (`sandbox-game`'s is
    `module`). Its launcher does that: under `cargo run` it builds the module
@@ -180,7 +194,13 @@ Each is defined (in code, with docs) by the milestone listed.
    thread of its own (not a job of `hive-jobs`: it waits and runs cargo for as
    long as the program lives), sending the updates; elsewhere it loads the file
    beside the program, which `scripts/dist.sh` puts there
-   (`examples/sandbox/src/rebuild.rs`).
+   (`examples/sandbox/src/rebuild.rs`). For a page, the module and its build
+   file are written by `examples/sandbox/build-module.mjs`, a `post_build`
+   hook of Trunk's (`Trunk.toml`, which turns Trunk's own reload off): it
+   builds the game with cargo, drops the debug information and, when the build
+   fails, keeps the module being served and writes the error. With
+   `SANDBOX_DIST=1`, which `dist.sh` sets, a failure fails the build and there
+   is no build file. The web program itself does not contain the game.
 
 ### Swappable implementations
 
@@ -239,7 +259,12 @@ threads by default, no `std::fs`, no `std::time::Instant`, and GPU setup is
 async. Code that differs per platform lives in `hive-platform`, `hive-jobs` or
 `hive-module`, or in the module's side of `hive-api`, which exists only in
 WebAssembly (ADR 0034), behind `cfg(target_arch = "wasm32")`, never scattered
-through systems.
+through systems. Outside them there are two exceptions. One is a launcher (ADR
+0037): the sandbox's `main.rs` has a `cfg` that picks which half is built, the
+desktop's, with the command line and cargo, or the page's. The other is for tests
+only: the example that plays the sandbox's module in Node (`play_module` of
+`sandbox-game`) is empty on native, and its `wasm-bindgen` is a `wasm32` dev
+dependency.
 
 ### Saves
 
@@ -807,9 +832,10 @@ with `set_block_textures`. A file that cannot be read, is not a usable PNG or
 has another size leaves the old picture, is logged, and is listed on the panel
 under "Textures" until that texture loads again. Game code is reloaded by
 swapping the game's module (contract 6, ADR 0036): on desktop the sandbox's
-launcher builds it again when a file of the game is saved; in the browser that
-is M12b. `Config::hot_reload` does not decide this: the launcher does, by
-sending updates or not.
+launcher builds it again when a file of the game is saved, and in the browser
+Trunk's hook does and the page follows the build file (ADR 0037).
+`Config::hot_reload` does not decide this: the launcher does, by sending updates
+or not, or by naming a build file or not.
 
 Simulation code is deterministic where clients must agree: world generation
 gives the same result for the same seed on native and web, so it avoids float
@@ -841,10 +867,15 @@ run their tests under Miri.
   `simulation/reload.rs` is the swap of one module for another, and
   `client/modules.rs` the window's side of it (`hive::run_module`).
   `crates/hive-api/examples/module_fixture.rs` is a module for their tests and
-  for the benchmark `cargo bench -p hive --bench module`.
-- `hive_module::Instance` (`crates/hive-module/src/native.rs`): one running
-  copy of a `Module`, whose exports it calls and whose imports an `Imports`
-  answers, all as bytes (ADR 0034).
+  for the benchmark `cargo bench -p hive --bench module`. That the engine and
+  the sandbox's module play in Node as on wasmtime, bit for bit, is
+  `examples/sandbox/src/hosted_tests.rs`, over the script of
+  `examples/sandbox-game/tests/script` and the example `play_module`;
+  `cargo test -p sandbox -- --ignored --nocapture node_times` times them there.
+- `hive_module::Instance` (`crates/hive-module/src/native.rs` over wasmtime,
+  `web.rs` over the browser's `WebAssembly`): one running copy of a `Module`,
+  whose exports it calls and whose imports an `Imports` answers, all as bytes
+  (ADR 0034). `tests/cases` are what both do, run on wasmtime and in Node.
 - `crates/hive/src/world.rs`: the engine's side of `World`, `WorldState`.
 - `hive::Runner` (`crates/hive/src/runner.rs`): the loop without a window,
   which tests and a dedicated server drive; `open` and `save` are a game over
@@ -949,9 +980,12 @@ run their tests under Miri.
   flies, the engine's frame-time benchmark, and `--benchmark vertical` flies
   one computed there, down through the ground and up into the sky.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): its launcher, the
-  program. It plays the game as a module where the engine hosts one (desktop)
-  and linked elsewhere; `rebuild.rs` beside it builds the module and watches
-  the game's files. It reads the command line, renders the screenshot scenes
+  program, which plays the game as a module. `main.rs` picks `desktop.rs` or,
+  on the web, `page.rs`, which fetches the module beside the page
+  (`hive::run_served`); `build-module.mjs`, tested by `hook_tests.rs`, writes
+  it and its build file under Trunk. On desktop `rebuild.rs` builds the module
+  and watches the game's files, and `desktop.rs` reads the command line,
+  renders the screenshot scenes
   (the `--screenshot` names above, `reload` being the panel with a failed
   build, and `--hosted` taking any of them of the game as a module), names the
   window's save (`terrain` or `shapes`,

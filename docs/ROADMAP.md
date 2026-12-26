@@ -149,7 +149,7 @@ records how. The first to need a decision writes the ADR.
   *You see:* edits, the player and the sliders still there after a restart, on desktop and web; a terrain changed and changed back has its edits again.
 - [x] **M12a Game modules.** `hive-api`; the sandbox's game logic (editing, walking) moved into a WebAssembly module the engine hosts, on desktop (ADR 0003). The web bridge is researched first; the browser keeps the linked game until M12b.
   *You see:* change the game's code while it runs; the open game picks up the change, with the world and the player where they were.
-- [ ] **M12b Modules on the web.** The browser hosts the same module file, and reloads it.
+- [x] **M12b Modules on the web.** The browser hosts the same module file, and reloads it.
   *You see:* the same, in a browser.
 - [ ] **M12c Engine settings from games.** A game reads and sets the engine's values (sound, echo, the save interval, ...) while it runs; what is the player's alone stays out. Its plan says who wins when two mods set the same value.
   *You hear:* the game's own code changes the echo from one place to another.

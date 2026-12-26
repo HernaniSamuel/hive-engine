@@ -44,8 +44,8 @@
 //!   takes its state every second of ticks. A module that fails pauses the
 //!   game ([`Runner::fault`], a [`GameFault`]): no tick runs, the last picture
 //!   stays and nothing is saved (ADR 0036). One that fails as it starts stops
-//!   it from starting. [`HOSTS_MODULES`] is false where there is no runtime,
-//!   the web until M12b.
+//!   it from starting. Every build hosts modules, with wasmtime on native and
+//!   the browser's own engine on the web (ADR 0034).
 //! - **Reload** (ADR 0036): [`Runner::reload`] swaps a hosted game's module
 //!   between two ticks and keeps the world, giving the new game the old one's
 //!   state, or the last one taken if it failed. Blocks and textures keep their
@@ -119,7 +119,9 @@
 //!   takes the [`ModuleUpdate`]s of whoever builds the module and swaps it
 //!   between two ticks with its textures and sounds (ADR 0036), saying what
 //!   happened on the panel's group `game` ([`GameStatus`]); [`screenshot`]
-//!   runs a hosted game too.
+//!   runs a hosted game too. [`run_served`] (web only) is `run_module` for a
+//!   page: it fetches the module from the addresses of a [`Served`], and
+//!   follows the build file beside it, which announces new builds (ADR 0037).
 //!
 //! # What it deliberately does not do
 //!
@@ -171,8 +173,8 @@ mod world;
 #[cfg(feature = "client")]
 pub use client::{
     Benchmark, BenchmarkReport, ChunkDrawing, Config, GameStatus, Image, ModuleUpdate, RunError,
-    SaveStatus, Screenshot, ScreenshotError, SlowFrame, Wireframe, benchmark, run, run_module,
-    screenshot,
+    SaveStatus, Screenshot, ScreenshotError, Served, SlowFrame, Wireframe, benchmark, run,
+    run_module, run_served, screenshot,
 };
 pub use clock::FixedClock;
 pub use collector::InputCollector;
@@ -186,7 +188,7 @@ pub use hive_api::{
 };
 #[cfg(feature = "client")]
 pub use hive_assets::{SoundError, TextureError};
-pub use hive_module::{Module, ModuleError, SUPPORTED as HOSTS_MODULES};
+pub use hive_module::{Module, ModuleError};
 pub use hive_persistence::{SaveError, SaveFile};
 #[cfg(feature = "client")]
 pub use hive_platform::storage::{SaveName, SaveNameError};

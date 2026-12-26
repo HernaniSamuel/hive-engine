@@ -13,8 +13,9 @@ own voice, on desktop and in the browser. See
 `cargo test` and the quality gate need a GPU or a software adapter (WARP on
 Windows, lavapipe on Linux); without one the tests fail by design.
 
-The quality gate also needs [Node](https://nodejs.org) 18 or later on `PATH`:
-its `worldgen-wasm` gate runs the world generator compiled to WebAssembly and
+`cargo test` and the quality gate also need [Node](https://nodejs.org) 18 or
+later on `PATH`: tests run what hosts game modules in a browser, and the
+`worldgen-wasm` gate runs the world generator compiled to WebAssembly and
 compares its chunks with native's.
 
 On Linux, building needs the ALSA headers and `pkg-config`, for the sound
@@ -151,10 +152,18 @@ the repository root:
 trunk -C examples/sandbox serve
 ```
 
-While it serves, saving a file of `examples/sandbox-game/` (or of
-`examples/sandbox/`) rebuilds the web build and reloads the page. Unlike on
-desktop, where the open game takes the new code and goes on, the reload starts
-the game again from its save.
+While it serves, saving a file of `examples/sandbox-game/` builds the game's
+module, and the open page takes it, as the window does on desktop: the world,
+where you stand and the sliders stay as they were. Code that does not compile
+leaves the old game running, with the compiler's error in red in the panel's
+`game` group (all of it in the terminal). A change of the web program or of the
+page itself, such as one saved in the launcher's `src/page.rs` or `index.html`,
+reloads the page, which starts the game again from its save. Other files of
+`examples/sandbox/`, desktop's among them, leave the open page as it is. The
+page learns of a build when it ends, a few seconds after the save. The web
+program does not contain the game: it fetches `sandbox_game.wasm` from beside
+the page. A Node script, `examples/sandbox/build-module.mjs`, which Trunk runs
+after each of its builds, puts it there, so `trunk serve` needs Node too.
 
 This repository pins Rust 1.95.0 (`rust-toolchain.toml`), older than the Rust
 that current Trunk releases need to compile, so `cargo install trunk` run
@@ -168,7 +177,8 @@ a plain release binary holds the paths of the machine that built it, the user's
 name among them. It writes `target/dist/release/sandbox` (`.exe` on Windows)
 and `target/dist/web`, and fails if such a path is left. The native program
 loads the game from `sandbox_game.wasm` beside it, which the script puts there:
-give both.
+give both. `target/dist/web` holds the page, the program and the same module;
+put it whole behind any static server.
 
 ```sh
 sh scripts/dist.sh          # or: native, web
