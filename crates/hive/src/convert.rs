@@ -261,10 +261,14 @@ mod tests {
 
     #[test]
     fn positions_and_their_splits_agree_at_the_ends_of_i64() {
-        for at in [i64::MIN, i64::MIN + 31, -33, -1, 0, i64::MAX - 31, i64::MAX] {
-            let pos = WorldPos::new(at, at, at);
+        let ends = [i64::MIN, i64::MIN + 31, -33, -1, 0, i64::MAX - 31, i64::MAX];
+        for first in 0..ends.len() {
+            // Three different values, so that swapped axes would show, and
+            // each value on each axis in turn.
+            let at = [0, 1, 2].map(|axis| ends[(first + axis) % ends.len()]);
+            let pos = WorldPos::new(at[0], at[1], at[2]);
             let engine = engine_pos(pos);
-            assert_eq!([engine.x, engine.y, engine.z], [at; 3]);
+            assert_eq!([engine.x, engine.y, engine.z], at);
             assert_eq!(api_pos(engine), pos);
             // The API's own split into chunk and local is the engine's.
             let (chunk, local) = (pos.chunk(), pos.local());
@@ -272,12 +276,12 @@ mod tests {
             assert_eq!(
                 [chunk.x(), chunk.y(), chunk.z()],
                 [their_chunk.x(), their_chunk.y(), their_chunk.z()],
-                "{at}"
+                "{at:?}"
             );
             assert_eq!(
                 [local.x(), local.y(), local.z()],
                 [their_local.x(), their_local.y(), their_local.z()],
-                "{at}"
+                "{at:?}"
             );
         }
         assert_eq!(hive_api::ChunkPos::MIN, hive_world::ChunkPos::MIN);

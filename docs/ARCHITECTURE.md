@@ -178,8 +178,9 @@ Each is defined (in code, with docs) by the milestone listed.
    `module`). Its launcher does that: under `cargo run` it builds the module
    with cargo and watches the game's `src/`, `assets/` and `Cargo.toml`, on a
    thread of its own (not a job of `hive-jobs`: it waits and runs cargo for as
-   long as the program lives), sending the updates; elsewhere it loads the file beside the program, which
-   `scripts/dist.sh` puts there (`examples/sandbox/src/rebuild.rs`).
+   long as the program lives), sending the updates; elsewhere it loads the file
+   beside the program, which `scripts/dist.sh` puts there
+   (`examples/sandbox/src/rebuild.rs`).
 
 ### Swappable implementations
 

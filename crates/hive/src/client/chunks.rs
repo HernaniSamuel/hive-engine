@@ -9,7 +9,7 @@
 //! program runs; in a world too large for the other two
 //! ([`only_culling`]) it builds culling meshes whatever the settings ask.
 //!
-//! A world that streams ([`World::stream`](crate::WorldState::stream)) is meshed
+//! A world that streams ([`WorldState::stream`](crate::WorldState::stream)) is meshed
 //! another way, by jobs ([`streamed`]), except that the chunks a write of the
 //! game's put out of date are meshed on the frame's thread, a few a frame (ADR
 //! 0023). Everything else is built in place, on the frame's thread.

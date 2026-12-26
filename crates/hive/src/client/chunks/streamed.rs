@@ -3,7 +3,7 @@
 //! out of date: up to [`EDIT_MESHES_PER_FRAME`] of them are meshed on the
 //! frame's thread, so that an edit is drawn by the next frame (ADR 0023).
 //! Those are told from what streaming brought by version
-//! ([`World::arrived`](crate::WorldState::arrived)).
+//! ([`WorldState::arrived`](crate::WorldState::arrived)).
 //!
 //! A chunk is meshed once it and its six neighbours are loaded, stale or not,
 //! so that the faces at a border are decided once and not drawn and then
@@ -84,7 +84,7 @@ pub(super) struct Streamed {
     /// looked at again.
     outdated: Vec<ChunkPos>,
     /// The number of the world's changes the entries and `pending` answer to
-    /// ([`World::change_count`](crate::WorldState::change_count)); `None` before
+    /// ([`WorldState::change_count`](crate::WorldState::change_count)); `None` before
     /// the first pass.
     read: Option<u64>,
     /// The centre `pending` is sorted around.

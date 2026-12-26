@@ -2,8 +2,12 @@
 //! `docs/ARCHITECTURE.md`, ADR 0035).
 //!
 //! It is the boundary of the engine: it depends on no other HIVE crate, only on
-//! glam (ADR 0010), and only `hive` and games depend on it. `hive` re-exports
-//! all of it, so a launcher or a test keeps the paths it had.
+//! glam (ADR 0010), and only `hive`, games and launchers depend on it (ADR
+//! 0035). `hive` re-exports the types a game is written against, so a launcher
+//! or a test keeps the paths it had. It does not re-export what hosting a game
+//! takes ([`Declarations`], [`KnownNames`], [`wire`], [`Op`], [`dispatch`] and
+//! [`PANIC_IMPORT`]), nor [`module!`] and the limits [`MAX_ACTIONS`],
+//! [`MAX_PARAMS`], [`MAX_SOUNDS`] and [`MAX_STREAM_RADIUS`].
 //!
 //! # What it holds
 //!

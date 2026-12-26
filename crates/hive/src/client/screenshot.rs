@@ -1351,13 +1351,13 @@ mod tests {
 
     #[test]
     fn a_screenshot_of_a_module_that_fails_is_an_error() {
-        for (entry, starts) in [("init", false), ("tick", true), ("present", true)] {
+        for entry in ["init", "tick", "present"] {
             let options = hosted_options(&[("panic", entry)]);
             let game = crate::ModuleGame::new(module(), options).unwrap();
             let error = shoot(game, &spec(2, 30)).expect_err(entry);
             assert!(
                 matches!(error, ScreenshotError::Module(GameFault::Panic(_))),
-                "{entry} (starts: {starts}): {error:?}"
+                "{entry}: {error:?}"
             );
         }
     }

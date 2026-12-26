@@ -21,10 +21,13 @@ impl std::error::Error for RestoreError {}
 
 /// A game: its state, how it advances, and how it looks.
 ///
-/// The entry points are fixed and take plain data (ADR 0003), so that
-/// from M12 a game can live in a hot-reloadable WebAssembly module and the
-/// engine calls it the same way. Until then the game keeps all its state in
-/// `self`, including the values of the previous tick it needs to interpolate.
+/// The entry points are fixed and take plain data (ADR 0003), so that the
+/// same game runs linked into its launcher or as a hot-reloadable WebAssembly
+/// module ([`module!`](crate::module), ADR 0033, 0035), and the engine calls
+/// it the same way. The game keeps its state in `self`, including the values
+/// of the previous tick it needs to interpolate. What of it must outlive that
+/// value, in a save or across a reload of a module, goes through
+/// [`save`](Self::save) and [`restore`](Self::restore) (ADR 0032, 0036).
 pub trait Game: 'static {
     /// Called once, before the first tick: declares the game's actions
     /// ([`Setup::action`]), parameters ([`Setup::param`]), textures
