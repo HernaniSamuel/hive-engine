@@ -73,9 +73,12 @@ uses them does not apply.
   the stairs, pushed against the next step), `sound` (the scene `panel` at
   1280×1600, tall enough to show the panel's `audio` group; its narrower view
   leaves only a corner of the cube of the chosen block), `saving` (the scene
-  `sound` with the panel's group `save` and a failed save) and `reload` (the
+  `sound` with the panel's group `save` and a failed save), `reload` (the
   scene `panel` with the panel's group `game` and a failed build of the game's
-  module). Every scene has the crosshair and the cube of the chosen block.
+  module) and `rooms` (the brick room of the world of two rooms from inside,
+  with the panel, at the size of `sound`, borders off). Every scene has the
+  crosshair and the cube of the chosen block, but `rooms`, whose narrow level
+  view leaves the cube out.
   `--hosted` after the scene plays the game as a WebAssembly module and writes
   `target/screenshots/<scene>-hosted.png`.
   Agents use it whenever a step changes what is drawn, and open the image

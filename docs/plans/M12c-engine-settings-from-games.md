@@ -298,7 +298,7 @@ Dependencies: none.
     is marked yet.
 
 ## 5. feat(sandbox): add a world of two rooms
-- Status: todo
+- Status: done
 - Changes: `sandbox-game` (`rooms.rs`, `lib.rs`, `saving.rs`), `examples/sandbox`
   (`desktop.rs`: `--world`, the scene, the save's name; the docs of `main.rs`, which name
   the worlds, as those of `lib.rs` do), CLAUDE.md's scenes, ARCHITECTURE.md's "Where to
@@ -306,6 +306,26 @@ Dependencies: none.
 - Tests: both rooms are closed but for the corridor and of one material each; the player
   walks from one middle to the other through it; a save of `rooms` opens again and not as
   another world; saves of the other worlds have the bytes they had.
+- Decisions:
+  - `rooms.rs` has the blocks and `FEET`, where the body starts, as `shapes.rs` has the shapes'
+    blocks; only the solid ones are listed, the rest of the world being air already.
+  - `Scenery::Rooms { filled }` is a variant of its own, and the fill of both written worlds moved
+    from `Game::tick` into `Sandbox::fill`.
+  - The window's start is `Sandbox::standing`: walking with the body at `FEET` from the start, not
+    landing, as the floor is written by the first tick before the body moves.
+  - The rooms' `sandbox:speed` defaults to the shapes' 10 m/s, which the plan does not say.
+  - The other openings are not special-cased for the rooms: `editing`, `mountains` and
+    `collision` do in them what they do in any world, and no command line reaches them.
+  - "Saves of the other worlds have the bytes they had" is tested against bytes written by hand
+    from `saving.rs`'s table, for a game not yet initialized, with numbers of exact `f32` bytes.
+  - The test of the walls floods the air from the start, so it finds a hole anywhere, then reads
+    every block beside each room's air.
+  - The scene's 1 s is `ROOMS_TICKS = SCREENSHOT_HZ`; it takes the opening `view`, flying at the
+    body's eyes. Its sliders stay at the defaults until step 6, when the game asks for others.
+  - The scene's picture has no cube of the chosen block: at 1280x1600 the cube, one half-height
+    right of the middle, is just outside a level view (`sound` looks down at an angle and shows a
+    corner). It shows the outline of the brick ahead, 4.5 m away. CLAUDE.md and `main.rs`, which
+    said every scene has the cube, say so.
 
 ## 6. feat(sandbox): make the echo follow the material around
 - Status: todo

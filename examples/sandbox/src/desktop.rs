@@ -168,6 +168,9 @@ enum Scene {
     /// `Panel` with the panel's group `game` after a build that failed with
     /// `BUILD_FAILURE`.
     Reload,
+    /// The brick room of the rooms from inside, after `ROOMS_TICKS` ticks,
+    /// with the panel in a picture of `SOUND_SIZE`, borders off.
+    Rooms,
 }
 
 /// Ticks of every scene, at `SCREENSHOT_HZ`; the first one fills the chunk of
@@ -178,6 +181,10 @@ enum Scene {
 /// keeps one ulp of float error from flipping the color into the next sector.
 /// Nothing moves the camera, so it is at the start view.
 const SCENE_TICKS: u32 = 26;
+
+/// Ticks of the scene `rooms`: one second, twice what the game takes to move
+/// its sound all the way to a room's material (the M12c plan).
+const ROOMS_TICKS: u32 = SCREENSHOT_HZ;
 
 /// The jobs run after each tick of the scene `streaming`. Measured with it:
 /// after `SCENE_TICKS` ticks the map then has chunks waiting, generating,
@@ -192,8 +199,9 @@ const SCREENSHOT_HZ: u32 = 30;
 /// quickly.
 const SCREENSHOT_SIZE: (u32, u32) = (1280, 720);
 
-/// Size of the scene `sound`: the width of the others, and the height the whole
-/// panel takes, its `audio` group being below the edge of `panel`.
+/// Size of the scenes `sound`, `saving` and `rooms`: the width of the others,
+/// and the height the whole panel takes, its `audio` group being below the edge
+/// of `panel`.
 const SOUND_SIZE: (u32, u32) = (SCREENSHOT_SIZE.0, 1600);
 
 /// What the scene `saving` says of its save, as a full disk would.
@@ -226,7 +234,7 @@ fn screenshot_dir() -> PathBuf {
 }
 
 impl Scene {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Chunk,
         Self::Panel,
         Self::Wireframe,
@@ -239,6 +247,7 @@ impl Scene {
         Self::Sound,
         Self::Saving,
         Self::Reload,
+        Self::Rooms,
     ];
 
     /// The name on the command line and in the file name.
@@ -256,6 +265,7 @@ impl Scene {
             Self::Sound => "sound",
             Self::Saving => "saving",
             Self::Reload => "reload",
+            Self::Rooms => "rooms",
         }
     }
 
@@ -281,6 +291,7 @@ impl Scene {
             | Self::Sound
             | Self::Saving
             | Self::Reload => WorldKind::Shapes,
+            Self::Rooms => WorldKind::Rooms,
         }
     }
 
@@ -302,7 +313,7 @@ impl Scene {
 
     fn spec(self) -> Screenshot {
         let (width, height) = match self {
-            Self::Sound | Self::Saving => SOUND_SIZE,
+            Self::Sound | Self::Saving | Self::Rooms => SOUND_SIZE,
             _ => SCREENSHOT_SIZE,
         };
         // A constant out of range is a bug to see, not to replace quietly with
@@ -312,10 +323,18 @@ impl Scene {
             width,
             height,
             tick_rate,
-            ticks: SCENE_TICKS,
+            ticks: match self {
+                Self::Rooms => ROOMS_TICKS,
+                _ => SCENE_TICKS,
+            },
             debug_panel: matches!(
                 self,
-                Self::Panel | Self::Streaming | Self::Sound | Self::Saving | Self::Reload
+                Self::Panel
+                    | Self::Streaming
+                    | Self::Sound
+                    | Self::Saving
+                    | Self::Reload
+                    | Self::Rooms
             ),
             // Stated in every scene, so that a picture does not depend on the
             // build (`RenderSettings::chunk_borders` is on in debug only). The
@@ -577,6 +596,7 @@ pub(crate) mod tests {
         for (line, rate, world) in [
             (&[][..], TickRate::DEFAULT, WorldKind::Terrain),
             (&["--world", "shapes"], TickRate::DEFAULT, WorldKind::Shapes),
+            (&["--world", "rooms"], TickRate::DEFAULT, WorldKind::Rooms),
             (
                 &["--world", "terrain"],
                 TickRate::DEFAULT,
@@ -624,6 +644,7 @@ pub(crate) mod tests {
         for (line, want) in [
             (&[][..], Some("terrain")),
             (&["--world", "shapes"], Some("shapes")),
+            (&["--world", "rooms"], Some("rooms")),
             (&["--save", "castle"], Some("terrain-castle")),
             (
                 &["--save", "castle", "--world", "shapes"],
@@ -843,6 +864,20 @@ pub(crate) mod tests {
             saving,
             Screenshot {
                 save_status: Some(SaveStatus::Failed(SAVE_FAILURE.to_owned())),
+                ..sound
+            }
+        );
+    }
+
+    #[test]
+    fn the_rooms_scene_is_the_sound_scene_of_the_rooms_after_a_second() {
+        let (sound, rooms) = (Scene::Sound.spec(), Scene::Rooms.spec());
+        assert_eq!(Scene::Rooms.world(), WorldKind::Rooms);
+        assert_eq!(
+            rooms,
+            Screenshot {
+                ticks: 30,
+                chunk_borders: false,
                 ..sound
             }
         );

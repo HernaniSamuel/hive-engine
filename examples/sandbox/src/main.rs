@@ -5,10 +5,13 @@
 //!
 //! `cargo run -p sandbox` opens the window on the terrain, the default and the
 //! only world on the web, with the player walking once the ground has loaded;
-//! `--world shapes` opens the chunk of test shapes, where the player flies.
+//! `--world shapes` opens the chunk of test shapes, where the player flies, and
+//! `--world rooms` two closed rooms, of brick and of dirt, where the player
+//! walks.
 //! `--tick-rate <hz>` sets the ticks per second. The window saves (ADR 0032):
-//! the save is `terrain` or `shapes`; `--save <name>` uses another,
-//! `terrain-<name>` or `shapes-<name>`, and `--no-save` plays without one.
+//! the save has the world's name, `terrain`, `shapes` or `rooms`;
+//! `--save <name>` uses another, the world's name before it
+//! (`terrain-<name>`), and `--no-save` plays without one.
 //! `--record`, `--benchmark` and `--screenshot` never open a save.
 //!
 //! The window plays the game as a WebAssembly module (ADR 0035). On desktop,
@@ -46,12 +49,15 @@
 //! the shapes with the collision boxes on and borders off: the player's body,
 //! left behind on the stairs and pushed against the next step, seen from
 //! farther than the reach. Every scene has the crosshair and the cube of the
-//! chosen block, as the window does; the other scenes' views have no block
-//! within reach, so no outline. The scene `sound` is `panel` in a picture of
+//! chosen block, as the window does, but `rooms`, whose narrow level view
+//! leaves the cube out; the views of `editing` and of `rooms` have a block
+//! within reach, so an outline, and the others none. The scene `sound` is `panel` in a picture of
 //! 1280×1600, tall enough to show the panel's `audio` group; its narrower view
 //! leaves only a corner of the cube. The scene `saving` is `sound` with the
 //! panel's group `save` and a save that failed. The scene `reload` is `panel`
-//! with a failed build of the game's module on the panel's group `game`.
+//! with a failed build of the game's module on the panel's group `game`. The
+//! scene `rooms` is the brick room of the rooms from inside after 1 s of ticks,
+//! under the panel, in a picture of the size of `sound`, borders off.
 //! `--screenshot` is desktop only; with `--hosted` after the scene it takes the
 //! picture of the game as a module, to `target/screenshots/<scene>-hosted.png`.
 //! It takes no other argument.

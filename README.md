@@ -30,7 +30,9 @@ turns once every 10 seconds. The debug panel has sliders for the terrain's seed,
 amplitude, wavelength, octaves and roughness, which regenerate it from the
 camera outwards, and for the view distance (4 to 16 chunks of 32 m).
 `--world shapes` opens one chunk of test shapes instead (a checkerboard
-floor, a staircase and a sphere, textured: stone, dirt, brick and grass). The
+floor, a staircase and a sphere, textured: stone, dirt, brick and grass).
+`--world rooms` opens two closed rooms of the same size, one of brick and one of
+dirt, joined by a corridor: you start walking in the brick one. The
 debug panel's `chunk borders` toggle shows or hides the chunks' edges, and
 `textures` off shows each block type in a flat color. P pauses and resumes the
 hue; I turns interpolation between ticks off and on. A left click captures the
@@ -42,7 +44,7 @@ climbs the hills; a step of one block needs a jump) and Left Shift runs. G
 switches between walking and flying. Flying leaves your body behind, standing
 where it was, and G again brings it to the camera. Flying, W/A/S/D go where you
 look, Space and Left Shift go up and down and E is four times faster.
-The shapes world starts flying. The panel has sliders for the walking speed
+The shapes world starts flying and the rooms walking. The panel has sliders for the walking speed
 (`sandbox:walk_speed`), the jump height (`sandbox:jump_height`) and the gravity
 (`sandbox:gravity`), `sandbox:speed` being the flying speed, and its `physics`
 group has `collision boxes`, which draws your body's box in yellow and the
@@ -101,6 +103,7 @@ Desktop:
 ```sh
 cargo run -p sandbox
 cargo run -p sandbox -- --world shapes  # the chunk of test shapes
+cargo run -p sandbox -- --world rooms   # two rooms, of brick and of dirt
 cargo run -p sandbox -- --tick-rate 2   # 2 ticks/s: the steps show
 cargo run -p sandbox -- --save castle   # another world, saved as terrain-castle
 cargo run -p sandbox -- --no-save       # a new world, never saved

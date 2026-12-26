@@ -991,13 +991,15 @@ run their tests under Miri.
 - `examples/sandbox-game` (`examples/sandbox-game/src/lib.rs`): the smallest
   game, and the model for the next ones, made from the launcher's `Options` by
   `create`; it declares four blocks and their five textures
-  (`examples/sandbox-game/assets/textures/`) and has two worlds. The
+  (`examples/sandbox-game/assets/textures/`) and has three worlds. The
   default, `terrain.rs`, asks the engine to stream hills around the camera,
   shaped by five sliders (`--screenshot terrain`, and `mountains` with tall
   ones); `--world shapes` writes one chunk
   of test shapes itself, `shapes.rs` (`--screenshot chunk`, `panel`,
   `wireframe`, `xray`; `collision` shows the player's collision box against
-  the stairs). `editing.rs` breaks and places blocks in both worlds:
+  the stairs); `--world rooms` writes two closed rooms, of brick and of dirt,
+  joined by a corridor, `rooms.rs` (`--screenshot rooms`).
+  `editing.rs` breaks and places blocks in every world:
   the buttons and their repeat, the shout that breaks (`TickInput::voice`), the chosen block, the outline, crosshair and
   cube a frame gets, and the fixed edits of `--screenshot editing`.
   `sounds.rs` declares its sounds (`assets/sounds/`, written by
@@ -1009,7 +1011,8 @@ run their tests under Miri.
   and G switches between walking and flying.
   `saving.rs` is what the game itself saves (`Game::save` and `restore`: where
   the player is and how it looks, the body, the hue, the pause, the
-  interpolation, the chosen block and whether the shapes were written).
+  interpolation, the chosen block and whether the shapes or the rooms were
+  written).
   `flight.rs` plays, records and reads camera flights;
   the one in `assets/flights/default.flight` is what F plays and `--benchmark`
   flies, the engine's frame-time benchmark, and `--benchmark vertical` flies
@@ -1023,8 +1026,8 @@ run their tests under Miri.
   renders the screenshot scenes
   (the `--screenshot` names above, `reload` being the panel with a failed
   build, and `--hosted` taking any of them of the game as a module), names the
-  window's save (`terrain` or `shapes`,
-  `terrain-<name>` or `shapes-<name>` with `--save <name>`, and none with
+  window's save (`terrain`, `shapes` or `rooms`,
+  the same with `-<name>` after it with `--save <name>`, and none with
   `--no-save`) and writes what `--record` recorded.
 
 This section lists more entry points as code appears.

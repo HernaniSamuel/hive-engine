@@ -223,7 +223,7 @@ pub(crate) mod tests {
     fn terrain_of(r: &Runner<Sandbox>) -> &TerrainWorld {
         match &r.simulation().game().scenery {
             Scenery::Terrain(terrain) => terrain,
-            Scenery::Shapes { .. } => panic!("not the terrain world"),
+            Scenery::Shapes { .. } | Scenery::Rooms { .. } => panic!("not the terrain world"),
         }
     }
 
