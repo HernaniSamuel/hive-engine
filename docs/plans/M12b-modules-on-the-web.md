@@ -240,13 +240,37 @@ Dependencies:
   - Measured (Windows, Node 22.19, release): step 0.012 ms, reload 0.77 ms.
 
 ## 3. feat(hive): play a module the page fetches
-- Status: todo
+- Status: done
 - Changes: `hive-platform` (`fetch`), `hive` (`client/served.rs`, `RunError`), their docs,
   ARCHITECTURE.md's contract 6.
 - Tests: `Follower`, natively: each kind of change, the same text twice, an error then the
   same module again (fetched and swapped), text that is not a build file (a page's HTML),
   no build file in one look and in two, a module not there yet, one that does not
   compile, nobody receiving. `run_served` on native is `Unsupported`.
+- Decisions:
+  - `Follower` owns the channel's sender and returns what its caller is to do (wait,
+    fetch, reload, stop): a failed send is the only way to learn that nobody receives, so
+    it is seen where it happens. The page reloads at that send, without waiting for a
+    further change, so that the save that mends the code starts it.
+  - A text is marked as acted on when its module arrives (`take`), not when it is asked
+    for, so that a module not there yet is followed again with no other state.
+  - The first build file read is where the page started: it gives the page's version, and
+    only its error is acted on, even if it is read at the second look. The module is
+    fetched after it, so it is at least as new.
+  - A changed text with an error fetches nothing, as ADR 0037 says, also if the module's
+    version changed with it; the module is taken when the error goes. So the engine reads
+    no module version, only the text.
+  - A build file needs its first three lines; text cut before them is no build file, as
+    bytes that are not UTF-8 are not.
+  - `Follower` stays in `served.rs` with the loop, small enough for one file; its tests are
+    in `served/tests.rs`. They use an empty module (magic number and version), which the
+    runtime accepts, so they need no `wat`.
+  - A first module that begins as one and does not compile is `RunError::Module`, as one
+    that does not instantiate.
+  - `RunError::Unsupported` now says "this is not supported on this platform": two
+    functions return it, on opposite platforms.
+  - `fetch::wait` never completes where no timer can be set, which ends the follow loop;
+    completing at once would make it spin.
 
 ## 4. feat(sandbox): take new builds of the game in the open page
 - Status: todo

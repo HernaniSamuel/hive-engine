@@ -19,6 +19,9 @@
 //! - With the feature `storage` (the module `storage`): where saves are kept, a
 //!   directory per save on native and an `IndexedDB` database on the web, held
 //!   by one window or process at a time (ADRs 0030, 0032).
+//! - With the feature `fetch` (the module `fetch`): what a page asks of its
+//!   server, on the web only: fetching a file beside it, waiting and reloading
+//!   it (ADR 0037).
 //! - With the feature `window` (the module `window`): the winit window, the event
 //!   loop, a way to run an async function to completion, a way to show a
 //!   fatal error to the user, and `pointer_lock_lost`, which tells the web's
@@ -47,13 +50,15 @@
 //! # Invariants
 //!
 //! - It depends on no other HIVE crate.
-//! - The `window`, `audio` and `storage` features are off by default, so a
-//!   headless build (a dedicated server, ADR 0004) never compiles winit or
+//! - The `window`, `audio`, `storage` and `fetch` features are off by default,
+//!   so a headless build (a dedicated server, ADR 0004) never compiles winit or
 //!   cpal, nor the web bindings.
 //! - [`init_logging`] may be called any number of times, from any thread.
 
 #[cfg(feature = "audio")]
 pub mod audio;
+#[cfg(feature = "fetch")]
+pub mod fetch;
 #[cfg(feature = "audio")]
 pub mod microphone;
 #[cfg(feature = "storage")]

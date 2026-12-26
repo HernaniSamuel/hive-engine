@@ -42,7 +42,7 @@ hive-mesh = { path = "../hive-mesh", optional = true }
 hive-module = { path = "../hive-module" }
 hive-persistence = { path = "../hive-persistence" }
 hive-physics = { path = "../hive-physics" }
-hive-platform = { path = "../hive-platform", features = ["audio", "storage", "window"], optional = true }
+hive-platform = { path = "../hive-platform", features = ["audio", "fetch", "storage", "window"], optional = true }
 hive-render = { path = "../hive-render", optional = true }
 hive-world = { path = "../hive-world" }
 hive-worldgen = { path = "../hive-worldgen" }

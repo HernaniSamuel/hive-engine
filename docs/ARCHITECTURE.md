@@ -32,7 +32,7 @@ A crate is created by the milestone that first needs it, not before.
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | skeleton |
 | 2 Systems | `hive-audio` | mixing sounds placed around a listener, muffled behind blocks, with reverb from the surroundings | skeleton |
 | 2 Systems | `hive-persistence` | the versioned save format: edited chunks, parameters and the game's state as files, and back | skeleton |
-| 3 Presentation | `hive-platform` | window, events, sound output, microphone, time, logging, file access and watching, the storage of saves, native/web differences | skeleton |
+| 3 Presentation | `hive-platform` | window, events, sound output, microphone, time, logging, file access and watching, a page's fetch and reload, the storage of saves, native/web differences | skeleton |
 | 3 Presentation | `hive-render` | wgpu device, surface, render graph, passes, materials | skeleton |
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
 | 5 Games | `examples/sandbox-game` | the test game, written against `hive-api` | skeleton |
@@ -172,6 +172,19 @@ Each is defined (in code, with docs) by the milestone listed.
    with the time a swap took and that of the whole frame that held it. A first
    module that does not start ends `run_module` with `RunError::Module`
    (`RunError::Setup` for a refused declaration) before any window.
+
+   A page has no files and runs no cargo, so it takes its module from the
+   server with `hive::run_served(served, options, config)` (`client/served.rs`,
+   ADR 0037), web only: `Served` gives the addresses of the module and of the
+   *build file* beside it, text in UTF-8 with the line `hive-build 1`, the
+   page's version, the module's version and why the last build failed, if it
+   did. The page reads it as it starts and twice a second, and calls
+   `run_module` with what a changed text brings: a new page version reloads the
+   page, an error is sent as `Failed`, and anything else fetches the module and
+   sends it as `Ready`. There is no `Building`. A page that finds no build file
+   in its first two looks stops looking. A first module that cannot be fetched
+   or does not start is shown in the page (`RunError::Fetch`,
+   `RunError::Module`), and the next change of the build file reloads the page.
 
    A game is a module by building its crate for `wasm32-unknown-unknown` with a
    feature that calls `hive_api::module!(create)` (`sandbox-game`'s is

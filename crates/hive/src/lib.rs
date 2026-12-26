@@ -119,7 +119,9 @@
 //!   takes the [`ModuleUpdate`]s of whoever builds the module and swaps it
 //!   between two ticks with its textures and sounds (ADR 0036), saying what
 //!   happened on the panel's group `game` ([`GameStatus`]); [`screenshot`]
-//!   runs a hosted game too.
+//!   runs a hosted game too. [`run_served`] (web only) is `run_module` for a
+//!   page: it fetches the module from the addresses of a [`Served`], and
+//!   follows the build file beside it, which announces new builds (ADR 0037).
 //!
 //! # What it deliberately does not do
 //!
@@ -171,8 +173,8 @@ mod world;
 #[cfg(feature = "client")]
 pub use client::{
     Benchmark, BenchmarkReport, ChunkDrawing, Config, GameStatus, Image, ModuleUpdate, RunError,
-    SaveStatus, Screenshot, ScreenshotError, SlowFrame, Wireframe, benchmark, run, run_module,
-    screenshot,
+    SaveStatus, Screenshot, ScreenshotError, Served, SlowFrame, Wireframe, benchmark, run,
+    run_module, run_served, screenshot,
 };
 pub use clock::FixedClock;
 pub use collector::InputCollector;
