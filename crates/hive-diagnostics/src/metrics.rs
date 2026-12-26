@@ -128,6 +128,16 @@ impl<T: Copy> Store<T> {
         }
     }
 
+    /// What frame `frame` recorded, in name order. Only meaningful for the
+    /// newest closed frame: an older one is not the last sample of a series
+    /// recorded since.
+    fn newest(&self, frame: u64) -> impl Iterator<Item = (Metric, T)> + '_ {
+        self.series.iter().filter_map(move |series| {
+            let &(sampled, value) = series.samples.back()?;
+            (sampled == frame).then_some((series.metric, value))
+        })
+    }
+
     /// Forgets the samples of frames older than `oldest`.
     fn drop_before(&mut self, oldest: u64) {
         for series in &mut self.series {
@@ -256,10 +266,15 @@ impl Metrics {
     /// name order: what that one frame spent, where [`TimingStats::last`] may
     /// be of an older one.
     pub fn last_frame(&self) -> impl Iterator<Item = (Metric, Duration)> + '_ {
-        self.timings.series.iter().filter_map(|series| {
-            let &(frame, time) = series.samples.back()?;
-            (frame + 1 == self.open_frame).then_some((series.metric, time))
-        })
+        // Before the first `end_frame` there are no samples to match.
+        self.timings.newest(self.open_frame.saturating_sub(1))
+    }
+
+    /// The value of every gauge set in the newest closed frame, in name order:
+    /// as [`Metrics::last_frame`] does the timings, where [`GaugeStats::last`]
+    /// may be of an older frame.
+    pub fn last_frame_gauges(&self) -> impl Iterator<Item = (Metric, u64)> + '_ {
+        self.gauges.newest(self.open_frame.saturating_sub(1))
     }
 
     /// The statistics of every gauge that has a frame in the window, in name
@@ -331,6 +346,25 @@ mod tests {
         metrics.end_frame(base + ms(20));
         metrics.end_frame(base + ms(30));
         assert_eq!(metrics.last_frame().count(), 0);
+    }
+
+    #[test]
+    fn the_last_frames_gauges_leave_out_those_not_set_in_it() {
+        let base = Instant::now();
+        let mut metrics = Metrics::new();
+        assert_eq!(metrics.last_frame_gauges().count(), 0);
+        metrics.gauge(B, 2);
+        metrics.gauge(A, 1);
+        metrics.end_frame(base);
+        assert!(metrics.last_frame_gauges().eq([(A, 1), (B, 2)]));
+        metrics.gauge(B, 3);
+        metrics.end_frame(base + ms(10));
+        // The open frame does not count.
+        metrics.gauge(B, 4);
+        assert!(metrics.last_frame_gauges().eq([(B, 3)]));
+        metrics.end_frame(base + ms(20));
+        metrics.end_frame(base + ms(30));
+        assert_eq!(metrics.last_frame_gauges().count(), 0);
     }
 
     #[test]

@@ -143,7 +143,9 @@ cargo run -p sandbox -- --record my.flight                # R records a flight o
 ```
 
 `--benchmark` needs a screen of at least 1920×1080 and closes by itself after
-about a minute; do not touch its window. With `--record`, R starts and stops
+about a minute; do not touch its window. Its report has the frame times, the
+average per frame of every metric (what each part took, and counts such as
+`render.triangles`) and the slowest frames. With `--record`, R starts and stops
 recording (the background is red meanwhile, and it stops by itself at 90 s),
 and the file is written when the window closes. To make it the flight that F
 and `--benchmark` fly, copy it over

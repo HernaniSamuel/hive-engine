@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: none
 Implementer model: sonnet
+Base: c3d50afcb19ae3bf8dc444e93d8908b10cb4289d
 Goal: chunks wholly outside the camera's view are not drawn.
 
 You see:
@@ -168,12 +169,25 @@ test, only its matrix. `visible` holds the answer for one view; whoever draws a
 second one (shadows) keeps a list per view instead.
 
 ## 1. feat(hive): average every metric in the benchmark report
-- Status: todo
+- Status: done
 - Changes: `hive-diagnostics` (`metrics.rs`: `last_frame_gauges`), `hive`
   (`client/benchmark.rs`), `README.md` and ARCHITECTURE.md ("Benchmark").
 - Tests: `last_frame_gauges` leaves out a gauge not set in the last frame. A run
   with known timings and gauges gives their averages, with a frame that lacks one
   counted as zero, the skipped ticks left out and `frame` absent. The report's text.
+- Decisions:
+  - The sums live in a private `Totals` (two `BTreeMap`s by name) beside
+    `frames` in `BenchmarkRun`, which `BenchmarkReport::new` takes: the maps
+    iterate in name order, and only `SlowFrame`s are kept per frame.
+  - Timings are summed as `Duration` (saturating) and divided truncating to the
+    nanosecond, as `TimingStats::mean` is; gauges are summed exactly in `u64`
+    (saturating) and divided in `f64` at the end.
+  - `last_frame` and `last_frame_gauges` share `Store::newest`: the same rule
+    for both kinds of metric.
+  - A line of the averages is `  <name> <value>`, times with ` ms`, as the list
+    `slowest:` writes its timings; timings come first, then gauges, each in
+    name order, since the unit tells them apart. The heading is written also
+    when there is nothing under it, as `slowest:` is.
 
 ## 2. perf(render): draw only the chunks in view
 - Status: todo
