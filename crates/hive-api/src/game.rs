@@ -6,8 +6,8 @@ use std::fmt;
 use crate::{Frame, PresentInput, Setup, SetupError, TickInput, World};
 
 /// Why a game could not take back the state it saved
-/// ([`Game::restore`]), in its own words. The save then does not open and
-/// stays as it was.
+/// ([`Game::restore`]), in its own words. A save then does not open and stays
+/// as it was, and a reload is refused and the old game goes on (ADR 0036).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RestoreError(pub String);
 
@@ -36,7 +36,8 @@ pub trait Game: 'static {
     /// # Errors
     ///
     /// Returns the first [`SetupError`] of a declaration, which stops the game
-    /// from starting.
+    /// from starting, or, on a reload of a hosted game, refuses the reload: the
+    /// old game goes on (ADR 0036).
     fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError>;
 
     /// Advances the simulation by one tick, given that tick's input and the
@@ -60,8 +61,10 @@ pub trait Game: 'static {
 
     /// Appends the game's own state to `out`, which is empty, for the save
     /// (ADR 0032). The engine calls it between ticks, whenever it saves
-    /// (`Runner::save`); the world's blocks and the
-    /// parameters are saved by the engine and have no place here.
+    /// (`Runner::save`), and on a hosted game also as it starts, once a second
+    /// of ticks and at a reload, which gives the bytes to the new module (ADR
+    /// 0036). The world's blocks and the parameters are saved by the engine and
+    /// have no place here.
     ///
     /// Only the game reads these bytes, so it encodes them explicitly, with a
     /// version of its own, and names blocks by name, since ids change between
@@ -71,16 +74,19 @@ pub trait Game: 'static {
     }
 
     /// Takes back the state [`save`](Self::save) wrote, in this run or an
-    /// earlier one, of this version of the game or an earlier one. Called
-    /// once, after [`init`](Self::init) and before the first tick, only when
-    /// the save holds the game's state
-    /// (`Runner::open`). By default it ignores the
-    /// bytes.
+    /// earlier one, of this version of the game or an earlier one. Called at
+    /// most once on an instance, after [`init`](Self::init) and before its
+    /// first tick: when a save that holds the game's state opens
+    /// (`Runner::open`), and on the new instance of each reload of a hosted
+    /// game, during play and with no save involved (ADR 0036). A reload may
+    /// also be of another version of the game, newer or older. By default it
+    /// ignores the bytes.
     ///
     /// # Errors
     ///
-    /// A [`RestoreError`] if the bytes cannot be used; the save then does not
-    /// open and stays as it was.
+    /// A [`RestoreError`] if the bytes cannot be used: a save then does not
+    /// open and stays as it was, and a reload is refused
+    /// (`ReloadError::Game`), the old game going on.
     fn restore(&mut self, saved: &[u8]) -> Result<(), RestoreError> {
         let _ = saved;
         Ok(())

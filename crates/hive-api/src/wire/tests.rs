@@ -204,6 +204,27 @@ fn a_present_input_and_a_frame() {
 }
 
 #[test]
+fn the_known_names() {
+    let known = KnownNames {
+        blocks: vec!["a:b".to_owned()],
+        textures: vec!["c:d".to_owned(), "e:f".to_owned()],
+    };
+    check(
+        &known,
+        &[
+            &[1, 0, 0, 0],
+            &[3, 0, 0, 0],
+            b"a:b",
+            &[2, 0, 0, 0],
+            &[3, 0, 0, 0],
+            b"c:d",
+            &[3, 0, 0, 0],
+            b"e:f",
+        ],
+    );
+}
+
+#[test]
 fn the_declarations() {
     let declared = Declarations {
         actions: vec![ActionDef {

@@ -1,15 +1,19 @@
 //! A game together with its tick counter, its world and, once it has failed,
 //! why it is paused.
 
+mod reload;
+
 use std::cell::OnceCell;
 use std::fmt;
 use std::time::Duration;
 
-use hive_api::Declarations;
+use hive_api::{Declarations, KnownNames};
 use hive_jobs::Jobs;
 use hive_persistence::{Save, SaveFile};
 use hive_world::RegistryBuilder;
 
+pub(crate) use self::reload::Reload;
+pub use self::reload::ReloadError;
 use crate::convert;
 use crate::program::Home;
 use crate::{
@@ -43,9 +47,10 @@ pub struct Simulation<P: Program> {
     state: Vec<u8>,
     /// Where the next one is written, so that a failed take keeps the last.
     next_state: Vec<u8>,
-    /// The ticks since `state` was taken, and how many make a second.
+    /// The ticks since `state` was taken.
     ticks_since_state: u32,
-    ticks_a_second: u32,
+    /// What `init` was run with, and a second of ticks.
+    rate: TickRate,
 }
 
 impl<P: Program + fmt::Debug> fmt::Debug for Simulation<P> {
@@ -85,8 +90,9 @@ impl<P: Program> Simulation<P> {
         rate: TickRate,
         jobs: Jobs,
     ) -> Result<Self, P::StartError> {
-        let declared = game.start(rate)?;
-        let blocks = convert::registry(&declared.textures, &declared.blocks)?;
+        let known = KnownNames::default();
+        let declared = game.start(rate, &known)?;
+        let blocks = convert::registry(&known, &declared.textures, &declared.blocks)?;
         let mut simulation = Self::declared(game, rate, declared, blocks, jobs);
         simulation.game.start_state(&mut simulation.state)?;
         Ok(simulation)
@@ -107,9 +113,10 @@ impl<P: Program> Simulation<P> {
         save: Save,
         has_state: bool,
     ) -> Result<Self, OpenError> {
-        let declared = game.start(rate).map_err(Into::into)?;
-        let mut blocks =
-            convert::registry(&declared.textures, &declared.blocks).map_err(OpenError::Setup)?;
+        let known = KnownNames::default();
+        let declared = game.start(rate, &known).map_err(Into::into)?;
+        let mut blocks = convert::registry(&known, &declared.textures, &declared.blocks)
+            .map_err(OpenError::Setup)?;
         convert::add_saved_blocks(&mut blocks, save.block_names()).map_err(OpenError::Save)?;
         let mut simulation = Self::declared(game, rate, declared, blocks, jobs);
         if has_state {
@@ -150,7 +157,7 @@ impl<P: Program> Simulation<P> {
             state: Vec::new(),
             next_state: Vec::new(),
             ticks_since_state: 0,
-            ticks_a_second: rate.hz(),
+            rate,
         }
     }
 
@@ -204,10 +211,16 @@ impl<P: Program> Simulation<P> {
     /// Takes the state if a second of ticks has passed since it was.
     fn keep_state_every_second(&mut self) {
         self.ticks_since_state += 1;
-        if self.ticks_since_state < self.ticks_a_second {
+        if self.ticks_since_state < self.rate.hz() {
             return;
         }
         self.ticks_since_state = 0;
+        self.take_state();
+    }
+
+    /// Takes the state of a hosted game into `state`, which keeps the last one
+    /// if the game fails.
+    fn take_state(&mut self) {
         self.next_state.clear();
         match self.game.keep_state(&mut self.next_state) {
             Ok(()) => std::mem::swap(&mut self.state, &mut self.next_state),
@@ -227,8 +240,7 @@ impl<P: Program> Simulation<P> {
         self.fault.get()
     }
 
-    /// The last state taken of a hosted game.
-    // The reload, which continues from it, is not here yet.
+    /// The last state taken of a hosted game, which a reload continues from.
     #[cfg(test)]
     pub(crate) fn last_state(&self) -> &[u8] {
         &self.state
@@ -284,7 +296,9 @@ impl<P: Program> Simulation<P> {
     }
 
     /// The textures the game declared, in the order of their [`TextureId`]s,
-    /// with their pictures as declared: not decoded, and not checked.
+    /// with their pictures as declared: not decoded, and not checked. After a
+    /// reload, one no longer declared stays as it was last declared (ADR
+    /// 0036).
     ///
     /// [`TextureId`]: crate::TextureId
     pub fn textures(&self) -> &[TextureDef] {

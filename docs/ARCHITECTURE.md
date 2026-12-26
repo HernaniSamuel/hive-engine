@@ -146,6 +146,18 @@ Each is defined (in code, with docs) by the milestone listed.
    no files. One that fails as it starts stops it from starting. The window
    runs linked games only, so far.
 
+   `Runner::reload` swaps the module of a hosted game (ADR 0036). The old state
+   is saved (or, after a fault, the last one taken is used), the new module's
+   `init` is started with the names of the blocks and textures the world has
+   (`KnownNames`, part of the request of `hive_init`) and it takes that state
+   back; if any of this fails (`ReloadError`) the old module goes on. A known
+   name keeps its id, a new one takes the next, a block no longer declared
+   turns solid magenta and a texture no longer declared keeps its layer. The
+   world gets the new registry, the streaming too, and a number that tells the
+   mesh cache to make its `BlockTable` again; chunks, edits and the stream stay.
+   Parameters keep their values by name, held buttons and waiting sounds are
+   dropped. Nothing calls it in the window yet.
+
 ### Swappable implementations
 
 Inside a crate, algorithms that will be optimized sit behind a trait, with
@@ -309,7 +321,8 @@ hides the faces of its neighbours that touch it, true by default and false for
 and the `hive` namespace is the engine's. Blocks and textures each have their
 own names, apart from actions and parameters. After `init` the blocks a save
 names and the game lacks are added (`Runner::open`, ADR 0030), the registry is
-frozen, and `Simulation` builds the world from it (ADR 0013). `Setup` only
+frozen, and `Simulation` builds the world from it (ADR 0013). Only a reload of a
+hosted game replaces it, between two ticks (ADR 0036, below). `Setup` only
 checks and keeps the declarations (`Declarations`); `hive` builds the registry
 of `hive-world` from them. `hive::World`, of `hive-api`, is the Game API's face
 of the world: `block`, `set_block` and `set_blocks` (a batch, applied in order,
@@ -795,6 +808,7 @@ run their tests under Miri.
   side.
 - `hive::ModuleGame` (`crates/hive/src/module_game.rs`): a game hosted as a
   module; `program.rs` beside it is what a `Runner` calls, linked or hosted.
+  `simulation/reload.rs` is the swap of one module for another.
   `crates/hive-api/examples/module_fixture.rs` is a module for their tests and
   for the benchmark `cargo bench -p hive --bench module`.
 - `hive_module::Instance` (`crates/hive-module/src/native.rs`): one running

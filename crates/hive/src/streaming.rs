@@ -257,8 +257,8 @@ pub(crate) struct Streaming {
     /// The chunks the game wrote to whose edit is not yet in the `Save`:
     /// loaded, or any chunk of a world without a request.
     unsaved: BTreeSet<ChunkPos>,
-    /// The world's registry, for the jobs that decode: cloned once, since it
-    /// does not change after the world is made.
+    /// The world's registry, for the jobs that decode: cloned once each time the
+    /// world's changes, at a reload.
     registry: Arc<BlockRegistry>,
     /// The chunks with a job whose result has not been taken: at most one job
     /// each.
@@ -290,6 +290,13 @@ impl Streaming {
             chunks: 0,
             job_time: Duration::ZERO,
         }
+    }
+
+    /// Gives the jobs submitted from here on the new registry of the world,
+    /// which has every block of the old one under the same ids (ADR 0036), so
+    /// the results of the jobs in flight still fit.
+    pub(crate) fn set_registry(&mut self, registry: Arc<BlockRegistry>) {
+        self.registry = registry;
     }
 
     /// Makes `def` over `area` the request. It only records it: the work is
@@ -896,6 +903,57 @@ mod tests {
         for c in ball([0, 2, 0], 3) {
             assert!(f.loaded().contains(&c), "{c:?}");
         }
+    }
+
+    /// The registry of [`blocks`] and `test:new` after them, and the latter.
+    fn with_a_new_block() -> (BlockRegistry, BlockId) {
+        let (old, _) = blocks();
+        let mut builder = RegistryBuilder::new();
+        let mut new = None;
+        for name in ["test:grass", "test:dirt", "test:stone", "test:new"] {
+            let properties = *old
+                .properties(old.id("test:grass").expect("declared"))
+                .expect("declared");
+            new = Some(builder.register(name, properties).expect("a new name"));
+        }
+        (builder.build(), api_block(new.expect("registered")))
+    }
+
+    #[test]
+    fn a_block_added_by_a_reload_survives_leaving_and_coming_back() {
+        let mut f = Fixture::new();
+        let rock = f.ids[2];
+        let area = around(0, 0, 0, 1);
+        f.load(rock, area);
+        let (registry, new) = with_a_new_block();
+        f.world.reload(registry, 0);
+        let pos = block_of(0, 0, 0);
+        f.world.set_block(pos, new).expect("loaded");
+        f.load(rock, around(20, 0, 0, 1));
+        assert!(!f.world.is_loaded(pos));
+        // The job that decodes the edit needs the new name.
+        f.load(rock, area);
+        assert_eq!(f.world.block(pos), new);
+    }
+
+    #[test]
+    fn a_saved_edit_decoded_across_a_reload_arrives_as_it_was_saved() {
+        let mut f = Fixture::new();
+        let [grass, _, rock] = f.ids;
+        let area = around(0, 0, 0, 1);
+        f.load(rock, area);
+        let pos = block_of(0, 0, 0);
+        f.world.set_block(pos, grass).expect("loaded");
+        f.load(rock, around(20, 0, 0, 1));
+        // Back: the jobs that decode the edit are submitted and not run.
+        f.stream(rock, area);
+        assert!(!f.world.streaming().generating.is_empty());
+        assert!(!f.world.is_loaded(pos));
+
+        f.world.reload(with_a_new_block().0, 0);
+        f.world.finish_loading();
+        assert_eq!(f.world.block(pos), grass);
+        assert_eq!(f.world.block(block_of(0, -1, 0)), rock);
     }
 
     #[test]

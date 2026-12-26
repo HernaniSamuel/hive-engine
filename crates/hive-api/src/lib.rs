@@ -92,7 +92,7 @@ pub use input::{
 pub use options::Options;
 pub use param::{MAX_PARAMS, ParamChanges, ParamDef, ParamId};
 pub use physics::{BoxMove, MoveStart, Moved, Ray, RayHit};
-pub use setup::{ActionDef, BlockDef, Declarations, Setup, SetupError, TextureDef};
+pub use setup::{ActionDef, BlockDef, Declarations, KnownNames, Setup, SetupError, TextureDef};
 pub use sound::{MAX_SOUNDS, PlayError, SoundDef, SoundId, SoundPlay};
 pub use terrain::{TerrainDef, WorldGenDef};
 pub use tick_rate::TickRate;

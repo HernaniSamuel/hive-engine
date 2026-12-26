@@ -46,12 +46,17 @@
 //!   stays and nothing is saved (ADR 0036). One that fails as it starts stops
 //!   it from starting. [`HOSTS_MODULES`] is false where there is no runtime,
 //!   the web until M12b.
+//! - **Reload** (ADR 0036): [`Runner::reload`] swaps a hosted game's module
+//!   between two ticks and keeps the world, giving the new game the old one's
+//!   state, or the last one taken if it failed. Blocks and textures keep their
+//!   ids by name and parameters their values; a [`ReloadError`] leaves the old
+//!   module as it was.
 //! - **Blocks** (ADR 0012): the engine ships none except `hive:air`; a game
 //!   declares each with [`Setup::block`] and a [`BlockDef`] (name, debug color
 //!   and textures) in [`Game::init`], gets its [`BlockId`], and after `init` the
-//!   registry is frozen. [`Simulation`] makes the [`WorldState`] from it and
-//!   passes a [`World`] over it to every [`Game::tick`]; [`Simulation::world`]
-//!   and [`Runner::world`] read it back.
+//!   registry is frozen until a reload replaces it. [`Simulation`] makes the
+//!   [`WorldState`] from it and passes a [`World`] over it to every
+//!   [`Game::tick`]; [`Simulation::world`] and [`Runner::world`] read it back.
 //! - **Terrain** (ADR 0025): in a tick a game asks with [`World::stream`] for
 //!   the terrain around the centre of a [`StreamArea`], described by a
 //!   [`WorldGenDef`] (a seed and a [`TerrainDef`], which names the game's
@@ -183,7 +188,7 @@ pub use hive_platform::storage::{SaveName, SaveNameError};
 pub use module_game::{GameFault, ModuleGame};
 pub use program::Program;
 pub use runner::{OpenError, Runner};
-pub use simulation::Simulation;
+pub use simulation::{ReloadError, Simulation};
 pub use world::WorldState;
 
 // The API says its chunks are the engine's.

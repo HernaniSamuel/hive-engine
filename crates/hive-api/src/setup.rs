@@ -1,7 +1,7 @@
 //! What a game declares before its first tick: its actions, parameters,
 //! textures, blocks and sounds.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::RangeInclusive;
 
@@ -168,8 +168,20 @@ impl fmt::Display for SetupError {
 
 impl std::error::Error for SetupError {}
 
+/// The names of the blocks and textures a world already has, each in the order
+/// of its ids: what `init` is started with on a reload, so that a name keeps its
+/// id (ADR 0036). Empty as a game starts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KnownNames {
+    /// The blocks, by [`BlockId`] from 1: `hive:air`, id 0, is not listed.
+    pub blocks: Vec<String>,
+    /// The textures, by [`TextureId`].
+    pub textures: Vec<String>,
+}
+
 /// What [`Game::init`](crate::Game::init) declared, as plain data: each list
-/// is in declaration order, which is the order of its ids.
+/// is in declaration order. That is the order of its ids, except for blocks and
+/// textures declared with [`KnownNames`], whose ids [`Setup`] documents.
 ///
 /// [`Setup`] checks every declaration, so what it gives is consistent.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -178,9 +190,9 @@ pub struct Declarations {
     pub actions: Vec<ActionDef>,
     /// The parameters, by [`ParamId`].
     pub params: Vec<ParamDef>,
-    /// The textures, by [`TextureId`].
+    /// The textures, in declaration order.
     pub textures: Vec<TextureDef>,
-    /// The blocks, by [`BlockId`] from 1: `hive:air`, id 0, is not declared.
+    /// The blocks, in declaration order: `hive:air` is not declared.
     pub blocks: Vec<BlockDef>,
     /// The sounds, by [`SoundId`].
     pub sounds: Vec<SoundDef>,
@@ -189,6 +201,11 @@ pub struct Declarations {
 /// The engine's side of [`Game::init`](crate::Game::init): where a game
 /// declares its actions, parameters, textures, blocks and sounds and learns
 /// the tick rate.
+///
+/// A block or a texture with one of the [`KnownNames`] it was made with gets the
+/// id of that name; each other takes the next id after all of them, in
+/// declaration order (ADR 0036). Without known names, ids are the declaration
+/// order.
 #[derive(Debug)]
 pub struct Setup {
     tick_rate: TickRate,
@@ -198,16 +215,47 @@ pub struct Setup {
     /// The names of `declared.blocks`, to find a repeated one without
     /// comparing each of 65 535 with all before it.
     block_names: BTreeSet<String>,
+    /// The id of each name the world already has.
+    known_blocks: BTreeMap<String, u16>,
+    known_textures: BTreeMap<String, u16>,
+    /// The id the next block of an unknown name takes, and the same for a
+    /// texture; wider than an id, to say that none is left.
+    next_block: usize,
+    next_texture: usize,
+    /// The texture ids given in this setup, which alone a block may name.
+    texture_ids: BTreeSet<usize>,
 }
 
 impl Setup {
     /// A setup with nothing declared, for a simulation at `tick_rate`.
     pub fn new(tick_rate: TickRate) -> Self {
+        Self::with_known(tick_rate, &KnownNames::default())
+    }
+
+    /// [`new`](Self::new) for a world that already has the blocks and textures
+    /// of `known`, which keep their ids if declared again (ADR 0036). The names
+    /// are trusted: the engine gives them.
+    pub fn with_known(tick_rate: TickRate, known: &KnownNames) -> Self {
+        // The engine has at most 65 535 blocks and 256 textures, so the ids
+        // fit; a name past them would be none of its, and is left out.
+        let ids = |names: &[String], first: usize| {
+            names
+                .iter()
+                .zip(first..)
+                .filter_map(|(name, id)| Some((name.clone(), u16::try_from(id).ok()?)))
+                .collect()
+        };
         Self {
             tick_rate,
             declared: Declarations::default(),
             texture_names: BTreeSet::new(),
             block_names: BTreeSet::new(),
+            known_blocks: ids(&known.blocks, 1),
+            known_textures: ids(&known.textures, 0),
+            // `hive:air` has id 0.
+            next_block: known.blocks.len() + 1,
+            next_texture: known.textures.len(),
+            texture_ids: BTreeSet::new(),
         }
     }
 
@@ -301,28 +349,36 @@ impl Setup {
     /// Declares a texture (ADR 0016) and returns its handle, for the
     /// [`textures`](BlockDef::textures) of a block.
     ///
-    /// Handles come in declaration order, from 0. Textures have their own
-    /// names: one may share its name with a block, an action or a parameter.
-    /// The picture is not decoded here (see [`TextureDef`]).
+    /// Handles come in declaration order, from 0, or with [`KnownNames`] as
+    /// [`Setup`] says. Textures have their own names: one may share its name
+    /// with a block, an action or a parameter. The picture is not decoded here
+    /// (see [`TextureDef`]).
     ///
     /// # Errors
     ///
     /// [`SetupError::InvalidName`] if the name is malformed,
     /// [`SetupError::ReservedNamespace`] if it is in the `hive` namespace,
     /// [`SetupError::DuplicateName`] if a texture has it already,
-    /// [`SetupError::TooManyTextures`] past 256 textures. They are checked in
-    /// that order.
+    /// [`SetupError::TooManyTextures`] past 256 textures, the known ones
+    /// counted whether declared again or not. They are checked in that order.
     pub fn texture(&mut self, def: &TextureDef) -> Result<TextureId, SetupError> {
         let name = def.name.as_str();
         check_name(name)?;
         if self.texture_names.contains(name) {
             return Err(SetupError::DuplicateName(name.to_owned()));
         }
-        let index = u16::try_from(self.declared.textures.len())
-            .ok()
-            .filter(|&index| usize::from(index) < MAX_TEXTURES)
-            .ok_or(SetupError::TooManyTextures)?;
+        let index = if let Some(&index) = self.known_textures.get(name) {
+            index
+        } else {
+            let index = u16::try_from(self.next_texture)
+                .ok()
+                .filter(|&index| usize::from(index) < MAX_TEXTURES)
+                .ok_or(SetupError::TooManyTextures)?;
+            self.next_texture += 1;
+            index
+        };
         self.texture_names.insert(name.to_owned());
+        self.texture_ids.insert(usize::from(index));
         self.declared.textures.push(def.clone());
         Ok(TextureId::new(index))
     }
@@ -357,36 +413,43 @@ impl Setup {
 
     /// Declares a block (ADR 0012) and returns its handle.
     ///
-    /// Ids come in declaration order, from 1: 0 is `hive:air`, which every
-    /// game has and no game declares. Blocks have their own names: one may
-    /// share its name with an action or a parameter. After `init` the blocks
-    /// are frozen, once the engine has added those a save names and the game did
-    /// not declare (`Runner::open`).
+    /// Ids come in declaration order, from 1, or with [`KnownNames`] as
+    /// [`Setup`] says: 0 is `hive:air`, which every game has and no game
+    /// declares. Blocks have their own names: one may share its name with an
+    /// action or a parameter. After `init` the blocks are frozen, once the
+    /// engine has added those a save names and the game did not declare
+    /// (`Runner::open`), until a reload of a hosted game runs `init` again (ADR
+    /// 0036).
     ///
     /// # Errors
     ///
     /// [`SetupError::InvalidName`] if the name is malformed,
     /// [`SetupError::ReservedNamespace`] if it is in the `hive` namespace,
     /// [`SetupError::DuplicateName`] if a block has it already,
-    /// [`SetupError::TooManyBlocks`] past 65 535 blocks,
-    /// [`SetupError::UnknownTexture`] if a face has an id past the textures
-    /// declared here (an id of another `Setup` below that count passes: it is
-    /// only a number). They are checked in that order.
+    /// [`SetupError::TooManyBlocks`] past 65 535 blocks, the known ones counted
+    /// whether declared again or not,
+    /// [`SetupError::UnknownTexture`] if a face has an id that no texture
+    /// declared here got (an id of another `Setup` that is also one of these
+    /// passes: it is only a number). They are checked in that order.
     pub fn block(&mut self, def: &BlockDef) -> Result<BlockId, SetupError> {
         let name = def.name.as_str();
         check_name(name)?;
         if self.block_names.contains(name) {
             return Err(SetupError::DuplicateName(name.to_owned()));
         }
-        // The id is one past the count, since `hive:air` has id 0.
-        let id =
-            u16::try_from(self.declared.blocks.len() + 1).map_err(|_| SetupError::TooManyBlocks)?;
-        let textures = self.declared.textures.len();
-        let known = |id: TextureId| id.index() < textures;
+        let known_id = self.known_blocks.get(name).copied();
+        let id = match known_id {
+            Some(id) => id,
+            None => u16::try_from(self.next_block).map_err(|_| SetupError::TooManyBlocks)?,
+        };
+        let known = |id: TextureId| self.texture_ids.contains(&id.index());
         if let Some(faces) = def.textures
             && !faces.by_face().into_iter().all(known)
         {
             return Err(SetupError::UnknownTexture(name.to_owned()));
+        }
+        if known_id.is_none() {
+            self.next_block += 1;
         }
         self.block_names.insert(name.to_owned());
         self.declared.blocks.push(def.clone());
@@ -876,6 +939,69 @@ mod tests {
             "more than 1024 sounds declared"
         );
         assert_eq!(s.into_declarations().sounds.len(), MAX_SOUNDS);
+    }
+
+    fn known(blocks: &[&str], textures: &[&str]) -> Setup {
+        let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
+        Setup::with_known(
+            TickRate::DEFAULT,
+            &KnownNames {
+                blocks: names(blocks),
+                textures: names(textures),
+            },
+        )
+    }
+
+    #[test]
+    fn a_known_name_keeps_its_id_and_a_new_one_takes_the_next_free() {
+        let mut s = known(&["t:a", "t:b", "t:c"], &["t:x", "t:y"]);
+        // Reordered, one new among them, one gone.
+        let textures = ["t:new", "t:y"].map(|name| s.texture(&texture(name)).unwrap().index());
+        assert_eq!(textures, [2, 1]);
+        let blocks =
+            ["t:c", "t:d", "t:a", "t:e"].map(|name| s.block(&BlockDef::new(name)).unwrap().index());
+        assert_eq!(blocks, [3, 4, 1, 5]);
+        // Declared twice, a known name is a duplicate as any other.
+        assert_eq!(
+            s.block(&BlockDef::new("t:a")),
+            Err(SetupError::DuplicateName("t:a".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_block_may_name_only_the_textures_declared_again() {
+        let mut s = known(&[], &["t:x", "t:y"]);
+        s.texture(&texture("t:y")).unwrap();
+        let mut block = BlockDef::new("t:a");
+        block.textures = Some(BlockTextures::all(TextureId::new(0)));
+        assert_eq!(
+            s.block(&block),
+            Err(SetupError::UnknownTexture("t:a".to_owned()))
+        );
+        block.textures = Some(BlockTextures::all(TextureId::new(1)));
+        // The refused one took no id.
+        assert_eq!(s.block(&block).unwrap().index(), 1);
+    }
+
+    #[test]
+    fn known_names_count_in_the_limits() {
+        let names: Vec<String> = (0..MAX_TEXTURES).map(|i| format!("t:t{i}")).collect();
+        let textures: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut s = known(&[], &textures);
+        assert_eq!(
+            s.texture(&texture("t:new")),
+            Err(SetupError::TooManyTextures)
+        );
+        assert_eq!(s.texture(&texture("t:t255")).unwrap().index(), 255);
+
+        let names: Vec<String> = (0..65_535).map(|i| format!("t:b{i}")).collect();
+        let blocks: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut s = known(&blocks, &[]);
+        assert_eq!(
+            s.block(&BlockDef::new("t:new")),
+            Err(SetupError::TooManyBlocks)
+        );
+        assert_eq!(s.block(&BlockDef::new("t:b65534")).unwrap().index(), 65_535);
     }
 
     #[test]

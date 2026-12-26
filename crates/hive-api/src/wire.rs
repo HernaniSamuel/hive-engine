@@ -24,8 +24,8 @@ use glam::{Quat, Vec2, Vec3};
 
 use crate::{
     ActionDef, ActionSet, BlockDef, BlockId, BlockTextures, BoxMove, Button, Camera, Color, Cube,
-    Declarations, EditError, Frame, Look, Loudness, MAX_PARAMS, MoveStart, Moved, Options,
-    ParamChanges, ParamDef, ParamId, PlayError, PresentInput, Ray, RayHit, RestoreError,
+    Declarations, EditError, Frame, KnownNames, Look, Loudness, MAX_PARAMS, MoveStart, Moved,
+    Options, ParamChanges, ParamDef, ParamId, PlayError, PresentInput, Ray, RayHit, RestoreError,
     SetupError, SoundDef, SoundId, SoundPlay, StreamArea, StreamError, Target, TerrainDef,
     TextureDef, TextureId, Tick, TickInput, TickRate, WorldGenDef, WorldPos,
 };
@@ -328,6 +328,7 @@ struct_wire!(BlockTextures {
     pos_z,
     neg_z
 });
+struct_wire!(KnownNames { blocks, textures });
 struct_wire!(Declarations {
     actions,
     params,

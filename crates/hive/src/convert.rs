@@ -6,9 +6,11 @@
 //! Both types of each pair are of other crates, so these are functions, not
 //! `From`.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use hive_api::{
-    BlockDef, BlockId, BlockTextures, BoxMove, MoveStart, Moved, Ray, RayHit, SetupError,
-    TerrainDef, TextureDef, WorldGenDef, WorldPos,
+    BlockDef, BlockId, BlockTextures, BoxMove, KnownNames, MoveStart, Moved, Ray, RayHit,
+    SetupError, TerrainDef, TextureDef, WorldGenDef, WorldPos,
 };
 use hive_persistence::SaveError;
 use hive_world::{BlockProperties, BlockRegistry, RegistryBuilder, RegistryError};
@@ -114,45 +116,82 @@ pub(crate) fn api_moved(moved: hive_physics::Moved) -> Moved {
     }
 }
 
-/// The registry of the textures and blocks a game declared, not yet frozen: the
-/// ids it gives are those `Setup` gave, since both number in declaration order.
+/// The registry of the textures and blocks a game declared, not yet frozen,
+/// for a world that already has those of `known` (none, as a game starts). The
+/// ids it gives are those [`hive_api::Setup::with_known`] gave: the known names
+/// first, in their order, then the new ones in declaration order. A known block
+/// the game did not declare is solid magenta (ADR 0036); a known texture keeps
+/// its name.
 ///
 /// # Errors
 ///
 /// What the registry refuses, which a [`hive_api::Setup`] has refused already;
 /// declarations from elsewhere may still have it.
 pub(crate) fn registry(
+    known: &KnownNames,
     textures: &[TextureDef],
     blocks: &[BlockDef],
 ) -> Result<RegistryBuilder, SetupError> {
     let mut builder = RegistryBuilder::new();
-    let mut ids = Vec::with_capacity(textures.len());
-    for texture in textures {
-        ids.push(
-            builder
-                .register_texture(&texture.name)
-                .map_err(setup_error)?,
-        );
+    let mut ids = Vec::with_capacity(known.textures.len() + textures.len());
+    for name in &known.textures {
+        ids.push(builder.register_texture(name).map_err(setup_error)?);
     }
-    for block in blocks {
-        let engine_textures = match block.textures {
+    let kept: BTreeSet<&str> = known.textures.iter().map(String::as_str).collect();
+    for texture in textures {
+        if !kept.contains(texture.name.as_str()) {
+            ids.push(
+                builder
+                    .register_texture(&texture.name)
+                    .map_err(setup_error)?,
+            );
+        }
+    }
+    let properties = |block: &BlockDef| {
+        let textures = match block.textures {
             None => None,
             Some(faces) => Some(
                 engine_textures(&ids, faces)
                     .ok_or_else(|| SetupError::UnknownTexture(block.name.clone()))?,
             ),
         };
-        let properties = BlockProperties {
+        Ok::<_, SetupError>(BlockProperties {
             color: [block.color.r, block.color.g, block.color.b],
             opaque: block.opaque,
-            textures: engine_textures,
+            textures,
+        })
+    };
+    // By name, since there can be 65 535 of each.
+    let declared: BTreeMap<&str, &BlockDef> = blocks
+        .iter()
+        .map(|block| (block.name.as_str(), block))
+        .collect();
+    let mut kept = BTreeSet::new();
+    for name in &known.blocks {
+        let properties = match declared.get(name.as_str()) {
+            Some(block) => properties(block)?,
+            None => MISSING,
         };
-        builder
-            .register(&block.name, properties)
-            .map_err(setup_error)?;
+        builder.register(name, properties).map_err(setup_error)?;
+        kept.insert(name.as_str());
+    }
+    for block in blocks {
+        if !kept.contains(block.name.as_str()) {
+            builder
+                .register(&block.name, properties(block)?)
+                .map_err(setup_error)?;
+        }
     }
     Ok(builder)
 }
+
+/// A block the game does not declare: solid magenta, without textures (ADR
+/// 0030, 0036).
+const MISSING: BlockProperties = BlockProperties {
+    color: [1.0, 0.0, 1.0],
+    opaque: true,
+    textures: None,
+};
 
 /// The engine's textures of the faces, from the ids its registry gave, or
 /// `None` if a face names one past them.
@@ -184,17 +223,12 @@ pub(crate) fn add_saved_blocks<'a>(
     builder: &mut RegistryBuilder,
     saved: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), SaveError> {
-    let missing = BlockProperties {
-        color: [1.0, 0.0, 1.0],
-        opaque: true,
-        textures: None,
-    };
     for name in saved {
         // Every registry has it, and its namespace would be refused.
         if name == "hive:air" {
             continue;
         }
-        match builder.register(name, missing) {
+        match builder.register(name, MISSING) {
             Ok(_) | Err(RegistryError::DuplicateName(_)) => {}
             // A save's names are well formed, and there are no textures, so
             // this is `TooManyBlocks`.
@@ -252,7 +286,7 @@ mod tests {
 
     #[test]
     fn an_id_a_game_made_up_becomes_no_engine_id() {
-        let registry = registry(&[], &[BlockDef::new("game:stone")])
+        let registry = registry(&KnownNames::default(), &[], &[BlockDef::new("game:stone")])
             .unwrap()
             .build();
         for known in [0, 1] {
@@ -289,7 +323,7 @@ mod tests {
         let white_id = setup.block(&BlockDef::new("game:white")).unwrap();
 
         let declared = setup.into_declarations();
-        let registry = registry(&declared.textures, &declared.blocks)
+        let registry = registry(&KnownNames::default(), &declared.textures, &declared.blocks)
             .unwrap()
             .build();
         assert_eq!(registry.len(), 3);
@@ -334,7 +368,7 @@ mod tests {
             Err(SetupError::TooManyTextures)
         );
         let declared = setup.into_declarations();
-        assert!(registry(&declared.textures, &[]).is_ok());
+        assert!(registry(&KnownNames::default(), &declared.textures, &[]).is_ok());
     }
 
     #[test]
@@ -342,19 +376,64 @@ mod tests {
         let mut block = BlockDef::new("game:stone");
         block.textures = Some(BlockTextures::all(hive_api::TextureId::new(0)));
         assert_eq!(
-            registry(&[], &[block]).map(drop),
+            registry(&KnownNames::default(), &[], &[block]).map(drop),
             Err(SetupError::UnknownTexture("game:stone".to_owned()))
         );
         let twice = [BlockDef::new("game:a"), BlockDef::new("game:a")];
         assert_eq!(
-            registry(&[], &twice).map(drop),
+            registry(&KnownNames::default(), &[], &twice).map(drop),
             Err(SetupError::DuplicateName("game:a".to_owned()))
         );
     }
 
     #[test]
+    fn known_names_keep_their_ids_and_the_dropped_block_turns_magenta() {
+        let known = KnownNames {
+            blocks: ["game:a", "game:b"].map(String::from).to_vec(),
+            textures: ["game:x", "game:y"].map(String::from).to_vec(),
+        };
+        let mut setup = Setup::with_known(TickRate::DEFAULT, &known);
+        // `game:x` and `game:a` are gone, `game:z` and `game:c` are new.
+        let [z, y] = ["game:z", "game:y"].map(|name| {
+            setup
+                .texture(&TextureDef {
+                    name: name.to_owned(),
+                    png: Vec::new(),
+                    path: None,
+                })
+                .unwrap()
+        });
+        let mut c = BlockDef::new("game:c");
+        c.textures = Some(BlockTextures::column(z, y, z));
+        let c_id = setup.block(&c).unwrap();
+        let b_id = setup.block(&BlockDef::new("game:b")).unwrap();
+
+        let declared = setup.into_declarations();
+        let built = registry(&known, &declared.textures, &declared.blocks)
+            .unwrap()
+            .build();
+        assert_eq!(built.len(), 4);
+        for (name, id) in [("game:b", b_id), ("game:c", c_id)] {
+            assert_eq!(built.id(name).map(api_block), Some(id), "{name}");
+        }
+        assert_eq!(built.texture_count(), 3, "`game:x` keeps its layer");
+        let gone = built.properties(built.id("game:a").unwrap()).unwrap();
+        assert_eq!(*gone, MISSING);
+        let faces = built
+            .properties(built.id("game:c").unwrap())
+            .unwrap()
+            .textures
+            .unwrap();
+        assert_eq!(
+            faces.by_face().map(hive_world::TextureId::index),
+            [1, 1, 2, 2, 1, 1]
+        );
+    }
+
+    #[test]
     fn saved_blocks_the_game_lacks_come_after_its_own_and_must_fit() {
-        let mut builder = registry(&[], &[BlockDef::new("game:stone")]).unwrap();
+        let mut builder =
+            registry(&KnownNames::default(), &[], &[BlockDef::new("game:stone")]).unwrap();
         add_saved_blocks(&mut builder, ["game:glass", "hive:air", "game:stone"]).unwrap();
         let built = builder.build();
         let stone = built.id("game:stone").unwrap();

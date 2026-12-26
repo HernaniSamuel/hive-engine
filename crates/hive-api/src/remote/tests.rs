@@ -9,10 +9,10 @@ use super::Remote;
 use crate::wire::Wire;
 use crate::{
     ActionId, BlockDef, BlockId, BlockTextures, BoxMove, Button, Color, Cube, Declarations,
-    EditError, Frame, Game, Host, Look, MoveStart, Moved, Op, Options, ParamId, PlayError,
-    PresentInput, Ray, RayHit, RestoreError, Setup, SetupError, SoundDef, SoundId, SoundPlay,
-    StreamArea, StreamError, Target, TerrainDef, TextureDef, Tick, TickInput, TickRate, World,
-    WorldGenDef, WorldPos, dispatch,
+    EditError, Frame, Game, Host, KnownNames, Look, MoveStart, Moved, Op, Options, ParamId,
+    PlayError, PresentInput, Ray, RayHit, RestoreError, Setup, SetupError, SoundDef, SoundId,
+    SoundPlay, StreamArea, StreamError, Target, TerrainDef, TextureDef, Tick, TickInput, TickRate,
+    World, WorldGenDef, WorldPos, dispatch,
 };
 
 /// An engine of a few rules: ground below 0, chunks loaded within 64 blocks of
@@ -371,10 +371,12 @@ fn a_game_played_through_dispatch_matches_the_linked_one() {
     linked.init(&mut setup).unwrap();
     let declared = setup.into_declarations();
 
-    // `hive_init`: the options and the rate go in, the declarations come out.
-    let (options, rate) = across(&(options, rate));
+    // `hive_init`: the options, the rate and the known names go in, the
+    // declarations come out.
+    let (options, (rate, known)): (Options, (TickRate, KnownNames)) =
+        across(&(options, (rate, KnownNames::default())));
     let mut hosted = Walker::from_options(&options);
-    let mut setup = Setup::new(rate);
+    let mut setup = Setup::with_known(rate, &known);
     let result = hosted.init(&mut setup).map(|()| setup.into_declarations());
     let sent: Result<Declarations, SetupError> = across(&result);
     assert_eq!(sent, Ok(declared.clone()));

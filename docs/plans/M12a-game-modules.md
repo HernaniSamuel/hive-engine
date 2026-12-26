@@ -190,9 +190,22 @@ Dependencies: `wasmtime` 48.0.12, no default features, `runtime`, `cranelift`, `
   - Benchmarks (development machine, release, `cargo bench -p hive --bench module`): a tick with 10 calls 0.53 µs linked and 2.16 µs hosted (+1.6 µs, budget 20 µs); a `present` with one cube 8 ns and 398 ns (+0.39 µs, budget 10 µs).
 
 ## 7. feat(hive): swap a game's module between ticks
-- Status: todo
+- Status: done
 - Changes: `Runner::reload`, blocks and textures by name in `Setup`, the registry replaced in the world, the streaming and `ChunkCache`; parameters by name; ARCHITECTURE.md where it says that the registry is frozen after `init`.
 - Tests: the reload cases of "Done when"; a reload refused in `init`, in `restore` or for a texture leaves the old game as it was; one after a fault continues from the last state; an old default gives way to the new one and a moved slider does not; jobs under way during a reload arrive with the right blocks, and a mesh made with the old table is not kept; a block that was only added has its look.
+- Decisions:
+  - The names the world has cross as `hive_api::KnownNames` (blocks from id 1, textures from id 0), which `Setup::with_known` takes; `Setup::new` is it with none. They go in the request of `hive_init`, after the rate, since the module's own `Setup` must give the same ids. This changes an export's message without raising `wire::ABI`: no module of number 1 has been released, engine and game being of one branch. The ADR's rule applies from the merge on. Accepted by the owner.
+  - `Declarations` stays in declaration order, its ids being `Setup`'s. `convert::registry` rebuilds the id order from the known names: those first, a block not declared again as solid magenta (the same properties a saved unknown block gets, now one constant), then the new ones. A block may name only textures declared in this `init`, not one the world keeps and the game dropped.
+  - A texture no longer declared stays in `Simulation::textures` with its last definition, so ids stay positions in that list. Telling the client which ones were dropped (for magenta at another size) is step 8's, which adds what it reads from `Reload`.
+  - The halves are `Runner::prepare_reload` and `commit_reload`, crate-only, around a `Reload` value, in `simulation/reload.rs`; the public call is `Runner::reload`. A `Reload` fits the world only until the next tick.
+  - `ReloadError` is `Fault(GameFault)` or `Game(RestoreError)`: `GameFault` already names a module that cannot be instantiated and a refused declaration.
+  - The state the new module gets is taken by the same call as the periodic one, so an old module that faults as it saves is paused and the last state stands, also when the reload is then refused. The new module's own state is taken before the swap, as at a start, so a `save` that fails refuses it.
+  - The new module gets the options of the old one. A test changes them (`set_options`, `cfg(test)`) so that the one fixture module declares other things, which runs the module's own `Setup` with the known names; the fixture gained the options `textures`, `sounds` and `speed`, and `terrain` names a block.
+  - Parameters are moved in `InputCollector::reload`. "Still has the old default" is bit for bit; the mouse motion and the voice are the player's and are kept, held and pending buttons are not.
+  - `hive_world::World::replace_registry` panics unless every id keeps its name; `WorldState::reload` also gives the streaming the new registry for jobs submitted from then on. Jobs in flight keep the old one, which holds every name their edits can have.
+  - `WorldState::registry_number` grows at every reload. `ChunkCache` compares tables with `BlockTable::draws_alike_in` and keeps its own `look` number, grown only when a known id draws differently, stored in each entry: a world built in place is rebuilt at once, a streamed one lists every chunk again (as on its first pass). A mesh result of an older registry number is dropped and its chunk rechecked, whether or not a look changed, as the Design says.
+  - (From the review.) A streamed chunk that is not surrounded after a look change keeps its old mesh until its neighbours load: it cannot be meshed without them, and dropping the mesh would make it vanish. Stated in the module docs of `client/chunks/streamed.rs`; ADR 0036 draws the old meshes until the new ones are made.
+  - Nothing is drawn differently until the window calls a reload (step 8), so no screenshot was taken and no reference image changed. Contract 6 and the entry points of ARCHITECTURE.md describe the swap.
 
 ## 8. feat(hive): open a window on a module and take new ones
 - Status: todo

@@ -61,12 +61,15 @@ pub struct WorldState {
     /// The batch being written, in the engine's types; kept for its
     /// allocation, since a game writes every tick it edits.
     batch: Vec<(hive_world::WorldPos, hive_world::BlockId)>,
+    /// How many times a reload replaced the registry, so that whoever built
+    /// something from it knows to look again.
+    registry_number: u64,
 }
 
 impl WorldState {
     /// An empty world of the blocks in `registry`, whose terrain is generated
     /// by jobs of `jobs`; the simulation builds it after `init`, when the
-    /// registry is frozen (ADR 0012).
+    /// registry is frozen (ADR 0012) until a reload replaces it.
     pub(crate) fn new(registry: BlockRegistry, jobs: &Jobs) -> Self {
         let streaming = Streaming::new(jobs, Arc::new(registry.clone()));
         Self {
@@ -77,7 +80,41 @@ impl WorldState {
             contacts: Vec::new(),
             sounds: SoundRequests::default(),
             batch: Vec::new(),
+            registry_number: 0,
         }
+    }
+
+    /// Replaces the registry with `registry`, which has every block of the
+    /// current one under the same ids, for a game that declares `sounds` sounds
+    /// (ADR 0036). Chunks, edits and the stream stay; the sounds asked for and
+    /// not taken are dropped.
+    ///
+    /// # Panics
+    ///
+    /// As [`hive_world::World::replace_registry`].
+    pub(crate) fn reload(&mut self, registry: BlockRegistry, sounds: usize) {
+        self.streaming.set_registry(Arc::new(registry.clone()));
+        self.inner.replace_registry(registry);
+        self.sounds = SoundRequests::new(sounds);
+        self.registry_number += 1;
+    }
+
+    /// A number that grows each time the registry is replaced.
+    // Only the client (feature `client`) reads it outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn registry_number(&self) -> u64 {
+        self.registry_number
+    }
+
+    /// The names of the blocks of the world but `hive:air`, in the order of
+    /// their ids.
+    pub(crate) fn block_names(&self) -> Vec<String> {
+        let registry = self.inner.registry();
+        registry
+            .ids()
+            .skip(1)
+            .filter_map(|id| registry.name(id).map(str::to_owned))
+            .collect()
     }
 
     /// The same world for a game that declared `declared` sounds, the only
@@ -555,6 +592,27 @@ mod tests {
         let last = WorldPos::new(63, 20, 0);
         world.set_block(last, stone).unwrap();
         assert_eq!(world.raycast(&ray).map(|hit| hit.block), Some(last));
+    }
+
+    #[test]
+    fn a_reload_takes_the_sounds_of_the_new_game() {
+        let (world, _) = world();
+        let mut state = world.with_sounds(1);
+        let play = |sound| SoundPlay {
+            sound: SoundId::new(sound),
+            position: Vec3::ZERO,
+            volume: 1.0,
+            pitch: 1.0,
+        };
+        state.play_sound(&play(0)).expect("declared");
+        let registry = state.inner().registry().clone();
+
+        state.reload(registry, 2);
+        state.play_sound(&play(1)).expect("declared now");
+        let mut taken = Vec::new();
+        state.take_sounds(&mut taken);
+        // The one asked of the old game is dropped.
+        assert_eq!(taken, [play(1)]);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::fmt;
 
 use hive_api::wire::{ABI, Wire};
-use hive_api::{Declarations, Op, PANIC_IMPORT, dispatch};
+use hive_api::{Declarations, KnownNames, Op, PANIC_IMPORT, dispatch};
 use hive_module::{Imports, Instance, Module, ModuleError};
 
 use crate::program::{Home, Run};
@@ -186,12 +186,29 @@ impl ModuleGame {
             options,
         })
     }
+
+    /// What the game is made from, for the module that replaces this one.
+    pub(crate) fn options(&self) -> &Options {
+        &self.options
+    }
+
+    /// Changes what the next module is given, which is how a test makes a
+    /// reload of the same module declare something else.
+    #[cfg(test)]
+    pub(crate) fn set_options(&mut self, options: Options) {
+        self.options = options;
+    }
 }
 
 /// `declared`, which a module sent, declared again in a [`Setup`] of the
-/// engine's, so that it is checked as a linked game's declarations are.
-fn redeclare(declared: &Declarations, rate: TickRate) -> Result<Declarations, SetupError> {
-    let mut setup = Setup::new(rate);
+/// engine's, so that it is checked as a linked game's declarations are, with the
+/// same `known` names and so to the same ids.
+fn redeclare(
+    declared: &Declarations,
+    rate: TickRate,
+    known: &KnownNames,
+) -> Result<Declarations, SetupError> {
+    let mut setup = Setup::with_known(rate, known);
     for action in &declared.actions {
         setup.action(&action.name, action.default)?;
     }
@@ -213,7 +230,7 @@ fn redeclare(declared: &Declarations, rate: TickRate) -> Result<Declarations, Se
 impl Run for ModuleGame {
     type StartError = GameFault;
 
-    fn start(&mut self, rate: TickRate) -> Result<Declarations, GameFault> {
+    fn start(&mut self, rate: TickRate, known: &KnownNames) -> Result<Declarations, GameFault> {
         let running = self.running.get_mut();
         let abi = running
             .instance
@@ -225,9 +242,10 @@ impl Run for ModuleGame {
         running.request.clear();
         self.options.encode(&mut running.request);
         rate.encode(&mut running.request);
+        known.encode(&mut running.request);
         running.call("hive_init")?;
         let declared: Result<Declarations, SetupError> = running.answer()?;
-        Ok(redeclare(&declared?, rate)?)
+        Ok(redeclare(&declared?, rate, known)?)
     }
 
     fn give_state(&mut self, saved: &[u8]) -> Result<Result<(), RestoreError>, GameFault> {

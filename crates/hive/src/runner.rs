@@ -7,9 +7,11 @@ use glam::Vec2;
 use hive_jobs::Jobs;
 use hive_persistence::{Save, SaveError, SaveFile};
 
+use crate::simulation::Reload;
 use crate::{
-    Button, FixedClock, Frame, GameFault, InputCollector, Loudness, ParamId, PresentInput, Program,
-    RestoreError, SetupError, Simulation, SoundPlay, Tick, TickRate, WorldState,
+    Button, FixedClock, Frame, GameFault, InputCollector, Loudness, Module, ModuleGame, ParamId,
+    PresentInput, Program, ReloadError, RestoreError, SetupError, Simulation, SoundPlay, Tick,
+    TickRate, WorldState,
 };
 
 /// The file of a save that holds the game's state and the parameters, a name
@@ -322,6 +324,52 @@ impl<P: Program> Runner<P> {
     /// The simulation, read-only; for tests and tools.
     pub fn simulation(&self) -> &Simulation<P> {
         &self.simulation
+    }
+}
+
+impl Runner<ModuleGame> {
+    /// Replaces the game's module with `module`, between two ticks (ADR 0036).
+    ///
+    /// The old module's state is saved, or, if the game is paused by a fault,
+    /// the last one taken is used; the new module is started with the same
+    /// options, its `init` is told the names the world already has and it gets
+    /// that state back. Blocks and textures keep their ids by name, a block no
+    /// longer declared turns magenta, the chunks and their edits stay, and no
+    /// terrain is generated again unless the game asks for another. Parameters
+    /// keep their values by name, clamped, except one still at its default,
+    /// which takes the new one. Held buttons and the sounds asked for and not
+    /// taken are forgotten, the number of the tick goes on and a fault is
+    /// over.
+    ///
+    /// # Errors
+    ///
+    /// [`ReloadError`], with the old module going on as it was. A fault of the
+    /// old one while its state is saved pauses it, as any other does.
+    pub fn reload(&mut self, module: &Module) -> Result<(), ReloadError> {
+        let reload = self.prepare_reload(module)?;
+        self.commit_reload(reload);
+        Ok(())
+    }
+
+    /// The half of [`reload`](Self::reload) that can fail, leaving the game as
+    /// it is: whoever draws checks what the [`Reload`] brings between the
+    /// halves.
+    pub(crate) fn prepare_reload(&mut self, module: &Module) -> Result<Reload, ReloadError> {
+        self.simulation.prepare_reload(module)
+    }
+
+    /// Makes what [`prepare_reload`](Self::prepare_reload) made the game, with
+    /// no tick run since.
+    pub(crate) fn commit_reload(&mut self, reload: Reload) {
+        self.collector.reload(&reload.actions, &reload.params);
+        self.simulation.commit_reload(reload);
+    }
+
+    /// Changes the options the next module is given, so that a test makes a
+    /// reload declare something else.
+    #[cfg(test)]
+    pub(crate) fn set_options(&mut self, options: crate::Options) {
+        self.simulation.set_options(options);
     }
 }
 

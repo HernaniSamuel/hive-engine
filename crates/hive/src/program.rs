@@ -5,7 +5,7 @@
 
 use std::ops::{Deref, DerefMut};
 
-use hive_api::Declarations;
+use hive_api::{Declarations, KnownNames};
 
 use crate::{
     Frame, Game, GameFault, OpenError, PresentInput, RestoreError, Setup, SetupError, TickInput,
@@ -28,8 +28,13 @@ pub trait Run: 'static {
     /// Why the game does not start.
     type StartError: std::error::Error + From<SetupError> + Into<OpenError> + 'static;
 
-    /// [`Game::init`]: what the game declares.
-    fn start(&mut self, rate: TickRate) -> Result<Declarations, Self::StartError>;
+    /// [`Game::init`]: what the game declares, for a world that already has
+    /// the blocks and textures of `known` (none, unless a reload).
+    fn start(
+        &mut self,
+        rate: TickRate,
+        known: &KnownNames,
+    ) -> Result<Declarations, Self::StartError>;
 
     /// [`Game::restore`], as the game starts.
     fn give_state(&mut self, saved: &[u8]) -> Result<Result<(), RestoreError>, Self::StartError>;
@@ -61,8 +66,8 @@ pub trait Run: 'static {
 impl<G: Game> Run for G {
     type StartError = SetupError;
 
-    fn start(&mut self, rate: TickRate) -> Result<Declarations, SetupError> {
-        let mut setup = Setup::new(rate);
+    fn start(&mut self, rate: TickRate, known: &KnownNames) -> Result<Declarations, SetupError> {
+        let mut setup = Setup::with_known(rate, known);
         self.init(&mut setup)?;
         Ok(setup.into_declarations())
     }

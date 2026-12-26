@@ -112,6 +112,8 @@ struct Entry {
     drawing: ChunkDrawing,
     /// The versions of the chunk and its neighbours that the geometry shows.
     seen: SeenVersions,
+    /// The cache's `look` when the geometry was built.
+    look: u64,
     /// The version handed to the renderer: from the cache's counter, not the
     /// world's.
     version: u64,
@@ -127,13 +129,21 @@ struct Entry {
 /// Chunks are kept in [`ChunkPos`] order, so what the renderer is given does not
 /// depend on anything but the world (ADR 0004).
 ///
-/// It holds the [`BlockTable`] of the world's registry, which is frozen after
-/// `init`, so a cache is made for one world's registry.
+/// It holds the [`BlockTable`] of the world's registry, and makes it again when
+/// a reload replaced the registry (ADR 0036). If a block it already had then
+/// looks different, every geometry is built again: at once for a world built in
+/// place, and by jobs for a streamed one, nearest first, the old meshes drawn
+/// until theirs arrive. A cache is made for one world.
 #[derive(Debug)]
 pub(super) struct ChunkCache {
     entries: BTreeMap<ChunkPos, Entry>,
     /// Shared with the meshing jobs.
     table: Arc<BlockTable>,
+    /// The world's registry number that `table` was made at.
+    registry_number: u64,
+    /// Grows when a reload changes how a block of `table` looks: geometry of an
+    /// older one is out of date.
+    look: u64,
     /// The last version handed out. The renderer compares versions for
     /// equality and trusts that an origin and a version mean one geometry, so
     /// every build takes the next value, whichever chunk it is for (a chunk
@@ -150,9 +160,28 @@ impl ChunkCache {
         Self {
             entries: BTreeMap::new(),
             table: Arc::new(BlockTable::new(registry)),
+            registry_number: 0,
+            look: 0,
             last_version: 0,
             streamed: Streamed::new(jobs),
         }
+    }
+
+    /// Makes the table again if `world`'s registry was replaced since it was
+    /// made, and, if a block it held looks different now, has everything built
+    /// again.
+    fn follow_registry(&mut self, world: &crate::WorldState) {
+        let number = world.registry_number();
+        if number == self.registry_number {
+            return;
+        }
+        let table = BlockTable::new(world.inner().registry());
+        if !self.table.draws_alike_in(&table) {
+            self.look += 1;
+            self.streamed.look_at_everything();
+        }
+        self.table = Arc::new(table);
+        self.registry_number = number;
     }
 
     /// Whether the geometry held for the chunk at `pos`, up to date or not,
@@ -175,6 +204,7 @@ impl ChunkCache {
         settings: ChunkSettings,
         metrics: &mut Metrics,
     ) -> usize {
+        self.follow_registry(world);
         let stopwatch = Stopwatch::start();
         let built = match world.stream_center() {
             Some(center) => {
@@ -198,6 +228,7 @@ impl ChunkCache {
         let Some(center) = world.stream_center() else {
             return self.update(world, settings, metrics);
         };
+        self.follow_registry(world);
         let stopwatch = Stopwatch::start();
         let built = self.finish_streamed(world, center, metrics);
         metrics.record(CHUNKS, stopwatch.elapsed());
@@ -251,10 +282,9 @@ impl ChunkCache {
             // not.
             let view = mesher.and_then(|_| ChunkView::new(world, &self.table, pos));
             let seen = seen_versions(chunk, view.as_ref());
-            let current = self
-                .entries
-                .get(&pos)
-                .is_some_and(|entry| entry.drawing == drawing && entry.seen == seen);
+            let current = self.entries.get(&pos).is_some_and(|entry| {
+                entry.drawing == drawing && entry.seen == seen && entry.look == self.look
+            });
             if current && !settings.remesh_every_frame {
                 continue;
             }
@@ -263,11 +293,13 @@ impl ChunkCache {
             let entry = self.entries.entry(pos).or_insert_with(|| Entry {
                 drawing,
                 seen,
+                look: self.look,
                 version: 0,
                 geometry: Geometry::Cubes(Vec::new()),
             });
             entry.drawing = drawing;
             entry.seen = seen;
+            entry.look = self.look;
             entry.version = self.last_version;
             match (mesher, &view) {
                 (Some(mesher), Some(view)) => entry.geometry.fill_mesh(mesher, view),
@@ -344,6 +376,45 @@ mod tests {
         ChunkDrawing::CullingMesh,
     ];
     const MESH_MODES: [ChunkDrawing; 2] = [ChunkDrawing::NaiveMesh, ChunkDrawing::CullingMesh];
+
+    #[test]
+    fn a_reload_rebuilds_a_world_in_place_only_when_a_look_changes() {
+        let registry = |red: f32, extra: bool| {
+            let mut builder = RegistryBuilder::new();
+            let names = [("test:red", red)]
+                .into_iter()
+                .chain(extra.then_some(("test:new", 0.5)));
+            for (name, color) in names {
+                let properties = BlockProperties {
+                    color: [color; 3],
+                    opaque: true,
+                    textures: None,
+                };
+                builder.register(name, properties).unwrap();
+            }
+            builder.build()
+        };
+        let jobs = Jobs::inline();
+        let first = registry(1.0, false);
+        let red = crate::convert::api_block(first.id("test:red").unwrap());
+        let mut cache = ChunkCache::new(&first, &jobs);
+        let mut world = crate::WorldState::new(first, &jobs);
+        world.set_block(crate::WorldPos::new(0, 0, 0), red).unwrap();
+        let mut metrics = Metrics::new();
+        for drawing in MODES {
+            let settings = ChunkSettings {
+                drawing,
+                ..ChunkSettings::default()
+            };
+            assert_eq!(cache.update(&world, settings, &mut metrics), 1);
+            world.reload(registry(1.0, true), 0);
+            assert_eq!(cache.update(&world, settings, &mut metrics), 0);
+            world.reload(registry(0.25, true), 0);
+            assert_eq!(cache.update(&world, settings, &mut metrics), 1);
+            assert_eq!(cache.update(&world, settings, &mut metrics), 0);
+            world.reload(registry(1.0, true), 0);
+        }
+    }
 
     fn builder() -> RegistryBuilder {
         let mut builder = RegistryBuilder::new();

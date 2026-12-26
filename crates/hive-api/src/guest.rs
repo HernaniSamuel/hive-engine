@@ -12,7 +12,9 @@ use std::ptr;
 
 use crate::remote::Remote;
 use crate::wire::Wire;
-use crate::{Frame, Game, Op, Options, PresentInput, Setup, TickInput, TickRate, World};
+use crate::{
+    Frame, Game, KnownNames, Op, Options, PresentInput, Setup, TickInput, TickRate, World,
+};
 
 /// The engine's imports, under the module `hive`. Each takes the request and
 /// the room for the reply and gives the reply's length.
@@ -119,16 +121,17 @@ pub fn buffer(len: u32) -> u32 {
 }
 
 /// `hive_init`: makes the game from the options and runs its `init` at the tick
-/// rate, both in the request; the reply is what it declared, or its error.
+/// rate, with the names the world already knows (ADR 0036), all in the request;
+/// the reply is what it declared, or its error.
 ///
 /// # Panics
 ///
 /// If the request does not decode, or the game panics.
 pub fn init(create: fn(&Options) -> Box<dyn Game>, len: u32) -> u32 {
     report_panics();
-    let (options, rate): (Options, TickRate) = request(len);
+    let (options, (rate, known)): (Options, (TickRate, KnownNames)) = request(len);
     let mut game = create(&options);
-    let mut setup = Setup::new(rate);
+    let mut setup = Setup::with_known(rate, &known);
     let result = game.init(&mut setup).map(|()| setup.into_declarations());
     GAME.set(Some(game));
     reply(&result)

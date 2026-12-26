@@ -13,6 +13,8 @@ use hive_jobs::Jobs;
 use super::*;
 use crate::{BlockId, Button, Program, Runner, Tick, WorldPos};
 
+mod reload;
+
 #[path = "../../tests/support/fixture.rs"]
 mod build;
 // The fixture is written to be a crate of its own.

@@ -6,9 +6,12 @@
 //!
 //! | Name | Text |
 //! |---|---|
-//! | `blocks` | the names of the blocks, with commas; default `fixture:stone` |
+//! | `blocks` | the names of the blocks, with commas, each with `@` and the name of its texture if it has one; default `fixture:stone` |
+//! | `textures` | the names of the textures, with commas; default none |
+//! | `sounds` | the names of the sounds, with commas, the first being the one played; default `fixture:step` |
+//! | `speed` | `min,max,default` of the parameter `fixture:speed`; default `0,4,1` |
 //! | `calls` | the calls to the engine of each tick, default 6 |
-//! | `terrain` | any: each tick also streams a flat terrain of the first block |
+//! | `terrain` | any: each tick also streams a flat terrain, of the block of this name or else the first |
 //! | `panic` | `create`, `init`, `tick`, `present`, `save` or `restore` |
 //! | `at` | the number of ticks run before `tick`, `present` and `save` panic |
 //! | `refuse` | `init` or `restore`: an error of the game's, not a fault |
@@ -18,13 +21,15 @@
 //! a sound and a question of whether a chunk is loaded. Tick `n` writes at
 //! `(n % 1024, 0, 0)`, so that what each tick did can be seen in the world, and
 //! a benchmark of many ticks fills no more than 32 chunks. Its state
-//! is the number of ticks it ran and the number of ids refused.
+//! is the number of ticks it ran and the number of ids refused. It presents one
+//! cube, at (ticks, ticks with the action down, ids refused) and of the size of
+//! the parameter.
 
 use hive_api::math::Vec3;
 use hive_api::{
-    ActionId, BlockDef, BlockId, BoxMove, Button, Cube, Frame, Game, Options, PresentInput, Ray,
-    RestoreError, Setup, SetupError, SoundDef, SoundId, SoundPlay, StreamArea, TerrainDef,
-    TickInput, World, WorldGenDef, WorldPos,
+    ActionId, BlockDef, BlockId, BlockTextures, BoxMove, Button, Cube, Frame, Game, Options,
+    ParamId, PresentInput, Ray, RestoreError, Setup, SetupError, SoundDef, SoundId, SoundPlay,
+    StreamArea, TerrainDef, TextureDef, TickInput, World, WorldGenDef, WorldPos,
 };
 
 /// The fixture game.
@@ -34,6 +39,8 @@ pub struct Fixture {
     jump: Option<ActionId>,
     blocks: Vec<BlockId>,
     sound: Option<SoundId>,
+    speed_param: Option<ParamId>,
+    speed: f32,
     calls: u32,
     /// The ticks run.
     ticks: u64,
@@ -54,6 +61,8 @@ pub fn create(options: &Options) -> Fixture {
         jump: None,
         blocks: Vec::new(),
         sound: None,
+        speed_param: None,
+        speed: 0.0,
         calls: options
             .get("calls")
             .and_then(|text| text.parse().ok())
@@ -78,6 +87,17 @@ impl Fixture {
             !(self.options.get("panic") == Some(entry) && self.ticks >= at),
             "the fixture panics in {entry}"
         );
+    }
+
+    /// The id of the block `name`, or else of the first.
+    fn named(&self, name: &str) -> Option<BlockId> {
+        let names = self.options.get("blocks").unwrap_or("fixture:stone");
+        names
+            .split(',')
+            .position(|entry| entry.split('@').next() == Some(name))
+            .and_then(|index| self.blocks.get(index))
+            .or(self.blocks.first())
+            .copied()
     }
 
     /// The `call`th call to the engine of a tick.
@@ -130,15 +150,44 @@ impl Game for Fixture {
     fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
         self.fail("init");
         self.jump = Some(setup.action("fixture:jump", Button::Space)?);
-        setup.param("fixture:speed", 0.0..=4.0, 1.0)?;
-        let names = self.options.get("blocks").unwrap_or("fixture:stone");
-        for name in names.split(',') {
-            self.blocks.push(setup.block(&BlockDef::new(name))?);
+        let mut speed = self
+            .options
+            .get("speed")
+            .unwrap_or("0,4,1")
+            .split(',')
+            .map(|number| number.parse().unwrap_or(f32::NAN));
+        let [min, max, default] = [(); 3].map(|()| speed.next().unwrap_or(f32::NAN));
+        self.speed_param = Some(setup.param("fixture:speed", min..=max, default)?);
+        self.speed = default;
+        let mut textures = Vec::new();
+        if let Some(names) = self.options.get("textures") {
+            for name in names.split(',') {
+                let id = setup.texture(&TextureDef {
+                    name: name.to_owned(),
+                    png: name.as_bytes().to_vec(),
+                    path: None,
+                })?;
+                textures.push((name, id));
+            }
         }
-        self.sound = Some(setup.sound(&SoundDef {
-            name: "fixture:step".to_owned(),
-            wav: Vec::new(),
-        })?);
+        let names = self.options.get("blocks").unwrap_or("fixture:stone");
+        for entry in names.split(',') {
+            let (name, texture) = entry.split_once('@').unwrap_or((entry, ""));
+            let mut def = BlockDef::new(name);
+            def.textures = textures
+                .iter()
+                .find(|&&(declared, _)| declared == texture)
+                .map(|&(_, id)| BlockTextures::all(id));
+            self.blocks.push(setup.block(&def)?);
+        }
+        let names = self.options.get("sounds").unwrap_or("fixture:step");
+        for name in names.split(',') {
+            let id = setup.sound(&SoundDef {
+                name: name.to_owned(),
+                wav: Vec::new(),
+            })?;
+            self.sound.get_or_insert(id);
+        }
         if self.options.get("refuse") == Some("init") {
             setup.action("fixture:jump", Button::Enter)?;
         }
@@ -146,11 +195,14 @@ impl Game for Fixture {
     }
 
     fn tick(&mut self, input: &TickInput, world: &mut World) {
+        if let Some(speed) = self.speed_param.and_then(|id| input.param(id)) {
+            self.speed = speed;
+        }
         for call in 0..self.calls {
             self.call(call, world);
         }
-        if self.options.get("terrain").is_some()
-            && let Some(&stone) = self.blocks.first()
+        if let Some(name) = self.options.get("terrain")
+            && let Some(stone) = self.named(name)
         {
             let terrain = TerrainDef {
                 base_height: -4.0,
@@ -197,7 +249,7 @@ impl Game for Fixture {
         frame.clear_color.r = input.alpha;
         frame.cubes.push(Cube {
             center: Vec3::new(self.ticks as f32, self.jumps as f32, self.refused as f32),
-            size: 1.0,
+            size: self.speed,
             color: frame.clear_color,
         });
     }

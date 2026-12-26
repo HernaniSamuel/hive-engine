@@ -25,8 +25,10 @@
 //! - [`Face`]: the six faces in the order of `cube.wgsl`, re-exported from
 //!   `hive-world`.
 //! - [`BlockTable`]: whether each block is opaque, its color and the texture
-//!   of each face ([`NO_TEXTURE`] for none), built once from the frozen
-//!   registry so the meshing loop touches no `String`.
+//!   of each face ([`NO_TEXTURE`] for none), built from a frozen registry so
+//!   the meshing loop touches no `String`. After a reload replaced the registry
+//!   (ADR 0036), [`BlockTable::draws_alike_in`] says whether old meshes still
+//!   hold.
 //! - [`ChunkView`]: the chunk, its six face neighbours and the table.
 //!   [`ChunkView::is_buried`] says, without reading a block, that no face can
 //!   show.
