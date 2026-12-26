@@ -169,9 +169,17 @@ Each is defined (in code, with docs) by the milestone listed.
    the last thing that happened (`GameStatus`: running, building, reloaded,
    why a module was not taken, or why the game is paused), and the group `save`
    says that nothing is being saved while it is paused. The log has the same,
-   with the time a swap held its frame. A first module that does not start ends
-   `run_module` with `RunError::Module` (`RunError::Setup` for a refused
-   declaration) before any window. No launcher calls it yet.
+   with the time a swap took and that of the whole frame that held it. A first
+   module that does not start ends `run_module` with `RunError::Module`
+   (`RunError::Setup` for a refused declaration) before any window.
+
+   A game is a module by building its crate for `wasm32-unknown-unknown` with a
+   feature that calls `hive_api::module!(create)` (`sandbox-game`'s is
+   `module`). Its launcher does that: under `cargo run` it builds the module
+   with cargo and watches the game's `src/`, `assets/` and `Cargo.toml`, on a
+   thread of its own (not a job of `hive-jobs`: it waits and runs cargo for as
+   long as the program lives), sending the updates; elsewhere it loads the file beside the program, which
+   `scripts/dist.sh` puts there (`examples/sandbox/src/rebuild.rs`).
 
 ### Swappable implementations
 
@@ -796,8 +804,11 @@ whose `TextureDef::path` exists at start. A saved one is read with
 `TextureArray` (`TextureArray::replace`) and the whole array is uploaded again
 with `set_block_textures`. A file that cannot be read, is not a usable PNG or
 has another size leaves the old picture, is logged, and is listed on the panel
-under "Textures" until that texture loads again. Hot reload of game code is
-M12.
+under "Textures" until that texture loads again. Game code is reloaded by
+swapping the game's module (contract 6, ADR 0036): on desktop the sandbox's
+launcher builds it again when a file of the game is saved; in the browser that
+is M12b. `Config::hot_reload` does not decide this: the launcher does, by
+sending updates or not.
 
 Simulation code is deterministic where clients must agree: world generation
 gives the same result for the same seed on native and web, so it avoids float
@@ -937,8 +948,12 @@ run their tests under Miri.
   flies, the engine's frame-time benchmark, and `--benchmark vertical` flies
   one computed there, down through the ground and up into the sky.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): its launcher, the
-  program. It reads the command line, renders the screenshot scenes (the
-  `--screenshot` names above), names the window's save (`terrain` or `shapes`,
+  program. It plays the game as a module where the engine hosts one (desktop)
+  and linked elsewhere; `rebuild.rs` beside it builds the module and watches
+  the game's files. It reads the command line, renders the screenshot scenes
+  (the `--screenshot` names above, `reload` being the panel with a failed
+  build, and `--hosted` taking any of them of the game as a module), names the
+  window's save (`terrain` or `shapes`,
   `terrain-<name>` or `shapes-<name>` with `--save <name>`, and none with
   `--no-save`) and writes what `--record` recorded.
 

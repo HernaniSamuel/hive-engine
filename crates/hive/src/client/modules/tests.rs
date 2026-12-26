@@ -43,6 +43,8 @@ struct Rig {
     send: Sender<ModuleUpdate>,
     textures: TextureArray,
     audio: Audio,
+    /// Whether the last update followed swapped a module.
+    swapped: bool,
 }
 
 impl Rig {
@@ -58,13 +60,14 @@ impl Rig {
             send,
             textures,
             audio: Audio::new(clips),
+            swapped: false,
         }
     }
 
     /// Sends `update` and gives the status once it is followed.
     fn take(&mut self, update: ModuleUpdate) -> GameStatus {
         self.send.send(update).expect("received");
-        self.modules.take(
+        self.swapped = self.modules.take(
             Instant::now(),
             &mut self.runner,
             &mut self.textures,
@@ -100,6 +103,7 @@ fn building_and_a_failed_build_change_only_the_status() {
     assert_eq!(rig.take(ModuleUpdate::Building), GameStatus::Building);
     let status = rig.take(ModuleUpdate::Failed("no semicolon".to_owned()));
     assert_eq!(status, GameStatus::Failed("no semicolon".to_owned()));
+    assert!(!rig.swapped, "nothing was swapped");
     assert_eq!(rig.runner.fault(), None);
 }
 
@@ -116,6 +120,7 @@ fn a_swap_redraws_the_textures_and_takes_the_new_sounds() {
     let status = rig.ready(&[("textures", &large), ("sounds", &sounds)]);
 
     assert_eq!(status, GameStatus::Reloaded);
+    assert!(rig.swapped, "the frame that holds this is timed");
     assert_eq!(rig.texture_names(), ["fixture:x", "fixture:y"]);
     assert_eq!((rig.textures.side(), rig.textures.layers()), (8, 2));
     assert_eq!(rig.textures.level(0, 0), [255; 8 * 8 * 4]);

@@ -77,7 +77,10 @@ impl Modules {
     /// swapping the module of `runner` for each one that is ready. A swap
     /// replaces `textures`, uploads them to `renderer` if there is one, and
     /// gives `audio` the new sounds; a refused one leaves all of it as it was.
-    /// Each outcome is logged.
+    /// Each outcome is logged. Returns whether a module took the old one's
+    /// place, for the caller to time the whole frame that holds the swap:
+    /// what follows it, the chunks' meshes among it, is not in the time logged
+    /// here.
     ///
     /// Call it between ticks.
     pub(super) fn take<D: Devices>(
@@ -87,7 +90,8 @@ impl Modules {
         textures: &mut TextureArray,
         audio: &mut Audio<D>,
         mut renderer: Option<&mut Renderer>,
-    ) {
+    ) -> bool {
+        let mut swapped = false;
         while let Ok(update) = self.updates.try_recv() {
             match update {
                 ModuleUpdate::Building => {
@@ -119,6 +123,7 @@ impl Modules {
                             );
                             self.fault_seen = false;
                             self.status = GameStatus::Reloaded;
+                            swapped = true;
                         }
                         Err(why) => {
                             log::error!("the game's module was not swapped: {why}");
@@ -128,6 +133,7 @@ impl Modules {
                 }
             }
         }
+        swapped
     }
 
     /// Follows the running game's fault ([`Runner::fault`]): a new one is

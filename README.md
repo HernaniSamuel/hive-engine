@@ -103,6 +103,18 @@ cargo run -p sandbox -- --save castle   # another world, saved as terrain-castle
 cargo run -p sandbox -- --no-save       # a new world, never saved
 ```
 
+On desktop the game's own code runs as a WebAssembly module, which `cargo run`
+builds before it opens the window. Save a file of `examples/sandbox-game/`
+(`src/`, `assets/` or `Cargo.toml`) while the game is open, and in a few seconds
+the open game has it, with the world, where you stand and the sliders as they
+were: try the speed `FAST_FACTOR` in `src/lib.rs` (E while flying), or the
+texture a block declares. The panel's `game` group says what happened. Code that
+does not compile leaves the old game running, with the compiler's error in red
+(all of it in the terminal); code that panics pauses the game, and nothing is
+saved until a fixed one arrives. The terminal tells how long each took. The
+first build needs the `wasm32-unknown-unknown` target, which
+`rust-toolchain.toml` installs.
+
 A save is a directory: `%APPDATA%\HIVE\saves\sandbox\<name>` on Windows,
 `~/.local/share/hive/saves/sandbox/<name>` on Linux (or under `$XDG_DATA_HOME`)
 and `~/Library/Application Support/HIVE/saves/sandbox/<name>` on macOS. In a
@@ -149,7 +161,9 @@ inside it fails. Install Trunk instead from its prebuilt binary (the
 To give a build to others, use the script below, not `cargo build --release`:
 a plain release binary holds the paths of the machine that built it, the user's
 name among them. It writes `target/dist/release/sandbox` (`.exe` on Windows)
-and `target/dist/web`, and fails if such a path is left.
+and `target/dist/web`, and fails if such a path is left. The native program
+loads the game from `sandbox_game.wasm` beside it, which the script puts there:
+give both.
 
 ```sh
 sh scripts/dist.sh          # or: native, web

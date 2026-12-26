@@ -8,6 +8,17 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[lib]
+# `cdylib` is the game as a module, `sandbox_game.wasm`, which the launcher
+# builds; `rlib` is the game linked into the launcher.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Exports the game's entry points, for a build as a module (ADR 0035). Off for
+# the linked game, which would otherwise export them from the launcher and ask
+# the web page for the engine's imports.
+module = []
+
 [dependencies]
 hive-api = { path = "../../crates/hive-api" }
 

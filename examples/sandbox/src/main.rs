@@ -11,6 +11,13 @@
 //! `terrain-<name>` or `shapes-<name>`, and `--no-save` plays without one.
 //! `--record`, `--benchmark` and `--screenshot` never open a save.
 //!
+//! The window plays the game as a WebAssembly module (ADR 0035), where the
+//! engine runs one (`hive::HOSTS_MODULES`: on desktop): under `cargo run` it is
+//! built first, and again after each change of the game's sources, which the
+//! open game then takes; elsewhere it is the file beside the program
+//! (`rebuild.rs`). On the web, and for `--record` and `--benchmark`, the game
+//! is linked into the program.
+//!
 //! `--record <file>` lets R start and stop a recording of a camera flight, at
 //! most 90 s; the file is written when the window closes. `--benchmark` flies
 //! the recorded flight once with `hive::benchmark` in a 1920×1080 window and
@@ -39,12 +46,20 @@
 //! within reach, so no outline. The scene `sound` is `panel` in a picture of
 //! 1280×1600, tall enough to show the panel's `audio` group; its narrower view
 //! leaves only a corner of the cube. The scene `saving` is `sound` with the
-//! panel's group `save` and a save that failed. `--screenshot` is desktop only
-//! and takes no other argument.
+//! panel's group `save` and a save that failed. The scene `reload` is `panel`
+//! with a failed build of the game's module on the panel's group `game`.
+//! `--screenshot` is desktop only; with `--hosted` after the scene it takes the
+//! picture of the game as a module, to `target/screenshots/<scene>-hosted.png`.
+//! It takes no other argument.
 //!
 //! It is layer 6 of `docs/ARCHITECTURE.md`: it may use `hive`, `hive-api` and
 //! games, and no engine crate. It has no `cfg` for the platform: `hive::run`,
 //! `hive::screenshot` and `hive::benchmark` do that work.
+
+mod rebuild;
+
+#[cfg(test)]
+mod hosted_tests;
 
 use std::error::Error;
 use std::fmt;
@@ -54,8 +69,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hive::{
-    Benchmark, ChunkDrawing, Config, SaveName, SaveNameError, SaveStatus, Screenshot, TickRate,
-    Wireframe,
+    Benchmark, ChunkDrawing, Config, GameStatus, ModuleGame, Options, SaveName, SaveNameError,
+    SaveStatus, Screenshot, TickRate, Wireframe,
 };
 use sandbox_game::{Flight, HOLD_TICKS, Opening, Recording, Sandbox, WorldKind, create, options};
 
@@ -198,6 +213,9 @@ enum Scene {
     Sound,
     /// `Sound` with the panel's `save` group and `SAVE_FAILURE` under it.
     Saving,
+    /// `Panel` with the panel's group `game` after a build that failed with
+    /// `BUILD_FAILURE`.
+    Reload,
 }
 
 /// Ticks of every scene, at `SCREENSHOT_HZ`; the first one fills the chunk of
@@ -230,6 +248,23 @@ const SOUND_SIZE: (u32, u32) = (SCREENSHOT_SIZE.0, 1600);
 const SAVE_FAILURE: &str =
     "the storage of the save failed: cannot write world.hive: no space left on device";
 
+/// What the scene `reload` says of its build, as cargo would print it; the
+/// panel shows of it what it shows of a real one.
+const BUILD_FAILURE: &str = "   Compiling sandbox-game v0.1.0
+error[E0308]: mismatched types
+   --> examples/sandbox-game/src/lib.rs:170:26
+    |
+170 | const FAST_FACTOR: f32 = 4;
+    |                    ---   ^ expected `f32`, found integer
+    |
+help: consider using a float literal
+    |
+170 | const FAST_FACTOR: f32 = 4.0;
+    |                           ++
+
+error: could not compile `sandbox-game` (lib) due to 1 previous error
+";
+
 /// Where screenshots go, `target/screenshots`, relative to the current
 /// directory (agents run from the repository root). `target/` is not
 /// committed. Built from its components, so that the path printed on Windows
@@ -239,7 +274,7 @@ fn screenshot_dir() -> PathBuf {
 }
 
 impl Scene {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Chunk,
         Self::Panel,
         Self::Wireframe,
@@ -251,6 +286,7 @@ impl Scene {
         Self::Collision,
         Self::Sound,
         Self::Saving,
+        Self::Reload,
     ];
 
     /// The name on the command line and in the file name.
@@ -267,6 +303,7 @@ impl Scene {
             Self::Collision => "collision",
             Self::Sound => "sound",
             Self::Saving => "saving",
+            Self::Reload => "reload",
         }
     }
 
@@ -290,19 +327,25 @@ impl Scene {
             | Self::Editing
             | Self::Collision
             | Self::Sound
-            | Self::Saving => WorldKind::Shapes,
+            | Self::Saving
+            | Self::Reload => WorldKind::Shapes,
         }
     }
 
-    /// The game the scene runs.
-    fn game(self) -> Sandbox {
+    /// What the scene's game is made from, linked or hosted.
+    fn options(self) -> Options {
         let opening = match self {
             Self::Editing => Opening::Editing,
             Self::Mountains => Opening::Mountains,
             Self::Collision => Opening::Collision,
             _ => Opening::View,
         };
-        create(&options(self.world(), opening))
+        options(self.world(), opening)
+    }
+
+    /// The game the scene runs, linked into the program.
+    fn game(self) -> Sandbox {
+        create(&self.options())
     }
 
     fn spec(self) -> Screenshot {
@@ -320,7 +363,7 @@ impl Scene {
             ticks: SCENE_TICKS,
             debug_panel: matches!(
                 self,
-                Self::Panel | Self::Streaming | Self::Sound | Self::Saving
+                Self::Panel | Self::Streaming | Self::Sound | Self::Saving | Self::Reload
             ),
             // Stated in every scene, so that a picture does not depend on the
             // build (`RenderSettings::chunk_borders` is on in debug only). The
@@ -345,7 +388,8 @@ impl Scene {
             collision_boxes: self == Self::Collision,
             save_status: (self == Self::Saving)
                 .then(|| SaveStatus::Failed(SAVE_FAILURE.to_owned())),
-            game_status: None,
+            game_status: (self == Self::Reload)
+                .then(|| GameStatus::Failed(rebuild::trimmed(BUILD_FAILURE))),
         }
     }
 }
@@ -384,8 +428,8 @@ fn benchmark_of(flight: &Flight) -> Benchmark {
 enum Command {
     /// Open the window at this tick rate, on this world, with this save.
     Run(TickRate, WorldKind, Option<SaveName>),
-    /// Render a scene to a file and exit.
-    Screenshot(Scene),
+    /// Render a scene to a file and exit; `hosted`, of the game as a module.
+    Screenshot { scene: Scene, hosted: bool },
     /// Fly a flight, the recorded one or the vertical one, and print how long
     /// the frames took.
     Benchmark { vertical: bool },
@@ -394,7 +438,8 @@ enum Command {
 }
 
 /// Reads the command line: `--tick-rate <hz>`, `--world <name>` and
-/// `--save <name>` or `--no-save` for the window, or one of `--screenshot <scene>`, `--benchmark [vertical]` and
+/// `--save <name>` or `--no-save` for the window, or one of
+/// `--screenshot <scene> [--hosted]`, `--benchmark [vertical]` and
 /// `--record <file>` alone.
 fn parse_command(args: impl IntoIterator<Item = String>) -> Result<Command, UsageError> {
     let args: Vec<String> = args.into_iter().collect();
@@ -425,33 +470,46 @@ fn parse_command(args: impl IntoIterator<Item = String>) -> Result<Command, Usag
         }
         return parse_window(args).map(|(rate, world, save)| Command::Run(rate, world, save));
     }
-    match args.as_slice() {
-        [flag, name] if flag == "--screenshot" => Scene::from_name(name)
-            .map(Command::Screenshot)
+    let screenshot = |name: &str, hosted| {
+        Scene::from_name(name)
+            .map(|scene| Command::Screenshot { scene, hosted })
             .ok_or_else(|| {
                 UsageError(format!(
                     "unknown scene {name:?}; the scenes are: {}",
                     Scene::names()
                 ))
-            }),
+            })
+    };
+    match args.as_slice() {
+        [flag, name] if flag == "--screenshot" => screenshot(name, false),
+        [flag, name, hosted] if flag == "--screenshot" && hosted == "--hosted" => {
+            screenshot(name, true)
+        }
         [flag] if flag == "--screenshot" => Err(UsageError(format!(
             "--screenshot expects a scene: {}",
             Scene::names()
         ))),
         _ => Err(UsageError(
-            "--screenshot takes only a scene and no other argument".to_owned(),
+            "--screenshot takes only a scene, `--hosted` after it, and no other argument"
+                .to_owned(),
         )),
     }
 }
 
-/// Renders `scene` and writes it to `<screenshot_dir()>/<scene>.png`,
-/// returning the path.
-fn take_screenshot(scene: Scene) -> Result<PathBuf, Box<dyn Error>> {
-    let image = hive::screenshot(scene.game(), &scene.spec())?;
+/// Renders `scene` and writes it to `<screenshot_dir()>/<scene>.png`, or with
+/// `hosted` `<scene>-hosted.png`, so that the two can be compared, returning
+/// the path.
+fn take_screenshot(scene: Scene, hosted: bool) -> Result<PathBuf, Box<dyn Error>> {
+    let (image, suffix) = if hosted {
+        let game = ModuleGame::new(&rebuild::module()?, scene.options())?;
+        (hive::screenshot(game, &scene.spec())?, "-hosted")
+    } else {
+        (hive::screenshot(scene.game(), &scene.spec())?, "")
+    };
     let png = image.to_png()?;
     let dir = screenshot_dir();
     fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("{}.png", scene.name()));
+    let path = dir.join(format!("{}{suffix}.png", scene.name()));
     fs::write(&path, png)?;
     Ok(path)
 }
@@ -464,6 +522,20 @@ fn window(tick_rate: TickRate, save: Option<SaveName>) -> Config {
         save,
         ..Config::default()
     }
+}
+
+/// Runs the window on the game `options` ask for: as a module that is built
+/// again as its sources change, where the engine hosts one, and linked into the
+/// program elsewhere.
+fn play(options: &Options, config: Config) -> Result<(), Box<dyn Error>> {
+    if hive::HOSTS_MODULES {
+        let (module, updates) = rebuild::window()?;
+        let game = ModuleGame::new(&module, options.clone())?;
+        hive::run_module(game, updates, config)?;
+    } else {
+        hive::run(create(options), config)?;
+    }
+    Ok(())
 }
 
 /// Writes `recording`, made at `rate`, to `path` and returns the number of
@@ -504,8 +576,7 @@ fn record(path: &Path) -> Result<(), Box<dyn Error>> {
 fn main() -> Result<(), Box<dyn Error>> {
     match parse_command(std::env::args().skip(1))? {
         Command::Run(tick_rate, world, save) => {
-            let game = create(&options(world, Opening::Window));
-            hive::run(game, window(tick_rate, save))?;
+            play(&options(world, Opening::Window), window(tick_rate, save))?;
         }
         Command::Benchmark { vertical } => {
             let (name, flight) = benchmark_flight(vertical);
@@ -515,8 +586,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             writeln!(std::io::stdout(), "flight: {name}\n{report}")?;
         }
         Command::Record(path) => record(&path)?,
-        Command::Screenshot(scene) => {
-            let path = take_screenshot(scene)?;
+        Command::Screenshot { scene, hosted } => {
+            let path = take_screenshot(scene, hosted)?;
             // The result of the command, on stdout for whoever runs it (an
             // agent opens this file); `println!` is linted against.
             writeln!(std::io::stdout(), "{}", path.display())?;
@@ -526,7 +597,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use hive::math::Vec3;
     use hive::{Button, Camera, Frame, PresentInput, Runner};
 
@@ -651,6 +722,32 @@ mod tests {
         );
     }
 
+    fn shot(scene: Scene) -> Command {
+        Command::Screenshot {
+            scene,
+            hosted: false,
+        }
+    }
+
+    #[test]
+    fn hosted_goes_after_the_scene_of_a_screenshot() {
+        assert_eq!(
+            parse_command(args(&["--screenshot", "editing", "--hosted"])).unwrap(),
+            Command::Screenshot {
+                scene: Scene::Editing,
+                hosted: true
+            }
+        );
+        for line in [
+            &["--hosted"][..],
+            &["--hosted", "--screenshot", "chunk"],
+            &["--screenshot", "--hosted"],
+            &["--screenshot", "chunk", "--hosted", "--hosted"],
+        ] {
+            assert!(parse_command(args(line)).is_err(), "{line:?}");
+        }
+    }
+
     #[test]
     fn command_line_picks_the_window_or_a_scene() {
         assert_eq!(
@@ -667,31 +764,31 @@ mod tests {
         );
         assert_eq!(
             parse_command(args(&["--screenshot", "chunk"])).unwrap(),
-            Command::Screenshot(Scene::Chunk)
+            shot(Scene::Chunk)
         );
         assert_eq!(
             parse_command(args(&["--screenshot", "panel"])).unwrap(),
-            Command::Screenshot(Scene::Panel)
+            shot(Scene::Panel)
         );
         assert_eq!(
             parse_command(args(&["--screenshot", "wireframe"])).unwrap(),
-            Command::Screenshot(Scene::Wireframe)
+            shot(Scene::Wireframe)
         );
         assert_eq!(
             parse_command(args(&["--screenshot", "xray"])).unwrap(),
-            Command::Screenshot(Scene::XRay)
+            shot(Scene::XRay)
         );
         assert_eq!(
             parse_command(args(&["--screenshot", "terrain"])).unwrap(),
-            Command::Screenshot(Scene::Terrain)
+            shot(Scene::Terrain)
         );
         assert_eq!(
             parse_command(args(&["--screenshot", "streaming"])).unwrap(),
-            Command::Screenshot(Scene::Streaming)
+            shot(Scene::Streaming)
         );
         assert_eq!(
             parse_command(args(&["--screenshot", "mountains"])).unwrap(),
-            Command::Screenshot(Scene::Mountains)
+            shot(Scene::Mountains)
         );
     }
 
@@ -795,6 +892,23 @@ mod tests {
             Screenshot {
                 save_status: Some(SaveStatus::Failed(SAVE_FAILURE.to_owned())),
                 ..sound
+            }
+        );
+    }
+
+    #[test]
+    fn the_reload_scene_is_the_panel_scene_with_a_failed_build() {
+        let (panel, reload) = (Scene::Panel.spec(), Scene::Reload.spec());
+        assert_eq!(panel.game_status, None);
+        let Some(GameStatus::Failed(why)) = reload.game_status.clone() else {
+            panic!("{:?}", reload.game_status);
+        };
+        assert!(why.starts_with("error[E0308]"), "{why}");
+        assert_eq!(
+            reload,
+            Screenshot {
+                game_status: Some(GameStatus::Failed(why)),
+                ..panel
             }
         );
     }
@@ -959,9 +1073,9 @@ mod tests {
     /// GPU tests of this binary take turns: many wgpu devices created at once
     /// intermittently deadlock on some machines (see `hive`'s screenshot
     /// tests, which guard the same way).
-    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(super) static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn shoot(scene: Scene) -> hive::Image {
+    pub(super) fn shoot(scene: Scene) -> hive::Image {
         let _turn = ONE_AT_A_TIME
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

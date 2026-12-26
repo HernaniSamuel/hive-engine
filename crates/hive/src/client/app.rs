@@ -465,17 +465,17 @@ impl<P: Program> App<P> {
     }
 
     /// Follows what arrived about a hosted game's module, between two ticks,
-    /// as a swap must be.
-    fn take_modules(&mut self, now: Instant) {
-        if let Some(hosting) = &mut self.hosting {
+    /// as a swap must be, and says whether it swapped one.
+    fn take_modules(&mut self, now: Instant) -> bool {
+        self.hosting.as_mut().is_some_and(|hosting| {
             hosting.modules.take(
                 now,
                 (hosting.hosted)(&mut self.runner),
                 &mut self.textures,
                 &mut self.audio,
                 self.renderer.as_mut(),
-            );
-        }
+            )
+        })
     }
 
     /// Ends the loop with `error`, shown to the user, to be returned by `run`.
@@ -589,7 +589,7 @@ impl<P: Program> App<P> {
         // briefly show over budget.
         self.reload_shaders();
         self.reload_textures();
-        self.take_modules(now);
+        let swapped = self.take_modules(now);
 
         // Before the ticks, so that they get the voice of this frame.
         self.audio
@@ -679,6 +679,15 @@ impl<P: Program> App<P> {
         // on. The gap to the next redraw is a frame time only if this one was
         // shown: a hidden loop wakes every `HIDDEN_FRAME_INTERVAL`.
         self.timer.end(&mut self.metrics, ticks, !self.hidden);
+        if swapped {
+            // All the swap held up: the ticks, the meshes and the wait to
+            // present included (ADR 0036, the M12a plan's 50 ms).
+            let held = Instant::now().saturating_duration_since(now);
+            log::info!(
+                "the frame of the swap took {:.1} ms",
+                held.as_secs_f64() * 1000.0
+            );
+        }
 
         if self.hidden {
             self.next_hidden_frame = Some(Instant::now() + HIDDEN_FRAME_INTERVAL);

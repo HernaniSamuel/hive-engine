@@ -7,7 +7,9 @@
 //! the world ([`WorldKind`]) and how it starts ([`Opening`]). [`Sandbox`] is
 //! the [`Game`]; [`Sandbox::benchmarking`] and [`Sandbox::recording_into`] give
 //! it a [`Flight`] to fly or a [`Recording`] to fill, which are not text and so
-//! are for a game linked into its launcher.
+//! are for a game linked into its launcher. With the feature `module`, the crate
+//! built for `wasm32-unknown-unknown` is the same game as a module the engine
+//! hosts, made by the same [`create`].
 //!
 //! # What it deliberately does not do
 //!
@@ -416,6 +418,9 @@ pub fn create(options: &Options) -> Sandbox {
         Opening::Collision => game.colliding(),
     }
 }
+
+#[cfg(feature = "module")]
+hive_api::module!(create);
 
 /// The game: a hue that advances one step per tick, and a camera that flies.
 #[derive(Debug)]

@@ -6,6 +6,8 @@
 #
 #   sh scripts/dist.sh          both builds below
 #   sh scripts/dist.sh native   target/dist/release/sandbox (.exe on Windows)
+#                               and the game's module, sandbox_game.wasm, which
+#                               goes beside it
 #   sh scripts/dist.sh web      target/dist/web, made by Trunk
 #
 # It fails if a path is left. The flags are not in the release profile's
@@ -74,7 +76,17 @@ native() {
     cargo build --release -p sandbox || return $?
     exe=target/dist/release/sandbox
     [ -f "$exe.exe" ] && exe=$exe.exe
-    search "$exe"
+    search "$exe" || return $?
+    module
+}
+
+# The game as the module the native program loads from beside it (ADR 0035).
+module() {
+    cargo build --release -p sandbox-game --features module \
+        --target wasm32-unknown-unknown || return $?
+    wasm=target/dist/release/sandbox_game.wasm
+    cp target/dist/wasm32-unknown-unknown/release/sandbox_game.wasm "$wasm" || return $?
+    search "$wasm"
 }
 
 web() {

@@ -226,6 +226,21 @@ Dependencies: `wasmtime` 48.0.12, no default features, `runtime`, `cranelift`, `
   - The sandbox changed only by `game_status: None` in its screenshot spec; `--hosted` and the scene `reload` are step 9's, so no reference image changed.
 
 ## 9. feat(sandbox): play the module and rebuild it on save
-- Status: todo
+- Status: done
 - Changes: the launcher's build, watch and options; `--hosted` for screenshots; the scene `reload`; `dist.sh` builds the module, puts it beside the program and searches it for paths too; README, CLAUDE.md (scenes), ARCHITECTURE.md.
 - Tests: linked against hosted over 300 ticks; the watcher on a temporary directory (a save, a half-written file, a deleted one); the build of a module that does not compile gives cargo's errors.
+- Decisions:
+  - `rebuild.rs` holds the whole of where the module comes from: the build, the watcher thread, loading the file beside the program and the trimming; `main.rs` only chooses linked or hosted (`play`, by `HOSTS_MODULES`).
+  - "Under `cargo run`" is `CARGO_MANIFEST_DIR` set at run time and a `../sandbox-game/Cargo.toml` from it, so another project's variable falls to the file beside the program. The target directory is the grandparent of the program, and the profile its parent's name (`debug` is `dev`). Cargo is `$CARGO`, the own cargo of the toolchain that ran the launcher, run in the game's directory so that the `.cargo/config` files of its workspace apply (from the review).
+  - Cargo's stderr is passed on line by line, so a first build of some length shows progress, and kept for the panel. A first build that fails prints it and ends with a one-line error.
+  - `sandbox-game` has `crate-type = ["cdylib", "rlib"]`, which the Design's `cargo build` needs; native builds make a small library nothing loads. The gate's `clippy-wasm` also checks the game with the feature.
+  - The watcher leaves out names that start with `.` or end with `~` (editors' swap and backup files, which change as one types), and takes the look before the first build as built. The time of a save is the newest time of a file that changed; a deletion alone has none and counts from the look that saw it, as does a file renamed or copied in with a date more than a minute older than that look (from the review): a real save is seen within a look or a build.
+  - The panel gets rustc's first error up to its blank line, at most 12 lines (about an error with its notes), and `(the terminal has the whole output)`.
+  - The launcher writes its two times (to the build's start and to its end, from the save) to stderr: it has no logger, and `log` would be a new dependency of it. With the engine's swap and frame times they give the time to playing.
+  - Step 8's swap time left out the meshes, so the window also logs the time of the whole frame that swapped (`Modules::take` now says whether it swapped): ticks, meshes and the wait to present included.
+  - `--hosted` writes `<scene>-hosted.png`, so that both pictures stay to be compared, and goes right after the scene. The pictures are not byte-equal everywhere: `editing` differs in 32 of 921 600 pixels, on edges of faces, the module's `sin` and `atan2` not being the system's (`terrain` is equal). The test allows one pixel in a thousand. Accepted by the owner.
+  - The scene `reload` passes a written-out cargo output through the same trimming as a real one.
+  - The 300-tick test (`hosted_tests.rs`, in the launcher, which has the game and the engine) plays the window's terrain at view distance 4, loading every chunk before each next tick so that both runs see the same world, and compares the blocks within 9 of every place the camera was.
+  - The tests build the real game in the test's profile; the failing build is a two-file crate named `sandbox-game` in a temporary directory. The same crate, a `cdylib`, drives `watch` through a failed build, a mended one and the receiver gone, and an empty module of 8 bytes stands for the file beside the program (from the review).
+  - Measured on the development machine (Windows, RTX 3060, `cargo run`'s dev profile, terrain, four swaps and two more around a panic): the build started 0.31 to 0.48 s after the save and ended 1.38 to 1.68 s after it; the swap took 3.1 to 4.0 ms and its whole frame 9.6 to 15.7 ms (budgets 5 s and 50 ms). The release build of `dist.sh` watches nothing, so it has no such times.
+  - CLAUDE.md's scenes (`reload`, `--hosted`) were written by the main session, with the owner's word.
