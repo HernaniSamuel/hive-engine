@@ -15,6 +15,7 @@ const BUFFER: &str = "hive_buffer";
 
 /// A compiled module, which any number of [`Instance`]s can run. It can be
 /// compiled off the thread that runs it.
+#[derive(Clone, Debug)]
 pub struct Module(wasmtime::Module);
 
 impl Module {

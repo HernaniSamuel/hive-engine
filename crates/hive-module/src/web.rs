@@ -7,6 +7,7 @@ use std::marker::PhantomData;
 use crate::{Imports, ModuleError};
 
 /// A compiled module. The web build cannot make one yet.
+#[derive(Clone, Debug)]
 pub struct Module(Infallible);
 
 impl Module {

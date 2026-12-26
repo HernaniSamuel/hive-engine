@@ -115,7 +115,11 @@
 //!   textures right after `init` and fail with the name of one that cannot be
 //!   used ([`TextureError`]). [`benchmark`](benchmark()) (desktop only) is
 //!   `run` measured: it closes by itself and returns the frame times in a
-//!   [`BenchmarkReport`].
+//!   [`BenchmarkReport`]. [`run_module`] is `run` for a [`ModuleGame`]: it
+//!   takes the [`ModuleUpdate`]s of whoever builds the module and swaps it
+//!   between two ticks with its textures and sounds (ADR 0036), saying what
+//!   happened on the panel's group `game` ([`GameStatus`]); [`screenshot`]
+//!   runs a hosted game too.
 //!
 //! # What it deliberately does not do
 //!
@@ -166,8 +170,9 @@ mod world;
 
 #[cfg(feature = "client")]
 pub use client::{
-    Benchmark, BenchmarkReport, ChunkDrawing, Config, Image, RunError, SaveStatus, Screenshot,
-    ScreenshotError, SlowFrame, Wireframe, benchmark, run, screenshot,
+    Benchmark, BenchmarkReport, ChunkDrawing, Config, GameStatus, Image, ModuleUpdate, RunError,
+    SaveStatus, Screenshot, ScreenshotError, SlowFrame, Wireframe, benchmark, run, run_module,
+    screenshot,
 };
 pub use clock::FixedClock;
 pub use collector::InputCollector;

@@ -114,7 +114,7 @@ impl<P: Program> Simulation<P> {
         has_state: bool,
     ) -> Result<Self, OpenError> {
         let known = KnownNames::default();
-        let declared = game.start(rate, &known).map_err(Into::into)?;
+        let declared = game.start(rate, &known).map_err(Into::<OpenError>::into)?;
         let mut blocks = convert::registry(&known, &declared.textures, &declared.blocks)
             .map_err(OpenError::Setup)?;
         convert::add_saved_blocks(&mut blocks, save.block_names()).map_err(OpenError::Save)?;
@@ -123,13 +123,13 @@ impl<P: Program> Simulation<P> {
             simulation
                 .game
                 .give_state(save.state().0)
-                .map_err(Into::into)?
+                .map_err(Into::<OpenError>::into)?
                 .map_err(OpenError::Game)?;
         }
         simulation
             .game
             .start_state(&mut simulation.state)
-            .map_err(Into::into)?;
+            .map_err(Into::<OpenError>::into)?;
         simulation.world.open_save(save);
         Ok(simulation)
     }

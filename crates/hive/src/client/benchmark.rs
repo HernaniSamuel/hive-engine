@@ -19,7 +19,7 @@ use hive_platform::IS_WEB;
 use hive_platform::time::Instant;
 
 use super::panel::FRAME;
-use super::{Config, RunError, fatal, start};
+use super::{Config, Mode, RunError, fatal, start};
 use crate::{Game, Tick, TickRate};
 
 /// How many of the slowest frames a report lists.
@@ -296,7 +296,7 @@ pub fn benchmark<G: Game>(game: G, benchmark: &Benchmark) -> Result<BenchmarkRep
         hot_reload: false,
         save: None,
     };
-    start(game, config, Some(Rc::clone(&run)))?;
+    start(game, config, Mode::Benchmark(Rc::clone(&run)))?;
     // Bound first, to end the borrow before `run` is dropped.
     let report = run.borrow().report();
     report.ok_or_else(|| fatal(RunError::Interrupted))

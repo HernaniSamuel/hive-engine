@@ -17,6 +17,9 @@
 //! With a save it has [`Saving`] write it after the ticks of each frame, when
 //! the loop falls asleep or the window is hidden, and when the loop ends.
 //!
+//! With a hosted game it follows the updates of its module at the start of a
+//! frame ([`Modules`](super::modules::Modules)).
+//!
 //! With hot reload on it watches the files of the shaders and of the game's
 //! textures, and hands a saved one to the renderer before the next frame.
 
@@ -60,6 +63,7 @@ use super::debug::{
 };
 use super::drawing::ChunkSettings;
 use super::history::FrameSettings;
+use super::modules::Hosting;
 use super::panel::{JOBS, PRESENT, RENDER, ReloadFailures, SAVE, SIM};
 use super::saving::Saving;
 use super::scene::scene_of;
@@ -67,7 +71,7 @@ use super::stats::FrameStats;
 use super::textures;
 use super::{RunError, UserEvent};
 use crate::math::Vec2;
-use crate::{Frame, Game, Runner, TextureDef, TickRate};
+use crate::{Frame, Program, Runner, TextureDef, TickRate};
 
 /// How long a window that reports itself as hidden waits between frames, when
 /// the platform sends no `Occluded` event (Windows, Wayland) and only the
@@ -238,8 +242,8 @@ pub(super) struct Assets {
 
 /// The state of the app loop. Created before the event loop runs; the window
 /// and the renderer arrive later, from `resumed` and a user event.
-pub(super) struct App<G: Game> {
-    runner: Runner<G>,
+pub(super) struct App<P: Program> {
+    runner: Runner<P>,
     title: String,
     proxy: EventLoopProxy<UserEvent>,
     /// Where a fatal error goes for `run` to return it (native).
@@ -308,11 +312,13 @@ pub(super) struct App<G: Game> {
     benchmark: Option<Rc<RefCell<BenchmarkRun>>>,
     /// The game's save; `None` when it names none.
     saving: Option<Saving>,
+    /// The modules of a hosted game; `None` for a linked one.
+    hosting: Option<Hosting<P>>,
 }
 
-impl<G: Game> App<G> {
+impl<P: Program> App<P> {
     pub(super) fn new(
-        runner: Runner<G>,
+        runner: Runner<P>,
         assets: Assets,
         title: String,
         proxy: EventLoopProxy<UserEvent>,
@@ -362,7 +368,13 @@ impl<G: Game> App<G> {
             texture_errors: ReloadFailures::default(),
             benchmark: None,
             saving: None,
+            hosting: None,
         }
+    }
+
+    /// Makes the loop take the modules of `hosting`, before the loop starts.
+    pub(super) fn host(&mut self, hosting: Hosting<P>) {
+        self.hosting = Some(hosting);
     }
 
     /// Makes this run a benchmark, before the loop starts: vsync and the panel
@@ -449,6 +461,20 @@ impl<G: Game> App<G> {
         };
         if watch.reload(Instant::now(), &mut self.textures, &mut self.texture_errors) {
             renderer.set_block_textures(&self.textures);
+        }
+    }
+
+    /// Follows what arrived about a hosted game's module, between two ticks,
+    /// as a swap must be.
+    fn take_modules(&mut self, now: Instant) {
+        if let Some(hosting) = &mut self.hosting {
+            hosting.modules.take(
+                now,
+                (hosting.hosted)(&mut self.runner),
+                &mut self.textures,
+                &mut self.audio,
+                self.renderer.as_mut(),
+            );
         }
     }
 
@@ -563,6 +589,7 @@ impl<G: Game> App<G> {
         // briefly show over budget.
         self.reload_shaders();
         self.reload_textures();
+        self.take_modules(now);
 
         // Before the ticks, so that they get the voice of this frame.
         self.audio
@@ -579,6 +606,10 @@ impl<G: Game> App<G> {
         let stopwatch = Stopwatch::start();
         self.runner.present(&mut self.frame);
         self.metrics.record(PRESENT, stopwatch.elapsed());
+        // After the ticks, the save and `present`, any of which may fail.
+        if let Some(hosting) = &mut self.hosting {
+            hosting.modules.observe(self.runner.fault());
+        }
         self.audio.frame(
             now,
             &mut self.runner,
@@ -684,6 +715,7 @@ impl<G: Game> App<G> {
             .saving
             .as_ref()
             .and_then(|saving| saving.status(Instant::now()));
+        let paused = self.runner.fault().is_some();
         let mut settings: [&mut dyn Settings; 5] = [
             &mut self.render_settings,
             &mut self.chunk_settings,
@@ -705,10 +737,11 @@ impl<G: Game> App<G> {
                 // As the last frame left it: this frame's update of it comes
                 // after the panel.
                 chunks: &self.chunk_cache,
+                game: self.hosting.as_ref().map(|h| h.modules.status()),
                 save: self
                     .saving
                     .as_mut()
-                    .map(|saving| saving.panel(status.as_ref())),
+                    .map(|saving| saving.panel(status.as_ref(), paused)),
             },
         );
         state.handle_platform_output(window, std::mem::take(&mut frame.platform_output));
@@ -869,7 +902,7 @@ impl<G: Game> App<G> {
     }
 }
 
-impl<G: Game> ApplicationHandler<UserEvent> for App<G> {
+impl<P: Program> ApplicationHandler<UserEvent> for App<P> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         // Only the first `resumed` makes a window; later ones (a platform
         // that suspends and resumes) keep it.

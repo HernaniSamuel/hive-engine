@@ -208,9 +208,22 @@ Dependencies: `wasmtime` 48.0.12, no default features, `runtime`, `cranelift`, `
   - Nothing is drawn differently until the window calls a reload (step 8), so no screenshot was taken and no reference image changed. Contract 6 and the entry points of ARCHITECTURE.md describe the swap.
 
 ## 8. feat(hive): open a window on a module and take new ones
-- Status: todo
+- Status: done
 - Changes: `run_module`, `ModuleUpdate`, the panel's group `game`, `Screenshot::game_status`, textures and sounds replaced on a reload; ARCHITECTURE.md.
 - Tests: textures redrawn at another size with one removed, whose layer turns magenta; the updates' effect on the app's state without a window; the panel's line for each state; a hosted screenshot equals the linked one.
+- Decisions:
+  - `ModuleUpdate`, `GameStatus` and what follows the updates are in `client/modules.rs`. `Modules` touches no window (the renderer is an `Option`), so the tests drive it. The app stays generic over its game: `Hosting` holds the `Modules` and the identity function that shows its `Runner<P>` as a `Runner<ModuleGame>`; `start` and `launch` take a `Mode` (play, benchmark, hosted).
+  - `GameStatus` is public, for `Screenshot::game_status`: `Running`, `Building`, `Reloaded`, `Failed(why)` and `Paused(why)`. The group shows one line, the last thing that happened: a fault becomes the status when first seen, and a build or swap after it takes its place, so a failed build of the fix shows while the game is still paused. A module refused while paused keeps its reason on screen.
+  - The group `game` is at the top of the panel, not under `Settings`, where the panel scrolls it out of sight (the panel already needs a taller picture for `audio`). A long compiler output wraps and pushes the rest down; trimming it is the launcher's (step 9).
+  - While paused, the group `save` says `paused: nothing is being saved` in place of the last save's line (`SavePanel::paused`, not a new `SaveStatus`, which says how a save went).
+  - Every update that arrived is followed in order, so two ready modules are two swaps. None is taken while the loop sleeps; they wait in the channel.
+  - The log times each swap, from taking the module to the textures uploaded, and says how long after its `Building` it was. The time from saving a file is only known to the launcher, which logs its part in step 9. The mesh cache's own rebuild comes later in that frame and is not in the figure.
+  - `Reload` gained what the client checks between the halves: the textures, the ids of those no longer declared, and the sounds. `textures::decode_reload` takes the new size from the first declared texture, or keeps the running array's if none is declared; a dropped texture keeps its picture if it has that size, else it is magenta. `TextureImage::side` was added to `hive-assets` for it.
+  - Replaced clips are kept in `Audio` until no voice plays, then freed, so the mixer's thread frees none (`hive-audio`'s invariant); with no output they are freed at once.
+  - `RunError::Module` and `ScreenshotError::Module` are new, a hosted game's refused declaration still being `Setup`. A module that fails in a tick or `present` of a screenshot is that error, since the picture would be black and pass for a result. A save opened with a module that fails is `Module`, not `Save`. `Program`'s `StartError` is now also `Into<GameFault>`, for these two.
+  - `Module` is `Clone` and `Debug` (`hive-module`), for `ModuleUpdate`'s `Debug` and so that the tests send one compiled module many times.
+  - The module fixture gained `name=hex` entries in `textures` and `sounds`, so the client can decode them, an empty `sounds` for none, and `camera`. The hosted screenshot has no terrain: what a tick can write in a streamed world depends on when its chunks arrive.
+  - The sandbox changed only by `game_status: None` in its screenshot spec; `--hosted` and the scene `reload` are step 9's, so no reference image changed.
 
 ## 9. feat(sandbox): play the module and rebuild it on save
 - Status: todo

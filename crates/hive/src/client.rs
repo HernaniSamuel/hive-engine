@@ -49,6 +49,10 @@
 //! and written by itself while it runs ([`saving`], ADR 0032); the panel's
 //! group `save` sets how often and says how it went.
 //!
+//! [`run_module`] is the same loop for a game hosted as a module, which takes
+//! new modules while it runs ([`modules`], ADR 0036): the swap, the textures
+//! and sounds it brings, and the panel's group `game`.
+//!
 //! [`benchmark`](benchmark()) is the same loop with frames measured and the
 //! window closed by itself ([`benchmark`](mod@benchmark), desktop only).
 
@@ -64,6 +68,7 @@ mod devices;
 mod drawing;
 mod history;
 mod map;
+mod modules;
 mod panel;
 mod saving;
 mod scene;
@@ -76,6 +81,7 @@ use std::cell::RefCell;
 use std::error::Error;
 use std::fmt;
 use std::rc::Rc;
+use std::sync::mpsc::Receiver;
 
 use hive_assets::{SoundError, TextureError};
 use hive_platform::IS_WEB;
@@ -87,10 +93,12 @@ use hive_render::{RenderError, Renderer};
 pub use benchmark::{Benchmark, BenchmarkReport, SlowFrame, benchmark};
 pub use drawing::ChunkDrawing;
 pub use hive_render::Wireframe;
+pub use modules::{GameStatus, ModuleUpdate};
 pub use saving::SaveStatus;
 pub use screenshot::{Image, Screenshot, ScreenshotError, screenshot};
 
-use crate::{Game, Runner, SetupError, TickRate};
+use crate::{Game, GameFault, ModuleGame, Program, Runner, SetupError, TickRate};
+use modules::{Hosting, Modules};
 
 /// How [`run`] opens the window and ticks the game.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,6 +144,8 @@ impl Default for Config {
 pub enum RunError {
     /// The game's `init` was refused ([`SetupError`]).
     Setup(SetupError),
+    /// The module of a hosted game did not start ([`run_module`]).
+    Module(GameFault),
     /// A texture the game declared cannot be used: not a PNG that can be a
     /// texture, or of another size than the others.
     Texture {
@@ -178,6 +188,7 @@ impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Setup(e) => write!(f, "the game could not start: {e}"),
+            Self::Module(fault) => write!(f, "the game's module could not start: {fault}"),
             Self::Texture { name, error } => {
                 write!(f, "the texture {name:?} cannot be used: {error}")
             }
@@ -205,6 +216,7 @@ impl Error for RunError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Setup(e) => Some(e),
+            Self::Module(fault) => Some(fault),
             Self::Texture { error, .. } => Some(error),
             Self::Sound { error, .. } => Some(error),
             Self::Window(e) => Some(e.as_ref()),
@@ -212,6 +224,26 @@ impl Error for RunError {
             Self::Unsupported | Self::WindowSize { .. } | Self::Interrupted | Self::Save(_) => None,
         }
     }
+}
+
+impl RunError {
+    /// Why a game did not start: a linked game's error, or a hosted game's,
+    /// whose refused declarations are a linked game's error too.
+    fn start(fault: impl Into<GameFault>) -> Self {
+        match fault.into() {
+            GameFault::Setup(error) => Self::Setup(error),
+            fault => Self::Module(fault),
+        }
+    }
+}
+
+/// What the loop does besides playing.
+enum Mode<P: Program> {
+    Play,
+    /// Measure the frames and close by itself.
+    Benchmark(Rc<RefCell<benchmark::BenchmarkRun>>),
+    /// Take new modules of the hosted game.
+    Hosted(Hosting<P>),
 }
 
 /// What the app receives from outside the window's own events.
@@ -262,20 +294,48 @@ enum UserEvent {
 /// (native only, after the window closed). The
 /// error is also shown with `hive_platform::window::show_fatal_error`.
 pub fn run<G: Game>(game: G, config: Config) -> Result<(), RunError> {
-    start(game, config, None)
+    start(game, config, Mode::Play)
 }
 
-/// [`run`], measured by `benchmark` when there is one.
-fn start<G: Game>(
-    game: G,
+/// [`run`] for a game hosted as a module (ADR 0035), which takes the
+/// [`ModuleUpdate`]s that `updates` carries while it runs.
+///
+/// Each update is followed at the start of a frame, between two ticks. A
+/// [`ModuleUpdate::Ready`] module replaces the running one and keeps the world
+/// ([`Runner::reload`]), its textures and sounds in the place of the old ones:
+/// a texture no longer declared keeps its layer, as solid magenta if the new
+/// ones have another size, and the sounds under way finish. A module that
+/// cannot be used, one of its textures or sounds included, leaves the old one
+/// running. A module that fails while it runs pauses the game, with the last
+/// picture, until another is taken; nothing is saved meanwhile. The panel's
+/// group `game` and the log say what happened, with how long a swap held the
+/// frame.
+///
+/// # Errors
+///
+/// Those of [`run`], and [`RunError::Module`] if the first module does not
+/// start; a module that only declares something refused is
+/// [`RunError::Setup`], as a linked game is. Both, like a bad texture or
+/// sound, come before any window.
+pub fn run_module(
+    game: ModuleGame,
+    updates: Receiver<ModuleUpdate>,
     config: Config,
-    benchmark: Option<Rc<RefCell<benchmark::BenchmarkRun>>>,
 ) -> Result<(), RunError> {
+    let hosting = Hosting {
+        modules: Modules::new(updates),
+        hosted: |runner| runner,
+    };
+    start(game, config, Mode::Hosted(hosting))
+}
+
+/// [`run`], as `mode` says.
+fn start<P: Program>(game: P, config: Config, mode: Mode<P>) -> Result<(), RunError> {
     hive_platform::init_logging();
 
     let Some(name) = config.save.clone() else {
-        let runner = Runner::new(game, config.tick_rate).map_err(|e| fatal(RunError::Setup(e)))?;
-        return launch(runner, None, config, benchmark);
+        let runner = Runner::new(game, config.tick_rate).map_err(|e| fatal(RunError::start(e)))?;
+        return launch(runner, None, config, mode);
     };
     let opening = saving::open(game, config.tick_rate, name);
     if IS_WEB {
@@ -285,7 +345,7 @@ fn start<G: Game>(
             let _ = opening
                 .await
                 .map_err(fatal)
-                .and_then(|(runner, saving)| launch(runner, Some(saving), config, benchmark));
+                .and_then(|(runner, saving)| launch(runner, Some(saving), config, mode));
         });
         return Ok(());
     }
@@ -293,16 +353,16 @@ fn start<G: Game>(
     let (runner, saving) = block_on(opening)
         .unwrap_or(Err(RunError::Unsupported))
         .map_err(fatal)?;
-    launch(runner, Some(saving), config, benchmark)
+    launch(runner, Some(saving), config, mode)
 }
 
 /// The rest of [`start`], with the game ready to tick: decodes its assets and
 /// runs the window.
-fn launch<G: Game>(
-    runner: Runner<G>,
+fn launch<P: Program>(
+    runner: Runner<P>,
     saving: Option<saving::Saving>,
     config: Config,
-    benchmark: Option<Rc<RefCell<benchmark::BenchmarkRun>>>,
+    mode: Mode<P>,
 ) -> Result<(), RunError> {
     let textures = textures::decode(runner.textures())
         .map_err(|(name, error)| fatal(RunError::Texture { name, error }))?;
@@ -328,8 +388,10 @@ fn launch<G: Game>(
     if let Some(saving) = saving {
         app.keep(saving);
     }
-    if let Some(benchmark) = benchmark {
-        app.measure(benchmark);
+    match mode {
+        Mode::Play => {}
+        Mode::Benchmark(run) => app.measure(run),
+        Mode::Hosted(hosting) => app.host(hosting),
     }
     run_event_loop(event_loop, app).map_err(|e| fatal(RunError::Window(Box::new(e))))?;
     // The binding ends the borrow before `failure` is dropped.
@@ -381,6 +443,22 @@ mod tests {
             }
             other => panic!("expected Texture, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn run_module_stops_at_a_first_module_that_does_not_start() {
+        use crate::module_game::tests::game;
+
+        let (_send, updates) = std::sync::mpsc::channel();
+        let error = run_module(game(&[("panic", "init")]), updates, Config::default());
+        assert!(
+            matches!(error, Err(RunError::Module(GameFault::Panic(_)))),
+            "{error:?}"
+        );
+        // What it declares is refused as a linked game's is.
+        let (_send, updates) = std::sync::mpsc::channel();
+        let error = run_module(game(&[("refuse", "init")]), updates, Config::default());
+        assert!(matches!(error, Err(RunError::Setup(_))), "{error:?}");
     }
 
     struct BrokenSound;

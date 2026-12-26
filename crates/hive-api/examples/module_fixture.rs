@@ -7,8 +7,9 @@
 //! | Name | Text |
 //! |---|---|
 //! | `blocks` | the names of the blocks, with commas, each with `@` and the name of its texture if it has one; default `fixture:stone` |
-//! | `textures` | the names of the textures, with commas; default none |
-//! | `sounds` | the names of the sounds, with commas, the first being the one played; default `fixture:step` |
+//! | `textures` | the names of the textures, with commas, each with `=` and the hexadecimal bytes of its file if it is to be decoded; default none |
+//! | `sounds` | the names of the sounds, as `textures` has them, the first being the one played; empty for none; default `fixture:step` |
+//! | `camera` | `x,y,z`: where `present` puts the camera |
 //! | `speed` | `min,max,default` of the parameter `fixture:speed`; default `0,4,1` |
 //! | `calls` | the calls to the engine of each tick, default 6 |
 //! | `terrain` | any: each tick also streams a flat terrain, of the block of this name or else the first |
@@ -73,6 +74,19 @@ pub fn create(options: &Options) -> Fixture {
     };
     fixture.fail("create");
     fixture
+}
+
+/// The name of an entry of `textures` or `sounds`, and the bytes of its file
+/// if it gives them.
+fn asset(entry: &str) -> (&str, Option<Vec<u8>>) {
+    let Some((name, hex)) = entry.split_once('=') else {
+        return (entry, None);
+    };
+    let bytes = (0..hex.len() / 2)
+        .filter_map(|at| hex.get(2 * at..2 * at + 2))
+        .filter_map(|byte| u8::from_str_radix(byte, 16).ok())
+        .collect();
+    (name, Some(bytes))
 }
 
 impl Fixture {
@@ -161,10 +175,11 @@ impl Game for Fixture {
         self.speed = default;
         let mut textures = Vec::new();
         if let Some(names) = self.options.get("textures") {
-            for name in names.split(',') {
+            for entry in names.split(',') {
+                let (name, file) = asset(entry);
                 let id = setup.texture(&TextureDef {
                     name: name.to_owned(),
-                    png: name.as_bytes().to_vec(),
+                    png: file.unwrap_or_else(|| name.as_bytes().to_vec()),
                     path: None,
                 })?;
                 textures.push((name, id));
@@ -181,10 +196,11 @@ impl Game for Fixture {
             self.blocks.push(setup.block(&def)?);
         }
         let names = self.options.get("sounds").unwrap_or("fixture:step");
-        for name in names.split(',') {
+        for entry in names.split(',').filter(|entry| !entry.is_empty()) {
+            let (name, file) = asset(entry);
             let id = setup.sound(&SoundDef {
                 name: name.to_owned(),
-                wav: Vec::new(),
+                wav: file.unwrap_or_default(),
             })?;
             self.sound.get_or_insert(id);
         }
@@ -247,6 +263,10 @@ impl Game for Fixture {
     fn present(&self, input: &PresentInput, frame: &mut Frame) {
         self.fail("present");
         frame.clear_color.r = input.alpha;
+        if let Some(position) = self.options.get("camera") {
+            let mut parts = position.split(',').map(|part| part.parse().unwrap_or(0.0));
+            frame.camera.position = Vec3::from_array([(); 3].map(|()| parts.next().unwrap_or(0.0)));
+        }
         frame.cubes.push(Cube {
             center: Vec3::new(self.ticks as f32, self.jumps as f32, self.refused as f32),
             size: self.speed,

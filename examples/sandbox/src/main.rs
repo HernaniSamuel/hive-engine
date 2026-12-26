@@ -345,6 +345,7 @@ impl Scene {
             collision_boxes: self == Self::Collision,
             save_status: (self == Self::Saving)
                 .then(|| SaveStatus::Failed(SAVE_FAILURE.to_owned())),
+            game_status: None,
         }
     }
 }

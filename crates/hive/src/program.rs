@@ -26,7 +26,11 @@ impl<T: Run> Program for T {}
 /// module, so it cannot be named, implemented or called outside this crate.
 pub trait Run: 'static {
     /// Why the game does not start.
-    type StartError: std::error::Error + From<SetupError> + Into<OpenError> + 'static;
+    type StartError: std::error::Error
+        + From<SetupError>
+        + Into<OpenError>
+        + Into<GameFault>
+        + 'static;
 
     /// [`Game::init`]: what the game declares, for a world that already has
     /// the blocks and textures of `known` (none, unless a reload).

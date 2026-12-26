@@ -20,12 +20,21 @@ mod build;
 // The fixture is written to be a crate of its own.
 #[allow(unreachable_pub)]
 #[path = "../../../hive-api/examples/module_fixture.rs"]
-mod fixture;
+pub(crate) mod fixture;
 
 /// The fixture, built once for all the tests.
-fn module() -> &'static Module {
+pub(crate) fn module() -> &'static Module {
     static MODULE: OnceLock<Module> = OnceLock::new();
     MODULE.get_or_init(|| Module::compile(&build::wasm()).expect("the fixture compiles"))
+}
+
+/// A file as the fixture's options take it.
+#[cfg(feature = "client")]
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    })
 }
 
 /// The names and contents of the files `runner` saves.
@@ -37,13 +46,13 @@ fn files<P: Program>(runner: &mut Runner<P>) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
-fn options(pairs: &[(&str, &str)]) -> Options {
+pub(crate) fn options(pairs: &[(&str, &str)]) -> Options {
     pairs.iter().fold(Options::new(), |options, (name, text)| {
         options.with(name, text)
     })
 }
 
-fn game(pairs: &[(&str, &str)]) -> ModuleGame {
+pub(crate) fn game(pairs: &[(&str, &str)]) -> ModuleGame {
     ModuleGame::new(module(), options(pairs)).expect("the fixture instantiates")
 }
 

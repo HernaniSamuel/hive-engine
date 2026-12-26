@@ -143,8 +143,7 @@ Each is defined (in code, with docs) by the milestone listed.
    of ticks. A module that fails (`GameFault`: a panic, bytes that do not
    decode, an address outside its memory) pauses the game (`Runner::fault`,
    ADR 0036): no tick runs, `present` keeps the last picture and `save` gives
-   no files. One that fails as it starts stops it from starting. The window
-   runs linked games only, so far.
+   no files. One that fails as it starts stops it from starting.
 
    `Runner::reload` swaps the module of a hosted game (ADR 0036). The old state
    is saved (or, after a fault, the last one taken is used), the new module's
@@ -156,7 +155,23 @@ Each is defined (in code, with docs) by the milestone listed.
    world gets the new registry, the streaming too, and a number that tells the
    mesh cache to make its `BlockTable` again; chunks, edits and the stream stay.
    Parameters keep their values by name, held buttons and waiting sounds are
-   dropped. Nothing calls it in the window yet.
+   dropped.
+
+   The window takes new modules with `hive::run_module(game, updates, config)`
+   (`client/modules.rs`): `run` for a `ModuleGame`, with a channel of
+   `ModuleUpdate`s (`Building`, `Ready(Module)`, `Failed`) that whoever builds
+   the game sends. Updates are followed at the start of a frame. A swap runs the
+   two halves of `reload` with the new textures and sounds decoded between
+   them, so that a bad one refuses the module; then the textures are uploaded
+   again and the audio takes the new clips, keeping the old ones until no sound
+   plays. A texture no longer declared keeps its layer, as solid magenta if the
+   declared ones have another size. The panel's group `game`, at its top, shows
+   the last thing that happened (`GameStatus`: running, building, reloaded,
+   why a module was not taken, or why the game is paused), and the group `save`
+   says that nothing is being saved while it is paused. The log has the same,
+   with the time a swap held its frame. A first module that does not start ends
+   `run_module` with `RunError::Module` (`RunError::Setup` for a refused
+   declaration) before any window. No launcher calls it yet.
 
 ### Swappable implementations
 
@@ -259,7 +274,8 @@ says so; a save that is held, cannot be read or that the game cannot open ends
 `run` with `RunError::Save` and writes nothing. The panel also says when the
 terrain in view was edited with another generator version. The metric `save`
 is what saving took in a frame that saved. Benchmarks and screenshots open no
-save: `Screenshot::save_status` only draws the group with the line it is given.
+save: `Screenshot::save_status` only draws the group with the line it is given,
+as `Screenshot::game_status` does with the group `game`.
 
 ### Simulation and presentation
 
@@ -650,7 +666,8 @@ and Ctrl+Shift/Cmd+Option with I, J or C before they reach the canvas: the
 browser acts on them, and the game never sees them.
 
 **Screenshots.** `hive::screenshot(game, &Screenshot)` (`client` feature,
-desktop only) runs a game for exactly `ticks` ticks (`Runner::step`, so the
+desktop only) runs a `Program`, linked or hosted (a hosted one that fails is a
+`ScreenshotError::Module`, not a picture), for exactly `ticks` ticks (`Runner::step`, so the
 count does not depend on the tick rate), presents it with `alpha` 0 and no look,
 renders it into a `hive_render::Offscreen` (a device with no window) and returns
 an `Image` (RGBA8, sRGB, rows top to bottom; `to_png()` encodes it). It blocks
@@ -671,7 +688,8 @@ does not depend on the build profile, and `Screenshot::chunk_drawing` is the
 world of more than 8 chunks, as in the window). `Screenshot::collision_boxes`
 draws the collision boxes of the last tick (above), each where its move started,
 since `alpha` is 0. `Screenshot::save_status` adds the panel's group `save`
-with that line under it. `Screenshot::wireframe` (`Wireframe`,
+with that line under it, and `Screenshot::game_status` the group `game` with
+that line. `Screenshot::wireframe` (`Wireframe`,
 re-exported by `hive`) is applied the same way, so the edges of the triangles
 (`on`) and the hidden ones (`x-ray`) are in a picture only when the spec says.
 A test renders one world in the three modes and finds the pictures equal within
@@ -808,7 +826,8 @@ run their tests under Miri.
   side.
 - `hive::ModuleGame` (`crates/hive/src/module_game.rs`): a game hosted as a
   module; `program.rs` beside it is what a `Runner` calls, linked or hosted.
-  `simulation/reload.rs` is the swap of one module for another.
+  `simulation/reload.rs` is the swap of one module for another, and
+  `client/modules.rs` the window's side of it (`hive::run_module`).
   `crates/hive-api/examples/module_fixture.rs` is a module for their tests and
   for the benchmark `cargo bench -p hive --bench module`.
 - `hive_module::Instance` (`crates/hive-module/src/native.rs`): one running

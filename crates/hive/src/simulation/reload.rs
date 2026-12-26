@@ -3,7 +3,7 @@
 //! cannot puts it in.
 
 use std::cell::OnceCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use hive_api::KnownNames;
@@ -56,9 +56,31 @@ pub(crate) struct Reload {
     pub(crate) params: Vec<ParamDef>,
     /// By id: the old textures, redeclared or not, and then the new ones.
     textures: Vec<TextureDef>,
+    /// The ids of the textures the new module no longer declares.
+    dropped_textures: Vec<usize>,
     sounds: Vec<SoundDef>,
     /// The new module's own state, to continue from if it fails.
     state: Vec<u8>,
+}
+
+// What the client checks between the halves.
+#[cfg_attr(not(feature = "client"), allow(dead_code))]
+impl Reload {
+    /// The textures the world will have, by id.
+    pub(crate) fn textures(&self) -> &[TextureDef] {
+        &self.textures
+    }
+
+    /// The ids in [`textures`](Self::textures) of those the new module no
+    /// longer declares.
+    pub(crate) fn dropped_textures(&self) -> &[usize] {
+        &self.dropped_textures
+    }
+
+    /// The new module's sounds, by id.
+    pub(crate) fn sounds(&self) -> &[SoundDef] {
+        &self.sounds
+    }
 }
 
 /// `old`, which keeps its ids, with each texture as `declared` has it now, and
@@ -100,12 +122,19 @@ impl Simulation<ModuleGame> {
         game.give_state(&self.state)?.map_err(ReloadError::Game)?;
         let mut state = Vec::new();
         game.start_state(&mut state)?;
+        let kept: BTreeSet<&str> = declared.textures.iter().map(|t| &*t.name).collect();
+        let dropped_textures = (0..)
+            .zip(&self.textures)
+            .filter(|(_, texture)| !kept.contains(&*texture.name))
+            .map(|(id, _)| id)
+            .collect();
         Ok(Reload {
             game,
             blocks,
             actions: declared.actions,
             params: declared.params,
             textures: textures_by_id(&self.textures, declared.textures),
+            dropped_textures,
             sounds: declared.sounds,
             state,
         })

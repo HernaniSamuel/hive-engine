@@ -23,7 +23,7 @@ use hive_platform::time::Instant;
 
 use super::devices::{CaptureDevice, Devices, OutputDevice, Platform};
 use crate::math::Vec3;
-use crate::{Camera, Game, Loudness, Ray, Runner, SoundDef, SoundPlay, WorldPos, WorldState};
+use crate::{Camera, Loudness, Program, Ray, Runner, SoundDef, SoundPlay, WorldPos, WorldState};
 
 /// The least time between two attempts to open the output (the plan of M10a).
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);
@@ -212,6 +212,9 @@ pub(super) struct Audio<D: Devices = Platform> {
     output: Option<Output<D::Output>>,
     /// By the index of their [`SoundId`](crate::SoundId).
     clips: Vec<SoundClip>,
+    /// The clips of modules since replaced, kept while the mixer may still
+    /// play one of them.
+    retired: Vec<SoundClip>,
     room: Room,
     schedule: Schedule,
     /// Whether the loop is neither asleep nor hidden.
@@ -247,6 +250,7 @@ impl<D: Devices> Audio<D> {
             microphone: None,
             output: None,
             clips,
+            retired: Vec::new(),
             room: Room::default(),
             schedule: Schedule::new(),
             awake: true,
@@ -263,6 +267,22 @@ impl<D: Devices> Audio<D> {
         self.microphone = None;
         self.output = None;
         self.schedule.never();
+    }
+
+    /// Replaces the clips with those of a new module (ADR 0036). The sounds
+    /// under way finish: the old clips are kept until none plays, so that the
+    /// mixer frees none on its thread.
+    pub(super) fn replace_clips(&mut self, clips: Vec<SoundClip>) {
+        let old = std::mem::replace(&mut self.clips, clips);
+        if self.output.is_some() {
+            self.retired.extend(old);
+        }
+    }
+
+    /// The number of clips of the game, and of replaced ones still kept.
+    #[cfg(test)]
+    pub(super) fn clip_counts(&self) -> (usize, usize) {
+        (self.clips.len(), self.retired.len())
     }
 
     /// Opens the output now, if it may be.
@@ -314,11 +334,11 @@ impl<D: Devices> Audio<D> {
     /// A microphone that fails or is refused, an output that will never open
     /// and an output lost with the setting on log why and turn the setting off,
     /// so that no microphone goes live unasked (ADR 0029).
-    pub(super) fn listen<G: Game>(
+    pub(super) fn listen<P: Program>(
         &mut self,
         now: Instant,
         settings: &mut AudioSettings,
-        runner: &mut Runner<G>,
+        runner: &mut Runner<P>,
     ) {
         // Here and not only in `frame`, which runs later: no microphone is
         // opened on an output that is already gone.
@@ -394,10 +414,10 @@ impl<D: Devices> Audio<D> {
     /// Records [`AUDIO`], [`AUDIO_MIX`] (only if the device asked for samples
     /// since the last frame) and the gauges [`AUDIO_VOICES`] and
     /// [`AUDIO_VOICE`].
-    pub(super) fn frame<G: Game>(
+    pub(super) fn frame<P: Program>(
         &mut self,
         now: Instant,
-        runner: &mut Runner<G>,
+        runner: &mut Runner<P>,
         camera: &Camera,
         settings: AudioSettings,
         metrics: &mut Metrics,
@@ -448,6 +468,10 @@ impl<D: Devices> Audio<D> {
                 metrics.record(AUDIO_MIX, longest);
             }
             playing = output.voices.playing();
+        }
+        // A slot is freed after its clip is let go of.
+        if playing == 0 {
+            self.retired.clear();
         }
         metrics.gauge(AUDIO_VOICES, playing as u64);
         metrics.gauge(AUDIO_VOICE, (self.voice.get() * 100.0).round() as u64);
@@ -512,7 +536,9 @@ mod tests {
     use hive_world::{BlockProperties, RegistryBuilder};
 
     use super::*;
+    use crate::Game;
     use crate::convert::api_block;
+    use crate::math::Quat;
     use crate::{
         BlockId, Frame, PresentInput, Setup, SetupError, SoundId, TickInput, TickRate, World,
     };
@@ -818,7 +844,7 @@ mod tests {
     struct FakeOutput {
         fake: Rc<Fake>,
         /// Holds the mixer, as a stream does.
-        _fill: Fill,
+        fill: Fill,
     }
 
     struct FakeCapture(Rc<Fake>);
@@ -836,7 +862,7 @@ mod tests {
             }
             Ok(FakeOutput {
                 fake: Rc::clone(&self.0),
-                _fill: Box::new(make(48_000)),
+                fill: Box::new(make(48_000)),
             })
         }
 
@@ -975,6 +1001,35 @@ mod tests {
 
     fn close(voice: f32, level: f32) -> bool {
         (voice - level).abs() < 1e-3
+    }
+
+    #[test]
+    fn replaced_clips_are_kept_until_nothing_plays() {
+        let mut rig = Rig::new();
+        let clip = SoundClip::from_pcm16(&[1000; 100], 48_000).expect("a sound");
+        rig.audio.replace_clips(vec![clip.clone()]);
+        rig.audio.replace_clips(vec![clip.clone()]);
+        rig.frame();
+        assert_eq!(rig.audio.clip_counts(), (1, 0), "nothing was playing");
+        let hearing = Hearing {
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+        };
+        let output = rig.audio.output.as_mut().expect("open");
+        let settings = AudioSettings::default();
+        assert!(
+            output
+                .voices
+                .play(&clip, Vec3::ZERO, 1.0, 1.0, &hearing, &settings, |_| false)
+        );
+        rig.audio.replace_clips(Vec::new());
+        rig.frame();
+        assert_eq!(rig.audio.clip_counts(), (0, 1), "the sound is under way");
+        // The mixer plays it to its end.
+        let output = rig.audio.output.as_mut().expect("open");
+        (output.device.fill)(&mut [0.0; 1024], 2);
+        rig.frame();
+        assert_eq!(rig.audio.clip_counts(), (0, 0));
     }
 
     #[test]

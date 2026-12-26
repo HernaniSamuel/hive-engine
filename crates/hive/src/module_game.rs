@@ -297,4 +297,4 @@ impl Run for ModuleGame {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
