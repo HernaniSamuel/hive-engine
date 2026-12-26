@@ -18,6 +18,26 @@ that touches it (worldgen seeds, streaming, raycast, collision, saves, the
 Game API) keeps it possible, and its planner records how. The first to need a
 decision writes the ADR.
 
+**Intention: voxel structures that move.** A game or mod will turn a group of
+blocks into a body of its own (a ship, an airship, a lift) that moves, turns
+and collides, and whose blocks can still be walked on, broken and placed while
+it moves. It shares its base with dimensions: several spaces of voxels, not one
+world; a dimension is one joined to others by portals, a structure a small one
+with a position, a rotation and physics. The engine moves, collides, draws and
+lights them; the game decides what becomes one and how it behaves. Nothing
+builds this yet; each milestone that touches it (physics, meshing, the
+renderer, lighting, the voxels on the GPU, saves, the network, the Game API)
+avoids assuming a single grid aligned with the world, and its planner records
+how. The first to need a decision writes the ADR.
+
+**Intention: deep mods without patching the engine.** What Minecraft mods do by
+rewriting the game's code, a HIVE module does through the Game API (ADR 0003),
+so the API offers general building blocks, not one feature per mod. Two kinds
+of mod test its design: portals seen and walked through (Immersive Portals) and
+ships made of blocks (Valkyrien Skies). A planner who adds to the API asks
+whether it would serve them. An idea no building block covers needs a new
+operation in the engine. How several mods run together is decided after M12.
+
 **Intention: a world practically infinite in every direction**, up and down
 included: no artificial limit on height or depth, only that of the block
 coordinates. M8b removed the fixed range of heights that
@@ -165,6 +185,6 @@ Built on the rules of ADR 0004, followed since M0.
 *You see:* two windows, one on desktop and one in a browser, editing the
 same world, each seeing the other's changes.
 
-Later phases (modding beyond M12, portals across dimensions, tools, cancelling
-the echo of speakers in the microphone, ADR 0029) are added
-when phase 1 is done.
+Later phases (modding beyond M12, portals across dimensions, voxel structures
+that move, tools, cancelling the echo of speakers in the microphone, ADR 0029)
+are added when phase 1 is done.
