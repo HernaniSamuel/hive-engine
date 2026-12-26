@@ -328,9 +328,36 @@ Dependencies: none.
     said every scene has the cube, say so.
 
 ## 6. feat(sandbox): make the echo follow the material around
-- Status: todo
+- Status: done
 - Changes: `sandbox-game` (`echo.rs`, `lib.rs`, docs), the settings of each tick in
   `tests/script` and its transcript, ARCHITECTURE.md's "Where to start reading".
 - Tests: the first two "Done when"; no block around gives the engine's defaults; a magenta
   block counts 0.5; the settings are asked for while walking, flying and playing a flight.
   By hand: `node_times` before and after; the scenes of "You see".
+- Decisions:
+  - `echo.rs` holds `Echo`, whose only state is the hardness in force; it is given the blocks,
+    the camera's position and the tick's seconds, so that it shares nothing else with the game.
+    The position is where the tick ends, also in a flight and in the steps of the scene `editing`.
+  - A ray that starts inside a block, flying through a wall, hits that block and counts it: what
+    `World::raycast` does, with no special case.
+  - The three numbers asked for are written as (at hardness 0, what hardness 1 adds), and one
+    constant, `NEUTRAL`, is the plan's 0.5 for no hit, an unknown block and a new game.
+  - A magenta block is tested on the function that weighs a block, with the id after the game's
+    four: a test game cannot write a block it did not declare without a save made by another.
+  - The way between the rooms is tested flying through the walls, at 35 m/s with E for 3 ticks,
+    which is exactly the 14 m between the middles; walking takes seconds and hides the 0.5 s.
+    "All the way" is 15 ticks from the first tick whose level differs, both ways.
+  - The flight is tested in the terrain, F after walking on grass: a tick that asked nothing
+    would jump to the default, more than 0.1 away.
+  - That the mean is of the rays that hit alone is tested over the brick room's roof, where only
+    the ray down hits (from the review).
+  - `Played::settings` has all seven settings after each tick, so that one asked by mistake
+    differs too. The hosted and the linked game are compared exactly; the Node test also asserts
+    that the echo level took at least 5 values, so that the script compares something.
+  - README.md says that the echo follows the material and that its sliders move by themselves,
+    which steps 4 and 5 left for this step.
+  - `node_times`, median `Runner::step` of five runs each (Windows): 0.0115 ms before (0.0114 to
+    0.0116) and 0.0235 ms after (0.0222 to 0.0241), under the limit of 0.1 ms.
+  - The scenes: `rooms` shows 1.60, 1.30 and 0.50 on the echo's sliders; `sound` and `saving`
+    stay at the defaults, their view being outside the chunk; `terrain` and `editing`, linked
+    and hosted, are the same bytes as before the step.

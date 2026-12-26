@@ -111,6 +111,11 @@
 //! sounds are the WAV files in `assets/sounds/`, written by
 //! `scripts/make-sounds.mjs`.
 //!
+//! The echo follows the material around (`echo.rs`): on every tick the game
+//! asks the engine for a louder and longer one among stone and brick, and a
+//! duller one among dirt and grass (ADR 0038). The panel's sliders `echo
+//! level`, `echo shortest (s)` and `echo per metre (s)` show it.
+//!
 //! F plays the recorded flight of the terrain (`flight.rs`,
 //! `assets/flights/default.flight`) and stops it, leaving the camera there; it
 //! repeats from the start, and while it plays the movement keys and the mouse
@@ -119,6 +124,7 @@
 //! recorded flight once, or one computed in code ([`Flight::vertical`]), down
 //! through the ground and up into the sky. All use the terrain.
 
+mod echo;
 mod editing;
 mod flight;
 mod player;
@@ -136,6 +142,7 @@ use hive_api::{
     ParamId, PresentInput, RestoreError, Setup, SetupError, TickInput, TickRate, World,
 };
 
+use echo::Echo;
 use editing::{Editing, SCENE_STEPS, Step};
 pub use flight::{Flight, HOLD_TICKS, Recording};
 use flight::{Pilot, Pose};
@@ -498,6 +505,8 @@ pub struct Sandbox {
     editing: Option<Editing>,
     /// The footsteps and the beacon; `None` before `init`.
     sounds: Option<Sounds>,
+    /// The echo asked for, by the material around.
+    echo: Echo,
     /// What is left of the edits of the scene `editing`, one a tick; empty in
     /// the window and in the other scenes.
     script: &'static [Step],
@@ -548,6 +557,7 @@ impl Sandbox {
             }),
             editing: None,
             sounds: None,
+            echo: Echo::new(),
             script: &[],
             resumed: false,
         }
@@ -790,6 +800,11 @@ impl Game for Sandbox {
         // After the edits, so that a beacon whose block was broken goes on the
         // same tick.
         self.beacon(input, world);
+        // Last, so that it hears the blocks as this tick leaves them, from
+        // where the camera ends it.
+        if let Some(blocks) = self.blocks {
+            self.echo.tick(blocks, self.position, self.dt(), world);
+        }
     }
 
     fn save(&self, out: &mut Vec<u8>) {

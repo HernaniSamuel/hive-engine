@@ -4,7 +4,8 @@
 //! The engine saves the blocks and the parameters; here is the rest: where the
 //! player is and how it looks, the body, the hue, the pause and the
 //! interpolation, the chosen block and whether the shapes or the rooms were
-//! written. The beacon, a playing flight and the mouse capture are not saved.
+//! written. The beacon, a playing flight, the mouse capture and the echo in force
+//! are not saved.
 //!
 //! The bytes, version 1, numbers little-endian, a `bool` one byte, 0 or 1:
 //!

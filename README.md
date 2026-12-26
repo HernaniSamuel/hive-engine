@@ -61,7 +61,9 @@ them, and moving it back brings them again.
 You hear your steps, quicker when you run and different on stone, dirt, brick
 and grass, a louder one when you land from 2 m or more, and each block you break
 or place, from where it is. Sounds behind blocks are dull, and inside a hill
-they echo. T makes the targeted block tick once a second, until T again or the
+they echo, long and loud among stone and brick and dull among dirt: the game
+asks for it by the material around you, so the three sliders of the echo move by
+themselves, and one you drag stays where you put it, marked `*`. T makes the targeted block tick once a second, until T again or the
 block is gone: walk around it, and put a wall between. The panel's `audio` group
 has `volume`, `reverb` and `occlusion`; `game volume`, which only lowers
 `volume`; `muffled level` and `muffled cutoff (Hz)`, what a sound behind blocks

@@ -69,6 +69,7 @@ fn the_game_hosted_plays_as_the_game_linked() {
         );
     }
     assert_eq!(want.sounds, got.sounds);
+    assert_eq!(want.settings, got.settings);
     let mut edited = 0;
     let untouched = Runner::new(create(&options(WorldKind::Terrain, Opening::Window)), rate);
     let mut untouched = untouched.unwrap();
@@ -120,8 +121,8 @@ fn in_node(export: &str, release: bool) -> String {
 }
 
 /// The same module, script and reload on wasmtime and in Node give the same
-/// camera positions, sounds and save files, bit for bit: the engine's own math
-/// agrees too.
+/// camera positions, sounds, settings asked for and save files, bit for bit:
+/// the engine's own math agrees too.
 #[test]
 fn the_module_plays_in_node_as_on_wasmtime() {
     let module = fs::read(built_module_file(false)).unwrap();
@@ -130,6 +131,9 @@ fn the_module_plays_in_node_as_on_wasmtime() {
     // The script did what it is here to compare, and the reload kept the game:
     // the player went on from where it was.
     assert!(played.sounds.len() >= 10, "{} sounds", played.sounds.len());
+    // The echo moved: the first setting is the echo's level.
+    let levels: HashSet<u32> = played.settings.iter().map(|s| s[0].to_bits()).collect();
+    assert!(levels.len() >= 5, "{} levels of the echo", levels.len());
     assert!(
         files.iter().any(|file| file.name.starts_with("region.")),
         "no edit was saved: {files:?}"

@@ -1005,6 +1005,8 @@ run their tests under Miri.
   `sounds.rs` declares its sounds (`assets/sounds/`, written by
   `scripts/make-sounds.mjs`) and asks for them: the steps and landings of the
   walking player, the blocks broken and placed, and the beacon of T.
+  `echo.rs` casts six rays from the camera on every tick and asks for the echo
+  by the material they hit (`World::set_settings`, ADR 0038).
   `player.rs` walks and jumps the player's body with `World::move_box`
   (`walk`, a function of the body, the input and the tick), lands it on the
   ground and brings it to the camera; the window's terrain starts by landing,
