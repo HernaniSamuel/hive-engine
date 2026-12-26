@@ -161,9 +161,13 @@ or a benchmark, and is done when the new number beats it. Each shows its
 gain on the debug panel, and keeps the old implementation switchable for
 comparison.
 
+- [ ] **M13 Frustum culling.** Chunks wholly outside the camera's view are not drawn; today the renderer draws every chunk mesh it is given.
+  *You see:* the triangles and drawn chunks on the panel fall and rise as the camera turns, with the same picture; culling switched on and off live.
+
+Not numbered yet; each gets its number when it is chosen:
+
 - Binary greedy meshing
 - Packed vertex format (one `u32` per vertex)
-- Frustum culling
 - Palette-compressed chunk storage
 - Multi-draw indirect rendering
 - Level of detail for distant chunks
