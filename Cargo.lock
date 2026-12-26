@@ -2954,6 +2954,7 @@ version = "0.1.0"
 dependencies = [
  "hive",
  "sandbox-game",
+ "wasm-bindgen-cli-support",
 ]
 
 [[package]]
@@ -2962,6 +2963,7 @@ version = "0.1.0"
 dependencies = [
  "hive",
  "hive-api",
+ "wasm-bindgen",
 ]
 
 [[package]]

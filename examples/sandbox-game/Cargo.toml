@@ -25,3 +25,13 @@ hive-api = { path = "../../crates/hive-api" }
 [dev-dependencies]
 # The tests run the game in the engine. No window: the launcher's tests have it.
 hive = { path = "../../crates/hive", default-features = false }
+
+# The example `play_module`, which the launcher's tests run in Node.
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen.workspace = true
+
+# The engine and the module hosted in the browser's engine: built for `wasm32`
+# and run in Node by the launcher's tests.
+[[example]]
+name = "play_module"
+crate-type = ["cdylib"]

@@ -11,3 +11,7 @@ workspace = true
 [dependencies]
 hive = { path = "../../crates/hive" }
 sandbox-game = { path = "../sandbox-game" }
+
+# The tests run the engine and the game's module in Node too.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+wasm-bindgen-cli-support.workspace = true

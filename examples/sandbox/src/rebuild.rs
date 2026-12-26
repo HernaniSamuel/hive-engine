@@ -402,18 +402,42 @@ pub(crate) mod tests {
     pub(crate) fn built_module() -> Module {
         static MODULE: std::sync::OnceLock<Module> = std::sync::OnceLock::new();
         MODULE
-            .get_or_init(|| {
-                // `<target>/<profile>/deps/<test>`.
-                let exe = env::current_exe().unwrap();
-                let profile = exe.parent().unwrap().parent().unwrap();
-                let build = Build::find(
-                    Some(env!("CARGO_MANIFEST_DIR").into()),
-                    &profile.join("sandbox"),
-                )
-                .expect("the game is beside the launcher");
-                build.module().expect("the game's module builds")
-            })
+            .get_or_init(|| test_build().module().expect("the game's module builds"))
             .clone()
+    }
+
+    /// The build of a program in this test's target directory and profile.
+    fn test_build() -> Build {
+        // `<target>/<profile>/deps/<test>`.
+        let exe = env::current_exe().unwrap();
+        let profile = exe.parent().unwrap().parent().unwrap();
+        Build::find(
+            Some(env!("CARGO_MANIFEST_DIR").into()),
+            &profile.join("sandbox"),
+        )
+        .expect("the game is beside the launcher")
+    }
+
+    /// Cargo's target directory of this test.
+    pub(crate) fn target_dir() -> PathBuf {
+        test_build().target
+    }
+
+    /// The file of the game's module, built in release if `release`, else as
+    /// [`built_module`] builds it.
+    pub(crate) fn built_module_file(release: bool) -> PathBuf {
+        let mut build = test_build();
+        if release {
+            "release".clone_into(&mut build.profile_dir);
+            build.module().expect("the game's module builds");
+        } else {
+            built_module();
+        }
+        build
+            .target
+            .join(TARGET)
+            .join(&build.profile_dir)
+            .join(FILE)
     }
 
     #[test]

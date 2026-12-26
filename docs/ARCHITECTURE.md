@@ -841,7 +841,11 @@ run their tests under Miri.
   `simulation/reload.rs` is the swap of one module for another, and
   `client/modules.rs` the window's side of it (`hive::run_module`).
   `crates/hive-api/examples/module_fixture.rs` is a module for their tests and
-  for the benchmark `cargo bench -p hive --bench module`.
+  for the benchmark `cargo bench -p hive --bench module`. That the engine and
+  the sandbox's module play in Node as on wasmtime, bit for bit, is
+  `examples/sandbox/src/hosted_tests.rs`, over the script of
+  `examples/sandbox-game/tests/script` and the example `play_module`;
+  `cargo test -p sandbox -- --ignored --nocapture node_times` times them there.
 - `hive_module::Instance` (`crates/hive-module/src/native.rs` over wasmtime,
   `web.rs` over the browser's `WebAssembly`): one running copy of a `Module`,
   whose exports it calls and whose imports an `Imports` answers, all as bytes

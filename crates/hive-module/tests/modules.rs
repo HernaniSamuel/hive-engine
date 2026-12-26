@@ -34,11 +34,14 @@ macro_rules! count {
 
 #[test]
 fn the_cases_pass_in_node() {
-    let output = node_example::run(
-        "hive-module",
-        "wasm_cases",
-        env!("CARGO_TARGET_TMPDIR").as_ref(),
-    );
+    let cases_example = node_example::Example {
+        package: "hive-module",
+        name: "wasm_cases",
+        export: "run",
+        release: false,
+        files: &[],
+    };
+    let output = node_example::run(&cases_example, env!("CARGO_TARGET_TMPDIR").as_ref());
     let cases = for_each_case!(count) + for_each_web_case!(count);
     assert_eq!(
         output.lines().last(),

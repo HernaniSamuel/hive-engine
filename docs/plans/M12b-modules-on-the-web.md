@@ -200,13 +200,44 @@ Dependencies:
     dev dependency on wasmtime's feature `wat`.
 
 ## 2. test(sandbox): play the module in Node as on desktop
-- Status: todo
+- Status: done
 - Changes: the script of `hosted_tests.rs` moves to a file shared with a `wasm32` example
   of `sandbox-game`, which runs it on `hive` without `client`; `clippy-wasm` takes it.
 - Tests: the script with a reload in the middle, in Node and on wasmtime, compared bit for
   bit (second "Done when"). The engine's own math must agree too: a difference is a
   finding for the owner, not a reason for a tolerance. An ignored test, `node_times`, runs
   the third "Done when" in under a minute and prints its numbers.
+- Decisions:
+  - The shared script is in `examples/sandbox-game/tests/script`, included by path: `mod.rs`
+    (the script) for the linked and hosted test and the example, `transcript.rs` (the reload,
+    the save and the text compared) for the example and the Node test. A `tests/` directory
+    with no file of its own is no test target, as `hive-module`'s cases.
+  - Both Node tests are in the launcher's `hosted_tests.rs`: "Done when" runs `node_times`
+    with `-p sandbox`, and `built_module` is there. So `wasm-bindgen-cli-support` is a native
+    dev dependency of `sandbox`, and `sandbox-game` has `wasm-bindgen` for `wasm32` only.
+  - `play` takes a closure that runs each tick, which is where the linked test only steps,
+    the comparison reloads and `node_times` times the step. Sounds carry their tick now.
+  - The reload is before tick 150, the middle. It forgets the held W and D, so from there
+    the player stands until S at 230; the same on both sides, and no second script.
+  - Compared as text, every float as its bits: cameras, sounds, and each file of the save
+    taken at the end, whole, in hex. The test also asks that the script made sounds, saved
+    an edit and kept the player where it was across the reload, so equal and empty, or equal
+    and restarted, do not pass.
+  - Node and wasmtime are given the same file, `sandbox_game.wasm` as `rebuild.rs` builds
+    it; only the engine's side differs. No difference was found.
+  - `scripts/node_example.rs` takes an `Example` (export, profile, files passed as bytes)
+    and runs Node with `--expose-gc`. The example's build keeps its own target directory, or
+    its `sandbox-game` library, built without `module`, would write over the module.
+  - `node_times` asserts the limits of "Done when" besides printing: in the example, which
+    has the numbers. The step is timed over the script's 300 ticks, and each of 200 reloads
+    is followed by a tick. It reads `performance.now` and `process.memoryUsage` through
+    `wasm-bindgen`, so no new dependency.
+  - Garbage is collected twice before each reading of the memory: with once, the growth
+    from the 100th to the 200th reload read +15 to +17 MB, a sawtooth of V8's (flat from
+    the 100th to the 1000th, sampled every 50); with twice, +0.3 to +1.0 MB.
+  - The example has a `cfg(target_arch = "wasm32")`, test only, as `hive-module`'s
+    `wasm_cases`: it is empty on native, where there is no Node to run it in.
+  - Measured (Windows, Node 22.19, release): step 0.012 ms, reload 0.77 ms.
 
 ## 3. feat(hive): play a module the page fetches
 - Status: todo
