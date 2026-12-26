@@ -49,6 +49,10 @@
 //! and written by itself while it runs ([`saving`], ADR 0032); the panel's
 //! group `save` sets how often and says how it went.
 //!
+//! What a game asks of the engine's settings (ADR 0038) is laid over the
+//! crates' settings structs, and what the player sets on the panel over that
+//! ([`tuning`]).
+//!
 //! [`run_module`] is the same loop for a game hosted as a module, which takes
 //! new modules while it runs ([`modules`], ADR 0036): the swap, the textures
 //! and sounds it brings, and the panel's group `game`.
@@ -80,6 +84,7 @@ mod served;
 mod stats;
 mod target;
 mod textures;
+mod tuning;
 
 use std::cell::RefCell;
 use std::error::Error;

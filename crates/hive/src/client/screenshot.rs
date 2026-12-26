@@ -29,12 +29,13 @@ use super::debug::{
     record_worldgen_time,
 };
 use super::drawing::{ChunkDrawing, ChunkSettings};
-use super::history::FrameSettings;
+use super::history::{FrameHistory, FrameSettings};
 use super::modules::GameStatus;
 use super::panel::{PRESENT, RENDER, SIM, SavePanel};
 use super::saving::{SaveSettings, SaveStatus};
 use super::scene::scene_of;
 use super::textures;
+use super::tuning::Tuning;
 use crate::{Frame, GameFault, Program, Runner, SetupError, TickRate};
 use hive_jobs::Jobs;
 
@@ -314,11 +315,22 @@ pub fn screenshot<P: Program>(game: P, spec: &Screenshot) -> Result<Image, Scree
     // for the panel to show the group and the metrics the window has.
     let mut audio = Audio::new(Vec::new());
     let mut audio_settings = AudioSettings::default();
+    // What the last tick asked for, as in the window. Nobody holds anything.
+    let mut tuning = Tuning::default();
+    tuning.follow(runner.world());
     for render in 0..renders {
         timer.begin(&mut metrics, Instant::now());
         let stopwatch = Stopwatch::start();
         runner.present(&mut frame);
         metrics.record(PRESENT, stopwatch.elapsed());
+        tuning.settle(&mut [
+            &mut settings,
+            &mut chunk_settings,
+            &mut frame_settings,
+            &mut physics_settings,
+            &mut audio_settings,
+            &mut save_settings,
+        ]);
         audio.frame(
             Instant::now(),
             &mut runner,
@@ -329,27 +341,21 @@ pub fn screenshot<P: Program>(game: P, spec: &Screenshot) -> Result<Image, Scree
         let ui = panel.as_mut().map(|panel| {
             // A second between runs, as a clock would give egui.
             let input = raw_input(width, height, max_texture_side, f64::from(render));
-            // A screenshot has no hot reload, so nothing has failed to.
-            let mut groups: [&mut dyn Settings; 5] = [
-                &mut settings,
-                &mut chunk_settings,
-                &mut frame_settings,
-                &mut physics_settings,
-                &mut audio_settings,
-            ];
-            let shown = Shown {
-                history: timer.history(),
-                failed: Failed::default(),
-                chunks: &chunk_cache,
-                game: spec.game_status.as_ref(),
-                save: spec.save_status.as_ref().map(|status| SavePanel {
-                    settings: &mut save_settings,
-                    status: Some(status),
-                    generator: None,
-                    paused: false,
-                }),
-            };
-            panel.run(input, &mut runner, &mut metrics, &mut groups, shown)
+            run_panel(
+                panel,
+                input,
+                (&mut runner, &mut metrics),
+                &tuning,
+                [
+                    &mut settings,
+                    &mut chunk_settings,
+                    &mut frame_settings,
+                    &mut physics_settings,
+                    &mut audio_settings,
+                ],
+                &mut save_settings,
+                (spec, timer.history(), &chunk_cache),
+            )
         });
         if !partial {
             chunk_cache.finish(runner.world(), chunk_settings, &mut metrics);
@@ -371,12 +377,47 @@ pub fn screenshot<P: Program>(game: P, spec: &Screenshot) -> Result<Image, Scree
     if let Some(fault) = runner.fault() {
         return Err(fault.clone().into());
     }
+    read_image(&offscreen, spec)
+}
+
+/// What was drawn last on `offscreen`, which has the size of `spec`.
+fn read_image(offscreen: &Offscreen, spec: &Screenshot) -> Result<Image, ScreenshotError> {
     let rgba = block_on(offscreen.read_rgba8()).ok_or(ScreenshotError::Unsupported)??;
     Ok(Image {
         width: spec.width,
         height: spec.height,
         rgba,
     })
+}
+
+/// One run of the panel, with the groups under `tuning` as in the window, and
+/// of the group `save` when `spec` gives it a line.
+fn run_panel<P: Program>(
+    panel: &mut DebugPanel,
+    input: RawInput,
+    (runner, metrics): (&mut Runner<P>, &mut Metrics),
+    tuning: &Tuning,
+    groups: [&mut dyn Settings; 5],
+    save: &mut SaveSettings,
+    (spec, history, chunks): (&Screenshot, &FrameHistory, &ChunkCache),
+) -> PanelFrame {
+    let mut layered = groups.map(|group| tuning.over(group));
+    let mut groups = layered.each_mut().map(|group| group as &mut dyn Settings);
+    let mut save = tuning.over(save);
+    let shown = Shown {
+        history,
+        // A screenshot has no hot reload, so nothing has failed to.
+        failed: Failed::default(),
+        chunks,
+        game: spec.game_status.as_ref(),
+        save: spec.save_status.as_ref().map(|status| SavePanel {
+            settings: &mut save,
+            status: Some(status),
+            generator: None,
+            paused: false,
+        }),
+    };
+    panel.run(input, runner, metrics, &mut groups, shown)
 }
 
 /// The runner of a picture of `game`, with its textures decoded.

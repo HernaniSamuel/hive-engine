@@ -11,6 +11,8 @@
 //! and [`screenshot`](super::screenshot) share it (ADR 0006). The loop's own
 //! metric names are here too, because the panel is their reader.
 
+use std::borrow::Cow;
+use std::fmt;
 use std::time::Duration;
 
 use hive_diagnostics::{Metric, Metrics, Quality, Settings, SettingsVisitor, Slider};
@@ -121,7 +123,7 @@ const GAME_GROUP: &str = "game";
 const NOT_SAVING: &str = "paused: nothing is being saved";
 
 /// Everything the panel shows and may change.
-pub(super) struct PanelData<'a, 's> {
+pub(super) struct PanelData<'a, 's, 'v> {
     /// The loop's and the crates' timings of the last second.
     pub(super) metrics: &'a Metrics,
     /// The last frame times, for the graph.
@@ -157,14 +159,17 @@ pub(super) struct PanelData<'a, 's> {
     pub(super) game: Option<&'a GameStatus>,
     /// The group `save`, drawn after the other settings; `None` without a
     /// save.
-    pub(super) save: Option<SavePanel<'a>>,
+    pub(super) save: Option<SavePanel<'a, 'v>>,
 }
 
 /// The panel's group `save` and the line under it.
-#[derive(Debug)]
-pub(super) struct SavePanel<'a> {
-    /// The group's settings, changed in place.
-    pub(super) settings: &'a mut SaveSettings,
+///
+/// `'s` is the borrow of the settings, apart from `'a` since a `&mut dyn`
+/// does not shorten.
+pub(super) struct SavePanel<'a, 's> {
+    /// The group's settings, changed in place: the [`SaveSettings`], as they
+    /// are or under a [`Tuning`](super::tuning::Tuning).
+    pub(super) settings: &'s mut dyn Settings,
     /// How the last save went; `None` before the first one.
     pub(super) status: Option<&'a SaveStatus>,
     /// The generator version of the edits of the terrain in view, when it is
@@ -173,6 +178,18 @@ pub(super) struct SavePanel<'a> {
     /// The game is paused by a fault, so nothing of it is saved: said in place
     /// of the line of the last save (ADR 0036).
     pub(super) paused: bool,
+}
+
+impl fmt::Debug for SavePanel<'_, '_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Settings have no `Debug`; their group's name stands for them.
+        f.debug_struct("SavePanel")
+            .field("settings", &self.settings.name())
+            .field("status", &self.status)
+            .field("generator", &self.generator)
+            .field("paused", &self.paused)
+            .finish()
+    }
 }
 
 /// An asset (a shader or a texture) whose last reload failed, and why.
@@ -220,7 +237,7 @@ impl ReloadFailures {
 ///
 /// With no frame in the metrics' window it says "no frames yet" instead of the
 /// frame rate and the timings.
-pub(super) fn show(ctx: &egui::Context, data: &mut PanelData<'_, '_>) {
+pub(super) fn show(ctx: &egui::Context, data: &mut PanelData<'_, '_, '_>) {
     // The budgets come before the table that marks them, which is above the
     // settings that hold them, so they are read in a pass of their own.
     let mut budgets = Budgets::default();
@@ -251,7 +268,7 @@ pub(super) fn show(ctx: &egui::Context, data: &mut PanelData<'_, '_>) {
 }
 
 /// What is in the panel's window.
-fn contents(ui: &mut egui::Ui, data: &mut PanelData<'_, '_>, budgets: &Budgets) {
+fn contents(ui: &mut egui::Ui, data: &mut PanelData<'_, '_, '_>, budgets: &Budgets) {
     ui.set_min_width(MIN_WIDTH);
     if let Some(status) = data.game {
         game_group(ui, status);
@@ -322,9 +339,11 @@ fn settings_group(ui: &mut egui::Ui, group: &mut dyn Settings) {
 
 /// The group `save`: its settings, how the last save went and, for a terrain
 /// of another generator, that there may be seams.
-fn save_group(ui: &mut egui::Ui, save: &mut SavePanel<'_>) {
+fn save_group(ui: &mut egui::Ui, save: &mut SavePanel<'_, '_>) {
     ui.label(RichText::new(SaveSettings::NAME).strong());
-    ui.push_id(SaveSettings::NAME, |ui| settings_group(ui, save.settings));
+    ui.push_id(SaveSettings::NAME, |ui| {
+        settings_group(ui, &mut *save.settings);
+    });
     match save.status {
         _ if save.paused => ui.label(RichText::new(NOT_SAVING).color(SAVE_ERROR)),
         None => ui.label("not saved yet"),
@@ -575,12 +594,18 @@ impl SettingsVisitor for PanelVisitor<'_> {
 
     fn slider(&mut self, slider: &Slider, value: &mut f32) {
         self.sliders = true;
+        // The mark of a value that no longer follows the game.
+        let text = if slider.held {
+            Cow::from(format!("{} *", slider.label))
+        } else {
+            Cow::from(slider.label)
+        };
         // Only an edit writes: a value set in code outside the range stays.
         self.ui.add(
             egui::Slider::new(value, slider.range.clone())
                 .logarithmic(slider.logarithmic)
                 .clamping(egui::SliderClamping::Edits)
-                .text(slider.label),
+                .text(text),
         );
     }
 }
@@ -591,7 +616,9 @@ mod tests {
     use hive_render::egui::{Event, PointerButton, Pos2, RawInput, Rect, Shape, Vec2};
 
     use super::super::history::FrameSettings;
+    use super::super::tuning::Tuning;
     use super::*;
+    use crate::Setting;
 
     const SHADOWS: Metric = Metric::new("render.shadows");
 
@@ -694,7 +721,7 @@ mod tests {
     fn frame(
         ctx: &egui::Context,
         events: Vec<Event>,
-        data: &mut PanelData<'_, '_>,
+        data: &mut PanelData<'_, '_, '_>,
     ) -> egui::FullOutput {
         if ctx.cumulative_pass_nr() == 0 {
             ctx.run_ui(input(vec![]), |ui| show(ui.ctx(), data))
@@ -1048,6 +1075,56 @@ mod tests {
             .nth(nth)
             .unwrap_or_else(|| panic!("no {wanted} number {nth} in {texts:?}"))
             .1
+    }
+
+    /// A held value is marked and stays while the game's moves; the reset
+    /// takes the mark and gives the game's back.
+    #[test]
+    fn a_slider_the_player_holds_is_marked_until_the_reset() {
+        let ctx = egui::Context::default();
+        let mut tuning = Tuning::default();
+        let mut settings = SliderSettings::new("audio", &["echo level", "other"]);
+        let shown = |tuning: &Tuning, settings: &mut SliderSettings, events| {
+            groups_frame(&ctx, events, &mut [&mut tuning.over(settings)])
+        };
+        // A value that no number of the panel's box can show exactly.
+        let asked = 1.234_567_8_f32;
+        tuning.ask(Setting::EchoLevel, asked);
+        let mut texts = shown(&tuning, &mut settings, vec![]);
+        for _ in 0..3 {
+            texts = shown(&tuning, &mut settings, vec![]);
+        }
+        assert!(has(&texts, "echo level"), "{texts:?}");
+        assert!(!has(&texts, "echo level *"), "{texts:?}");
+        assert_eq!(settings.values[0].to_bits(), asked.to_bits());
+
+        // The left end of the first rail is 0.
+        let at = pos2(
+            position(&texts, "audio", 0).x + 2.0,
+            position(&texts, "echo level", 0).y + 6.0,
+        );
+        shown(&tuning, &mut settings, vec![Event::PointerMoved(at)]);
+        for event in click_at(at) {
+            shown(&tuning, &mut settings, vec![event]);
+        }
+        tuning.ask(Setting::EchoLevel, 1.5);
+        let texts = shown(&tuning, &mut settings, vec![]);
+        assert!(has(&texts, "echo level *"), "{texts:?}");
+        assert!(
+            has(&texts, "other"),
+            "only the slider that is held: {texts:?}"
+        );
+        assert_eq!(settings.values[0].to_bits(), 0.0_f32.to_bits());
+
+        let at = position(&texts, RESET, 0) + Vec2::new(4.0, 4.0);
+        shown(&tuning, &mut settings, vec![Event::PointerMoved(at)]);
+        for event in click_at(at) {
+            shown(&tuning, &mut settings, vec![event]);
+        }
+        let texts = shown(&tuning, &mut settings, vec![]);
+        assert!(has(&texts, "echo level"), "{texts:?}");
+        assert!(!has(&texts, "echo level *"), "{texts:?}");
+        assert_eq!(settings.values[0].to_bits(), 1.5_f32.to_bits());
     }
 
     #[test]
@@ -1693,7 +1770,7 @@ mod tests {
 
     /// Runs the panel with `save` and no other settings and returns what it
     /// drew.
-    fn with_save(save: Option<SavePanel<'_>>) -> Vec<(String, Pos2, Color32)> {
+    fn with_save(save: Option<SavePanel<'_, '_>>) -> Vec<(String, Pos2, Color32)> {
         let output = frame(
             &egui::Context::default(),
             vec![],

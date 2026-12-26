@@ -262,7 +262,8 @@ impl<'a> World<'a> {
     /// so a game asks for what it wants on every tick, and a value asked once is
     /// heard for one tick. What the last tick left stays in force until the next
     /// one. A value outside [`Setting::range`] is clamped to it. It is a
-    /// request, which [`setting`](Self::setting) reads back.
+    /// request, which [`setting`](Self::setting) reads back: a value the player
+    /// set on the debug panel wins over it until the player lets go.
     ///
     /// # Errors
     ///

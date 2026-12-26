@@ -107,13 +107,18 @@ Each is defined (in code, with docs) by the milestone listed.
    every crate sees: a struct implements `Settings` and lists its fields (a
    toggle, a `Quality`, one of a fixed list of options as an index, a time
    budget keyed by the `Metric` it limits, a number in a range described by a
-   `Slider`: label, range, default and whether it is logarithmic) to a
+   `Slider`: label, range, default, whether it is logarithmic and whether the
+   player holds it) to a
    `SettingsVisitor`, which the debug panel implements, so no crate knows the
    UI. A visitor may write any value: a struct with a choice maps an index out
    of range to its default, and one with a number clamps it to the range and
    takes one that is not finite as the default. `Settings::reset` writes the
-   default of each slider. The panel draws such a number as a slider, and under
-   a group that has one a button, `reset sliders`, that resets the group.
+   default of each slider. The panel draws such a number as a slider, marked
+   `*` when it is held, and under a group that has one a button, `reset
+   sliders`, that resets the group. A struct knows nothing of games: `hive`
+   lays over its sliders what a game asked for and what the player holds (see
+   "Simulation and presentation"), and the default it shows is then what the
+   game asks for.
 5. **Metrics** (`hive-diagnostics`, M1). Every system reports its time per frame
    under a stable name (`mesh`, `render.shadows`, ...): a `Metric` constant,
    checked at compile time, recorded into the `Metrics` that the caller passes
@@ -309,7 +314,7 @@ The window does both for a game that names a save in `Config::save`
 (`client/saving.rs`). It opens the storage before the window, on the web in a
 task that then starts the rest, and goes through `Runner::open`. After the ticks
 of a frame it saves once the interval of the panel's group `save` has passed (5 s
-by default, 1 to 60); it saves too when the loop falls asleep or the window is
+by default, 1 to 60, which a game may ask for, `Setting::SaveInterval`); it saves too when the loop falls asleep or the window is
 hidden, and as the loop ends, where native waits for the storage. A write that
 fails stays on the panel in red and is tried again at the next save. With
 nowhere to store saves (`StorageError::Unavailable`) the game runs unsaved and
@@ -431,8 +436,16 @@ defaults before `Game::tick`, as it clears the moves. So a frame that owes no
 tick, a paused game, a sleeping window and a reload keep what the last tick left
 (after a fault, what the failed tick had set) until a tick runs, and before the
 first tick there are the defaults. Nothing saves them. `WorldState::setting`
-reads them from outside. Nothing applies them yet: the sound, the echo and the
-save interval are still the panel's.
+reads them from outside.
+
+The window and screenshots apply them (`client/tuning.rs`). `Tuning` takes the
+values from the world after the ticks of each frame and keeps those the player
+holds: one edited on the panel stays until the group's `reset sliders` or the
+end of the program, over a reload too. It lays both over the crates' settings
+structs, which know neither: `Tuning::over` gives a `Settings` whose sliders
+that have a `Setting` show the held value or the game's, and `Tuning::settle`
+writes them into the structs before the save and the sound read them, with the
+panel hidden too.
 
 With `collision boxes` on (the panel's `physics` settings group,
 `PhysicsSettings`, the app's like `chunks`; off by default, ADR 0026) the
@@ -778,7 +791,9 @@ by the window and by `screenshot`. In the window, every event goes to
 reach the game, except button releases (the collector ignores those of buttons
 not held) and keys while no text field has the focus. Tab and the toggle key
 (`Backquote`, the key left of `1`) never reach egui, and the toggle key never
-reaches the game. A changed parameter reaches the game through
+reaches the game. The settings structs it is given are under `Tuning`
+(`client/tuning.rs`), which lays the game's values and the player's over them.
+A changed parameter reaches the game through
 `Runner::input_param` on the next tick; a changed setting is applied with
 `Renderer::apply_settings`. The panel graphs the frame times
 (`client/history.rs`, `FrameHistory`), a bar each, with the frame budget as a
@@ -900,6 +915,8 @@ run their tests under Miri.
   the files of a save.
 - `crates/hive/src/client/saving.rs`: the window's save, from opening it to
   the last write; when it is written, and what the panel says of it.
+- `crates/hive/src/client/tuning.rs`: how what a game asks of the engine's
+  settings, and what the player holds, reach the crates' settings structs.
 - The debug panel (`crates/hive/src/client/panel.rs`, run by `debug.rs`): what
   the window and `hive::screenshot` show of `hive_diagnostics::Metrics`, the
   crates' settings and the game's parameters.

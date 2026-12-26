@@ -77,11 +77,16 @@ pub struct Slider {
     pub label: &'static str,
     /// The values the field may hold.
     pub range: RangeInclusive<f32>,
-    /// What a reset gives: the value the struct starts with.
+    /// What a reset gives: the value the struct starts with, or, for a value
+    /// that a game asks for, the game's.
     pub default: f32,
     /// Whether each decade of the range takes the same length of the track,
     /// for a range whose low end matters most, such as a frequency.
     pub logarithmic: bool,
+    /// Whether the player holds the value: it stays as set while what a game
+    /// asks for changes, until a reset, and a panel marks it. A struct leaves
+    /// it false; whoever lays a game's values over the struct sets it.
+    pub held: bool,
 }
 
 impl Slider {
@@ -93,6 +98,7 @@ impl Slider {
             range,
             default,
             logarithmic: false,
+            held: false,
         }
     }
 }

@@ -259,7 +259,7 @@ Dependencies: none.
     called there.
 
 ## 4. feat(hive): follow the settings a game asks for
-- Status: todo
+- Status: done
 - Changes: `hive-diagnostics` (`Slider::held`), `hive` (`client/tuning.rs`, `app.rs`,
   `panel.rs`, `saving.rs`, `screenshot.rs`, docs), ARCHITECTURE.md's contract 4, the panel
   and "Saves".
@@ -270,6 +270,32 @@ Dependencies: none.
   passes other fields on; survives a value that is not finite. On the panel, in egui: the
   mark, and the reset. The interval a game asks for is the one `Saving` uses. With the
   panel hidden, settling gives every struct the game's values.
+- Decisions:
+  - `Tuning` keeps both arrays by the setting's place in `Setting::ALL`; a slider finds its
+    setting by looking for its (group, label) in `place`, seven comparisons at most a slider.
+  - A held value is clamped to the slider's range as it is taken, so that the number shown is the
+    one the struct takes.
+  - A value that is not finite leaves what was held as it was (nothing, or the earlier value), and
+    the struct gets the value in force, not the bad one.
+  - `Layered::reset` lets go of the held values of the settings placed in its group, runs the
+    struct's own `reset` and visits once more, so that the struct ends with the game's values: the
+    reset's visitor is private to `hive-diagnostics`, and writing it through `Layered` would hold.
+  - The mark is ` *` after the slider's label.
+  - `SavePanel` has a second lifetime for the settings (`SavePanel<'a, 's>`, `Shown` with it): a
+    `&mut dyn` does not shorten, so one lifetime would tie the group to the save's status line.
+    It implements `Debug` by hand, printing the group's name, as `Settings` has none.
+  - `App::settle` returns the renderer's settings from before, the copy that tells whether to
+    apply them. It settles the save's settings in a second call, as there may be no save.
+  - `screenshot` settles every group, `save` too, before each `audio.frame`; its `Tuning` follows
+    the world once, after the ticks. `run_panel` and `read_image` were taken out of it for
+    clippy's limit of lines.
+  - `Tuning::ask`, only in tests, stands for a world where a test needs the game's value to move.
+    That a game's interval reaches `Saving` is tested in `saving.rs`, with a game that asks, a
+    runner and `settle`; the order of the calls in `App::redraw` has no test, as it needs a window.
+  - `World::set_setting`'s docs (`hive-api`) now say that the player's held value wins, which
+    step 3 left for this step.
+  - README.md is unchanged: the sandbox asks for nothing until step 6, so nothing there moves or
+    is marked yet.
 
 ## 5. feat(sandbox): add a world of two rooms
 - Status: todo
