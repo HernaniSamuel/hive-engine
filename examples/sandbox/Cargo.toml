@@ -10,6 +10,9 @@ workspace = true
 
 [dependencies]
 hive = { path = "../../crates/hive" }
+
+# The page does not link the game: it fetches it as a module (ADR 0037).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 sandbox-game = { path = "../sandbox-game" }
 
 # The tests run the engine and the game's module in Node too.

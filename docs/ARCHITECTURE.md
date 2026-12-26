@@ -193,7 +193,13 @@ Each is defined (in code, with docs) by the milestone listed.
    thread of its own (not a job of `hive-jobs`: it waits and runs cargo for as
    long as the program lives), sending the updates; elsewhere it loads the file
    beside the program, which `scripts/dist.sh` puts there
-   (`examples/sandbox/src/rebuild.rs`).
+   (`examples/sandbox/src/rebuild.rs`). For a page, the module and its build
+   file are written by `examples/sandbox/build-module.mjs`, a `post_build`
+   hook of Trunk's (`Trunk.toml`, which turns Trunk's own reload off): it
+   builds the game with cargo, drops the debug information and, when the build
+   fails, keeps the module being served and writes the error. With
+   `SANDBOX_DIST=1`, which `dist.sh` sets, a failure fails the build and there
+   is no build file. The web program itself does not contain the game.
 
 ### Swappable implementations
 
@@ -252,7 +258,9 @@ threads by default, no `std::fs`, no `std::time::Instant`, and GPU setup is
 async. Code that differs per platform lives in `hive-platform`, `hive-jobs` or
 `hive-module`, or in the module's side of `hive-api`, which exists only in
 WebAssembly (ADR 0034), behind `cfg(target_arch = "wasm32")`, never scattered
-through systems.
+through systems. The one exception outside them is a launcher (ADR 0037): the
+sandbox's `main.rs` has a `cfg` that picks which half is built, the desktop's,
+with the command line and cargo, or the page's.
 
 ### Saves
 
@@ -820,9 +828,10 @@ with `set_block_textures`. A file that cannot be read, is not a usable PNG or
 has another size leaves the old picture, is logged, and is listed on the panel
 under "Textures" until that texture loads again. Game code is reloaded by
 swapping the game's module (contract 6, ADR 0036): on desktop the sandbox's
-launcher builds it again when a file of the game is saved; in the browser that
-is M12b. `Config::hot_reload` does not decide this: the launcher does, by
-sending updates or not.
+launcher builds it again when a file of the game is saved, and in the browser
+Trunk's hook does and the page follows the build file (ADR 0037).
+`Config::hot_reload` does not decide this: the launcher does, by sending updates
+or not, or by naming a build file or not.
 
 Simulation code is deterministic where clients must agree: world generation
 gives the same result for the same seed on native and web, so it avoids float
@@ -967,9 +976,12 @@ run their tests under Miri.
   flies, the engine's frame-time benchmark, and `--benchmark vertical` flies
   one computed there, down through the ground and up into the sky.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): its launcher, the
-  program. It plays the game as a module where the engine hosts one (desktop)
-  and linked elsewhere; `rebuild.rs` beside it builds the module and watches
-  the game's files. It reads the command line, renders the screenshot scenes
+  program, which plays the game as a module. `main.rs` picks `desktop.rs` or,
+  on the web, `page.rs`, which fetches the module beside the page
+  (`hive::run_served`); `build-module.mjs`, tested by `hook_tests.rs`, writes
+  it and its build file under Trunk. On desktop `rebuild.rs` builds the module
+  and watches the game's files, and `desktop.rs` reads the command line,
+  renders the screenshot scenes
   (the `--screenshot` names above, `reload` being the panel with a failed
   build, and `--hosted` taking any of them of the game as a module), names the
   window's save (`terrain` or `shapes`,

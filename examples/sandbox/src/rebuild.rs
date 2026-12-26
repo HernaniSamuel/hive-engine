@@ -374,17 +374,17 @@ pub(crate) mod tests {
     use super::*;
 
     /// A directory of its own for a test, removed when dropped.
-    struct Scratch(PathBuf);
+    pub(crate) struct Scratch(pub(crate) PathBuf);
 
     impl Scratch {
-        fn new(name: &str) -> Self {
+        pub(crate) fn new(name: &str) -> Self {
             let dir = env::temp_dir().join(format!("hive-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
             Self(dir)
         }
 
-        fn write(&self, file: &str, text: &str) {
+        pub(crate) fn write(&self, file: &str, text: &str) {
             let path = self.0.join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
@@ -521,14 +521,14 @@ pub(crate) mod tests {
         first(&exe, None).unwrap();
     }
 
+    /// The `Cargo.toml` of a game of a test's own, a workspace of its own.
+    pub(crate) const SCRATCH_MANIFEST: &str = "[package]\nname = \"sandbox-game\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
+         [lib]\ncrate-type = [\"cdylib\"]\n[features]\nmodule = []\n[workspace]\n";
+
     /// A game of its own for cargo to build as a module, of `source`.
     fn scratch_game(name: &str, source: &str) -> (Scratch, Build) {
         let game = Scratch::new(name);
-        game.write(
-            "Cargo.toml",
-            "[package]\nname = \"sandbox-game\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
-             [lib]\ncrate-type = [\"cdylib\"]\n[features]\nmodule = []\n[workspace]\n",
-        );
+        game.write("Cargo.toml", SCRATCH_MANIFEST);
         game.write("src/lib.rs", source);
         let build = Build {
             game: game.0.clone(),

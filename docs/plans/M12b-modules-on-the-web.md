@@ -273,7 +273,7 @@ Dependencies:
     completing at once would make it spin.
 
 ## 4. feat(sandbox): take new builds of the game in the open page
-- Status: todo
+- Status: done
 - Changes: the launcher's split, `build-module.mjs`, `Trunk.toml`, `scripts/dist.sh`,
   README.md, ARCHITECTURE.md ("Native and web", "Hot reload", "Where to start reading").
 - Tests: `page.rs`'s options and save are those of `desktop.rs`'s terrain; the hook, run
@@ -281,3 +281,38 @@ Dependencies:
   the old module, a failed one with none, and `SANDBOX_DIST`, each comparing the build
   file line by line with ADR 0037's format; the module written has no `.debug_*` section
   and compiles. By hand: `trunk serve` measured from save to served, and `dist.sh web`.
+- Decisions:
+  - `desktop.rs` takes `rebuild.rs`, `hosted_tests.rs` and `hook_tests.rs` as its modules by
+    `#[path]`, so the files stay where they were and `main.rs` holds the launcher's one
+    `cfg`.
+  - The desktop's `main` became `desktop::run`; `parse_window`, `window` and `UsageError`
+    are `pub(crate)`, for the test of `page.rs`, which compares the page's options and
+    whole `Config` with what an empty command line gives. It also asks that `page::run` is
+    `Unsupported` on desktop, which keeps it used in that build.
+  - The hook finds the game at `TRUNK_SOURCE_DIR/../sandbox-game`, so a test names a game
+    of its own by what Trunk tells it, with no copy of the script.
+  - The hook takes `\\?\` off that directory. Trunk gives it on Windows, and cargo run under
+    it takes the same sources for others: it built `hive-api` again in some builds (saves
+    took up to 4.9 s) and named an error's file from the root of the disk. A test builds
+    with the plain name, then with Trunk's, and asks that nothing is built the second time.
+  - No code compares builds: the build file is a function of the page, the module and the
+    error, so the same ones give the same text, and one after an error differs from it.
+  - A build file without an error ends after the module's version's newline; an error's
+    lines each end with one.
+  - With `SANDBOX_DIST=1` a build that succeeds writes no build file either.
+  - A failure that is not cargo's (it does not run, or built no module) is treated as a
+    failed build, its one line as the error.
+  - The sections are walked in the script, without a dependency: each custom section named
+    `.debug_*` is dropped and every other byte is kept, the `name` section among them.
+  - The hook's tests are in `hook_tests.rs`, on the scratch game of `rebuild.rs`'s tests
+    (`Scratch`, `SCRATCH_MANIFEST`); Node computes the SHA-256 they compare with, as Rust
+    would need a new dependency.
+  - From the review: the cap of 12 lines is tested with a `compile_error!` of 20, and the
+    failure that is not cargo's with `CARGO` naming a file that is not there, since the
+    script's trimming is its own and `rebuild.rs`'s tests do not reach it.
+  - Measured (Windows, Trunk 0.22.2, debug, a Node script asking every 50 ms): from saving
+    `FAST_FACTOR` to the build file served, 2.4 to 2.6 s, 1.9 s for a build that fails;
+    the page's version did not change, and going back to the first source gave the first
+    build file again. A change of `examples/sandbox/src` changed the page's version, in
+    6 to 9 s. `dist.sh web`: the module has 474 KB, with no build file and no path of this
+    machine.

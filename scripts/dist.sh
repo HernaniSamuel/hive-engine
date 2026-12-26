@@ -8,7 +8,8 @@
 #   sh scripts/dist.sh native   target/dist/release/sandbox (.exe on Windows)
 #                               and the game's module, sandbox_game.wasm, which
 #                               goes beside it
-#   sh scripts/dist.sh web      target/dist/web, made by Trunk
+#   sh scripts/dist.sh web      target/dist/web, made by Trunk: the page, the
+#                               program and sandbox_game.wasm, which it fetches
 #
 # It fails if a path is left. The flags are not in the release profile's
 # config because they name this machine's directories. Cargo does the same by
@@ -90,7 +91,10 @@ module() {
 }
 
 web() {
-    trunk -C examples/sandbox build --release --dist "$CARGO_TARGET_DIR/web" || return $?
+    # SANDBOX_DIST: the hook that builds the module (build-module.mjs) fails
+    # on any error and writes no build file.
+    SANDBOX_DIST=1 trunk -C examples/sandbox build --release \
+        --dist "$CARGO_TARGET_DIR/web" || return $?
     search target/dist/web
 }
 

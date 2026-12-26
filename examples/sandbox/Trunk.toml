@@ -3,7 +3,19 @@
 [watch]
 # By default Trunk watches only the folder of `index.html`, this one. The
 # game's code and assets are in `sandbox-game`, so without it here saving the
-# game would neither rebuild the web build nor reload the page. A list takes
-# the place of the default, hence ".". Paths are relative to this file's
-# folder. Trunk always ignores its own output (`dist`).
+# game would not build it again. A list takes the place of the default, hence
+# ".". Paths are relative to this file's folder. Trunk always ignores its own
+# output (`dist`).
 watch = [".", "../sandbox-game"]
+
+[serve]
+# Trunk would reload the page for every change of the game. The page follows
+# the build file instead, and reloads only for a new program (ADR 0037).
+no_autoreload = true
+
+# Builds the game as a module, which the web program does not contain, and
+# writes it beside the page with its build file.
+[[hooks]]
+stage = "post_build"
+command = "node"
+command_arguments = ["build-module.mjs"]
