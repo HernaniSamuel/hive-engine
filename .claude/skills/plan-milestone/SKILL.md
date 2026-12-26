@@ -21,6 +21,16 @@ API of the crates it touches. For a broad search, use the Explore agent and
 keep only its conclusions. For a new dependency, check its current version,
 its features and whether it builds for `wasm32-unknown-unknown`.
 
+Then read the titles of the open issues (`gh issue list --state open`), and in
+full only those that may touch this milestone. One is worth solving first, or
+as a step of the plan, only if leaving it open would cost this milestone
+something: it makes "Done when" unreliable (a noisy benchmark, a flaky test),
+it is a bug in code the milestone builds on, or the milestone rewrites that
+code anyway. Propose those to the owner with the questions of section 2, each
+with the reason and where it goes: a fix before the milestone, or a step of
+the plan that names the issue. Ignore the rest without listing them; "none is
+worth it" is a normal result. If `gh` fails, say so and go on.
+
 ## 2. Settle the open questions
 
 Design decisions are the owner's. Before writing, put every question the
