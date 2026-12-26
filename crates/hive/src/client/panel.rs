@@ -19,6 +19,7 @@ use hive_render::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, po
 
 use super::drawing::{ChunkSettings, MAX_DEBUG_DRAWING_CHUNKS};
 use super::history::{FRAMES, FrameHistory};
+use super::modules::GameStatus;
 use super::saving::{SaveSettings, SaveStatus};
 use crate::{ParamDef, Tick, TickRate};
 
@@ -114,6 +115,12 @@ const BUDGET_LINE: Color32 = Color32::from_rgb(255, 208, 64);
 /// The button that puts a group's sliders back to their defaults.
 const RESET: &str = "reset to default";
 
+/// The name of the group of a hosted game.
+const GAME_GROUP: &str = "game";
+
+/// What the group `save` says while the game is paused by a fault.
+const NOT_SAVING: &str = "paused: nothing is being saved";
+
 /// Everything the panel shows and may change.
 pub(super) struct PanelData<'a, 's> {
     /// The loop's and the crates' timings of the last second.
@@ -146,6 +153,9 @@ pub(super) struct PanelData<'a, 's> {
     /// The textures whose last reload failed; the panel shows the section
     /// "Textures" only when there are any.
     pub(super) texture_errors: &'a [ReloadFailure],
+    /// The group `game` of a hosted game, at the top of the panel so that an
+    /// error is seen without scrolling; `None` for a linked one.
+    pub(super) game: Option<&'a GameStatus>,
     /// The group `save`, drawn after the other settings; `None` without a
     /// save.
     pub(super) save: Option<SavePanel<'a>>,
@@ -161,6 +171,9 @@ pub(super) struct SavePanel<'a> {
     /// The generator version of the edits of the terrain in view, when it is
     /// not this engine's.
     pub(super) generator: Option<u32>,
+    /// The game is paused by a fault, so nothing of it is saved: said in place
+    /// of the line of the last save (ADR 0036).
+    pub(super) paused: bool,
 }
 
 /// An asset (a shader or a texture) whose last reload failed, and why.
@@ -241,6 +254,9 @@ pub(super) fn show(ctx: &egui::Context, data: &mut PanelData<'_, '_>) {
 /// What is in the panel's window.
 fn contents(ui: &mut egui::Ui, data: &mut PanelData<'_, '_>, budgets: &Budgets) {
     ui.set_min_width(MIN_WIDTH);
+    if let Some(status) = data.game {
+        game_group(ui, status);
+    }
     if data.metrics.frames() == 0 {
         ui.label("no frames yet");
     } else {
@@ -311,6 +327,7 @@ fn save_group(ui: &mut egui::Ui, save: &mut SavePanel<'_>) {
     ui.label(RichText::new(SaveSettings::NAME).strong());
     ui.push_id(SaveSettings::NAME, |ui| settings_group(ui, save.settings));
     match save.status {
+        _ if save.paused => ui.label(RichText::new(NOT_SAVING).color(SAVE_ERROR)),
         None => ui.label("not saved yet"),
         Some(SaveStatus::Saved(ago)) => ui.label(format!("saved {} s ago", ago.as_secs())),
         Some(SaveStatus::Failed(reason)) => ui.label(RichText::new(reason).color(SAVE_ERROR)),
@@ -320,6 +337,21 @@ fn save_group(ui: &mut egui::Ui, save: &mut SavePanel<'_>) {
             "edited with generator {version}: there may be seams"
         ));
     }
+}
+
+/// The group `game`: what became of a hosted game's module.
+fn game_group(ui: &mut egui::Ui, status: &GameStatus) {
+    ui.label(RichText::new(GAME_GROUP).strong());
+    match status {
+        GameStatus::Running => ui.label("running"),
+        GameStatus::Building => ui.label("building..."),
+        GameStatus::Reloaded => ui.label("reloaded"),
+        GameStatus::Failed(why) => ui.label(RichText::new(why).monospace().color(RELOAD_ERROR)),
+        GameStatus::Paused(why) => {
+            ui.label(RichText::new(format!("paused: {why}")).color(RELOAD_ERROR))
+        }
+    };
+    ui.separator();
 }
 
 /// The section `title` with the failed reloads of one kind of asset, shown only
@@ -710,6 +742,7 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                game: None,
                 save: None,
                 tick: Tick(7),
             },
@@ -746,6 +779,7 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                game: None,
                 save: None,
                 tick: Tick(0),
             },
@@ -777,6 +811,7 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                game: None,
                 save: None,
                 tick: Tick(0),
             },
@@ -806,6 +841,7 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                game: None,
                 save: None,
                 tick: Tick(0),
             },
@@ -836,6 +872,7 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                game: None,
                 save: None,
                 tick: Tick(0),
             },
@@ -878,6 +915,7 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                game: None,
                 save: None,
                 tick: Tick(0),
             },
@@ -1012,6 +1050,7 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                game: None,
                 save: None,
                 tick: Tick(0),
             },
@@ -1139,6 +1178,7 @@ mod tests {
                     streamed: false,
                     shader_errors: &[],
                     texture_errors: &[],
+                    game: None,
                     save: None,
                     tick: Tick(0),
                 },
@@ -1185,6 +1225,7 @@ mod tests {
                     tick_rate: TickRate::DEFAULT,
                     shader_errors: &[],
                     texture_errors: &[],
+                    game: None,
                     save: None,
                     tick: Tick(0),
                 },
@@ -1243,6 +1284,7 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                game: None,
                 save: None,
                 tick: Tick(0),
             },
@@ -1270,6 +1312,7 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                game: None,
                 save: None,
                 tick: Tick(0),
             },
@@ -1327,6 +1370,7 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                game: None,
                 save: None,
                 tick: Tick(0),
             },
@@ -1454,6 +1498,7 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                game: None,
                 save: None,
                 tick: Tick(0),
             };
@@ -1525,6 +1570,7 @@ mod tests {
                     streamed: false,
                     shader_errors: &[],
                     texture_errors: &[],
+                    game: None,
                     save: None,
                     tick: Tick(0),
                 },
@@ -1583,6 +1629,7 @@ mod tests {
                         streamed: false,
                         shader_errors: &[],
                         texture_errors: &[],
+                        game: None,
                         save: None,
                         tick: Tick(0),
                     },
@@ -1614,6 +1661,7 @@ mod tests {
                 streamed: false,
                 shader_errors: shaders.as_slice(),
                 texture_errors: textures.as_slice(),
+                game: None,
                 save: None,
                 tick: Tick(0),
             },
@@ -1638,11 +1686,72 @@ mod tests {
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
+                game: None,
                 save,
                 tick: Tick(0),
             },
         );
         drawn(&output)
+    }
+
+    /// Runs the panel of a hosted game with `status` and a save, paused or
+    /// not, and returns what it drew.
+    fn with_game(status: &GameStatus, paused: bool) -> Vec<(String, Pos2, Color32)> {
+        let mut settings = SaveSettings::default();
+        let saved = SaveStatus::Saved(Duration::from_secs(3));
+        let output = frame(
+            &egui::Context::default(),
+            vec![],
+            &mut PanelData {
+                metrics: &Metrics::new(),
+                history: &FrameHistory::default(),
+                settings: &mut [],
+                params: &[],
+                values: &mut [],
+                tick_rate: TickRate::DEFAULT,
+                only_culling: false,
+                streamed: false,
+                shader_errors: &[],
+                texture_errors: &[],
+                game: Some(status),
+                save: Some(SavePanel {
+                    settings: &mut settings,
+                    status: Some(&saved),
+                    generator: None,
+                    paused,
+                }),
+                tick: Tick(0),
+            },
+        );
+        drawn(&output)
+    }
+
+    #[test]
+    fn the_game_group_has_a_line_for_each_state() {
+        let failed = GameStatus::Failed("error: expected one of".to_owned());
+        let paused = GameStatus::Paused("the fixture panics".to_owned());
+        for (status, line, red) in [
+            (GameStatus::Running, "running", false),
+            (GameStatus::Building, "building...", false),
+            (GameStatus::Reloaded, "reloaded", false),
+            (failed, "error: expected one of", true),
+            (paused, "paused: the fixture panics", true),
+        ] {
+            let texts = with_game(&status, false);
+            assert!(has(&texts, "game"), "{status:?}");
+            let color = texts.iter().find(|(text, ..)| text == line);
+            let color = color.unwrap_or_else(|| panic!("no {line}: {texts:?}")).2;
+            assert_eq!(color == RELOAD_ERROR, red, "{status:?}");
+        }
+        assert!(!has(&with_save(None), "game"));
+    }
+
+    #[test]
+    fn a_paused_game_says_that_nothing_is_being_saved() {
+        let texts = with_game(&GameStatus::Running, false);
+        assert!(has(&texts, "saved 3 s ago") && !has(&texts, NOT_SAVING));
+        let texts = with_game(&GameStatus::Building, true);
+        assert!(has(&texts, NOT_SAVING) && !has(&texts, "saved 3 s ago"));
     }
 
     #[test]
@@ -1658,6 +1767,7 @@ mod tests {
                 settings: &mut settings,
                 status,
                 generator,
+                paused: false,
             }));
             assert!(
                 has(&texts, "save") && has(&texts, "interval (s)"),

@@ -17,11 +17,12 @@ use super::chunks::ChunkCache;
 use super::drawing::only_culling;
 use super::history::FrameHistory;
 use super::map::{self, ChunkMap};
+use super::modules::GameStatus;
 use super::panel::{
     self, FRAME, FRAME_WORK, PanelData, ReloadFailure, SIM_TICKS, SavePanel, UI, WORLDGEN,
     WORLDGEN_CHUNKS,
 };
-use crate::{Game, ParamId, Runner, TickRate};
+use crate::{ParamId, Program, Runner, TickRate};
 
 /// The key that shows and hides the panel: the one left of `1`, by physical
 /// position (so `'` on an ABNT2 keyboard). It is not a [`Button`](crate::Button),
@@ -158,6 +159,8 @@ pub(super) struct Shown<'a> {
     /// The geometry of the chunks, which the panel's map of a streamed world
     /// reads.
     pub(super) chunks: &'a ChunkCache,
+    /// The group `game` of a hosted game; `None` for a linked one.
+    pub(super) game: Option<&'a GameStatus>,
     /// The group `save`; `None` without a save.
     pub(super) save: Option<SavePanel<'a>>,
 }
@@ -253,10 +256,10 @@ impl DebugPanel {
     ///
     /// Records `ui`, the time of all that, in `metrics`; the panel itself
     /// reads the frames closed before this one.
-    pub(super) fn run<G: Game>(
+    pub(super) fn run<P: Program>(
         &mut self,
         input: egui::RawInput,
-        runner: &mut Runner<G>,
+        runner: &mut Runner<P>,
         metrics: &mut Metrics,
         settings: &mut [&mut dyn Settings],
         shown: Shown<'_>,
@@ -279,10 +282,10 @@ impl DebugPanel {
 
     /// [`run`](Self::run) up to egui's output, whose shapes still hold the
     /// text drawn, so that a test can read what the panel said.
-    fn show<G: Game>(
+    fn show<P: Program>(
         &mut self,
         input: egui::RawInput,
-        runner: &mut Runner<G>,
+        runner: &mut Runner<P>,
         metrics: &Metrics,
         settings: &mut [&mut dyn Settings],
         shown: Shown<'_>,
@@ -307,6 +310,7 @@ impl DebugPanel {
             tick: runner.tick(),
             shader_errors: shown.failed.shaders,
             texture_errors: shown.failed.textures,
+            game: shown.game,
             save: shown.save,
         };
         let output = self.ctx.run_ui(input, |ui| {
@@ -349,9 +353,10 @@ mod tests {
     use super::super::chunks::ChunkCache;
     use super::super::drawing::ChunkSettings;
     use super::*;
+    use crate::Game;
     use crate::{
-        BlockDef, Frame, PresentInput, Setup, SetupError, StreamArea, TerrainDef, TickInput, World,
-        WorldGenDef, WorldPos,
+        BlockDef, BlockId, Frame, PresentInput, Setup, SetupError, StreamArea, TerrainDef,
+        TickInput, World, WorldGenDef, WorldPos,
     };
 
     #[test]
@@ -442,7 +447,7 @@ mod tests {
 
         fn tick(&mut self, _: &TickInput, world: &mut World) {
             // The one block declared has the id after air's.
-            let stone = world.inner().registry().id("test:stone").expect("declared");
+            let stone = BlockId::new(1);
             let def = WorldGenDef {
                 seed: 1,
                 terrain: TerrainDef {
@@ -523,7 +528,7 @@ mod tests {
         }
 
         fn tick(&mut self, _: &TickInput, world: &mut World) {
-            let stone = world.inner().registry().id("test:stone").expect("declared");
+            let stone = BlockId::new(1);
             let edits: Vec<_> = (0..9)
                 .map(|i| (WorldPos::new(i * 32, 0, 0), stone))
                 .collect();
@@ -534,7 +539,11 @@ mod tests {
     }
 
     /// Whether the panel of `runner`'s game says `wanted`.
-    fn panel_says<G: Game>(panel: &mut DebugPanel, runner: &mut Runner<G>, wanted: &str) -> bool {
+    fn panel_says<P: Program>(
+        panel: &mut DebugPanel,
+        runner: &mut Runner<P>,
+        wanted: &str,
+    ) -> bool {
         let mut chunks = ChunkSettings::default();
         let cache = ChunkCache::new(runner.world().inner().registry(), runner.jobs());
         // egui only lays a new window out in its first frame.
@@ -545,6 +554,7 @@ mod tests {
                 &Metrics::new(),
                 &mut [&mut chunks],
                 Shown {
+                    game: None,
                     history: &FrameHistory::default(),
                     failed: Failed::default(),
                     chunks: &cache,

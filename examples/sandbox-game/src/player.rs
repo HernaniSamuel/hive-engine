@@ -4,12 +4,12 @@
 //! The engine moves boxes and the game decides the motion (ADR 0026):
 //! [`walk`] is a function of the body, the input, the world and the length of
 //! the tick (ADR 0004), and keeps no state of its own. Which of flying,
-//! landing and walking is in force, and the camera, are `main.rs`'s.
+//! landing and walking is in force, and the camera, are `lib.rs`'s.
 
 use std::ops::RangeInclusive;
 
-use hive::math::{Vec2, Vec3};
-use hive::{BlockId, BoxMove, MoveStart, Ray, World, WorldPos};
+use hive_api::math::{Vec2, Vec3};
+use hive_api::{BlockId, BoxMove, MoveStart, Ray, World, WorldPos};
 
 /// The body's box, in blocks, which are metres: narrower than a block, and
 /// under two blocks high, so that it walks a tunnel of 1×2 (the M9 plan's

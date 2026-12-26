@@ -4,8 +4,12 @@ use std::collections::HashMap;
 
 use glam::Vec2;
 
-use crate::param::{MAX_PARAMS, ParamChanges, ParamDef, ParamId};
-use crate::{ActionDef, ActionId, ActionSet, Button, Look, Loudness, Tick, TickInput};
+use hive_api::MAX_PARAMS;
+
+use crate::{
+    ActionDef, ActionId, ActionSet, Button, Look, Loudness, ParamChanges, ParamDef, ParamId, Tick,
+    TickInput,
+};
 
 /// Collects button, mouse, voice and parameter events between ticks and hands them out as a
 /// [`TickInput`].
@@ -163,7 +167,10 @@ impl InputCollector {
         if value.is_nan() {
             return;
         }
-        let value = self.params[id.index()].clamp(value);
+        let param = &self.params[id.index()];
+        // `Setup` declares finite bounds with `min <= max`, which `clamp`
+        // needs.
+        let value = value.clamp(param.min, param.max);
         let current = &mut self.values[id.index()];
         if current.to_bits() != value.to_bits() {
             *current = value;
@@ -179,6 +186,28 @@ impl InputCollector {
     /// As [`set_param`](Self::set_param).
     pub fn param_value(&self, id: ParamId) -> f32 {
         self.values[id.index()]
+    }
+
+    /// Becomes the collector of the actions and parameters of a new module (ADR
+    /// 0036). A parameter keeps the value of the one with its name, clamped to
+    /// the new range, unless that one is still at its old default, when it
+    /// takes the new one. The next take carries all of them. Held buttons are
+    /// forgotten; the mouse motion and the voice are the player's and stay.
+    pub(crate) fn reload(&mut self, actions: &[ActionDef], params: &[ParamDef]) {
+        let mut next = Self::new(actions, params);
+        for (index, param) in params.iter().enumerate() {
+            let Some(old) = self.params.iter().position(|p| p.name == param.name) else {
+                continue;
+            };
+            if self.values[old].to_bits() != self.params[old].default.to_bits() {
+                // `index` is below 32: `new` checked it.
+                next.set_param(ParamId::new(index as u8), self.values[old]);
+            }
+        }
+        next.look = self.look;
+        next.heard = self.heard;
+        next.voice = self.voice;
+        *self = next;
     }
 
     /// Sets the parameters of `saved`, by name, as
@@ -253,6 +282,54 @@ mod tests {
             ActionId::new(0),
             ActionId::new(1),
         )
+    }
+
+    #[test]
+    fn a_reload_keeps_the_values_chosen_by_name_and_gives_new_defaults() {
+        let old = [
+            param_def("t:chosen", 0.0, 10.0, 1.0),
+            param_def("t:untouched", 0.0, 10.0, 2.0),
+            param_def("t:clamped", 0.0, 10.0, 3.0),
+            param_def("t:gone", 0.0, 10.0, 4.0),
+        ];
+        let actions = [ActionDef {
+            name: "t:jump".to_owned(),
+            default: Button::Space,
+        }];
+        let mut collector = InputCollector::new(&actions, &old);
+        collector.set_param(ParamId::new(0), 7.0);
+        collector.set_param(ParamId::new(2), 9.0);
+        collector.button(Button::Space, true, false);
+        collector.look(Vec2::new(2.0, 1.0));
+        collector.take(Tick(0));
+        collector.look(Vec2::new(3.0, 0.0));
+        collector.voice(Loudness::new(0.5));
+
+        // Reordered, with other defaults and a narrower range.
+        let new = [
+            param_def("t:new", 0.0, 1.0, 0.25),
+            param_def("t:clamped", 0.0, 5.0, 1.0),
+            param_def("t:untouched", 0.0, 10.0, 8.0),
+            param_def("t:chosen", 0.0, 10.0, 5.0),
+        ];
+        collector.reload(&actions, &new);
+        let values = [0, 1, 2, 3].map(|i| collector.param_value(ParamId::new(i)));
+        assert_eq!(
+            values.map(f32::to_bits),
+            [0.25_f32, 5.0, 8.0, 7.0].map(f32::to_bits)
+        );
+
+        let input = collector.take(Tick(1));
+        for i in 0..4 {
+            assert!(input.param(ParamId::new(i)).is_some(), "{i}");
+        }
+        let jump = ActionId::new(0);
+        assert!(!input.down(jump) && !input.pressed(jump) && !input.released(jump));
+        assert_eq!(input.look, Look::new(Vec2::new(3.0, 0.0)));
+        assert_eq!(input.voice, Loudness::new(0.5));
+        // The key let go later was never held by the new game.
+        collector.button(Button::Space, false, false);
+        assert!(!collector.take(Tick(2)).released(jump));
     }
 
     #[test]

@@ -74,7 +74,9 @@
 //!   batch or a whole chunk containing one writes nothing. Restoring a chunk
 //!   that holds one panics.
 //! - Only a registry makes a [`BlockId`] or a [`TextureId`]; ids follow
-//!   declaration order, and a [`BlockRegistry`] never changes.
+//!   declaration order, and a [`BlockRegistry`] never changes. A [`World`] can
+//!   be given another one that keeps every id and name it had and may add
+//!   some ([`World::replace_registry`], ADR 0036).
 
 mod chunk;
 mod coords;

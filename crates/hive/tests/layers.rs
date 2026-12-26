@@ -1,12 +1,14 @@
 //! Checks the dependency rule of `docs/ARCHITECTURE.md` on the real workspace.
 //!
 //! The rule: a crate depends only on crates in lower layers; games (layer 5)
-//! use only `hive` and `hive-api` among the engine crates; `hive-api` (the
-//! boundary) depends on no HIVE crate and is a dependency only of `hive` and
-//! of games. It applies to every dependency kind, dev-dependencies included.
+//! use only `hive-api` among the engine crates, and `hive` in their tests;
+//! launchers (layer 6) use only `hive`, `hive-api` and games; `hive-api` (the
+//! boundary) depends on no HIVE crate and is a dependency only of `hive`, games
+//! and launchers. It applies to every dependency kind, dev-dependencies
+//! included.
 //!
 //! Three parts, so each can fail on its own:
-//! - [`check`] is a pure function over (crate, its HIVE dependencies) pairs,
+//! - [`check`] is a pure function over (crate, its HIVE [`Dependency`]s) pairs,
 //!   which the unit tests below feed with violating inputs;
 //! - [`check_against_map`] compares the [`LAYERS`] table with the crate map
 //!   of `ARCHITECTURE.md`, so neither can change alone;
@@ -26,14 +28,20 @@ enum Layer {
     Boundary,
 }
 
-/// The layer of games (`examples/*`), the top of the stack.
-const GAMES: Layer = Layer::Level(5);
+/// The layer of games.
+const GAMES: Layer = Layer::Level(GAMES_LEVEL);
+const GAMES_LEVEL: u8 = 5;
+
+/// The layer of launchers, the programs that open a window on a game: the top
+/// of the stack.
+const LAUNCHERS: Layer = Layer::Level(6);
 
 /// Every crate of the crate map of ARCHITECTURE.md, planned ones included, by
 /// package name (the map's `examples/sandbox` is the package `sandbox`).
 const LAYERS: &[(&str, Layer)] = &[
     ("hive-diagnostics", Layer::Level(0)),
     ("hive-jobs", Layer::Level(0)),
+    ("hive-module", Layer::Level(0)),
     ("hive-world", Layer::Level(1)),
     ("hive-assets", Layer::Level(1)),
     ("hive-worldgen", Layer::Level(2)),
@@ -45,9 +53,18 @@ const LAYERS: &[(&str, Layer)] = &[
     ("hive-platform", Layer::Level(3)),
     ("hive-render", Layer::Level(3)),
     ("hive", Layer::Level(4)),
-    ("sandbox", Layer::Level(5)),
+    ("sandbox-game", Layer::Level(5)),
+    ("sandbox", Layer::Level(6)),
     ("hive-api", Layer::Boundary),
 ];
+
+/// A HIVE crate that another depends on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Dependency {
+    name: String,
+    /// Whether only the dependant's tests, benchmarks and examples have it.
+    dev_only: bool,
+}
 
 /// One way the workspace, or the table, breaks the architecture.
 #[derive(Debug, PartialEq, Eq)]
@@ -58,11 +75,15 @@ enum Violation {
     SameLayer { krate: String, dep: String },
     /// A crate depends on a crate of a higher layer.
     Upward { krate: String, dep: String },
-    /// A game depends on an engine crate other than `hive` or `hive-api`.
-    GameUsesEngineCrate { krate: String, dep: String },
+    /// A game or a launcher depends on an engine crate other than `hive` or
+    /// `hive-api`.
+    UsesEngineCrate { krate: String, dep: String },
+    /// A game depends on `hive` outside its tests.
+    GameUsesHiveOutsideTests { krate: String },
     /// `hive-api` depends on a HIVE crate.
     ApiDependsOnHive { dep: String },
-    /// A crate other than `hive` and the games depends on `hive-api`.
+    /// A crate other than `hive`, the games and the launchers depends on
+    /// `hive-api`.
     ApiUsedByEngineCrate { krate: String },
     /// A crate is in the map of ARCHITECTURE.md but not in [`LAYERS`].
     MapCrateNotInTable { krate: String },
@@ -94,10 +115,15 @@ impl fmt::Display for Violation {
                 "`{krate}` depends on `{dep}`, which is in a higher layer: \
                  a crate may depend only on lower layers"
             ),
-            Self::GameUsesEngineCrate { krate, dep } => write!(
+            Self::UsesEngineCrate { krate, dep } => write!(
                 f,
-                "the game `{krate}` depends on the engine crate `{dep}`: \
-                 games use only `hive` and `hive-api`"
+                "`{krate}` depends on the engine crate `{dep}`: games and \
+                 launchers use only `hive` and `hive-api`"
+            ),
+            Self::GameUsesHiveOutsideTests { krate } => write!(
+                f,
+                "the game `{krate}` depends on `hive` outside its tests: a game \
+                 is written against `hive-api` (ADR 0035)"
             ),
             Self::ApiDependsOnHive { dep } => write!(
                 f,
@@ -105,7 +131,7 @@ impl fmt::Display for Violation {
             ),
             Self::ApiUsedByEngineCrate { krate } => write!(
                 f,
-                "`{krate}` depends on `hive-api`: only `hive` and games may"
+                "`{krate}` depends on `hive-api`: only `hive`, games and launchers may"
             ),
             Self::MapCrateNotInTable { krate } => write!(
                 f,
@@ -126,7 +152,7 @@ impl fmt::Display for Violation {
 
 /// Checks `crates` (each with its HIVE dependencies, of every kind) against
 /// `table`, and returns every violation, in the order of `crates`.
-fn check(table: &[(&str, Layer)], crates: &[(String, Vec<String>)]) -> Vec<Violation> {
+fn check(table: &[(&str, Layer)], crates: &[(String, Vec<Dependency>)]) -> Vec<Violation> {
     let layer_of = |name: &str| table.iter().find(|(n, _)| *n == name).map(|&(_, l)| l);
     let mut violations = Vec::new();
     // A missing crate is reported once, whether it is a member or a dependency.
@@ -144,7 +170,11 @@ fn check(table: &[(&str, Layer)], crates: &[(String, Vec<String>)]) -> Vec<Viola
             report_missing(&mut violations, krate);
             continue;
         };
-        for dep in deps {
+        for Dependency {
+            name: dep,
+            dev_only,
+        } in deps
+        {
             let Some(dep_layer) = layer_of(dep) else {
                 report_missing(&mut violations, dep);
                 continue;
@@ -154,7 +184,7 @@ fn check(table: &[(&str, Layer)], crates: &[(String, Vec<String>)]) -> Vec<Viola
                     violations.push(Violation::ApiDependsOnHive { dep: dep.clone() });
                 }
                 (Layer::Level(_), Layer::Boundary) => {
-                    if krate != "hive" && layer != GAMES {
+                    if krate != "hive" && layer != GAMES && layer != LAUNCHERS {
                         violations.push(Violation::ApiUsedByEngineCrate {
                             krate: krate.clone(),
                         });
@@ -171,10 +201,17 @@ fn check(table: &[(&str, Layer)], crates: &[(String, Vec<String>)]) -> Vec<Viola
                             krate: krate.clone(),
                             dep: dep.clone(),
                         })
-                    } else if layer == GAMES && dep != "hive" {
-                        Some(Violation::GameUsesEngineCrate {
+                    } else if (layer == GAMES || layer == LAUNCHERS)
+                        && to < GAMES_LEVEL
+                        && dep != "hive"
+                    {
+                        Some(Violation::UsesEngineCrate {
                             krate: krate.clone(),
                             dep: dep.clone(),
+                        })
+                    } else if layer == GAMES && dep == "hive" && !dev_only {
+                        Some(Violation::GameUsesHiveOutsideTests {
+                            krate: krate.clone(),
                         })
                     } else {
                         None
@@ -278,25 +315,34 @@ fn workspace_follows_the_layer_rule() {
         .iter()
         .map(|p| p.name.to_string())
         .collect();
-    let crates: Vec<(String, Vec<String>)> = metadata
+    let crates: Vec<(String, Vec<Dependency>)> = metadata
         .workspace_packages()
         .iter()
         .map(|package| {
-            // A BTreeSet, because one crate can list the same dependency as
-            // normal, dev and build at once.
-            let deps: BTreeSet<String> = package
+            // A map, because one crate can list the same dependency as normal,
+            // dev and build at once: it is a test's only if every listing is.
+            let mut deps = BTreeMap::new();
+            for d in package
                 .dependencies
                 .iter()
                 .filter(|d| members.contains(&d.name))
-                .map(|d| d.name.clone())
+            {
+                let dev = d.kind == cargo_metadata::DependencyKind::Development;
+                *deps.entry(d.name.clone()).or_insert(true) &= dev;
+            }
+            let deps = deps
+                .into_iter()
+                .map(|(name, dev_only)| Dependency { name, dev_only })
                 .collect();
-            (package.name.to_string(), deps.into_iter().collect())
+            (package.name.to_string(), deps)
         })
         .collect();
-    assert!(
-        crates.iter().any(|(name, _)| name == "hive"),
-        "the workspace lists `hive`: is cargo metadata reading the right manifest?"
-    );
+    for expected in ["hive", "hive-api", "sandbox-game", "sandbox"] {
+        assert!(
+            crates.iter().any(|(name, _)| name == expected),
+            "the workspace lists `{expected}`: is cargo metadata reading the right manifest?"
+        );
+    }
 
     let violations = check(LAYERS, &crates);
     assert!(
@@ -331,10 +377,23 @@ fn table_matches_the_crate_map_of_architecture_md() {
 mod violations {
     use super::*;
 
-    fn krate(name: &str, deps: &[&str]) -> (String, Vec<String>) {
+    /// A crate with these normal dependencies.
+    fn krate(name: &str, deps: &[&str]) -> (String, Vec<Dependency>) {
+        with_dev(name, deps, &[])
+    }
+
+    /// A crate with these normal dependencies and these of its tests only.
+    fn with_dev(name: &str, deps: &[&str], dev: &[&str]) -> (String, Vec<Dependency>) {
+        let dependency = |dev_only| {
+            move |name: &&str| Dependency {
+                name: (*name).to_owned(),
+                dev_only,
+            }
+        };
+        let normal = deps.iter().map(dependency(false));
         (
             name.to_owned(),
-            deps.iter().map(|d| (*d).to_owned()).collect(),
+            normal.chain(dev.iter().map(dependency(true))).collect(),
         )
     }
 
@@ -355,7 +414,8 @@ mod violations {
                 &["hive-render", "hive-platform", "hive-mesh", "hive-api"],
             ),
             krate("hive-api", &[]),
-            krate("sandbox", &["hive", "hive-api"]),
+            with_dev("sandbox-game", &["hive-api"], &["hive"]),
+            krate("sandbox", &["hive", "hive-api", "sandbox-game"]),
         ];
         assert_eq!(check(LAYERS, &crates), []);
     }
@@ -391,18 +451,51 @@ mod violations {
     }
 
     #[test]
-    fn game_depending_on_an_engine_crate_fails() {
-        let crates = [krate("sandbox", &["hive", "hive-render"])];
-        let found = check(LAYERS, &crates);
+    fn game_or_launcher_depending_on_an_engine_crate_fails() {
+        for name in ["sandbox-game", "sandbox"] {
+            // In its tests too.
+            for crates in [
+                krate(name, &["hive-api", "hive-render"]),
+                with_dev(name, &["hive-api"], &["hive-render"]),
+            ] {
+                let found = check(LAYERS, &[crates]);
+                assert_eq!(
+                    found,
+                    [Violation::UsesEngineCrate {
+                        krate: s(name),
+                        dep: s("hive-render"),
+                    }]
+                );
+                let message = found[0].to_string();
+                assert!(message.contains(name) && message.contains("hive-render"));
+            }
+        }
+    }
+
+    #[test]
+    fn game_depending_on_hive_outside_its_tests_fails() {
+        let found = check(LAYERS, &[krate("sandbox-game", &["hive", "hive-api"])]);
         assert_eq!(
             found,
-            [Violation::GameUsesEngineCrate {
-                krate: s("sandbox"),
-                dep: s("hive-render"),
+            [Violation::GameUsesHiveOutsideTests {
+                krate: s("sandbox-game"),
             }]
         );
-        let message = found[0].to_string();
-        assert!(message.contains("sandbox") && message.contains("hive-render"));
+        assert!(found[0].to_string().contains("sandbox-game"));
+        let tests_only = with_dev("sandbox-game", &["hive-api"], &["hive"]);
+        assert_eq!(check(LAYERS, &[tests_only]), []);
+    }
+
+    #[test]
+    fn game_depending_on_a_launcher_fails() {
+        let found = check(LAYERS, &[krate("sandbox-game", &["sandbox"])]);
+        assert_eq!(
+            found,
+            [Violation::Upward {
+                krate: s("sandbox-game"),
+                dep: s("sandbox"),
+            }]
+        );
     }
 
     #[test]
@@ -429,6 +522,16 @@ mod violations {
             }]
         );
         assert!(found[0].to_string().contains("hive-diagnostics"));
+    }
+
+    #[test]
+    fn hive_games_and_launchers_may_depend_on_hive_api() {
+        let crates = [
+            krate("hive", &["hive-api"]),
+            krate("sandbox-game", &["hive-api"]),
+            krate("sandbox", &["hive-api"]),
+        ];
+        assert_eq!(check(LAYERS, &crates), []);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "sandbox"
-description = "HIVE's test game: generated terrain or a chunk of test shapes, to fly around, native and web"
+description = "The launcher of HIVE's test game, native and web"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,3 +10,4 @@ workspace = true
 
 [dependencies]
 hive = { path = "../../crates/hive" }
+sandbox-game = { path = "../sandbox-game" }

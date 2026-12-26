@@ -2,7 +2,7 @@
 
 /// The number of parameters a game can declare, and the bits of a
 /// [`ParamChanges`] mask.
-pub(crate) const MAX_PARAMS: usize = 32;
+pub const MAX_PARAMS: usize = 32;
 
 /// A parameter as declared: its name, its range and its default.
 #[derive(Clone, Debug, PartialEq)]
@@ -17,26 +17,17 @@ pub struct ParamDef {
     pub default: f32,
 }
 
-impl ParamDef {
-    /// `value` brought into `min..=max`.
-    ///
-    /// `value` must not be NaN, which `clamp` would return unchanged.
-    pub(crate) fn clamp(&self, value: f32) -> f32 {
-        value.clamp(self.min, self.max)
-    }
-}
-
 /// A handle to a parameter a game declared with [`Setup::param`](crate::Setup::param).
 ///
-/// A game cannot make one up: the engine hands them out in declaration order,
-/// from 0, so a `ParamId` is always a valid bit of a [`ParamChanges`] mask.
+/// The engine hands them out in declaration order, from 0. One can be made
+/// from any number; one of [`MAX_PARAMS`] or above names no parameter, and
+/// reads as unchanged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ParamId(u8);
 
 impl ParamId {
-    /// `index` must be below [`MAX_PARAMS`].
-    pub(crate) const fn new(index: u8) -> Self {
-        debug_assert!((index as usize) < MAX_PARAMS);
+    /// The handle of the parameter at position `index` of the declarations.
+    pub const fn new(index: u8) -> Self {
         Self(index)
     }
 
@@ -68,7 +59,9 @@ impl ParamChanges {
 
     /// The new value of `id`, or `None` if it did not change.
     pub fn get(&self, id: ParamId) -> Option<f32> {
-        (self.mask & (1 << id.index()) != 0).then(|| f32::from_bits(self.values[id.index()]))
+        // The value first: an id past the last has no bit of the mask either.
+        let value = *self.values.get(id.index())?;
+        (self.mask & (1 << id.index()) != 0).then(|| f32::from_bits(value))
     }
 
     /// Whether no parameter changed.
@@ -76,10 +69,13 @@ impl ParamChanges {
         self.mask == 0
     }
 
-    /// Marks `id` as changed to `value`.
-    pub(crate) fn set(&mut self, id: ParamId, value: f32) {
-        self.mask |= 1 << id.index();
-        self.values[id.index()] = value.to_bits();
+    /// Marks `id` as changed to `value`. An id of [`MAX_PARAMS`] or above is
+    /// ignored.
+    pub fn set(&mut self, id: ParamId, value: f32) {
+        if let Some(slot) = self.values.get_mut(id.index()) {
+            *slot = value.to_bits();
+            self.mask |= 1 << id.index();
+        }
     }
 }
 
@@ -109,6 +105,20 @@ mod tests {
         // ADR 0007: 32 values and a 32-bit mask.
         assert_eq!(size_of::<ParamChanges>(), 132);
         assert_eq!(ParamChanges::default(), ParamChanges::new());
+    }
+
+    #[test]
+    fn an_id_past_the_last_parameter_is_ignored() {
+        for index in [32_u8, 63, u8::MAX] {
+            let id = ParamId::new(index);
+            let mut changes = ParamChanges::new();
+            changes.set(id, 1.0);
+            assert!(changes.is_empty());
+            assert_eq!(changes.get(id), None);
+            // Nor does it read the parameter its bit would wrap onto.
+            changes.set(ParamId::new(index % 32), 2.0);
+            assert_eq!(changes.get(id), None);
+        }
     }
 
     #[test]

@@ -8,6 +8,11 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[lib]
+# No libtest benchmarks here, so that `cargo bench` hands criterion's flags to
+# criterion alone (as in `hive-mesh`).
+bench = false
+
 [features]
 default = ["client"]
 # The window, the GPU, the sound output and the app loop that opens them
@@ -28,11 +33,13 @@ client = [
 [dependencies]
 egui-winit = { workspace = true, optional = true }
 glam.workspace = true
+hive-api = { path = "../hive-api" }
 hive-assets = { path = "../hive-assets", optional = true }
 hive-audio = { path = "../hive-audio", optional = true }
 hive-diagnostics = { path = "../hive-diagnostics", optional = true }
 hive-jobs = { path = "../hive-jobs" }
 hive-mesh = { path = "../hive-mesh", optional = true }
+hive-module = { path = "../hive-module" }
 hive-persistence = { path = "../hive-persistence" }
 hive-physics = { path = "../hive-physics" }
 hive-platform = { path = "../hive-platform", features = ["audio", "storage", "window"], optional = true }
@@ -44,3 +51,10 @@ png = { workspace = true, optional = true }
 
 [dev-dependencies]
 cargo_metadata.workspace = true
+criterion.workspace = true
+# The tests of hosting write the modules that break its rules in the text format.
+hive-module = { path = "../hive-module", features = ["wat"] }
+
+[[bench]]
+name = "module"
+harness = false

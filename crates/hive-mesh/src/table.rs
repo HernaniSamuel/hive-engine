@@ -16,10 +16,11 @@ const UNKNOWN_BLOCK_COLOR: [f32; 3] = [1.0, 0.0, 1.0];
 /// Whether each block is opaque, what color it is and which texture each of
 /// its faces shows, indexed by [`BlockId::index`] (ADR 0014).
 ///
-/// Built once from the frozen registry by whoever meshes (the cache of `hive`,
-/// a benchmark outside its timing), so the meshing loop reads three slices and
-/// touches no `String`. An id the table lacks reads as not opaque, magenta and
-/// untextured: like air, it hides nothing.
+/// Built from a frozen registry by whoever meshes (the cache of `hive`, again
+/// after a reload replaces the registry; a benchmark, outside its timing), so
+/// the meshing loop reads three slices and touches no `String`. An id the table
+/// lacks reads as not opaque, magenta and untextured: like air, it hides
+/// nothing.
 #[derive(Clone, Debug)]
 pub struct BlockTable {
     /// One `bool` a block, apart from the colors: the culling loop reads this
@@ -61,6 +62,17 @@ impl BlockTable {
         }
     }
 
+    /// Whether every id this table holds is drawn by `newer` as by this one,
+    /// so that meshes made with this table still show those blocks as they are:
+    /// false after a reload changed the look of one (ADR 0036). Ids that only
+    /// `newer` holds do not count.
+    pub fn draws_alike_in(&self, newer: &Self) -> bool {
+        let len = self.len();
+        newer.opaque.get(..len) == Some(&self.opaque[..])
+            && newer.colors.get(..len) == Some(&self.colors[..])
+            && newer.textures.get(..len) == Some(&self.textures[..])
+    }
+
     /// How many blocks the table holds, `hive:air` included.
     pub fn len(&self) -> usize {
         self.opaque.len()
@@ -93,5 +105,43 @@ impl BlockTable {
         self.textures
             .get(id.index())
             .map_or(NO_TEXTURE, |layers| layers[face.index() as usize])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hive_world::{BlockProperties, BlockTextures, RegistryBuilder};
+
+    use super::*;
+
+    /// The table of one block of this opacity, showing the first or the second
+    /// of two textures, and of `more` blocks after it.
+    fn table(opaque: bool, second_texture: bool, more: usize) -> BlockTable {
+        let mut builder = RegistryBuilder::new();
+        let [first, second] =
+            ["t:x", "t:y"].map(|name| builder.register_texture(name).expect("a new name"));
+        let texture = if second_texture { second } else { first };
+        for i in 0..=more {
+            let properties = BlockProperties {
+                color: [0.5; 3],
+                opaque,
+                textures: Some(BlockTextures::all(texture)),
+            };
+            builder
+                .register(&format!("t:b{i}"), properties)
+                .expect("a new name");
+        }
+        BlockTable::new(&builder.build())
+    }
+
+    #[test]
+    fn a_table_draws_alike_in_one_that_only_adds_blocks() {
+        let old = table(true, false, 0);
+        assert!(old.draws_alike_in(&old));
+        assert!(old.draws_alike_in(&table(true, false, 2)));
+        assert!(!old.draws_alike_in(&table(false, false, 0)), "opacity");
+        assert!(!old.draws_alike_in(&table(true, true, 0)), "texture");
+        // A table with fewer blocks lacks the look of some.
+        assert!(!table(true, false, 2).draws_alike_in(&old));
     }
 }

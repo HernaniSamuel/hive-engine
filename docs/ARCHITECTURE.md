@@ -23,6 +23,7 @@ A crate is created by the milestone that first needs it, not before.
 |---|---|---|---|
 | 0 Foundation | `hive-diagnostics` | metric names, the stopwatch, per-frame statistics, settings types | skeleton |
 | 0 Foundation | `hive-jobs` | background work on threads (native) or time-sliced (web) | skeleton |
+| 0 Foundation | `hive-module` | compiling and running WebAssembly modules that exchange bytes with the engine, with wasmtime on native; unsupported on the web until M12b | skeleton |
 | 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | skeleton |
 | 1 Data | `hive-assets` | decoding textures, their mip levels and texture arrays, and sounds; block models later | skeleton |
 | 2 Systems | `hive-worldgen` | terrain, biomes, structures | skeleton |
@@ -34,8 +35,9 @@ A crate is created by the milestone that first needs it, not before.
 | 3 Presentation | `hive-platform` | window, events, sound output, microphone, time, logging, file access and watching, the storage of saves, native/web differences | skeleton |
 | 3 Presentation | `hive-render` | wgpu device, surface, render graph, passes, materials | skeleton |
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
-| 5 Games | `examples/sandbox` | test game, native and web | skeleton |
-| Boundary | `hive-api` | the Game API: the only crate game modules see (contract 6) | planned (M12) |
+| 5 Games | `examples/sandbox-game` | the test game, written against `hive-api` | skeleton |
+| 6 Launchers | `examples/sandbox` | the test game's program: command line, screenshot scenes, files; native and web | skeleton |
+| Boundary | `hive-api` | the Game API: the only crate game modules see (contract 6): the `Game` trait, `Setup`, `World` over the trait `Host`, and their types, which `hive` re-exports; and `Options`, what a launcher tells the game; and the boundary of game modules (ADR 0033): its bytes (`wire`, `Op`, `dispatch`) and, on `wasm32`, the module's side, which `module!` exports | skeleton |
 
 `hive-assets` turns the bytes of asset files into data: it reads and watches no
 file. Shaders are not among them: they and their reload stay in `hive-render`
@@ -50,9 +52,11 @@ never depend on each other; layer 2 systems talk only through layer 1 data.
 This rule is what makes local optimization possible: `hive-mesh` can be
 rewritten without `hive-physics` noticing.
 
-Games (layer 5) use only `hive`, and from M12 only `hive-api`, which depends
-on no other HIVE crate. `hive-api` is a dependency only of `hive`, which
-hosts it, and of games.
+A game is two packages (ADR 0035): the game, in layer 5, which uses only
+`hive-api` (its tests may use `hive`), and a launcher, the program that opens
+the window, in layer 6, which may use `hive`, `hive-api` and games. `hive-api`
+depends on no other HIVE crate and is a dependency only of `hive`, which hosts
+it, of games and of launchers.
 
 The test `crates/hive/tests/layers.rs` checks the rule on every workspace
 member, for every dependency kind, dev-dependencies included. It also fails
@@ -115,7 +119,9 @@ Each is defined (in code, with docs) by the milestone listed.
    (no global recorder, ADR 0008), which keeps the mean and maximum over the
    last second. Optimization claims are backed by these numbers or by
    benchmarks.
-6. **Game API** (`hive::Game`, from M0; `hive-api`, M12). What games may do,
+6. **Game API** (`hive::Game`, from M0; `hive-api`, M12, ADR 0035: the trait
+   `Game`, `Setup`, `World` over the trait `Host`, and their types, which `hive`
+   implements and re-exports). What games may do,
    shaped so it can cross a WebAssembly boundary (ADR 0003): handles instead of
    references, fixed entry points instead of callbacks, plain data, batch calls,
    and game state kept outside the game's code: the engine owns the world and
@@ -123,6 +129,58 @@ Each is defined (in code, with docs) by the milestone listed.
    takes it back in `Game::restore` (both optional, ADR 0032). These rules hold for everything
    `hive` offers games from M0 on, so that moving games into hot-reloadable
    modules at M12 changes no engine system.
+
+   A game runs **linked** or **hosted** (ADR 0035), from the same source. A
+   `hive::Runner` runs a `Program`, which is every `Game` and `ModuleGame`, an
+   instance of the game built as a module. A module exports `hive_abi`,
+   `hive_buffer` and one function per entry point of `Game` (`hive_init`,
+   `hive_tick`, `hive_present`, `hive_save`, `hive_restore`), which
+   `hive_api::module!` defines, and imports from the module `hive` one function
+   per method of `Host`, and `panic`; the messages are those of
+   `hive_api::wire`. `hive` answers the imports with the `WorldState` a linked
+   game writes, during `hive_tick` only, declares again what `init` sent in a
+   `Setup` of its own, and takes the game's state as it starts and every second
+   of ticks. A module that fails (`GameFault`: a panic, bytes that do not
+   decode, an address outside its memory) pauses the game (`Runner::fault`,
+   ADR 0036): no tick runs, `present` keeps the last picture and `save` gives
+   no files. One that fails as it starts stops it from starting.
+
+   `Runner::reload` swaps the module of a hosted game (ADR 0036). The old state
+   is saved (or, after a fault, the last one taken is used), the new module's
+   `init` is started with the names of the blocks and textures the world has
+   (`KnownNames`, part of the request of `hive_init`) and it takes that state
+   back; if any of this fails (`ReloadError`) the old module goes on. A known
+   name keeps its id, a new one takes the next, a block no longer declared
+   turns solid magenta and a texture no longer declared keeps its layer. The
+   world gets the new registry, the streaming too, and a number that tells the
+   mesh cache to make its `BlockTable` again; chunks, edits and the stream stay.
+   Parameters keep their values by name, held buttons and waiting sounds are
+   dropped.
+
+   The window takes new modules with `hive::run_module(game, updates, config)`
+   (`client/modules.rs`): `run` for a `ModuleGame`, with a channel of
+   `ModuleUpdate`s (`Building`, `Ready(Module)`, `Failed`) that whoever builds
+   the game sends. Updates are followed at the start of a frame. A swap runs the
+   two halves of `reload` with the new textures and sounds decoded between
+   them, so that a bad one refuses the module; then the textures are uploaded
+   again and the audio takes the new clips, keeping the old ones until no sound
+   plays. A texture no longer declared keeps its layer, as solid magenta if the
+   declared ones have another size. The panel's group `game`, at its top, shows
+   the last thing that happened (`GameStatus`: running, building, reloaded,
+   why a module was not taken, or why the game is paused), and the group `save`
+   says that nothing is being saved while it is paused. The log has the same,
+   with the time a swap took and that of the whole frame that held it. A first
+   module that does not start ends `run_module` with `RunError::Module`
+   (`RunError::Setup` for a refused declaration) before any window.
+
+   A game is a module by building its crate for `wasm32-unknown-unknown` with a
+   feature that calls `hive_api::module!(create)` (`sandbox-game`'s is
+   `module`). Its launcher does that: under `cargo run` it builds the module
+   with cargo and watches the game's `src/`, `assets/` and `Cargo.toml`, on a
+   thread of its own (not a job of `hive-jobs`: it waits and runs cargo for as
+   long as the program lives), sending the updates; elsewhere it loads the file
+   beside the program, which `scripts/dist.sh` puts there
+   (`examples/sandbox/src/rebuild.rs`).
 
 ### Swappable implementations
 
@@ -163,6 +221,12 @@ inside a chunk, `0..32`). Conversions are explicit functions
 only holds the chunks that contain an `i64` block (−2^58 to 2^58 − 1), so no
 conversion overflows. Mixing spaces is a compile error, not a visual bug.
 
+The Game API has its own `WorldPos`, `ChunkPos` and `LocalPos`, as it has its
+own block and texture ids, rays, boxes and terrain definition, in `hive-api`,
+which depends on no engine crate (ADR 0035). `hive` converts them
+(`crates/hive/src/convert.rs`) and checks every id a game gives, which may be
+any number.
+
 What an `i64` leaves to the code (ADR 0024): a squared distance between chunks
 can pass it, so compare each axis first or square in `i128`; terrain is
 computed in `f64`, exact up to 2^53 blocks, and loses detail beyond; drawing
@@ -172,8 +236,10 @@ still turns positions into `f32` (ADR 0010).
 
 Every milestone builds for `wasm32-unknown-unknown`. On the web there are no
 threads by default, no `std::fs`, no `std::time::Instant`, and GPU setup is
-async. Code that differs per platform lives in `hive-platform` or `hive-jobs`,
-behind `cfg(target_arch = "wasm32")`, never scattered through systems.
+async. Code that differs per platform lives in `hive-platform`, `hive-jobs` or
+`hive-module`, or in the module's side of `hive-api`, which exists only in
+WebAssembly (ADR 0034), behind `cfg(target_arch = "wasm32")`, never scattered
+through systems.
 
 ### Saves
 
@@ -217,7 +283,8 @@ says so; a save that is held, cannot be read or that the game cannot open ends
 `run` with `RunError::Save` and writes nothing. The panel also says when the
 terrain in view was edited with another generator version. The metric `save`
 is what saving took in a frame that saved. Benchmarks and screenshots open no
-save: `Screenshot::save_status` only draws the group with the line it is given.
+save: `Screenshot::save_status` only draws the group with the line it is given,
+as `Screenshot::game_status` does with the group `game`.
 
 ### Simulation and presentation
 
@@ -279,13 +346,17 @@ hides the faces of its neighbours that touch it, true by default and false for
 and the `hive` namespace is the engine's. Blocks and textures each have their
 own names, apart from actions and parameters. After `init` the blocks a save
 names and the game lacks are added (`Runner::open`, ADR 0030), the registry is
-frozen, and `Simulation` builds the world from it (ADR 0013). `hive::World` is
-the Game API's face of `hive-world`: `block`, `set_block` and `set_blocks` (a
-batch, applied in order, checked whole first; `EditError` for an unknown block
-or a position not loaded), usable only in `tick`; chunks,
-registry and versions stay behind it for engine systems, which `hive` reaches
-through a `pub(crate)` accessor. `Simulation::world()` and `Runner::world()`
-read it from outside.
+frozen, and `Simulation` builds the world from it (ADR 0013). Only a reload of a
+hosted game replaces it, between two ticks (ADR 0036, below). `Setup` only
+checks and keeps the declarations (`Declarations`); `hive` builds the registry
+of `hive-world` from them. `hive::World`, of `hive-api`, is the Game API's face
+of the world: `block`, `set_block` and `set_blocks` (a batch, applied in order,
+checked whole first; `EditError` for an unknown block or a position not
+loaded), usable only in `tick`, and a thin type over the trait `Host`.
+`hive::WorldState` implements `Host` over `hive-world`; chunks, registry and
+versions stay inside it for engine systems, which `hive` reaches through a
+`pub(crate)` accessor. `Simulation::world()` and `Runner::world()` return it,
+to be read from outside (`block`, `is_loaded`, `raycast`).
 
 A game declares **sounds** in `init` with `Setup::sound(&SoundDef)` (a name and
 the bytes of a WAV file, ADR 0027; `hive::sound!(name, path)` embeds one) and
@@ -383,13 +454,13 @@ for callers that need a tick count regardless of the tick rate (screenshots).
 `hive` has a Cargo feature `client`, on by default: it adds `hive::run`, which
 opens the window (`hive-platform`), starts the renderer (`hive-render`) and
 runs a `Runner` frame by frame, for desktop and web alike. Without it `hive`
-depends on glam (ADR 0010), `hive-jobs` (ADR 0020), `hive-persistence` (ADR
-0030), `hive-physics` (ADR 0022, 0026), `hive-world` (ADR 0013) and
-`hive-worldgen` (ADR 0025) and no other crate, so a
-dedicated server can use the simulation and `Runner`. The gate `headless` in
-`scripts/check.sh` builds `hive` that way and
-fails if winit or wgpu show up in its dependency tree, or if its direct normal
-dependencies are anything but those six.
+depends on glam (ADR 0010), `hive-api` (ADR 0035), `hive-jobs` (ADR 0020),
+`hive-module` (ADR 0034), `hive-persistence` (ADR 0030), `hive-physics` (ADR
+0022, 0026), `hive-world` (ADR 0013) and `hive-worldgen` (ADR 0025) and no
+other crate, so a dedicated server can use the simulation and `Runner`. The gate `headless` in
+`scripts/check.sh` builds `hive` that way and fails if winit or wgpu show up in
+its dependency tree, or if its direct normal dependencies are anything but
+those eight.
 
 **Space conventions** (ADR 0010). World space is right-handed with +Y up; one
 unit is one block, one metre; angles are radians. A camera with the identity
@@ -475,7 +546,7 @@ its own thread the listed chunks a game's write put out of date, nearest first,
 at most 8 (ADR 0023), so that an edit is drawn by the first frame after its
 tick: a chunk with a mesh, if some version differs from the one it shows and is
 above the world's version when the chunk it comes from arrived
-(`World::arrived`, inside `hive`); one without, only if its own is. A job in
+(`WorldState::arrived`, inside `hive`); one without, only if its own is. A job in
 flight for such a chunk does not hold it back, and its result is dropped. The
 others go to the jobs, what streaming brought included. A frame takes
 results until their vertices and indices reach 3 MB (always at least one), so
@@ -604,7 +675,8 @@ and Ctrl+Shift/Cmd+Option with I, J or C before they reach the canvas: the
 browser acts on them, and the game never sees them.
 
 **Screenshots.** `hive::screenshot(game, &Screenshot)` (`client` feature,
-desktop only) runs a game for exactly `ticks` ticks (`Runner::step`, so the
+desktop only) runs a `Program`, linked or hosted (a hosted one that fails is a
+`ScreenshotError::Module`, not a picture), for exactly `ticks` ticks (`Runner::step`, so the
 count does not depend on the tick rate), presents it with `alpha` 0 and no look,
 renders it into a `hive_render::Offscreen` (a device with no window) and returns
 an `Image` (RGBA8, sRGB, rows top to bottom; `to_png()` encodes it). It blocks
@@ -625,7 +697,8 @@ does not depend on the build profile, and `Screenshot::chunk_drawing` is the
 world of more than 8 chunks, as in the window). `Screenshot::collision_boxes`
 draws the collision boxes of the last tick (above), each where its move started,
 since `alpha` is 0. `Screenshot::save_status` adds the panel's group `save`
-with that line under it. `Screenshot::wireframe` (`Wireframe`,
+with that line under it, and `Screenshot::game_status` the group `game` with
+that line. `Screenshot::wireframe` (`Wireframe`,
 re-exported by `hive`) is applied the same way, so the edges of the triangles
 (`on`) and the hidden ones (`x-ray`) are in a picture only when the spec says.
 A test renders one world in the three modes and finds the pictures equal within
@@ -732,8 +805,11 @@ whose `TextureDef::path` exists at start. A saved one is read with
 `TextureArray` (`TextureArray::replace`) and the whole array is uploaded again
 with `set_block_textures`. A file that cannot be read, is not a usable PNG or
 has another size leaves the old picture, is logged, and is listed on the panel
-under "Textures" until that texture loads again. Hot reload of game code is
-M12.
+under "Textures" until that texture loads again. Game code is reloaded by
+swapping the game's module (contract 6, ADR 0036): on desktop the sandbox's
+launcher builds it again when a file of the game is saved; in the browser that
+is M12b. `Config::hot_reload` does not decide this: the launcher does, by
+sending updates or not.
 
 Simulation code is deterministic where clients must agree: world generation
 gives the same result for the same seed on native and web, so it avoids float
@@ -754,8 +830,22 @@ run their tests under Miri.
   renderer and drives the loop; native and web alike.
 - `hive::benchmark` (`crates/hive/src/client/benchmark.rs`): a game run in a
   window and reported frame by frame, for performance numbers.
-- `hive::Game` (`crates/hive/src/game.rs`): what a game implements, with
-  `Setup`, `TickInput` and `Frame` (contract 6).
+- `hive::Game` (`crates/hive-api/src/game.rs`): what a game implements, with
+  `Setup`, `World`, `TickInput` and `Frame` (contract 6).
+- `crates/hive-api/src/wire.rs`: the bytes that cross between the engine and a
+  game module, with their ABI number; `dispatch.rs` beside it answers a
+  module's imports with a `Host` (ADR 0033), and `guest.rs` is the module's
+  side.
+- `hive::ModuleGame` (`crates/hive/src/module_game.rs`): a game hosted as a
+  module; `program.rs` beside it is what a `Runner` calls, linked or hosted.
+  `simulation/reload.rs` is the swap of one module for another, and
+  `client/modules.rs` the window's side of it (`hive::run_module`).
+  `crates/hive-api/examples/module_fixture.rs` is a module for their tests and
+  for the benchmark `cargo bench -p hive --bench module`.
+- `hive_module::Instance` (`crates/hive-module/src/native.rs`): one running
+  copy of a `Module`, whose exports it calls and whose imports an `Imports`
+  answers, all as bytes (ADR 0034).
+- `crates/hive/src/world.rs`: the engine's side of `World`, `WorldState`.
 - `hive::Runner` (`crates/hive/src/runner.rs`): the loop without a window,
   which tests and a dedicated server drive; `open` and `save` are a game over
   the files of a save.
@@ -825,16 +915,17 @@ run their tests under Miri.
   device. On the web it runs `microphone.js`, an `AudioWorklet` processor.
 - `hive_physics::raycast` (`crates/hive-physics/src/raycast.rs`): the first
   block a ray meets, up to the first chunk the caller says is not loaded (ADR
-  0022), which games call as `World::raycast` (`crates/hive/src/world.rs`);
+  0022), which games call as `World::raycast` (`crates/hive-api/src/world.rs`);
   `cargo bench -p hive-physics` times it.
 - `hive_physics::move_box` (`crates/hive-physics/src/boxes.rs`): an upright
   box moved along y, x and z as far as the blocks and the loaded chunks let it,
   never into one (ADR 0026), which games call as `World::move_box`
-  (`crates/hive/src/world.rs`); gravity and walking are the game's. The same
+  (`crates/hive-api/src/world.rs`); gravity and walking are the game's. The same
   `cargo bench` times it.
-- `examples/sandbox` (`examples/sandbox/src/main.rs`): the smallest game,
-  and the model for the next ones; it declares four blocks and their five
-  textures (`examples/sandbox/assets/textures/`) and has two worlds. The
+- `examples/sandbox-game` (`examples/sandbox-game/src/lib.rs`): the smallest
+  game, and the model for the next ones, made from the launcher's `Options` by
+  `create`; it declares four blocks and their five textures
+  (`examples/sandbox-game/assets/textures/`) and has two worlds. The
   default, `terrain.rs`, asks the engine to stream hills around the camera,
   shaped by five sliders (`--screenshot terrain`, and `mountains` with tall
   ones); `--world shapes` writes one chunk
@@ -852,12 +943,19 @@ run their tests under Miri.
   and G switches between walking and flying.
   `saving.rs` is what the game itself saves (`Game::save` and `restore`: where
   the player is and how it looks, the body, the hue, the pause, the
-  interpolation, the chosen block and whether the shapes were written) and
-  names the window's save: `terrain` or `shapes`, `terrain-<name>` or
-  `shapes-<name>` with `--save <name>`, and none with `--no-save`.
+  interpolation, the chosen block and whether the shapes were written).
   `flight.rs` plays, records and reads camera flights;
   the one in `assets/flights/default.flight` is what F plays and `--benchmark`
   flies, the engine's frame-time benchmark, and `--benchmark vertical` flies
   one computed there, down through the ground and up into the sky.
+- `examples/sandbox` (`examples/sandbox/src/main.rs`): its launcher, the
+  program. It plays the game as a module where the engine hosts one (desktop)
+  and linked elsewhere; `rebuild.rs` beside it builds the module and watches
+  the game's files. It reads the command line, renders the screenshot scenes
+  (the `--screenshot` names above, `reload` being the panel with a failed
+  build, and `--hosted` taking any of them of the game as a module), names the
+  window's save (`terrain` or `shapes`,
+  `terrain-<name>` or `shapes-<name>` with `--save <name>`, and none with
+  `--no-save`) and writes what `--record` recorded.
 
 This section lists more entry points as code appears.

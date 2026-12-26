@@ -16,8 +16,8 @@ dir=target/check
 # ADR 0004, item 9: the simulation builds without a window or a GPU. The
 # headless build of `hive` must compile cleanly and pull in neither winit nor
 # wgpu (the pattern also catches `wgpu-core` and the like), and its direct
-# dependencies are glam, `hive-jobs`, `hive-persistence`, `hive-physics`,
-# `hive-world` and `hive-worldgen` only.
+# dependencies are glam, `hive-api`, `hive-jobs`, `hive-module`,
+# `hive-persistence`, `hive-physics`, `hive-world` and `hive-worldgen` only.
 headless() {
     cargo clippy -p hive --no-default-features --all-targets -- -D warnings || return $?
     tree=$(cargo tree -p hive --no-default-features -e normal) || return $?
@@ -25,19 +25,31 @@ headless() {
         echo "error: the headless build of hive depends on winit or wgpu"
         return 1
     fi
-    # Besides glam (ADR 0010), the headless build may use hive-jobs (ADR 0020),
-    # hive-persistence (ADR 0030), hive-physics (ADR 0022), hive-world
-    # (ADR 0013) and hive-worldgen (ADR 0021), and nothing else.
-    # `--depth 1 --prefix none`
-    # lists the direct normal dependencies, one name per line after the first,
-    # which is `hive` itself.
+    # Besides glam (ADR 0010), the headless build may use hive-api (ADR 0035),
+    # hive-jobs (ADR 0020), hive-module (ADR 0034), hive-persistence (ADR
+    # 0030), hive-physics (ADR 0022), hive-world (ADR 0013) and hive-worldgen
+    # (ADR 0021), and nothing else. `--depth 1 --prefix none` lists the direct
+    # normal dependencies, one name per line after the first, which is `hive`
+    # itself.
     direct=$(cargo tree -p hive --no-default-features -e normal --depth 1 --prefix none) || return $?
-    extra=$(printf '%s\n' "$direct" | awk 'NR > 1 { print $1 }' | grep -v -x -e glam -e hive-jobs -e hive-persistence -e hive-physics -e hive-world -e hive-worldgen)
+    extra=$(printf '%s\n' "$direct" | awk 'NR > 1 { print $1 }' | grep -v -x -e glam -e hive-api -e hive-jobs -e hive-module -e hive-persistence -e hive-physics -e hive-world -e hive-worldgen)
     if [ -n "$extra" ]; then
         printf '%s\n' "$extra"
-        echo "error: the headless build of hive has normal dependencies besides glam, hive-jobs, hive-persistence, hive-physics, hive-world and hive-worldgen"
+        echo "error: the headless build of hive has normal dependencies besides glam, hive-api, hive-jobs, hive-module, hive-persistence, hive-physics, hive-world and hive-worldgen"
         return 1
     fi
+}
+
+# Clippy for the web, the module's side of `hive-api` included (ADR 0033), which
+# a game module alone compiles: an example is not among the targets clippy takes
+# by default, so the fixture that exports it is named, and so is the feature that
+# makes the sandbox's game a module.
+clippy_wasm() {
+    cargo clippy --workspace --target wasm32-unknown-unknown -- -D warnings || return $?
+    cargo clippy -p hive-api --example module_fixture --target wasm32-unknown-unknown \
+        -- -D warnings || return $?
+    cargo clippy -p sandbox-game --features module --target wasm32-unknown-unknown \
+        -- -D warnings
 }
 
 # ADR 0019: the same seed gives the same chunks in WebAssembly as on native.
@@ -62,7 +74,7 @@ worldgen_wasm() {
 gates() {
     $1 fmt cargo fmt --all --check
     $1 clippy cargo clippy --workspace --all-targets -- -D warnings
-    $1 clippy-wasm cargo clippy --workspace --target wasm32-unknown-unknown -- -D warnings
+    $1 clippy-wasm clippy_wasm
     $1 headless headless
     $1 test cargo test --workspace
     $1 worldgen-wasm worldgen_wasm

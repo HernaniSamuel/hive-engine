@@ -31,20 +31,20 @@ shake far from the origin (ADR 0010 names the way out: draw relative to the
 camera, and give positions a chunk part). Block coordinates are `i64` since M8b
 (ADR 0024), before M11 writes them to disk; shaders, which have no `i64` in
 WebGPU, keep getting `f32`. Each milestone that touches positions or fixes a
-coordinate in a format (M9 physics, M11 saves, M12 the module API, phase 4 the
+coordinate in a format (M9 physics, M11 saves, M12a the module API, phase 4 the
 network) weighs this, and its planner records how it keeps larger scales
 possible.
 
 **Intention: games set the engine's values, while they run.** Sound, lighting,
 physics and the rest have good defaults, and a game may change them at any
-moment to look, sound and feel as it wants: from M12 on, from its WebAssembly
+moment to look, sound and feel as it wants: from M12c on, from its WebAssembly
 module, with as much freedom as possible. Today most can be changed only on the
 debug panel. Each milestone that adds a value worth tuning makes it a setting
 with a default and a range, not a constant buried in the code, and its planner
 records which values a game may set, how the Game API would reach them, and
 which stay out and why: what is the player's alone (the microphone is off until
 the player turns it on, ADR 0029), and what the simulation's determinism
-depends on (ADR 0004), which may change only through the tick. M12 gives the
+depends on (ADR 0004), which may change only through the tick. M12c gives the
 API its form.
 
 **Intention: the renderer's buffers are open to tools**, the owner's and third
@@ -113,8 +113,12 @@ records how. The first to need a decision writes the ADR.
   *You hear:* your own voice echoing in a closed room or cave, desktop and web.
 - [x] **M11 Saves.** `hive-persistence`: a versioned format, every field encoded explicitly, little-endian, with the block name table (ADR 0004).
   *You see:* edits, the player and the sliders still there after a restart, on desktop and web; a terrain changed and changed back has its edits again.
-- [ ] **M12 Game modules.** `hive-api`; the sandbox's game logic (editing, walking) moved into a WebAssembly module the engine hosts, on desktop and web (ADR 0003). The web bridge is researched first.
-  *You see:* change the game's code and rebuild while it runs; the open game picks up the change, with the world and the player where they were.
+- [x] **M12a Game modules.** `hive-api`; the sandbox's game logic (editing, walking) moved into a WebAssembly module the engine hosts, on desktop (ADR 0003). The web bridge is researched first; the browser keeps the linked game until M12b.
+  *You see:* change the game's code while it runs; the open game picks up the change, with the world and the player where they were.
+- [ ] **M12b Modules on the web.** The browser hosts the same module file, and reloads it.
+  *You see:* the same, in a browser.
+- [ ] **M12c Engine settings from games.** A game reads and sets the engine's values (sound, echo, the save interval, ...) while it runs; what is the player's alone stays out.
+  *You hear:* the game's own code changes the echo from one place to another.
 
 ## Phase 2 — Performance (any order; one module per milestone)
 

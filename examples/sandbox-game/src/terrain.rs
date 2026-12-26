@@ -3,8 +3,8 @@
 //! its camera starts. The engine does the generating (ADR 0025); the game only
 //! says what and where, on every tick.
 
-use hive::math::Vec3;
-use hive::{
+use hive_api::math::Vec3;
+use hive_api::{
     ParamId, Setup, SetupError, StreamArea, TerrainDef, TickInput, World, WorldGenDef, WorldPos,
 };
 

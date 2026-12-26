@@ -1,47 +1,26 @@
-//! The world as a game sees it: blocks read and written by position, rays
-//! cast and boxes moved through them, terrain streamed around a centre and
-//! sounds asked for, in [`Game::tick`](crate::Game::tick) only (ADR 0013,
-//! 0022, 0025, 0026, 0027).
+//! The state of the world the engine owns, which a game reaches through the
+//! Game API's [`World`](crate::World) (ADR 0013, 0035): [`WorldState`]
+//! implements its [`Host`], converting what a game gives and checking it.
+//!
+//! The methods of the operations are here; what each one does and refuses is
+//! documented on the method of `World` of the same name.
 
-use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
 use glam::Vec3;
+use hive_api::{
+    BlockId, BoxMove, EditError, Host, MoveStart, Moved, PlayError, Ray, RayHit, SoundPlay,
+    StreamArea, StreamError, WorldGenDef, WorldPos,
+};
 use hive_jobs::Jobs;
 use hive_persistence::{Save, SaveFile, TerrainId};
-use hive_physics::{BoxMove, MoveStart, Moved, Ray, RayHit};
-use hive_world::{BlockId, BlockRegistry, ChunkPos, WorldError, WorldPos};
-use hive_worldgen::{GENERATOR_VERSION, WorldGenDef};
+use hive_world::{BlockRegistry, ChunkPos, WorldError};
+use hive_worldgen::GENERATOR_VERSION;
 
-use crate::sound::{PlayError, SoundPlay, SoundRequests};
-use crate::streaming::{ChunkStatus, Slice, StreamArea, StreamError, Streaming};
-
-/// Why [`World::set_block`] or [`World::set_blocks`] refused a write.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EditError {
-    /// The block is not one this game declared.
-    UnknownBlock(BlockId),
-    /// The chunk of this position is not loaded ([`World::is_loaded`]).
-    NotLoaded(WorldPos),
-}
-
-impl fmt::Display for EditError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnknownBlock(id) => {
-                write!(f, "block id {} is not one the game declared", id.index())
-            }
-            Self::NotLoaded(pos) => write!(
-                f,
-                "the block at ({}, {}, {}) is not loaded",
-                pos.x, pos.y, pos.z
-            ),
-        }
-    }
-}
-
-impl std::error::Error for EditError {}
+use crate::convert;
+use crate::sound::SoundRequests;
+use crate::streaming::{ChunkStatus, Slice, Streaming};
 
 /// A box [`World::move_box`] moved in the latest tick, for the debug view of
 /// collision boxes (ADR 0026).
@@ -57,24 +36,15 @@ pub(crate) struct MoveRecord {
     pub(crate) size: Vec3,
 }
 
-/// The blocks of the game's world, which the engine owns.
+/// The game's world as the engine holds it: the blocks, the terrain streamed
+/// around them, their saved edits and what the debug views show of the latest
+/// tick.
 ///
-/// A game gets it as `&mut World` in [`Game::tick`](crate::Game::tick) and
-/// nowhere else: [`Game::present`](crate::Game::present) draws from the
-/// game's own state, and the engine draws the world itself. It wraps
-/// [`hive_world::World`] and offers only what the Game API allows (ADR 0003):
-/// blocks named by [`WorldPos`] and [`BlockId`], plain values, and writes one
-/// at a time or in batches, which is one call per batch across the future
-/// module boundary (M12), and [`stream`](Self::stream), which has the engine
-/// make the terrain around a centre. The world's chunks, registry and versions
-/// stay behind it, for engine systems.
-///
-/// Reading a position no write has reached gives [`BlockId::AIR`]; the world
-/// has no edge (every `i64` coordinate is valid). A world that streams holds
-/// only the chunks near its centre: ask [`is_loaded`](Self::is_loaded)
-/// before trusting air.
+/// A game never sees it: it gets a [`World`](crate::World) over it in
+/// [`Game::tick`](crate::Game::tick). Whoever runs the loop reads it through
+/// [`Runner::world`](crate::Runner::world).
 #[derive(Debug)]
-pub struct World {
+pub struct WorldState {
     inner: hive_world::World,
     /// What is streamed, if anything, and how much of it is there.
     streaming: Streaming,
@@ -85,15 +55,21 @@ pub struct World {
     moves: Vec<MoveRecord>,
     /// The blocks that stopped them, in the same order; one that stopped
     /// several is there as many times.
-    contacts: Vec<WorldPos>,
+    contacts: Vec<hive_world::WorldPos>,
     /// The sounds asked for and not yet taken, of any number of ticks.
     sounds: SoundRequests,
+    /// The batch being written, in the engine's types; kept for its
+    /// allocation, since a game writes every tick it edits.
+    batch: Vec<(hive_world::WorldPos, hive_world::BlockId)>,
+    /// How many times a reload replaced the registry, so that whoever built
+    /// something from it knows to look again.
+    registry_number: u64,
 }
 
-impl World {
+impl WorldState {
     /// An empty world of the blocks in `registry`, whose terrain is generated
     /// by jobs of `jobs`; the simulation builds it after `init`, when the
-    /// registry is frozen (ADR 0012).
+    /// registry is frozen (ADR 0012) until a reload replaces it.
     pub(crate) fn new(registry: BlockRegistry, jobs: &Jobs) -> Self {
         let streaming = Streaming::new(jobs, Arc::new(registry.clone()));
         Self {
@@ -103,7 +79,42 @@ impl World {
             moves: Vec::new(),
             contacts: Vec::new(),
             sounds: SoundRequests::default(),
+            batch: Vec::new(),
+            registry_number: 0,
         }
+    }
+
+    /// Replaces the registry with `registry`, which has every block of the
+    /// current one under the same ids, for a game that declares `sounds` sounds
+    /// (ADR 0036). Chunks, edits and the stream stay; the sounds asked for and
+    /// not taken are dropped.
+    ///
+    /// # Panics
+    ///
+    /// As [`hive_world::World::replace_registry`].
+    pub(crate) fn reload(&mut self, registry: BlockRegistry, sounds: usize) {
+        self.streaming.set_registry(Arc::new(registry.clone()));
+        self.inner.replace_registry(registry);
+        self.sounds = SoundRequests::new(sounds);
+        self.registry_number += 1;
+    }
+
+    /// A number that grows each time the registry is replaced.
+    // Only the client (feature `client`) reads it outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn registry_number(&self) -> u64 {
+        self.registry_number
+    }
+
+    /// The names of the blocks of the world but `hive:air`, in the order of
+    /// their ids.
+    pub(crate) fn block_names(&self) -> Vec<String> {
+        let registry = self.inner.registry();
+        registry
+            .ids()
+            .skip(1)
+            .filter_map(|id| registry.name(id).map(str::to_owned))
+            .collect()
     }
 
     /// The same world for a game that declared `declared` sounds, the only
@@ -189,7 +200,7 @@ impl World {
     /// The blocks that stopped the boxes of [`moves`](Self::moves).
     // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub(crate) fn contacts(&self) -> &[WorldPos] {
+    pub(crate) fn contacts(&self) -> &[hive_world::WorldPos] {
         &self.contacts
     }
 
@@ -285,83 +296,51 @@ impl World {
         &self.streaming
     }
 
-    /// Asks the engine to keep the terrain of `def` loaded around the centre
-    /// of `area` (ADR 0025). A game calls it every tick, with the centre it
-    /// wants.
-    ///
-    /// The call only records the request. The engine then loads the chunks
-    /// within `radius + 1` of the centre's, in a straight line in all three
-    /// axes, nearest first, at the start of each tick as jobs finish them (64 a
-    /// tick of those that are not of a single block, any number of the others),
-    /// and unloads those beyond `radius + 2`. Settings out of range are clamped
-    /// ([`WorldGenDef::clamped`]).
-    ///
-    /// The chunks the game wrote to are kept when they unload and put back when
-    /// they return, and each terrain (seed and settings, after clamping) has
-    /// its own (ADR 0031). A different definition regenerates everything: the
-    /// old terrain stays until its replacement arrives, a write to it meanwhile
-    /// is kept with it, and the new one shows its own edits, none if it was
-    /// never written. Asking for the first one again brings its edits back. The
-    /// first call removes everything written before it.
+    /// [`World::stream`](crate::World::stream).
     ///
     /// # Errors
     ///
-    /// [`StreamError::UnknownBlock`] if a block of `def` is not one this game
-    /// declared, and [`StreamError::RadiusTooLarge`] if the radius of `area`
-    /// is above 16. The previous request stays in force.
-    pub fn stream(&mut self, def: &WorldGenDef, area: &StreamArea) -> Result<(), StreamError> {
+    /// Those of [`World::stream`](crate::World::stream).
+    pub(crate) fn stream(
+        &mut self,
+        def: &WorldGenDef,
+        area: &StreamArea,
+    ) -> Result<(), StreamError> {
+        let def = convert::engine_world_gen(self.inner.registry(), def)
+            .map_err(StreamError::UnknownBlock)?;
         self.streaming
-            .request(&mut self.inner, &mut self.save, def, area)
+            .request(&mut self.inner, &mut self.save, &def, area)
     }
 
-    /// Whether the chunk of `pos` is loaded, so that what it reads is
-    /// what is there and it can be written. Everywhere is, in a world that
-    /// never called [`stream`](Self::stream).
+    /// Whether the chunk of `pos` is loaded, as
+    /// [`World::is_loaded`](crate::World::is_loaded).
     pub fn is_loaded(&self, pos: WorldPos) -> bool {
-        self.streaming.is_loaded(pos.chunk())
+        self.streaming.is_loaded(convert::engine_pos(pos).chunk())
     }
 
-    /// The block at `pos`: [`BlockId::AIR`] where nothing was ever written.
+    /// The block at `pos`, as [`World::block`](crate::World::block).
     pub fn block(&self, pos: WorldPos) -> BlockId {
-        self.inner.block(pos)
+        convert::api_block(self.inner.block(convert::engine_pos(pos)))
     }
 
-    /// The first block that is not air along `ray`, or `None`: what a player
-    /// looks at, for breaking it or placing against it (ADR 0022). A game
-    /// casts it in [`Game::tick`](crate::Game::tick).
-    ///
-    /// The ray ends, with no hit, at the first chunk it enters that is
-    /// not loaded ([`is_loaded`](Self::is_loaded)), since what is behind is
-    /// unknown; so both blocks of a hit can be written. A block met at exactly
-    /// [`Ray::reach`] counts, and a reach above 1024 blocks is cut to it.
-    ///
-    /// There is no hit, too, for a direction that is zero or not finite, an
-    /// origin that is not finite or outside the `i64` blocks, or a reach that
-    /// is NaN or negative.
+    /// The first block that is not air along `ray`, as
+    /// [`World::raycast`](crate::World::raycast).
     pub fn raycast(&self, ray: &Ray) -> Option<RayHit> {
         let loaded = |pos: ChunkPos| self.streaming.is_loaded(pos);
-        hive_physics::raycast(&self.inner, loaded, ray)
+        hive_physics::raycast(&self.inner, loaded, &convert::engine_ray(ray)).map(convert::api_hit)
     }
 
-    /// Moves an upright box as far as the blocks let it: what a game moves
-    /// its players and other bodies with, in
-    /// [`Game::tick`](crate::Game::tick) (ADR 0026). It goes along y, then x,
-    /// then z, so that it slides along walls. Gravity, speeds and the body's
-    /// state are the game's.
-    ///
-    /// Every block that is not air stops the box, and so does every chunk
-    /// that is not loaded ([`is_loaded`](Self::is_loaded)); the latter is not
-    /// ground. A box that does not start free does not move, and
-    /// [`Moved::start`] says why: it overlaps a block, or a chunk that is not
-    /// loaded, or the request is not finite or out of the limits of
-    /// [`BoxMove`].
-    ///
-    /// No block changes. It takes `&mut self` because the world remembers the
-    /// move until the next tick, for the engine's debug view of collision
-    /// boxes.
-    pub fn move_box(&mut self, request: &BoxMove) -> Moved {
+    /// [`World::move_box`](crate::World::move_box), which also remembers the
+    /// move for the debug view.
+    pub(crate) fn move_box(&mut self, request: &BoxMove) -> Moved {
         let loaded = |pos: ChunkPos| self.streaming.is_loaded(pos);
-        let moved = hive_physics::move_box(&self.inner, loaded, request, &mut self.contacts);
+        let moved = hive_physics::move_box(
+            &self.inner,
+            loaded,
+            &convert::engine_box(request),
+            &mut self.contacts,
+        );
+        let moved = convert::api_moved(moved);
         // An invalid request has no box to draw.
         if moved.start != MoveStart::Invalid {
             self.moves.push(MoveRecord {
@@ -373,60 +352,46 @@ impl World {
         moved
     }
 
-    /// Asks for a sound to be played once, at a place in the world (ADR
-    /// 0027). How it is heard there is the engine's work; nothing comes back.
-    ///
-    /// The call only records the request, which whoever runs the loop takes
-    /// ([`Runner::take_sounds`](crate::Runner::take_sounds)). The volume and
-    /// the pitch are clamped ([`SoundPlay`]). At most 256 requests wait; a
-    /// further one is dropped, and that is no error.
+    /// [`World::play_sound`](crate::World::play_sound).
     ///
     /// # Errors
     ///
-    /// [`PlayError::UnknownSound`] if the sound is past the ones this game
-    /// declared, and [`PlayError::NotFinite`] if the position, the volume or
-    /// the pitch is NaN or infinite; nothing is recorded.
-    pub fn play_sound(&mut self, play: &SoundPlay) -> Result<(), PlayError> {
+    /// Those of [`World::play_sound`](crate::World::play_sound).
+    pub(crate) fn play_sound(&mut self, play: &SoundPlay) -> Result<(), PlayError> {
         self.sounds.push(play)
     }
 
-    /// Writes one block.
-    ///
-    /// # Errors
-    ///
-    /// [`EditError::UnknownBlock`] if `id` is not a block this game declared,
-    /// and [`EditError::NotLoaded`] if the chunk of `pos` is not loaded;
-    /// nothing is written.
-    pub fn set_block(&mut self, pos: WorldPos, id: BlockId) -> Result<(), EditError> {
+    /// Writes one block, for the tests of this crate, as
+    /// [`World::set_block`](crate::World::set_block).
+    #[cfg(test)]
+    pub(crate) fn set_block(&mut self, pos: WorldPos, id: BlockId) -> Result<(), EditError> {
         self.set_blocks(&[(pos, id)])
     }
 
-    /// Writes many blocks in order, so a later entry for a position wins. One
-    /// batch is cheaper than as many [`set_block`](Self::set_block) calls, and
-    /// the engine sees it as one change.
+    /// [`World::set_blocks`](crate::World::set_blocks).
     ///
     /// # Errors
     ///
-    /// Those of [`set_block`](Self::set_block), for the first entry of the
-    /// slice that has one; the batch is checked whole first, so nothing is
-    /// written.
-    pub fn set_blocks(&mut self, edits: &[(WorldPos, BlockId)]) -> Result<(), EditError> {
-        let known = self.inner.registry().len();
+    /// Those of [`World::set_blocks`](crate::World::set_blocks).
+    pub(crate) fn set_blocks(&mut self, edits: &[(WorldPos, BlockId)]) -> Result<(), EditError> {
+        self.batch.clear();
         for &(pos, id) in edits {
-            if id.index() >= known {
-                return Err(EditError::UnknownBlock(id));
-            }
+            let id = convert::engine_block(self.inner.registry(), id)
+                .map_err(EditError::UnknownBlock)?;
             if !self.is_loaded(pos) {
                 return Err(EditError::NotLoaded(pos));
             }
+            self.batch.push((convert::engine_pos(pos), id));
         }
         self.inner
-            .set_blocks(edits)
-            .map_err(|WorldError::UnknownBlock(id)| EditError::UnknownBlock(id))?;
+            .set_blocks(&self.batch)
+            .map_err(|WorldError::UnknownBlock(id)| {
+                EditError::UnknownBlock(convert::api_block(id))
+            })?;
         // Each chunk once, so that a batch is one change a chunk in the log.
         // Neighbours in a batch are mostly in one chunk, hence the `dedup`
         // before the sort.
-        let mut written: Vec<ChunkPos> = edits.iter().map(|&(pos, _)| pos.chunk()).collect();
+        let mut written: Vec<ChunkPos> = self.batch.iter().map(|&(pos, _)| pos.chunk()).collect();
         written.dedup();
         written.sort_unstable();
         written.dedup();
@@ -437,13 +402,44 @@ impl World {
     }
 }
 
+impl Host for WorldState {
+    fn block(&self, pos: WorldPos) -> BlockId {
+        self.block(pos)
+    }
+
+    fn set_blocks(&mut self, edits: &[(WorldPos, BlockId)]) -> Result<(), EditError> {
+        self.set_blocks(edits)
+    }
+
+    fn is_loaded(&self, pos: WorldPos) -> bool {
+        self.is_loaded(pos)
+    }
+
+    fn raycast(&self, ray: &Ray) -> Option<RayHit> {
+        self.raycast(ray)
+    }
+
+    fn move_box(&mut self, request: &BoxMove) -> Moved {
+        self.move_box(request)
+    }
+
+    fn stream(&mut self, def: &WorldGenDef, area: &StreamArea) -> Result<(), StreamError> {
+        self.stream(def, area)
+    }
+
+    fn play_sound(&mut self, play: &SoundPlay) -> Result<(), PlayError> {
+        self.play_sound(play)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::convert::{api_block, engine_pos};
+    use crate::{SoundId, TerrainDef, World};
     use hive_world::{BlockProperties, RegistryBuilder};
-    use hive_worldgen::TerrainDef;
 
-    fn world() -> (World, BlockId) {
+    fn world() -> (WorldState, BlockId) {
         let mut builder = RegistryBuilder::new();
         let stone = builder
             .register(
@@ -455,7 +451,10 @@ mod tests {
                 },
             )
             .unwrap();
-        (World::new(builder.build(), &Jobs::inline()), stone)
+        (
+            WorldState::new(builder.build(), &Jobs::inline()),
+            api_block(stone),
+        )
     }
 
     #[test]
@@ -467,7 +466,7 @@ mod tests {
         assert_eq!(world.block(at), stone);
         assert_eq!(world.block(WorldPos::new(0, 40, 7)), BlockId::AIR);
         // The wrapped world holds the same block, for the engine's systems.
-        assert_eq!(world.inner().block(at), stone);
+        assert_eq!(api_block(world.inner().block(engine_pos(at))), stone);
     }
 
     /// Flat ground up to height 16, all of one block.
@@ -553,7 +552,7 @@ mod tests {
                 record(&inside, inside.position)
             ]
         );
-        assert_eq!(world.contacts(), [floor]);
+        assert_eq!(world.contacts(), [engine_pos(floor)]);
 
         world.clear_moves();
         assert_eq!(world.moves(), []);
@@ -580,7 +579,8 @@ mod tests {
         // Solid ground past the boundary, which only the engine can write. The
         // ray runs above the terrain, so it meets nothing else.
         let behind = WorldPos::new(70, 20, 0);
-        world.inner.set_blocks(&[(behind, stone)]).unwrap();
+        let id = convert::engine_block(world.inner.registry(), stone).unwrap();
+        world.inner.set_blocks(&[(engine_pos(behind), id)]).unwrap();
         let ray = Ray {
             origin: Vec3::new(0.5, 20.5, 0.5),
             direction: Vec3::X,
@@ -592,6 +592,81 @@ mod tests {
         let last = WorldPos::new(63, 20, 0);
         world.set_block(last, stone).unwrap();
         assert_eq!(world.raycast(&ray).map(|hit| hit.block), Some(last));
+    }
+
+    #[test]
+    fn a_reload_takes_the_sounds_of_the_new_game() {
+        let (world, _) = world();
+        let mut state = world.with_sounds(1);
+        let play = |sound| SoundPlay {
+            sound: SoundId::new(sound),
+            position: Vec3::ZERO,
+            volume: 1.0,
+            pitch: 1.0,
+        };
+        state.play_sound(&play(0)).expect("declared");
+        let registry = state.inner().registry().clone();
+
+        state.reload(registry, 2);
+        state.play_sound(&play(1)).expect("declared now");
+        let mut taken = Vec::new();
+        state.take_sounds(&mut taken);
+        // The one asked of the old game is dropped.
+        assert_eq!(taken, [play(1)]);
+    }
+
+    #[test]
+    fn an_id_the_game_made_up_is_refused_by_every_operation_that_takes_one() {
+        let (world, stone) = world();
+        let mut state = world.with_sounds(1);
+        let mut api = World::new(&mut state);
+        let at = WorldPos::new(1, 2, 3);
+        let area = StreamArea {
+            center: at,
+            radius: 0,
+        };
+        for made_up in [BlockId::new(2), BlockId::new(u16::MAX)] {
+            let refused = Err(EditError::UnknownBlock(made_up));
+            assert_eq!(api.set_block(at, made_up), refused);
+            assert_eq!(api.set_blocks(&[(at, stone), (at, made_up)]), refused);
+            for field in 0..3 {
+                let mut def = flat(stone);
+                let terrain = &mut def.terrain;
+                *[&mut terrain.surface, &mut terrain.soil, &mut terrain.rock][field] = made_up;
+                assert_eq!(
+                    api.stream(&def, &area),
+                    Err(StreamError::UnknownBlock(made_up))
+                );
+            }
+        }
+        let play = SoundPlay {
+            sound: SoundId::new(1),
+            position: Vec3::ZERO,
+            volume: 1.0,
+            pitch: 1.0,
+        };
+        assert_eq!(
+            api.play_sound(&play),
+            Err(PlayError::UnknownSound(SoundId::new(1)))
+        );
+        // Nothing was written, streamed or asked for.
+        assert_eq!(api.block(at), BlockId::AIR);
+        assert!(api.is_loaded(WorldPos::new(1_000_000, 0, 0)));
+        assert_eq!(state.streaming().center(), None);
+    }
+
+    #[test]
+    fn blocks_at_the_ends_of_i64_are_written_and_read_through_the_api() {
+        let (mut state, stone) = world();
+        let mut api = World::new(&mut state);
+        let ends = [
+            WorldPos::new(i64::MIN, i64::MIN, i64::MIN),
+            WorldPos::new(i64::MAX, i64::MAX, i64::MAX),
+        ];
+        api.set_blocks(&ends.map(|at| (at, stone))).unwrap();
+        for at in ends {
+            assert_eq!(api.block(at), stone, "{at:?}");
+        }
     }
 
     #[test]
@@ -612,16 +687,18 @@ mod tests {
         let mut other = RegistryBuilder::new();
         let mut foreign = BlockId::AIR;
         for name in ["a:a", "a:b", "a:c"] {
-            foreign = other
-                .register(
-                    name,
-                    BlockProperties {
-                        color: [0.0; 3],
-                        opaque: true,
-                        textures: None,
-                    },
-                )
-                .unwrap();
+            foreign = api_block(
+                other
+                    .register(
+                        name,
+                        BlockProperties {
+                            color: [0.0; 3],
+                            opaque: true,
+                            textures: None,
+                        },
+                    )
+                    .unwrap(),
+            );
         }
         let result = world.set_blocks(&[(at, stone), (WorldPos::new(5, 3, 3), foreign)]);
         assert_eq!(result, Err(EditError::UnknownBlock(foreign)));

@@ -17,7 +17,7 @@ use hive_worldgen::GENERATOR_VERSION;
 
 use super::RunError;
 use super::panel::SavePanel;
-use crate::{Game, OpenError, Runner, TickRate};
+use crate::{OpenError, Program, Runner, TickRate};
 
 /// The seconds between two saves a panel can pick (ADR 0032).
 const INTERVAL_RANGE: std::ops::RangeInclusive<f32> = 1.0..=60.0;
@@ -131,10 +131,10 @@ impl Saving {
     /// One frame, after its ticks: takes the results of earlier writes, and
     /// saves if the interval has passed. Returns the time saving took, if it
     /// saved.
-    pub(super) fn frame<G: Game>(
+    pub(super) fn frame<P: Program>(
         &mut self,
         now: Instant,
-        runner: &mut Runner<G>,
+        runner: &mut Runner<P>,
     ) -> Option<Duration> {
         self.poll(now);
         let generator = runner.world().other_generator();
@@ -155,12 +155,12 @@ impl Saving {
 
     /// Follows the loop falling asleep and the window being hidden, saving once
     /// when the game goes out of sight.
-    pub(super) fn activity<G: Game>(
+    pub(super) fn activity<P: Program>(
         &mut self,
         asleep: bool,
         hidden: bool,
         now: Instant,
-        runner: &mut Runner<G>,
+        runner: &mut Runner<P>,
     ) {
         let awake = !asleep && !hidden;
         if self.awake && !awake {
@@ -175,10 +175,10 @@ impl Saving {
     /// # Errors
     ///
     /// Why the last write failed, so that something of the game is not stored.
-    pub(super) fn exit<G: Game>(
+    pub(super) fn exit<P: Program>(
         &mut self,
         now: Instant,
-        runner: &mut Runner<G>,
+        runner: &mut Runner<P>,
     ) -> Result<(), String> {
         // A failure that arrived since the last frame makes this save try again.
         self.poll(now);
@@ -204,8 +204,13 @@ impl Saving {
     }
 
     /// The group `save` as the panel takes it, with `status` as its line.
-    pub(super) fn panel<'a>(&'a mut self, status: Option<&'a SaveStatus>) -> SavePanel<'a> {
+    pub(super) fn panel<'a>(
+        &'a mut self,
+        status: Option<&'a SaveStatus>,
+        paused: bool,
+    ) -> SavePanel<'a> {
         SavePanel {
+            paused,
             settings: &mut self.settings,
             status,
             generator: self.generator,
@@ -214,7 +219,7 @@ impl Saving {
 
     /// Writes what changed since the last save, and after a failure asks the
     /// storage to try again even with nothing new.
-    fn save<G: Game>(&mut self, now: Instant, runner: &mut Runner<G>) -> Option<Duration> {
+    fn save<P: Program>(&mut self, now: Instant, runner: &mut Runner<P>) -> Option<Duration> {
         let store = self.store.as_ref()?;
         let stopwatch = Stopwatch::start();
         let files = runner.save();
@@ -259,11 +264,11 @@ impl Saving {
 /// # Errors
 ///
 /// See [`opened`].
-pub(super) async fn open<G: Game>(
-    game: G,
+pub(super) async fn open<P: Program>(
+    game: P,
     rate: TickRate,
     name: SaveName,
-) -> Result<(Runner<G>, Saving), RunError> {
+) -> Result<(Runner<P>, Saving), RunError> {
     let storage = Storage::open(&name)
         .await
         .map(|(storage, files)| (Box::new(storage) as Box<dyn Store>, files));
@@ -279,25 +284,27 @@ type Opened = Result<(Box<dyn Store>, Vec<(String, Vec<u8>)>), StorageError>;
 /// # Errors
 ///
 /// [`RunError::Save`] when the save is held by another, cannot be read or is
-/// not one this game can open, and [`RunError::Setup`] if `init` fails.
+/// not one this game can open, [`RunError::Setup`] if `init` fails and
+/// [`RunError::Module`] if a hosted game's module does.
 /// Nothing is written in either case.
-fn opened<G: Game>(
-    game: G,
+fn opened<P: Program>(
+    game: P,
     rate: TickRate,
     storage: Opened,
-) -> Result<(Runner<G>, Saving), RunError> {
+) -> Result<(Runner<P>, Saving), RunError> {
     let (store, files) = match storage {
         Ok(opened) => opened,
         Err(error @ StorageError::Unavailable(_)) => {
             let reason = error.to_string();
             log::error!("the game runs unsaved: {reason}");
-            let runner = Runner::new(game, rate).map_err(RunError::Setup)?;
+            let runner = Runner::new(game, rate).map_err(RunError::start)?;
             return Ok((runner, Saving::new(None, Some(reason), Instant::now())));
         }
         Err(error) => return Err(RunError::Save(error.to_string())),
     };
     let runner = Runner::open(game, rate, files).map_err(|error| match error {
         OpenError::Setup(error) => RunError::Setup(error),
+        OpenError::Fault(fault) => RunError::Module(fault),
         error => RunError::Save(error.to_string()),
     })?;
     Ok((runner, Saving::new(Some(store), None, Instant::now())))
@@ -312,10 +319,11 @@ mod tests {
     use hive_persistence::{Save, TerrainRecord};
 
     use super::*;
+    use crate::Game;
     use crate::streaming::terrain_record;
     use crate::{
-        BlockDef, BlockId, ChunkPos, Frame, PresentInput, RestoreError, Setup, SetupError,
-        StreamArea, TerrainDef, TickInput, World, WorldGenDef, WorldPos,
+        BlockDef, BlockId, Frame, PresentInput, RestoreError, Setup, SetupError, StreamArea,
+        TerrainDef, TickInput, World, WorldGenDef, WorldPos,
     };
 
     /// What the fake storage was asked to do, and what it answers.
@@ -613,9 +621,17 @@ mod tests {
         let mut save = Save::new();
         let old = save.terrain(TerrainRecord {
             generator: GENERATOR_VERSION + 1,
-            ..terrain_record(&solid(1, stone), registry)
+            ..terrain_record(
+                &crate::convert::engine_world_gen(registry, &solid(1, stone)).unwrap(),
+                registry,
+            )
         });
-        save.set_chunk(old, ChunkPos::new(0, 0, 0).unwrap(), None, registry);
+        save.set_chunk(
+            old,
+            hive_world::ChunkPos::new(0, 0, 0).unwrap(),
+            None,
+            registry,
+        );
         save.set_state(Vec::new(), Vec::new());
         let files = save
             .take_changes()
@@ -628,13 +644,16 @@ mod tests {
             opened(game(), TickRate::DEFAULT, Ok((fake(&desk), files))).unwrap();
         runner.step();
         saving.frame(Instant::now(), &mut runner);
-        assert_eq!(saving.panel(None).generator, Some(GENERATOR_VERSION + 1));
+        assert_eq!(
+            saving.panel(None, false).generator,
+            Some(GENERATOR_VERSION + 1)
+        );
 
         // A terrain with no edits from before is this generator's.
         *seed.borrow_mut() = 2;
         runner.step();
         saving.frame(Instant::now(), &mut runner);
-        assert_eq!(saving.panel(None).generator, None);
+        assert_eq!(saving.panel(None, false).generator, None);
     }
 
     fn open_with(storage: Opened) -> Result<(Runner<Counter>, Saving), RunError> {
@@ -671,6 +690,21 @@ mod tests {
         assert_eq!(saving.frame(later, &mut runner), None);
         assert_eq!(saving.exit(later, &mut runner), Ok(()));
         assert_eq!(saving.status(later), failed);
+    }
+
+    #[test]
+    fn a_module_that_does_not_start_over_its_save_is_not_a_fault_of_the_save() {
+        use crate::module_game::tests::game;
+
+        let desk = Rc::new(RefCell::new(Desk::default()));
+        for storage in [
+            Ok((fake(&desk), Vec::new())),
+            Err(StorageError::Unavailable("no disk".to_owned())),
+        ] {
+            let started = opened(game(&[("panic", "init")]), TickRate::DEFAULT, storage);
+            assert!(matches!(started, Err(RunError::Module(_))));
+        }
+        assert!(desk.borrow().writes.is_empty());
     }
 
     #[test]

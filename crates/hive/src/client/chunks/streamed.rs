@@ -3,7 +3,7 @@
 //! out of date: up to [`EDIT_MESHES_PER_FRAME`] of them are meshed on the
 //! frame's thread, so that an edit is drawn by the next frame (ADR 0023).
 //! Those are told from what streaming brought by version
-//! ([`World::arrived`](crate::World::arrived)).
+//! ([`WorldState::arrived`](crate::WorldState::arrived)).
 //!
 //! A chunk is meshed once it and its six neighbours are loaded, stale or not,
 //! so that the faces at a border are decided once and not drawn and then
@@ -15,7 +15,14 @@
 //! Only the chunks that changed are looked at, and their six neighbours: the
 //! world keeps a log of them, and the cache the number it has read up to, so
 //! any number of ticks a frame is fine. Every chunk is looked at only the first
-//! time and when the log no longer reaches back to that number.
+//! time, when the log no longer reaches back to that number, and when a reload
+//! changed the look of a block (ADR 0036): every chunk is then listed again,
+//! nearest first, and keeps its mesh until the new one arrives. A job carries
+//! the number of the registry its table was made from, and the result of an
+//! older one is dropped and its chunk looked at again. A chunk not surrounded
+//! then (one that lost a neighbour since it was meshed, such as beyond the
+//! radius) cannot be meshed: it is drawn with its old look until its
+//! neighbours load again.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -54,6 +61,8 @@ struct Meshed {
     pos: ChunkPos,
     /// The versions the snapshot it was made from held.
     seen: SeenVersions,
+    /// The registry number of the table it was made with.
+    registry_number: u64,
     mesh: ChunkMesh,
 }
 
@@ -71,8 +80,11 @@ pub(super) struct Streamed {
     /// The chunks with a job in flight that was submitted before the mesh the
     /// frame made of them: its result is dropped.
     overtaken: BTreeSet<ChunkPos>,
+    /// The chunks whose result was dropped for being of an older table, to be
+    /// looked at again.
+    outdated: Vec<ChunkPos>,
     /// The number of the world's changes the entries and `pending` answer to
-    /// ([`World::change_count`](crate::World::change_count)); `None` before
+    /// ([`WorldState::change_count`](crate::WorldState::change_count)); `None` before
     /// the first pass.
     read: Option<u64>,
     /// The centre `pending` is sorted around.
@@ -89,11 +101,17 @@ impl Streamed {
             in_flight: BTreeSet::new(),
             pending: Vec::new(),
             overtaken: BTreeSet::new(),
+            outdated: Vec::new(),
             read: None,
             center: None,
             #[cfg(test)]
             scans: 0,
         }
+    }
+
+    /// Has the next pass look at every chunk of the world, as the first does.
+    pub(super) fn look_at_everything(&mut self) {
+        self.read = None;
     }
 }
 
@@ -142,7 +160,7 @@ fn neighbour(pos: ChunkPos, face: Face) -> Option<ChunkPos> {
 
 /// Whether the chunk at `pos` and its six neighbours are loaded. A neighbour
 /// past the edge of the world has nothing to wait for, so counts as loaded.
-fn surrounded(world: &crate::World, pos: ChunkPos) -> bool {
+fn surrounded(world: &crate::WorldState, pos: ChunkPos) -> bool {
     world.is_chunk_loaded(pos)
         && Face::ALL.into_iter().all(|face| {
             neighbour(pos, face).is_none_or(|neighbour| world.is_chunk_loaded(neighbour))
@@ -152,7 +170,11 @@ fn surrounded(world: &crate::World, pos: ChunkPos) -> bool {
 /// For each of the versions `seen` of the chunk at `pos`, whether it is above
 /// the world's version when the chunk it comes from arrived: only a write of
 /// the game's can be (ADR 0023).
-fn written_since_arrival(world: &crate::World, pos: ChunkPos, seen: SeenVersions) -> [bool; 7] {
+fn written_since_arrival(
+    world: &crate::WorldState,
+    pos: ChunkPos,
+    seen: SeenVersions,
+) -> [bool; 7] {
     let mut sources = [Some(pos); 7];
     for (source, face) in sources[1..].iter_mut().zip(Face::ALL) {
         *source = neighbour(pos, face);
@@ -177,7 +199,7 @@ impl ChunkCache {
     /// any) and `jobs.in_flight` (generating and meshing).
     pub(super) fn update_streamed(
         &mut self,
-        world: &crate::World,
+        world: &crate::WorldState,
         center: ChunkPos,
         budget: usize,
         metrics: &mut Metrics,
@@ -193,7 +215,7 @@ impl ChunkCache {
     /// [`update_streamed`](Self::update_streamed), once for all of them.
     pub(super) fn finish_streamed(
         &mut self,
-        world: &crate::World,
+        world: &crate::WorldState,
         center: ChunkPos,
         metrics: &mut Metrics,
     ) -> usize {
@@ -210,7 +232,7 @@ impl ChunkCache {
         taken.built
     }
 
-    fn record(&self, world: &crate::World, taken: &Taken, metrics: &mut Metrics) {
+    fn record(&self, world: &crate::WorldState, taken: &Taken, metrics: &mut Metrics) {
         metrics.gauge(MESH_CHUNKS, taken.built as u64);
         if let Some(time) = taken.time {
             metrics.record(MESH, time);
@@ -228,7 +250,13 @@ impl ChunkCache {
         self.streamed.read.is_some()
     }
 
-    fn pass(&mut self, world: &crate::World, center: ChunkPos, budget: usize, taken: &mut Taken) {
+    fn pass(
+        &mut self,
+        world: &crate::WorldState,
+        center: ChunkPos,
+        budget: usize,
+        taken: &mut Taken,
+    ) {
         while taken.bytes < budget {
             let Some(finished) = self.streamed.group.try_next() else {
                 break;
@@ -246,10 +274,21 @@ impl ChunkCache {
     /// But not over a mesh that shows the world as it is now. A neighbour that
     /// came and went while the job ran leaves the chunk as its entry has it,
     /// so it is not listed, and nothing would replace the older mesh.
-    fn accept(&mut self, world: &crate::World, finished: Finished<Meshed>, taken: &mut Taken) {
-        let Meshed { pos, seen, mesh } = finished.value;
+    fn accept(&mut self, world: &crate::WorldState, finished: Finished<Meshed>, taken: &mut Taken) {
+        let Meshed {
+            pos,
+            seen,
+            registry_number,
+            mesh,
+        } = finished.value;
         self.streamed.in_flight.remove(&pos);
         *taken.time.get_or_insert_default() += finished.time;
+        // A reload came while it ran: its table may lack the look of a block.
+        if registry_number != self.registry_number {
+            self.streamed.overtaken.remove(&pos);
+            self.streamed.outdated.push(pos);
+            return;
+        }
         // Older than the mesh the frame made: the check below would not see
         // that once streaming changed a neighbour again, and the edit would
         // be undone on screen until the next job.
@@ -271,6 +310,7 @@ impl ChunkCache {
             Entry {
                 drawing: ChunkDrawing::CullingMesh,
                 seen,
+                look: self.look,
                 version: self.last_version,
                 geometry: Geometry::Mesh(mesh),
             },
@@ -279,26 +319,30 @@ impl ChunkCache {
 
     /// Whether the geometry of the chunk at `pos` shows the versions `seen`.
     fn is_current(&self, pos: ChunkPos, seen: SeenVersions) -> bool {
-        self.entries
-            .get(&pos)
-            .is_some_and(|entry| entry.drawing == ChunkDrawing::CullingMesh && entry.seen == seen)
+        self.entries.get(&pos).is_some_and(|entry| {
+            entry.drawing == ChunkDrawing::CullingMesh
+                && entry.seen == seen
+                && entry.look == self.look
+        })
     }
 
     /// Brings `pending` and the entries up to what changed in the world since
     /// the last call, and sorts `pending` if that rechecked a chunk or the
     /// centre moved.
-    fn refresh(&mut self, world: &crate::World, center: ChunkPos) {
+    fn refresh(&mut self, world: &crate::WorldState, center: ChunkPos) {
         let read = world.change_count();
         let changes = self
             .streamed
             .read
             .and_then(|from| world.changes_since(from));
+        let outdated = std::mem::take(&mut self.streamed.outdated);
         let rechecked = match changes {
+            // Which looks at the outdated ones too.
             None => {
                 self.scan(world);
                 true
             }
-            Some(changes) => self.recheck(world, changes),
+            Some(changes) => self.recheck(world, changes.chain(outdated)),
         };
         self.streamed.read = Some(read);
         if rechecked || self.streamed.center != Some(center) {
@@ -316,7 +360,7 @@ impl ChunkCache {
 
     /// Looks at every chunk of the world, and drops the entry of every one it
     /// does not hold.
-    fn scan(&mut self, world: &crate::World) {
+    fn scan(&mut self, world: &crate::WorldState) {
         #[cfg(test)]
         {
             self.streamed.scans += 1;
@@ -332,7 +376,11 @@ impl ChunkCache {
     /// Looks again at each of `changes` and its six neighbours, which are all
     /// a change to a chunk can put out of date, or make ready or not. Says
     /// whether there was any.
-    fn recheck(&mut self, world: &crate::World, changes: impl Iterator<Item = ChunkPos>) -> bool {
+    fn recheck(
+        &mut self,
+        world: &crate::WorldState,
+        changes: impl Iterator<Item = ChunkPos>,
+    ) -> bool {
         let mut positions = Vec::new();
         for pos in changes {
             positions.push(pos);
@@ -360,7 +408,7 @@ impl ChunkCache {
     /// if the world holds none, and if it is surrounded and out of date, gives
     /// it its empty mesh when buried or lists it otherwise. One not surrounded
     /// keeps what it has.
-    fn check(&mut self, world: &crate::World, pos: ChunkPos) {
+    fn check(&mut self, world: &crate::WorldState, pos: ChunkPos) {
         let inner = world.inner();
         let Some(chunk) = inner.chunk(pos) else {
             self.entries.remove(&pos);
@@ -380,6 +428,7 @@ impl ChunkCache {
             let entry = Entry {
                 drawing: ChunkDrawing::CullingMesh,
                 seen,
+                look: self.look,
                 version: self.last_version,
                 geometry: Geometry::Mesh(ChunkMesh::new()),
             };
@@ -397,7 +446,7 @@ impl ChunkCache {
     /// Meshes on this thread the pending chunks a write of the game's put out
     /// of date, nearest first, up to [`EDIT_MESHES_PER_FRAME`], and takes them
     /// off the list.
-    fn mesh_edits(&mut self, world: &crate::World, taken: &mut Taken) {
+    fn mesh_edits(&mut self, world: &crate::WorldState, taken: &mut Taken) {
         let stopwatch = Stopwatch::start();
         let mut meshed = 0;
         let mut pending = std::mem::take(&mut self.streamed.pending);
@@ -420,7 +469,7 @@ impl ChunkCache {
     /// the game's, or, with no geometry yet, the game wrote to the chunk
     /// itself. A chunk that streaming brought and that is not drawn is left to
     /// the jobs, even beside an edited one (ADR 0023).
-    fn mesh_edit(&mut self, world: &crate::World, pos: ChunkPos) -> bool {
+    fn mesh_edit(&mut self, world: &crate::WorldState, pos: ChunkPos) -> bool {
         let Some(view) = ChunkView::new(world.inner(), &self.table, pos) else {
             return false;
         };
@@ -437,11 +486,13 @@ impl ChunkCache {
         let entry = self.entries.entry(pos).or_insert_with(|| Entry {
             drawing: ChunkDrawing::CullingMesh,
             seen,
+            look: self.look,
             version: 0,
             geometry: Geometry::Mesh(ChunkMesh::new()),
         });
         entry.drawing = ChunkDrawing::CullingMesh;
         entry.seen = seen;
+        entry.look = self.look;
         entry.version = self.last_version;
         entry.geometry.fill_mesh(&CullingMesher, &view);
         if self.streamed.in_flight.contains(&pos) {
@@ -451,7 +502,7 @@ impl ChunkCache {
     }
 
     /// Submits jobs for the pending chunks, up to [`MAX_MESHING`] in flight.
-    fn submit(&mut self, world: &crate::World) {
+    fn submit(&mut self, world: &crate::WorldState) {
         let mut pending = std::mem::take(&mut self.streamed.pending);
         pending.retain(|&(pos, _)| {
             if self.streamed.in_flight.len() >= MAX_MESHING
@@ -467,10 +518,16 @@ impl ChunkCache {
             let seen = seen_versions(view.chunk(), Some(&view));
             if !self.is_current(pos, seen) {
                 self.streamed.in_flight.insert(pos);
+                let registry_number = self.registry_number;
                 self.streamed.group.submit(move || {
                     let mut mesh = ChunkMesh::new();
                     CullingMesher.mesh(&snapshot.view(), &mut mesh);
-                    Meshed { pos, seen, mesh }
+                    Meshed {
+                        pos,
+                        seen,
+                        registry_number,
+                        mesh,
+                    }
                 });
             }
             false
@@ -484,20 +541,20 @@ mod tests {
     use hive_diagnostics::Instant;
     use hive_mesh::BlockTable;
     use hive_render::{ChunkGeometry, SceneChunk};
-    use hive_world::{BlockId, BlockProperties, RegistryBuilder, WorldPos};
-    use hive_worldgen::{TerrainDef, WorldGenDef};
+    use hive_world::{BlockProperties, RegistryBuilder};
 
     use super::*;
-    use crate::StreamArea;
     use crate::client::drawing::ChunkSettings;
     use crate::client::panel::CHUNKS;
+    use crate::convert::api_block;
+    use crate::{BlockId, StreamArea, TerrainDef, WorldGenDef, WorldPos};
 
     /// A streamed world and its cache, on two inline pools, so that a test
     /// decides when a chunk is generated and when it is meshed.
     struct Fixture {
         world_jobs: Jobs,
         mesh_jobs: Jobs,
-        world: crate::World,
+        world: crate::WorldState,
         cache: ChunkCache,
         rocks: [BlockId; 2],
     }
@@ -587,14 +644,14 @@ mod tests {
                     opaque: true,
                     textures: None,
                 };
-                builder.register(name, properties).expect("a new name")
+                api_block(builder.register(name, properties).expect("a new name"))
             });
             let registry = builder.build();
             let world_jobs = Jobs::inline();
             let mesh_jobs = Jobs::inline();
             let cache = ChunkCache::new(&registry, &mesh_jobs);
             Self {
-                world: crate::World::new(registry, &world_jobs),
+                world: crate::WorldState::new(registry, &world_jobs),
                 world_jobs,
                 mesh_jobs,
                 cache,
@@ -686,6 +743,121 @@ mod tests {
                 Geometry::Cubes(_) => panic!("cubes in a streamed world"),
             }
         }
+    }
+
+    /// The registry of the fixture's two rocks in these colors, and with
+    /// `extra` blocks after them.
+    fn rocks_colored(colors: [f32; 2], extra: &[&str]) -> hive_world::BlockRegistry {
+        let mut builder = RegistryBuilder::new();
+        let names = ["test:red", "test:blue"].into_iter().zip(colors);
+        for (name, color) in names.chain(extra.iter().map(|&name| (name, 0.25))) {
+            let properties = BlockProperties {
+                color: [color; 3],
+                opaque: true,
+                textures: None,
+            };
+            builder.register(name, properties).expect("a new name");
+        }
+        builder.build()
+    }
+
+    /// One frame of the window's update, which follows the registry.
+    fn frame(f: &mut Fixture) -> usize {
+        f.cache
+            .update(&f.world, ChunkSettings::default(), &mut Metrics::new())
+    }
+
+    /// Frames until nothing is left to mesh.
+    fn settle(f: &mut Fixture) {
+        frame(f);
+        while !f.cache.streamed.in_flight.is_empty() {
+            f.mesh_jobs.run_pending(Duration::MAX);
+            frame(f);
+        }
+        assert!(f.cache.streamed.pending.is_empty());
+    }
+
+    /// Every chunk with something to draw shows the world as it is.
+    fn assert_all_fresh(f: &Fixture) {
+        for pos in f.drawn() {
+            assert_eq!(f.mesh_of(pos), &f.mesh_in_place(pos), "{pos:?}");
+        }
+    }
+
+    #[test]
+    fn a_changed_look_remeshes_everything_while_the_old_meshes_are_drawn() {
+        let mut f = Fixture::new();
+        f.load(&hills(f.rocks[0]), around(0, 0, 0, 2));
+        settle(&mut f);
+        let drawn = f.drawn();
+        assert!(drawn.len() > 3, "{drawn:?}");
+        let old: Vec<ChunkMesh> = drawn.iter().map(|&pos| f.mesh_of(pos).clone()).collect();
+
+        f.world.reload(rocks_colored([0.75, 0.5], &[]), 0);
+        frame(&mut f);
+        // No job has run: everything is drawn as before.
+        assert_eq!(f.drawn(), drawn);
+        for (&pos, old) in drawn.iter().zip(&old) {
+            assert_eq!(f.mesh_of(pos), old, "{pos:?}");
+        }
+        assert!(!f.cache.streamed.in_flight.is_empty());
+
+        settle(&mut f);
+        assert_all_fresh(&f);
+        assert_ne!(f.mesh_of(drawn[0]), &old[0]);
+    }
+
+    #[test]
+    fn a_mesh_made_with_the_old_table_is_not_kept() {
+        for colors in [[0.75, 0.5], [0.5, 0.5]] {
+            let mut f = Fixture::new();
+            f.load(&hills(f.rocks[0]), around(0, 0, 0, 2));
+            frame(&mut f);
+            // Made with the old table, and not taken yet.
+            f.mesh_jobs.run_pending(Duration::MAX);
+            let in_flight = f.cache.streamed.in_flight.clone();
+            assert!(!in_flight.is_empty());
+
+            f.world.reload(rocks_colored(colors, &["test:new"]), 0);
+            frame(&mut f);
+            // Nothing of those results is drawn, and each has a new job.
+            for &pos in &in_flight {
+                assert!(!f.cache.entries.contains_key(&pos), "{pos:?}");
+                assert!(f.cache.streamed.in_flight.contains(&pos), "{pos:?}");
+            }
+            settle(&mut f);
+            assert_all_fresh(&f);
+            assert!(in_flight.iter().all(|pos| f.cached().contains(pos)));
+        }
+    }
+
+    #[test]
+    fn a_block_only_added_has_its_look_and_nothing_else_is_meshed() {
+        let mut f = Fixture::new();
+        f.load(&ground(f.rocks[0]), around(0, 0, 0, 2));
+        settle(&mut f);
+        let versions: Vec<_> = f.cached().iter().map(|&pos| f.version_of(pos)).collect();
+
+        let registry = rocks_colored([0.5, 0.5], &["test:new"]);
+        let new = api_block(registry.id("test:new").expect("declared"));
+        f.world.reload(registry, 0);
+        assert_eq!(frame(&mut f), 0);
+        assert!(f.cache.streamed.in_flight.is_empty());
+        let after: Vec<_> = f.cached().iter().map(|&pos| f.version_of(pos)).collect();
+        assert_eq!(after, versions);
+
+        f.world
+            .set_block(WorldPos::new(5, 20, 5), new)
+            .expect("loaded");
+        assert_eq!(frame(&mut f), 1);
+        let mesh = f.mesh_of(chunk(0, 0, 0));
+        assert_eq!(mesh, &f.mesh_in_place(chunk(0, 0, 0)));
+        assert!(
+            mesh.vertices
+                .iter()
+                .any(|vertex| vertex.color.map(f32::to_bits) == [0.25_f32.to_bits(); 3]),
+            "the new block is drawn in its color"
+        );
     }
 
     #[test]

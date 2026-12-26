@@ -1,34 +1,59 @@
-//! A game together with its tick counter.
+//! A game together with its tick counter, its world and, once it has failed,
+//! why it is paused.
 
+mod reload;
+
+use std::cell::OnceCell;
 use std::fmt;
 use std::time::Duration;
 
+use hive_api::{Declarations, KnownNames};
 use hive_jobs::Jobs;
 use hive_persistence::{Save, SaveFile};
+use hive_world::RegistryBuilder;
 
+pub(crate) use self::reload::Reload;
+pub use self::reload::ReloadError;
+use crate::convert;
+use crate::program::Home;
 use crate::{
-    ActionDef, Frame, Game, OpenError, ParamDef, PresentInput, Setup, SetupError, SoundDef,
-    SoundPlay, TextureDef, Tick, TickInput, TickRate, World,
+    ActionDef, Frame, GameFault, OpenError, ParamDef, PresentInput, Program, SoundDef, SoundPlay,
+    TextureDef, Tick, TickInput, TickRate, WorldState,
 };
 
-/// A [`Game`] after `init`, with the [`World`] its blocks live in, advancing
-/// one tick at a time.
+/// A game ([`Program`]: a linked [`Game`](crate::Game) or a hosted one) after
+/// `init`, with the [`WorldState`] its blocks live in, advancing one tick at a
+/// time.
 ///
 /// It knows nothing about time: whoever owns the loop decides when to call
 /// [`step`](Self::step) and with which input.
-pub struct Simulation<G: Game> {
-    game: G,
+///
+/// A hosted game that fails ([`fault`](Self::fault)) is not called again.
+pub struct Simulation<P: Program> {
+    game: P,
     tick: Tick,
     actions: Vec<ActionDef>,
     params: Vec<ParamDef>,
     textures: Vec<TextureDef>,
     sounds: Vec<SoundDef>,
-    world: World,
+    world: Home,
     /// The pool that generates the world's terrain.
     jobs: Jobs,
+    /// Why the game is paused: the first fault. A cell, since `present` takes
+    /// `&self`.
+    fault: OnceCell<GameFault>,
+    /// The last state of a hosted game, which a reload continues from after a
+    /// fault (ADR 0036).
+    state: Vec<u8>,
+    /// Where the next one is written, so that a failed take keeps the last.
+    next_state: Vec<u8>,
+    /// The ticks since `state` was taken.
+    ticks_since_state: u32,
+    /// What `init` was run with, and a second of ticks.
+    rate: TickRate,
 }
 
-impl<G: Game + fmt::Debug> fmt::Debug for Simulation<G> {
+impl<P: Program + fmt::Debug> fmt::Debug for Simulation<P> {
     // Not the pool, which has nothing to show.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Simulation")
@@ -38,29 +63,39 @@ impl<G: Game + fmt::Debug> fmt::Debug for Simulation<G> {
             .field("params", &self.params)
             .field("textures", &self.textures)
             .field("sounds", &self.sounds)
-            .field("world", &self.world)
+            .field("world", &*self.world)
+            .field("fault", &self.fault.get())
             .finish_non_exhaustive()
     }
 }
 
-impl<G: Game> Simulation<G> {
-    /// Runs [`Game::init`] with a [`Setup`] for `rate`, keeps the actions,
-    /// parameters, textures and sounds it declared, and makes the empty
-    /// [`World`] of the blocks it declared (ADR 0013).
+impl<P: Program> Simulation<P> {
+    /// Runs [`Game::init`](crate::Game::init) with a [`Setup`](crate::Setup)
+    /// for `rate`, keeps the actions, parameters, textures and sounds it
+    /// declared, and makes the empty [`WorldState`] of the blocks it declared
+    /// (ADR 0013). A hosted game's state is taken too (ADR 0036).
     ///
     /// # Errors
     ///
-    /// The error `init` returned.
-    pub fn new(game: G, rate: TickRate) -> Result<Self, SetupError> {
+    /// The error `init` returned; for a hosted game, the [`GameFault`] that
+    /// kept it from starting.
+    pub fn new(game: P, rate: TickRate) -> Result<Self, P::StartError> {
         Self::with_jobs(game, rate, Jobs::new())
     }
 
     /// [`new`](Self::new) with the pool given, for a world whose jobs run only
     /// when asked ([`Jobs::inline`]).
-    pub(crate) fn with_jobs(mut game: G, rate: TickRate, jobs: Jobs) -> Result<Self, SetupError> {
-        let mut setup = Setup::new(rate);
-        game.init(&mut setup)?;
-        Ok(Self::declared(game, setup, jobs))
+    pub(crate) fn with_jobs(
+        mut game: P,
+        rate: TickRate,
+        jobs: Jobs,
+    ) -> Result<Self, P::StartError> {
+        let known = KnownNames::default();
+        let declared = game.start(rate, &known)?;
+        let blocks = convert::registry(&known, &declared.textures, &declared.blocks)?;
+        let mut simulation = Self::declared(game, rate, declared, blocks, jobs);
+        simulation.game.start_state(&mut simulation.state)?;
+        Ok(simulation)
     }
 
     /// [`with_jobs`](Self::with_jobs) over a save: its block names that the
@@ -72,69 +107,143 @@ impl<G: Game> Simulation<G> {
     ///
     /// See [`OpenError`].
     pub(crate) fn open(
-        mut game: G,
+        mut game: P,
         rate: TickRate,
         jobs: Jobs,
         save: Save,
         has_state: bool,
     ) -> Result<Self, OpenError> {
-        let mut setup = Setup::new(rate);
-        game.init(&mut setup).map_err(OpenError::Setup)?;
-        setup
-            .add_saved_blocks(save.block_names())
-            .map_err(OpenError::Save)?;
-        let mut simulation = Self::declared(game, setup, jobs);
+        let known = KnownNames::default();
+        let declared = game.start(rate, &known).map_err(Into::<OpenError>::into)?;
+        let mut blocks = convert::registry(&known, &declared.textures, &declared.blocks)
+            .map_err(OpenError::Setup)?;
+        convert::add_saved_blocks(&mut blocks, save.block_names()).map_err(OpenError::Save)?;
+        let mut simulation = Self::declared(game, rate, declared, blocks, jobs);
         if has_state {
             simulation
                 .game
-                .restore(save.state().0)
+                .give_state(save.state().0)
+                .map_err(Into::<OpenError>::into)?
                 .map_err(OpenError::Game)?;
         }
+        simulation
+            .game
+            .start_state(&mut simulation.state)
+            .map_err(Into::<OpenError>::into)?;
         simulation.world.open_save(save);
         Ok(simulation)
     }
 
-    /// The simulation of a game whose `init` declared what `setup` holds.
-    fn declared(game: G, setup: Setup, jobs: Jobs) -> Self {
-        let declared = setup.into_parts();
+    /// The simulation of a game whose `init` declared `declared`, with the
+    /// registry of its blocks.
+    fn declared(
+        game: P,
+        rate: TickRate,
+        declared: Declarations,
+        blocks: RegistryBuilder,
+        jobs: Jobs,
+    ) -> Self {
+        let world = WorldState::new(blocks.build(), &jobs).with_sounds(declared.sounds.len());
         Self {
             game,
             tick: Tick(0),
             actions: declared.actions,
             params: declared.params,
             textures: declared.textures,
-            world: World::new(declared.blocks, &jobs).with_sounds(declared.sounds.len()),
+            world: Home::new(world),
             sounds: declared.sounds,
             jobs,
+            fault: OnceCell::new(),
+            state: Vec::new(),
+            next_state: Vec::new(),
+            ticks_since_state: 0,
+            rate,
         }
     }
 
     /// Takes the game's state and the edits into the world's save, with
     /// `params`, and returns the files that changed; see
-    /// [`Runner::save`](crate::Runner::save).
+    /// [`Runner::save`](crate::Runner::save). No file while the game is paused
+    /// by a fault, the one of taking the state included.
     pub(crate) fn save(&mut self, params: Vec<(String, f32)>) -> Vec<SaveFile> {
+        if self.fault().is_some() {
+            return Vec::new();
+        }
         let mut state = Vec::new();
-        self.game.save(&mut state);
+        if let Err(fault) = self.game.save_state(&mut state) {
+            self.pause(fault);
+            return Vec::new();
+        }
         self.world.save_changes(state, params)
     }
 
     /// Runs one tick with `input` and the world, then advances
     /// [`tick`](Self::tick). Around the game's tick, for a world that streams
-    /// ([`World::stream`]): before it, the chunks whose jobs are done come
-    /// into the world; after it, far ones leave and jobs are submitted. The
-    /// world remembers the boxes moved ([`World::move_box`]) from this tick
-    /// alone.
+    /// ([`World::stream`](crate::World::stream)): before it, the chunks whose
+    /// jobs are done come into the world; after it, far ones leave and jobs are
+    /// submitted. The world remembers the boxes moved
+    /// ([`World::move_box`](crate::World::move_box)) from this tick alone.
     ///
     /// `input` is handed to the game as it is: unlike
     /// [`Runner::step`](crate::Runner::step), which takes it from its
     /// collector, nothing here decides what it carries. `input.tick` is not
     /// checked: the caller numbers its inputs with [`tick`](Self::tick).
+    ///
+    /// A hosted game may fail in this tick: it counts, the world keeps what it
+    /// had written, and this does nothing from then on
+    /// ([`fault`](Self::fault)). Every second of ticks, a hosted game's state
+    /// is taken after the tick (ADR 0036).
     pub fn step(&mut self, input: &TickInput) {
+        if self.fault().is_some() {
+            return;
+        }
         self.world.receive_chunks();
         self.world.clear_moves();
-        self.game.tick(input, &mut self.world);
+        let result = self.game.run_tick(input, &mut self.world);
         self.world.update_stream();
         self.tick = Tick(self.tick.0 + 1);
+        match result {
+            Ok(()) => self.keep_state_every_second(),
+            Err(fault) => self.pause(fault),
+        }
+    }
+
+    /// Takes the state if a second of ticks has passed since it was.
+    fn keep_state_every_second(&mut self) {
+        self.ticks_since_state += 1;
+        if self.ticks_since_state < self.rate.hz() {
+            return;
+        }
+        self.ticks_since_state = 0;
+        self.take_state();
+    }
+
+    /// Takes the state of a hosted game into `state`, which keeps the last one
+    /// if the game fails.
+    fn take_state(&mut self) {
+        self.next_state.clear();
+        match self.game.keep_state(&mut self.next_state) {
+            Ok(()) => std::mem::swap(&mut self.state, &mut self.next_state),
+            Err(fault) => self.pause(fault),
+        }
+    }
+
+    /// Pauses the game for `fault`, unless it is paused already.
+    fn pause(&self, fault: GameFault) {
+        // The first fault is the one that says what happened.
+        let _ = self.fault.set(fault);
+    }
+
+    /// Why the game is paused: what a hosted game failed with. `None` while it
+    /// runs, and always for a linked game.
+    pub fn fault(&self) -> Option<&GameFault> {
+        self.fault.get()
+    }
+
+    /// The last state taken of a hosted game, which a reload continues from.
+    #[cfg(test)]
+    pub(crate) fn last_state(&self) -> &[u8] {
+        &self.state
     }
 
     /// The pool, which the client also meshes on.
@@ -155,9 +264,16 @@ impl<G: Game> Simulation<G> {
     }
 
     /// Asks the game how it looks between its last two ticks; see
-    /// [`Game::present`].
+    /// [`Game::present`](crate::Game::present). A linked game draws into
+    /// `frame` as it is; a hosted one replaces it whole. A paused game, or one
+    /// that fails here, leaves it alone.
     pub fn present(&self, input: &PresentInput, frame: &mut Frame) {
-        self.game.present(input, frame);
+        if self.fault().is_some() {
+            return;
+        }
+        if let Err(fault) = self.game.draw(input, frame) {
+            self.pause(fault);
+        }
     }
 
     /// The number of ticks run so far, which is the number of the next one.
@@ -180,7 +296,9 @@ impl<G: Game> Simulation<G> {
     }
 
     /// The textures the game declared, in the order of their [`TextureId`]s,
-    /// with their pictures as declared: not decoded, and not checked.
+    /// with their pictures as declared: not decoded, and not checked. After a
+    /// reload, one no longer declared stays as it was last declared (ADR
+    /// 0036).
     ///
     /// [`TextureId`]: crate::TextureId
     pub fn textures(&self) -> &[TextureDef] {
@@ -202,12 +320,12 @@ impl<G: Game> Simulation<G> {
     }
 
     /// The world, read-only: what the game wrote in its ticks so far.
-    pub fn world(&self) -> &World {
+    pub fn world(&self) -> &WorldState {
         &self.world
     }
 
     /// The game, read-only; for tests and tools, not for presentation.
-    pub fn game(&self) -> &G {
+    pub fn game(&self) -> &P {
         &self.game
     }
 }
@@ -216,7 +334,9 @@ impl<G: Game> Simulation<G> {
 mod tests {
     use super::*;
     use crate::math::Vec3;
-    use crate::{ActionId, BlockDef, BlockId, BoxMove, Button, WorldPos};
+    use crate::{
+        ActionId, BlockDef, BlockId, BoxMove, Button, Game, Setup, SetupError, World, WorldPos,
+    };
 
     #[derive(Debug, Default)]
     struct Recorder {
@@ -353,7 +473,10 @@ mod tests {
             let moved: Vec<f32> = heights(&sim);
             (moved, sim.world().contacts().to_vec())
         };
-        assert_eq!(step(0), (vec![3.0, 8.0], vec![WorldPos::new(0, 0, 0)]));
+        assert_eq!(
+            step(0),
+            (vec![3.0, 8.0], vec![hive_world::WorldPos::new(0, 0, 0)])
+        );
         assert_eq!(step(1), (vec![5.0], vec![]));
         assert_eq!(step(2), (vec![], vec![]));
     }

@@ -7,9 +7,11 @@ use glam::Vec2;
 use hive_jobs::Jobs;
 use hive_persistence::{Save, SaveError, SaveFile};
 
+use crate::simulation::Reload;
 use crate::{
-    Button, FixedClock, Frame, Game, InputCollector, Loudness, ParamId, PresentInput, RestoreError,
-    SetupError, Simulation, SoundPlay, Tick, TickRate, World,
+    Button, FixedClock, Frame, GameFault, InputCollector, Loudness, Module, ModuleGame, ParamId,
+    PresentInput, Program, ReloadError, RestoreError, SetupError, Simulation, SoundPlay, Tick,
+    TickRate, WorldState,
 };
 
 /// The file of a save that holds the game's state and the parameters, a name
@@ -24,8 +26,10 @@ pub enum OpenError {
     Setup(SetupError),
     /// The files are not a save this engine can use.
     Save(SaveError),
-    /// The game could not take back its state ([`Game::restore`]).
+    /// The game could not take back its state ([`Game::restore`](crate::Game::restore)).
     Game(RestoreError),
+    /// A hosted game failed as it started.
+    Fault(GameFault),
 }
 
 impl fmt::Display for OpenError {
@@ -34,38 +38,52 @@ impl fmt::Display for OpenError {
             Self::Setup(error) => error.fmt(f),
             Self::Save(error) => error.fmt(f),
             Self::Game(error) => write!(f, "the game could not restore its state: {error}"),
+            Self::Fault(fault) => write!(f, "the game's module failed: {fault}"),
         }
     }
 }
 
 impl std::error::Error for OpenError {}
 
-/// Runs a [`Game`] frame by frame: the headless half of the main loop.
+impl From<SetupError> for OpenError {
+    fn from(error: SetupError) -> Self {
+        Self::Setup(error)
+    }
+}
+
+/// Runs a game ([`Program`]: a linked [`Game`](crate::Game) or a hosted
+/// [`ModuleGame`](crate::ModuleGame)) frame by frame: the headless half of the
+/// main loop.
 ///
 /// It owns the [`Simulation`], the [`FixedClock`] and the [`InputCollector`],
 /// and touches no window, GPU or clock: the caller says how much time passed
 /// and which buttons moved. A dedicated server and the tests drive it the same
 /// way the window does (ADR 0004).
+///
+/// A hosted game that fails is paused ([`fault`](Self::fault), ADR 0036): no
+/// tick runs, [`present`](Self::present) keeps the last picture and
+/// [`save`](Self::save) gives no files.
 #[derive(Debug)]
-pub struct Runner<G: Game> {
-    simulation: Simulation<G>,
+pub struct Runner<P: Program> {
+    simulation: Simulation<P>,
     clock: FixedClock,
     collector: InputCollector,
 }
 
-impl<G: Game> Runner<G> {
+impl<P: Program> Runner<P> {
     /// Runs the game's `init` and prepares an empty clock and collector.
     ///
     /// # Errors
     ///
-    /// The [`SetupError`] `init` returned.
-    pub fn new(game: G, rate: TickRate) -> Result<Self, SetupError> {
+    /// The [`SetupError`] `init` returned; for a hosted game, the
+    /// [`GameFault`] that kept it from starting.
+    pub fn new(game: P, rate: TickRate) -> Result<Self, P::StartError> {
         Self::with_jobs(game, rate, Jobs::new())
     }
 
     /// [`new`](Self::new) with the pool given, as
     /// [`Simulation::with_jobs`] takes it.
-    pub(crate) fn with_jobs(game: G, rate: TickRate, jobs: Jobs) -> Result<Self, SetupError> {
+    pub(crate) fn with_jobs(game: P, rate: TickRate, jobs: Jobs) -> Result<Self, P::StartError> {
         let simulation = Simulation::with_jobs(game, rate, jobs)?;
         Ok(Self::around(simulation, rate))
     }
@@ -75,8 +93,8 @@ impl<G: Game> Runner<G> {
     ///
     /// After `init`, in this order: a block the save names and the game did
     /// not declare is added, after the game's, as solid magenta under its old
-    /// name, which a game may then meet in [`World::block`] and write (ADR
-    /// 0030); [`Game::restore`] gets the game's state, if the save has it; the
+    /// name, which a game may then meet in [`World::block`](crate::World::block) and write (ADR
+    /// 0030); [`Game::restore`](crate::Game::restore) gets the game's state, if the save has it; the
     /// chunks of a world that never streamed go into the world; and the
     /// parameters still declared take their saved values, clamped to their
     /// ranges, which the game receives on its first tick. The chunks of a
@@ -85,7 +103,7 @@ impl<G: Game> Runner<G> {
     /// # Errors
     ///
     /// See [`OpenError`].
-    pub fn open(game: G, rate: TickRate, files: Vec<(String, Vec<u8>)>) -> Result<Self, OpenError> {
+    pub fn open(game: P, rate: TickRate, files: Vec<(String, Vec<u8>)>) -> Result<Self, OpenError> {
         let has_state = files.iter().any(|(name, _)| name == WORLD_FILE);
         let save = Save::open(files).map_err(OpenError::Save)?;
         let params = save.state().1.to_vec();
@@ -96,7 +114,7 @@ impl<G: Game> Runner<G> {
     }
 
     /// The loop of `simulation`, with an empty clock and collector.
-    fn around(simulation: Simulation<G>, rate: TickRate) -> Self {
+    fn around(simulation: Simulation<P>, rate: TickRate) -> Self {
         let collector = InputCollector::new(simulation.actions(), simulation.params());
         Self {
             simulation,
@@ -108,9 +126,10 @@ impl<G: Game> Runner<G> {
     /// The files of the save that changed since the last call, or since it was
     /// opened: what [`open`](Self::open) reads back, together with the files
     /// given before and not replaced. Call it between ticks; a second call
-    /// with nothing changed gives no file.
+    /// with nothing changed gives no file, and so does a game paused by a
+    /// fault, which keeps what changed for a later call.
     ///
-    /// It asks the game for its state ([`Game::save`]), takes the parameters'
+    /// It asks the game for its state ([`Game::save`](crate::Game::save)), takes the parameters'
     /// values and encodes the chunks written since the last call, about 20 µs
     /// each. Nothing is stored here: the files are whole, should be written in
     /// the order given, and are the caller's to keep until they are stored.
@@ -180,12 +199,26 @@ impl<G: Game> Runner<G> {
     /// frame sees the presses and releases since the previous tick and the
     /// following ones only what is held. A frame that owes no tick leaves the
     /// events in the collector for the next frame.
+    ///
+    /// A paused game ([`fault`](Self::fault)) runs none and its clock stands;
+    /// a tick that fails is counted and is the last.
     pub fn frame(&mut self, elapsed: Duration) -> u32 {
-        let ticks = self.clock.advance(elapsed);
-        for _ in 0..ticks {
-            self.step();
+        if self.fault().is_some() {
+            return 0;
         }
-        ticks
+        let owed = self.clock.advance(elapsed);
+        let mut run = 0;
+        while run < owed && self.fault().is_none() {
+            self.step();
+            run += 1;
+        }
+        run
+    }
+
+    /// Why the game is paused: what a hosted game failed with (ADR 0036).
+    /// `None` while it runs, and always for a linked game.
+    pub fn fault(&self) -> Option<&GameFault> {
+        self.simulation.fault()
     }
 
     /// Runs exactly one tick with the input the collector holds, and leaves
@@ -197,8 +230,11 @@ impl<G: Game> Runner<G> {
     /// gets the `alpha` it had (0 on a fresh clock). It is for callers that
     /// need an exact number of ticks whatever the tick rate, such as a
     /// screenshot: `frame` clamps a frame to 250 ms, which is shorter than a
-    /// tick below 4 Hz.
+    /// tick below 4 Hz. It does nothing while the game is paused.
     pub fn step(&mut self) {
+        if self.fault().is_some() {
+            return;
+        }
         let input = self.collector.take(self.simulation.tick());
         self.simulation.step(&input);
     }
@@ -218,14 +254,14 @@ impl<G: Game> Runner<G> {
     }
 
     /// Loads everything the world's stream still wants
-    /// ([`World::stream`]), without running a tick: submits, waits for the
+    /// ([`World::stream`](crate::World::stream)), without running a tick: submits, waits for the
     /// jobs and takes their results until none is left. For tests and
     /// screenshots; a world that does not stream has nothing to wait for.
     pub fn finish_loading(&mut self) {
         self.simulation.finish_loading();
     }
 
-    /// Appends the sounds the game asked for ([`World::play_sound`]) since the
+    /// Appends the sounds the game asked for ([`World::play_sound`](crate::World::play_sound)) since the
     /// last call to `out`, oldest first, and forgets them.
     ///
     /// For whoever plays them or sends them on, and for the tests of games: a
@@ -235,13 +271,20 @@ impl<G: Game> Runner<G> {
         self.simulation.take_sounds(out);
     }
 
-    /// Fills `frame` with how the game looks now: resets it to the default
-    /// ([`Frame::reset`], which keeps the allocation of its cubes), then asks
-    /// the game with a [`PresentInput`]: the clock's interpolation factor and
-    /// the mouse motion still pending, which the next tick will receive
-    /// (ADR 0009).
+    /// Fills `frame` with how the game looks now: for a linked game, resets it
+    /// to the default ([`Frame::reset`], which keeps the allocation of its
+    /// cubes) first; then asks the game with a [`PresentInput`]: the clock's
+    /// interpolation factor and the mouse motion still pending, which the next
+    /// tick will receive (ADR 0009).
+    ///
+    /// A hosted game replaces `frame` whole. While it is paused, or if it fails
+    /// here, `frame` is left as it was: the last picture, for a caller that
+    /// keeps one frame.
     pub fn present(&self, frame: &mut Frame) {
-        frame.reset();
+        if self.fault().is_some() {
+            return;
+        }
+        P::before_draw(frame);
         let input = PresentInput {
             alpha: self.clock.alpha(),
             look: self.collector.pending_look(),
@@ -274,13 +317,59 @@ impl<G: Game> Runner<G> {
     }
 
     /// The world, read-only: what the game wrote in its ticks so far.
-    pub fn world(&self) -> &World {
+    pub fn world(&self) -> &WorldState {
         self.simulation.world()
     }
 
     /// The simulation, read-only; for tests and tools.
-    pub fn simulation(&self) -> &Simulation<G> {
+    pub fn simulation(&self) -> &Simulation<P> {
         &self.simulation
+    }
+}
+
+impl Runner<ModuleGame> {
+    /// Replaces the game's module with `module`, between two ticks (ADR 0036).
+    ///
+    /// The old module's state is saved, or, if the game is paused by a fault,
+    /// the last one taken is used; the new module is started with the same
+    /// options, its `init` is told the names the world already has and it gets
+    /// that state back. Blocks and textures keep their ids by name, a block no
+    /// longer declared turns magenta, the chunks and their edits stay, and no
+    /// terrain is generated again unless the game asks for another. Parameters
+    /// keep their values by name, clamped, except one still at its default,
+    /// which takes the new one. Held buttons and the sounds asked for and not
+    /// taken are forgotten, the number of the tick goes on and a fault is
+    /// over.
+    ///
+    /// # Errors
+    ///
+    /// [`ReloadError`], with the old module going on as it was. A fault of the
+    /// old one while its state is saved pauses it, as any other does.
+    pub fn reload(&mut self, module: &Module) -> Result<(), ReloadError> {
+        let reload = self.prepare_reload(module)?;
+        self.commit_reload(reload);
+        Ok(())
+    }
+
+    /// The half of [`reload`](Self::reload) that can fail, leaving the game as
+    /// it is: whoever draws checks what the [`Reload`] brings between the
+    /// halves.
+    pub(crate) fn prepare_reload(&mut self, module: &Module) -> Result<Reload, ReloadError> {
+        self.simulation.prepare_reload(module)
+    }
+
+    /// Makes what [`prepare_reload`](Self::prepare_reload) made the game, with
+    /// no tick run since.
+    pub(crate) fn commit_reload(&mut self, reload: Reload) {
+        self.collector.reload(&reload.actions, &reload.params);
+        self.simulation.commit_reload(reload);
+    }
+
+    /// Changes the options the next module is given, so that a test makes a
+    /// reload declare something else.
+    #[cfg(test)]
+    pub(crate) fn set_options(&mut self, options: crate::Options) {
+        self.simulation.set_options(options);
     }
 }
 
@@ -290,7 +379,10 @@ mod save_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ActionId, BlockDef, BlockId, Look, Setup, SoundDef, SoundId, TickInput, WorldPos};
+    use crate::{
+        ActionId, BlockDef, BlockId, Game, Look, Setup, SoundDef, SoundId, TickInput, World,
+        WorldPos,
+    };
     use std::cell::Cell;
 
     /// Records every input it ticks with, and the look it is presented with

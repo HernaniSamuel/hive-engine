@@ -41,11 +41,15 @@ checking less: every changed line is read.
    alignment, usage flags, lifetimes), code that breaks on `wasm32` (threads,
    `std::fs`, `std::time::Instant`, blocking calls).
 2. **Architecture:** the layer rule; systems use contracts, not other
-   crates' internals; no threads outside `hive-jobs`; no
-   `cfg(target_arch)` outside `hive-platform` and `hive-jobs`; new
-   dependencies listed in the plan. What `hive` offers games follows
-   contract 6 (ADR 0003): handles, fixed entry points, plain data, batch
-   calls, game state outside the game's code; the sandbox uses only `hive`.
+   crates' internals; no threads outside `hive-jobs`, except the one that
+   writes saves in `hive-platform` (ADR 0032) and the launcher's own that
+   watches the game's files; no `cfg(target_arch)` outside `hive-platform`,
+   `hive-jobs`, `hive-module` and the module's side of `hive-api`
+   (ADR 0034); new dependencies listed in the plan. What
+   `hive-api` offers games follows contract 6 (ADR 0003): handles, fixed
+   entry points, plain data, batch calls, game state outside the game's
+   code; a game uses only `hive-api` (`hive` in its tests), and a launcher
+   only `hive`, `hive-api` and its game (ADR 0035).
 3. **Local reasoning:** could someone understand each file from the file
    alone? Crate and module `//!` docs present and true; invariants stated;
    constants explained; `# Panics`, `# Errors`, `# Safety` where needed;

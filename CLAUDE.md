@@ -72,11 +72,14 @@ uses them does not apply.
   `collision` (the shapes with the collision boxes on and borders off: a body on
   the stairs, pushed against the next step), `sound` (the scene `panel` at
   1280×1600, tall enough to show the panel's `audio` group; its narrower view
-  leaves only a corner of the cube of the chosen block) and `saving` (the scene
-  `sound` with the panel's group `save` and a failed save). Every scene has the
-  crosshair and the cube of the chosen block.
+  leaves only a corner of the cube of the chosen block), `saving` (the scene
+  `sound` with the panel's group `save` and a failed save) and `reload` (the
+  scene `panel` with the panel's group `game` and a failed build of the game's
+  module). Every scene has the crosshair and the cube of the chosen block.
+  `--hosted` after the scene plays the game as a WebAssembly module and writes
+  `target/screenshots/<scene>-hosted.png`.
   Agents use it whenever a step changes what is drawn, and open the image
-  to look at it.
+  to look at it; they check `terrain` and `editing` with `--hosted` too.
   Screenshots go to `target/screenshots/`: never committed.
 - **Shader validation (M2).** `cargo test` parses and validates every WGSL
   file with naga, so a shader error fails the gate, not the window.

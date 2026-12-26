@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use super::*;
 use crate::{
-    BlockDef, BlockId, CHUNK_SIZE, PresentInput, Setup, StreamArea, TerrainDef, TickInput,
-    WorldGenDef, WorldPos,
+    BlockDef, BlockId, CHUNK_SIZE, Game, PresentInput, Setup, StreamArea, TerrainDef, TickInput,
+    World, WorldGenDef, WorldPos,
 };
 
 /// What the test has the game do, and what the game was asked to restore.
@@ -158,7 +158,9 @@ fn settle(runner: &mut Runner<Keeper>) {
 
 fn name_at(runner: &Runner<Keeper>, pos: WorldPos) -> &str {
     let world = runner.world();
-    world.inner().registry().name(world.block(pos)).unwrap()
+    let registry = world.inner().registry();
+    let id = registry.id_at(world.block(pos).index()).unwrap();
+    registry.name(id).unwrap()
 }
 
 fn at(x: i64, y: i64, z: i64) -> WorldPos {
@@ -287,7 +289,10 @@ fn a_block_no_longer_declared_is_magenta_and_keeps_its_name() {
     let world = runner.world();
     let glass = world.block(at(0, 0, 0));
     assert_eq!(glass.index(), 2, "after the game's own blocks");
-    let properties = world.inner().registry().properties(glass).unwrap();
+    let registry = world.inner().registry();
+    let properties = registry
+        .properties(registry.id_at(glass.index()).unwrap())
+        .unwrap();
     assert_eq!(
         properties.color.map(f32::to_bits),
         [1.0_f32, 0.0, 1.0].map(f32::to_bits)

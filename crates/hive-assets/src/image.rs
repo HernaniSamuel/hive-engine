@@ -64,6 +64,11 @@ impl TextureImage {
         Self::from_rgba8(side, rgba)
     }
 
+    /// The side of the picture, in pixels.
+    pub fn side(&self) -> u32 {
+        self.side
+    }
+
     /// Takes `side * side` RGBA8 pixels in sRGB, rows top to bottom.
     ///
     /// # Errors

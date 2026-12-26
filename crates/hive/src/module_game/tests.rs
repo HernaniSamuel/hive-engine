@@ -1,0 +1,568 @@
+//! Hosting, on the module built from `hive-api`'s example `module_fixture`,
+//! and on small modules written in the text format that break the rules a
+//! built one cannot.
+
+use std::fmt::Write as _;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use hive_api::wire::{ABI, Wire};
+use hive_api::{BlockDef, BlockTextures, Declarations, TextureId};
+use hive_jobs::Jobs;
+
+use super::*;
+use crate::{BlockId, Button, Program, Runner, Tick, WorldPos};
+
+mod reload;
+
+#[path = "../../tests/support/fixture.rs"]
+mod build;
+// The fixture is written to be a crate of its own.
+#[allow(unreachable_pub)]
+#[path = "../../../hive-api/examples/module_fixture.rs"]
+pub(crate) mod fixture;
+
+/// The fixture, built once for all the tests.
+pub(crate) fn module() -> &'static Module {
+    static MODULE: OnceLock<Module> = OnceLock::new();
+    MODULE.get_or_init(|| Module::compile(&build::wasm()).expect("the fixture compiles"))
+}
+
+/// A file as the fixture's options take it.
+#[cfg(feature = "client")]
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    })
+}
+
+/// The names and contents of the files `runner` saves.
+fn files<P: Program>(runner: &mut Runner<P>) -> Vec<(String, Vec<u8>)> {
+    runner
+        .save()
+        .into_iter()
+        .map(|file| (file.name, file.parts.concat()))
+        .collect()
+}
+
+pub(crate) fn options(pairs: &[(&str, &str)]) -> Options {
+    pairs.iter().fold(Options::new(), |options, (name, text)| {
+        options.with(name, text)
+    })
+}
+
+pub(crate) fn game(pairs: &[(&str, &str)]) -> ModuleGame {
+    ModuleGame::new(module(), options(pairs)).expect("the fixture instantiates")
+}
+
+fn start(pairs: &[(&str, &str)]) -> Runner<ModuleGame> {
+    Runner::with_jobs(game(pairs), TickRate::DEFAULT, Jobs::inline()).expect("the game starts")
+}
+
+/// The number of ticks the state of the fixture says it ran.
+fn ticks_in(state: &[u8]) -> u64 {
+    u64::from_le_bytes(state[..8].try_into().expect("a state of the fixture"))
+}
+
+fn steps<P: Program>(runner: &mut Runner<P>, count: u32) {
+    for _ in 0..count {
+        runner.step();
+    }
+}
+
+fn panic_of(fault: &GameFault) -> &str {
+    let GameFault::Panic(message) = fault else {
+        panic!("not a panic: {fault:?}");
+    };
+    message
+}
+
+const ONE: BlockId = BlockId::new(1);
+
+#[test]
+fn a_hosted_game_does_what_the_linked_one_does() {
+    let pairs = [("blocks", "fixture:stone,fixture:glass")];
+    let mut hosted = start(&pairs);
+    let mut linked = Runner::with_jobs(
+        fixture::create(&options(&pairs)),
+        TickRate::DEFAULT,
+        Jobs::inline(),
+    )
+    .expect("the game starts");
+    let (mut hosted_frame, mut linked_frame) = (Frame::default(), Frame::default());
+    let (mut hosted_sounds, mut linked_sounds) = (Vec::new(), Vec::new());
+    for tick in 0..70 {
+        let down = tick % 10 < 3;
+        hosted.input_button(Button::Space, down, false);
+        linked.input_button(Button::Space, down, false);
+        hosted.frame(Duration::from_millis(40));
+        linked.frame(Duration::from_millis(40));
+        hosted.present(&mut hosted_frame);
+        linked.present(&mut linked_frame);
+        assert_eq!(hosted_frame, linked_frame, "frame {tick}");
+        hosted.take_sounds(&mut hosted_sounds);
+        linked.take_sounds(&mut linked_sounds);
+    }
+    assert_eq!(hosted.fault(), None);
+    assert_eq!(hosted.tick(), linked.tick());
+    assert!(!hosted_sounds.is_empty());
+    assert_eq!(hosted_sounds, linked_sounds);
+    for x in 0..hosted.tick().0 as i64 {
+        let at = WorldPos::new(x, 0, 0);
+        assert_eq!(hosted.world().block(at), ONE);
+        assert_eq!(linked.world().block(at), ONE);
+    }
+    // The state and the parameters are saved as a linked game's are.
+    assert_eq!(files(&mut hosted), files(&mut linked));
+}
+
+#[test]
+fn a_hosted_tick_streams_the_terrain() {
+    let mut runner = start(&[("terrain", "1")]);
+    runner.step();
+    runner.finish_loading();
+    assert_eq!(runner.fault(), None);
+    assert_eq!(runner.world().block(WorldPos::new(5, -10, 5)), ONE);
+    assert!(!runner.world().is_loaded(WorldPos::new(10_000, 0, 0)));
+}
+
+#[test]
+fn the_state_is_taken_as_the_game_starts_and_every_second_of_ticks() {
+    let mut runner = start(&[]);
+    assert_eq!(ticks_in(runner.simulation().last_state()), 0);
+    steps(&mut runner, 29);
+    assert_eq!(ticks_in(runner.simulation().last_state()), 0);
+    runner.step();
+    assert_eq!(ticks_in(runner.simulation().last_state()), 30);
+    steps(&mut runner, 31);
+    assert_eq!(ticks_in(runner.simulation().last_state()), 60);
+}
+
+#[test]
+fn ids_the_game_did_not_declare_are_refused_and_it_goes_on() {
+    let mut runner = start(&[("bad_ids", "1")]);
+    steps(&mut runner, 30);
+    assert_eq!(runner.fault(), None);
+    let state = runner.simulation().last_state();
+    assert_eq!(state[8..], 60_u64.to_le_bytes());
+    assert_eq!(runner.world().block(WorldPos::new(0, 1, 0)), BlockId::AIR);
+}
+
+#[test]
+fn a_panic_as_the_game_starts_stops_it_from_starting() {
+    for entry in ["create", "init", "save"] {
+        let fault =
+            Runner::new(game(&[("panic", entry)]), TickRate::DEFAULT).expect_err("the start fails");
+        let message = panic_of(&fault);
+        // What it said and where.
+        assert!(
+            message.contains(&format!("the fixture panics in {entry}")),
+            "{message}"
+        );
+        assert!(message.contains("module_fixture.rs"), "{message}");
+
+        let opened = Runner::open(game(&[("panic", entry)]), TickRate::DEFAULT, Vec::new());
+        assert!(
+            matches!(opened, Err(OpenError::Fault(GameFault::Panic(_)))),
+            "{entry}"
+        );
+    }
+}
+
+/// Asserts that `runner` is paused: nothing runs, `present` leaves the frame and
+/// nothing is saved, while the world stays.
+fn assert_paused(runner: &mut Runner<ModuleGame>) {
+    let tick = runner.tick();
+    assert!(runner.fault().is_some());
+    assert_eq!(runner.frame(Duration::from_millis(200)), 0);
+    runner.step();
+    assert_eq!(runner.tick(), tick);
+    let mut frame = Frame::default();
+    frame.clear_color.g = 0.5;
+    let before = frame.clone();
+    runner.present(&mut frame);
+    assert_eq!(frame, before);
+    assert!(runner.save().is_empty());
+}
+
+#[test]
+fn a_panic_in_a_tick_pauses_the_game_and_keeps_what_it_wrote() {
+    // The first tick among them.
+    for at in [0, 5] {
+        let mut runner = start(&[("panic", "tick"), ("at", &at.to_string())]);
+        // 200 ms owe 6 ticks: those after the failed one do not run.
+        assert_eq!(runner.frame(Duration::from_millis(200)), at + 1);
+        assert_eq!(runner.tick(), Tick(u64::from(at) + 1));
+        assert!(panic_of(runner.fault().expect("paused")).contains("in tick"));
+        for x in 0..=i64::from(at) {
+            assert_eq!(runner.world().block(WorldPos::new(x, 0, 0)), ONE);
+        }
+        assert_paused(&mut runner);
+    }
+}
+
+#[test]
+fn a_panic_in_present_pauses_the_game_with_the_last_picture() {
+    let mut runner = start(&[("panic", "present"), ("at", "2")]);
+    let mut frame = Frame::default();
+    runner.step();
+    runner.present(&mut frame);
+    let last = frame.clone();
+    assert_eq!(last.cubes.len(), 1);
+    runner.step();
+    runner.present(&mut frame);
+    assert_eq!(frame, last);
+    assert!(panic_of(runner.fault().expect("paused")).contains("in present"));
+    assert_paused(&mut runner);
+}
+
+#[test]
+fn a_panic_as_the_state_is_taken_pauses_the_game() {
+    // Every second.
+    let mut runner = start(&[("panic", "save"), ("at", "10")]);
+    steps(&mut runner, 40);
+    assert_eq!(runner.tick(), Tick(30));
+    assert!(panic_of(runner.fault().expect("paused")).contains("in save"));
+    // The last good state is kept.
+    assert_eq!(ticks_in(runner.simulation().last_state()), 0);
+    assert_paused(&mut runner);
+
+    // For a save.
+    let mut runner = start(&[("panic", "save"), ("at", "1")]);
+    runner.step();
+    assert!(runner.save().is_empty());
+    assert!(runner.fault().is_some());
+    assert_paused(&mut runner);
+}
+
+/// The files of a save of a hosted game that ran `ticks` ticks.
+fn saved(ticks: u32) -> Vec<(String, Vec<u8>)> {
+    let mut runner = start(&[]);
+    steps(&mut runner, ticks);
+    files(&mut runner)
+}
+
+#[test]
+fn a_save_of_a_hosted_game_opens_hosted_and_linked() {
+    let files = saved(40);
+    let hosted = Runner::open(game(&[]), TickRate::DEFAULT, files.clone()).expect("it opens");
+    assert_eq!(ticks_in(hosted.simulation().last_state()), 40);
+    assert_eq!(hosted.world().block(WorldPos::new(39, 0, 0)), ONE);
+
+    let mut linked = Runner::open(
+        fixture::create(&Options::new()),
+        TickRate::DEFAULT,
+        files.clone(),
+    )
+    .expect("it opens");
+    let mut frame = Frame::default();
+    linked.step();
+    linked.present(&mut frame);
+    assert!((frame.cubes[0].center.x - 41.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn a_hosted_game_that_cannot_take_its_state_back_does_not_open() {
+    let files = saved(3);
+    let open = |pairs: &[(&str, &str)]| {
+        Runner::open(game(pairs), TickRate::DEFAULT, files.clone()).expect_err("it does not open")
+    };
+    assert_eq!(
+        open(&[("refuse", "restore")]),
+        OpenError::Game(RestoreError("the fixture refuses".to_owned()))
+    );
+    let OpenError::Fault(fault) = open(&[("panic", "restore")]) else {
+        panic!("a fault");
+    };
+    assert!(panic_of(&fault).contains("in restore"));
+}
+
+#[test]
+fn a_declaration_the_engine_refuses_is_the_error_a_linked_game_gets() {
+    let refused = SetupError::DuplicateName("fixture:jump".to_owned());
+    let fault =
+        Runner::new(game(&[("refuse", "init")]), TickRate::DEFAULT).expect_err("the start fails");
+    assert_eq!(fault, GameFault::Setup(refused.clone()));
+    let opened = Runner::open(game(&[("refuse", "init")]), TickRate::DEFAULT, Vec::new());
+    assert_eq!(
+        opened.expect_err("it does not open"),
+        OpenError::Setup(refused)
+    );
+}
+
+/// A module in the text format, with what the tests vary.
+struct Text {
+    abi: u32,
+    imports: &'static str,
+    /// What `hive_init` replies.
+    declared: Vec<u8>,
+    /// Run by `hive_init` before it replies.
+    init: &'static str,
+    /// The body of `hive_tick`, which leaves the reply's length.
+    tick: &'static str,
+    /// The bytes at 8192, for the request of an import.
+    request: Vec<u8>,
+}
+
+impl Default for Text {
+    fn default() -> Self {
+        let mut declared = Vec::new();
+        Ok::<_, SetupError>(Declarations::default()).encode(&mut declared);
+        Self {
+            abi: ABI,
+            imports: "",
+            declared,
+            init: "",
+            tick: "(i32.const 0)",
+            request: Vec::new(),
+        }
+    }
+}
+
+impl Text {
+    /// The buffer is at 1024, and the reply of `hive_init` is copied into it
+    /// from 4096, since the engine writes the request over it.
+    fn compile(&self) -> Module {
+        let escaped = |bytes: &[u8]| {
+            let mut data = String::new();
+            for byte in bytes {
+                write!(data, "\\{byte:02x}").expect("a string takes any text");
+            }
+            data
+        };
+        let (data, request) = (escaped(&self.declared), escaped(&self.request));
+        let Self {
+            abi,
+            imports,
+            init,
+            tick,
+            ..
+        } = self;
+        let len = self.declared.len();
+        let text = format!(
+            r#"(module
+                {imports}
+                (memory (export "memory") 1)
+                (data (i32.const 4096) "{data}")
+                (data (i32.const 8192) "{request}")
+                (func (export "hive_abi") (result i32) (i32.const {abi}))
+                (func (export "hive_buffer") (param i32) (result i32) (i32.const 1024))
+                (func (export "hive_init") (param i32) (result i32)
+                    {init}
+                    (memory.copy (i32.const 1024) (i32.const 4096) (i32.const {len}))
+                    (i32.const {len}))
+                (func (export "hive_tick") (param i32) (result i32) {tick})
+                (func (export "hive_present") (param i32) (result i32) (i32.const 0))
+                (func (export "hive_save") (param i32) (result i32) (i32.const 0)))"#
+        );
+        Module::compile(text.as_bytes()).expect("the text compiles")
+    }
+
+    fn start(&self) -> Result<Runner<ModuleGame>, GameFault> {
+        let game = ModuleGame::new(&self.compile(), Options::new()).expect("it instantiates");
+        Runner::new(game, TickRate::DEFAULT)
+    }
+
+    /// The fault of its first tick.
+    fn tick_fault(&self) -> GameFault {
+        let mut runner = self.start().expect("it starts");
+        runner.step();
+        runner.fault().expect("paused").clone()
+    }
+}
+
+const BLOCK: &str = r#"(import "hive" "block"
+    (func $block (param i32 i32 i32 i32) (result i32)))"#;
+
+#[test]
+fn bytes_that_are_not_webassembly_do_not_compile() {
+    for bytes in [&b"not a module"[..], &[0, 97, 115, 109, 9, 9, 9, 9], &[]] {
+        assert!(matches!(
+            Module::compile(bytes),
+            Err(ModuleError::Invalid(_))
+        ));
+    }
+}
+
+#[test]
+fn a_module_that_asks_for_an_import_the_engine_lacks_is_not_instantiated() {
+    let module = Text {
+        imports: r#"(import "hive" "teleport" (func (param i32 i32 i32 i32) (result i32)))"#,
+        ..Text::default()
+    }
+    .compile();
+    let error = ModuleGame::new(&module, Options::new()).expect_err("refused");
+    assert_eq!(
+        error,
+        ModuleError::MissingImport {
+            module: "hive".to_owned(),
+            name: "teleport".to_owned()
+        }
+    );
+}
+
+#[test]
+fn a_module_of_another_abi_or_without_an_export_does_not_start() {
+    let other = Text {
+        abi: ABI + 1,
+        ..Text::default()
+    };
+    let fault = other.start().expect_err("refused");
+    assert_eq!(fault, GameFault::Abi(ABI + 1));
+    assert!(fault.to_string().contains(&(ABI + 1).to_string()));
+
+    let empty = Module::compile(
+        br#"(module (memory (export "memory") 1)
+            (func (export "hive_buffer") (param i32) (result i32) (i32.const 0)))"#,
+    )
+    .expect("the text compiles");
+    let game = ModuleGame::new(&empty, Options::new()).expect("it instantiates");
+    assert_eq!(
+        Runner::new(game, TickRate::DEFAULT).expect_err("refused"),
+        GameFault::Module(ModuleError::MissingExport("hive_abi".to_owned()))
+    );
+}
+
+#[test]
+fn declarations_that_do_not_decode_or_are_refused_stop_the_start() {
+    let garbage = Text {
+        declared: vec![7],
+        ..Text::default()
+    };
+    assert!(matches!(garbage.start(), Err(GameFault::Reply(_))));
+
+    // A face with a texture id that was not declared.
+    let declared = Declarations {
+        blocks: vec![BlockDef {
+            textures: Some(BlockTextures::all(TextureId::new(9))),
+            ..BlockDef::new("test:stone")
+        }],
+        ..Declarations::default()
+    };
+    let mut bytes = Vec::new();
+    Ok::<_, SetupError>(declared).encode(&mut bytes);
+    let unknown = Text {
+        declared: bytes,
+        ..Text::default()
+    };
+    assert_eq!(
+        unknown.start().expect_err("refused"),
+        GameFault::Setup(SetupError::UnknownTexture("test:stone".to_owned()))
+    );
+}
+
+#[test]
+fn the_world_cannot_be_reached_outside_a_tick() {
+    let module = Text {
+        imports: BLOCK,
+        init: "(drop (call $block (i32.const 0) (i32.const 24) (i32.const 64) (i32.const 2)))",
+        ..Text::default()
+    };
+    let fault = module.start().expect_err("refused");
+    let GameFault::Module(ModuleError::Import { import, message }) = fault else {
+        panic!("an import's refusal: {fault:?}");
+    };
+    assert_eq!(import, "block");
+    assert!(message.contains("tick"), "{message}");
+}
+
+#[test]
+fn too_little_room_for_a_reply_is_a_fault_before_the_operation_runs() {
+    let declared = Declarations {
+        blocks: vec![BlockDef::new("test:stone")],
+        ..Declarations::default()
+    };
+    let mut bytes = Vec::new();
+    Ok::<_, SetupError>(declared).encode(&mut bytes);
+    let at = WorldPos::new(0, 0, 0);
+    let mut request = Vec::new();
+    vec![(at, ONE)].encode(&mut request);
+    // A tick that writes one block, with `capacity` bytes for the reply.
+    let writes = |capacity: usize| {
+        let len = request.len();
+        let tick = format!(
+            "(drop (call $set_blocks (i32.const 8192) (i32.const {len})
+                 (i32.const 64) (i32.const {capacity})))
+             (i32.const 0)"
+        );
+        let module = Text {
+            imports: r#"(import "hive" "set_blocks"
+                (func $set_blocks (param i32 i32 i32 i32) (result i32)))"#,
+            declared: bytes.clone(),
+            // Leaked: `Text` takes a static body, and two are leaked at most.
+            tick: tick.leak(),
+            request: request.clone(),
+            ..Text::default()
+        };
+        let mut runner = module.start().expect("it starts");
+        runner.step();
+        runner
+    };
+    let needed = Op::SetBlocks.max_reply();
+
+    let runner = writes(needed);
+    assert_eq!(runner.fault(), None);
+    assert_eq!(runner.world().block(at), ONE);
+
+    let runner = writes(needed - 1);
+    assert_eq!(
+        runner.fault(),
+        Some(&GameFault::Module(ModuleError::SmallReply {
+            import: "set_blocks",
+            capacity: needed - 1,
+            needed
+        }))
+    );
+    assert_eq!(runner.world().block(at), BlockId::AIR);
+}
+
+#[test]
+fn bad_bytes_lengths_and_addresses_pause_the_game() {
+    // A request one byte long, where a position is 24.
+    let request = Text {
+        imports: BLOCK,
+        tick: "(drop (call $block (i32.const 0) (i32.const 1) (i32.const 64) (i32.const 2)))
+               (i32.const 0)",
+        ..Text::default()
+    };
+    assert!(matches!(
+        request.tick_fault(),
+        GameFault::Module(ModuleError::Import {
+            import: "block",
+            ..
+        })
+    ));
+
+    let outside = Text {
+        imports: BLOCK,
+        tick: "(drop (call $block (i32.const -8) (i32.const 24) (i32.const 64) (i32.const 2)))
+               (i32.const 0)",
+        ..Text::default()
+    };
+    assert_eq!(
+        outside.tick_fault(),
+        GameFault::Module(ModuleError::OutOfBounds)
+    );
+
+    let long = Text {
+        tick: "(i32.const -1)",
+        ..Text::default()
+    };
+    assert_eq!(
+        long.tick_fault(),
+        GameFault::Module(ModuleError::OutOfBounds)
+    );
+
+    // A tick replies nothing.
+    let talkative = Text {
+        tick: "(i32.const 3)",
+        ..Text::default()
+    };
+    assert!(matches!(talkative.tick_fault(), GameFault::Reply(_)));
+
+    // A present replies a frame, and this one replies nothing.
+    let runner = Text::default().start().expect("it starts");
+    runner.present(&mut Frame::default());
+    assert!(matches!(runner.fault(), Some(GameFault::Reply(_))));
+}

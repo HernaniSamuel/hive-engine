@@ -6,6 +6,10 @@
 //!
 //! # What it does
 //!
+//! - The types of the Game API come from `hive-api` (ADR 0035) and are
+//!   re-exported here. This crate implements the trait [`Host`] behind
+//!   [`World`] with [`WorldState`], converting the API's types to the engine
+//!   crates' and checking every id a game gives.
 //! - The **Game API**: the [`Game`] trait, [`Setup`] (where a game declares its
 //!   actions, parameters, textures, blocks and sounds), [`World`] (the blocks,
 //!   which the engine owns and a game reads and writes in [`Game::tick`], ADR
@@ -21,7 +25,8 @@
 //!   interpolation factor and the motion still pending), [`Frame`] with its
 //!   [`Camera`], [`Cube`]s, [`Color`], the [`Target`] to outline and the
 //!   crosshair (what a game hands to presentation),
-//!   and [`math`], the glam types the API uses (ADR 0010).
+//!   [`math`], the glam types the API uses (ADR 0010), and [`Options`], what a
+//!   launcher tells the game it starts.
 //! - The **fixed-tick simulation**: [`TickRate`], [`FixedClock`] (turns elapsed
 //!   time into a number of ticks, and the interpolation factor between ticks)
 //!   and [`Simulation`] (a game plus its tick counter).
@@ -31,12 +36,27 @@
 //!   takes frame times, button events, mouse motion, loudness and parameter
 //!   changes, runs the ticks they owe (or exactly one, with
 //!   [`Runner::step`]), and produces the [`Frame`] to draw.
+//! - **Hosted games** (ADR 0033, 0035): a [`Runner`] runs a [`Program`], which
+//!   is a [`Game`] linked into the program or a [`ModuleGame`], the same game
+//!   built as a WebAssembly [`Module`] and run by `hive-module`, made from the
+//!   launcher's [`Options`]. The engine answers its imports with the same
+//!   [`WorldState`], checks what it declares with a [`Setup`] of its own and
+//!   takes its state every second of ticks. A module that fails pauses the
+//!   game ([`Runner::fault`], a [`GameFault`]): no tick runs, the last picture
+//!   stays and nothing is saved (ADR 0036). One that fails as it starts stops
+//!   it from starting. [`HOSTS_MODULES`] is false where there is no runtime,
+//!   the web until M12b.
+//! - **Reload** (ADR 0036): [`Runner::reload`] swaps a hosted game's module
+//!   between two ticks and keeps the world, giving the new game the old one's
+//!   state, or the last one taken if it failed. Blocks and textures keep their
+//!   ids by name and parameters their values; a [`ReloadError`] leaves the old
+//!   module as it was.
 //! - **Blocks** (ADR 0012): the engine ships none except `hive:air`; a game
 //!   declares each with [`Setup::block`] and a [`BlockDef`] (name, debug color
 //!   and textures) in [`Game::init`], gets its [`BlockId`], and after `init` the
-//!   registry is frozen. [`Simulation`] makes the [`World`] from it and passes
-//!   it to every [`Game::tick`]; [`Simulation::world`] and [`Runner::world`]
-//!   read it back.
+//!   registry is frozen until a reload replaces it. [`Simulation`] makes the
+//!   [`WorldState`] from it and passes a [`World`] over it to every
+//!   [`Game::tick`]; [`Simulation::world`] and [`Runner::world`] read it back.
 //! - **Terrain** (ADR 0025): in a tick a game asks with [`World::stream`] for
 //!   the terrain around the centre of a [`StreamArea`], described by a
 //!   [`WorldGenDef`] (a seed and a [`TerrainDef`], which names the game's
@@ -95,17 +115,22 @@
 //!   textures right after `init` and fail with the name of one that cannot be
 //!   used ([`TextureError`]). [`benchmark`](benchmark()) (desktop only) is
 //!   `run` measured: it closes by itself and returns the frame times in a
-//!   [`BenchmarkReport`].
+//!   [`BenchmarkReport`]. [`run_module`] is `run` for a [`ModuleGame`]: it
+//!   takes the [`ModuleUpdate`]s of whoever builds the module and swaps it
+//!   between two ticks with its textures and sounds (ADR 0036), saying what
+//!   happened on the panel's group `game` ([`GameStatus`]); [`screenshot`]
+//!   runs a hosted game too.
 //!
 //! # What it deliberately does not do
 //!
 //! Everything except `client` has no window, no GPU and no clock access: time
 //! comes in as [`std::time::Duration`]s, so every test is exact and the
 //! simulation can run on a dedicated server (ADR 0004). Built with
-//! `--no-default-features`, this crate depends on glam (ADR 0010),
-//! `hive-jobs` (background work, ADR 0020), `hive-persistence` (the save
-//! format, ADR 0030), `hive-physics` (the raycast and
-//! the moving of boxes, ADR 0022, 0026), `hive-world` (the world, ADR 0013) and
+//! `--no-default-features`, this crate depends on glam (ADR 0010), `hive-api`
+//! (the Game API's types, ADR 0035), `hive-jobs` (background work, ADR 0020),
+//! `hive-module` (the runtime of game modules, ADR 0034), `hive-persistence`
+//! (the save format, ADR 0030), `hive-physics` (the raycast and the moving of
+//! boxes, ADR 0022, 0026), `hive-world` (the world, ADR 0013) and
 //! `hive-worldgen` (its terrain, ADR 0025) and no other crate; the gate
 //! `headless` of `scripts/check.sh` checks that winit and wgpu stay out and
 //! that these are its only direct dependencies.
@@ -134,12 +159,10 @@
 mod client;
 mod clock;
 mod collector;
-mod frame;
-mod game;
-mod input;
-mod param;
+mod convert;
+mod module_game;
+mod program;
 mod runner;
-mod setup;
 mod simulation;
 mod sound;
 mod streaming;
@@ -147,87 +170,31 @@ mod world;
 
 #[cfg(feature = "client")]
 pub use client::{
-    Benchmark, BenchmarkReport, ChunkDrawing, Config, Image, RunError, SaveStatus, Screenshot,
-    ScreenshotError, SlowFrame, Wireframe, benchmark, run, screenshot,
+    Benchmark, BenchmarkReport, ChunkDrawing, Config, GameStatus, Image, ModuleUpdate, RunError,
+    SaveStatus, Screenshot, ScreenshotError, SlowFrame, Wireframe, benchmark, run, run_module,
+    screenshot,
 };
-pub use clock::{FixedClock, TickRate};
+pub use clock::FixedClock;
 pub use collector::InputCollector;
-pub use frame::{Camera, Color, Cube, Frame, Target};
-pub use game::{Game, RestoreError};
-pub use glam as math;
+pub use hive_api::{
+    ActionDef, ActionId, ActionSet, BlockDef, BlockId, BlockTextures, BoxMove, Button, CHUNK_SIZE,
+    Camera, ChunkPos, Color, Cube, EditError, Frame, Game, Host, LocalPos, Look, Loudness,
+    MoveStart, Moved, Options, ParamChanges, ParamDef, ParamId, PlayError, PresentInput, Ray,
+    RayHit, RestoreError, Setup, SetupError, SoundDef, SoundId, SoundPlay, StreamArea, StreamError,
+    Target, TerrainDef, TextureDef, TextureId, Tick, TickInput, TickRate, World, WorldGenDef,
+    WorldPos, math, sound, texture,
+};
 #[cfg(feature = "client")]
 pub use hive_assets::{SoundError, TextureError};
+pub use hive_module::{Module, ModuleError, SUPPORTED as HOSTS_MODULES};
 pub use hive_persistence::{SaveError, SaveFile};
-pub use hive_physics::{BoxMove, MoveStart, Moved, Ray, RayHit};
 #[cfg(feature = "client")]
 pub use hive_platform::storage::{SaveName, SaveNameError};
-pub use hive_world::{BlockId, BlockTextures, CHUNK_SIZE, ChunkPos, LocalPos, TextureId, WorldPos};
-pub use hive_worldgen::{TerrainDef, WorldGenDef};
-pub use input::{ActionId, ActionSet, Button, Look, Loudness, PresentInput, Tick, TickInput};
-pub use param::{ParamChanges, ParamDef, ParamId};
+pub use module_game::{GameFault, ModuleGame};
+pub use program::Program;
 pub use runner::{OpenError, Runner};
-pub use setup::{ActionDef, BlockDef, Setup, SetupError, TextureDef};
-pub use simulation::Simulation;
-pub use sound::{PlayError, SoundDef, SoundId, SoundPlay};
-pub use streaming::{StreamArea, StreamError};
-pub use world::{EditError, World};
+pub use simulation::{ReloadError, Simulation};
+pub use world::WorldState;
 
-/// The [`TextureDef`] of a PNG file of the calling crate (ADR 0016).
-///
-/// `name` is the texture's name, `namespace:name`, and `path` a string literal
-/// with the file's path from the directory of the crate's `Cargo.toml`. The
-/// bytes are embedded at compile time, so nothing is read at run time, and the
-/// definition of a debug build keeps the file's full path for hot reload on
-/// desktop. Without `debug_assertions` its path is `None`, so that a binary
-/// given to others does not carry the directories of the machine that built it.
-///
-/// ```ignore
-/// let stone = setup.texture(&hive::texture!("game:stone", "assets/textures/stone.png"))?;
-/// ```
-#[macro_export]
-macro_rules! texture {
-    ($name:expr, $path:literal) => {
-        $crate::TextureDef {
-            name: ::std::string::String::from($name),
-            png: ::core::include_bytes!(::core::concat!(
-                ::core::env!("CARGO_MANIFEST_DIR"),
-                "/",
-                $path
-            ))
-            .to_vec(),
-            path: if ::core::cfg!(debug_assertions) {
-                ::core::option::Option::Some(::std::string::String::from(::core::concat!(
-                    ::core::env!("CARGO_MANIFEST_DIR"),
-                    "/",
-                    $path
-                )))
-            } else {
-                ::core::option::Option::None
-            },
-        }
-    };
-}
-
-/// The [`SoundDef`] of a WAV file of the calling crate (ADR 0027).
-///
-/// `name` is the sound's name, `namespace:name`, and `path` a string literal
-/// with the file's path from the directory of the crate's `Cargo.toml`. The
-/// bytes are embedded at compile time, so nothing is read at run time.
-///
-/// ```ignore
-/// let step = setup.sound(&hive::sound!("game:step", "assets/sounds/step.wav"))?;
-/// ```
-#[macro_export]
-macro_rules! sound {
-    ($name:expr, $path:literal) => {
-        $crate::SoundDef {
-            name: ::std::string::String::from($name),
-            wav: ::core::include_bytes!(::core::concat!(
-                ::core::env!("CARGO_MANIFEST_DIR"),
-                "/",
-                $path
-            ))
-            .to_vec(),
-        }
-    };
-}
+// The API says its chunks are the engine's.
+const _: () = assert!(CHUNK_SIZE == hive_world::CHUNK_SIZE);

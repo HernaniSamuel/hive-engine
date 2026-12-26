@@ -84,6 +84,24 @@ impl World {
         &self.registry
     }
 
+    /// Swaps the registry for one that has every block of the current one, under
+    /// the same ids, and may have more: a game reload (ADR 0036). Properties may
+    /// differ. No chunk changes and no version is taken, so whoever draws from
+    /// the properties has to look again.
+    ///
+    /// # Panics
+    ///
+    /// If `registry` lacks an id of the current one or names it differently.
+    pub fn replace_registry(&mut self, registry: BlockRegistry) {
+        assert!(
+            self.registry
+                .ids()
+                .all(|id| registry.name(id) == self.registry.name(id)),
+            "a registry that replaces another keeps its blocks' ids"
+        );
+        self.registry = registry;
+    }
+
     /// The counter behind the chunks' versions: the value the latest change
     /// took, 0 before the first. A reader that kept it and finds it equal knows
     /// that no chunk was written, replaced or removed since.
@@ -746,6 +764,42 @@ mod tests {
             order,
             [(-1, 0, 0), (0, 0, 0), (0, 0, 1), (0, 1, 0), (2, 0, 0)]
         );
+    }
+
+    /// A registry of opaque blocks of these names, ids in order.
+    fn registry_of(names: &[&str]) -> BlockRegistry {
+        let mut builder = RegistryBuilder::new();
+        for name in names {
+            let properties = BlockProperties {
+                color: [1.0; 3],
+                opaque: true,
+                textures: None,
+            };
+            builder.register(name, properties).expect("a new name");
+        }
+        builder.build()
+    }
+
+    #[test]
+    fn a_registry_with_the_same_ids_and_more_replaces_the_old_one() {
+        let mut world = World::new(registry_of(&["t:a"]));
+        let a = world.registry().id("t:a").unwrap();
+        let pos = WorldPos::new(0, 0, 0);
+        world.set_block(pos, a).unwrap();
+        let version = world.version();
+
+        world.replace_registry(registry_of(&["t:a", "t:b"]));
+        assert_eq!((world.version(), world.block(pos)), (version, a));
+        let b = world.registry().id("t:b").unwrap();
+        world.set_block(pos, b).unwrap();
+        assert_eq!(world.block(pos), b);
+    }
+
+    #[test]
+    #[should_panic(expected = "keeps its blocks' ids")]
+    fn a_registry_that_moves_an_id_does_not_replace_the_old_one() {
+        let mut world = World::new(registry_of(&["t:a", "t:b"]));
+        world.replace_registry(registry_of(&["t:b", "t:a"]));
     }
 
     #[test]

@@ -22,7 +22,8 @@ output (`sudo apt install libasound2-dev pkg-config` on Debian and Ubuntu).
 
 ## Running the sandbox
 
-The sandbox is the test game. It opens on hills of grass, dirt and stone that
+The sandbox is the test game (`examples/sandbox-game`, which
+`examples/sandbox` launches). It opens on hills of grass, dirt and stone that
 never end, generated from a seed around the camera, on a background whose hue
 turns once every 10 seconds. The debug panel has sliders for the terrain's seed,
 amplitude, wavelength, octaves and roughness, which regenerate it from the
@@ -102,6 +103,18 @@ cargo run -p sandbox -- --save castle   # another world, saved as terrain-castle
 cargo run -p sandbox -- --no-save       # a new world, never saved
 ```
 
+On desktop the game's own code runs as a WebAssembly module, which `cargo run`
+builds before it opens the window. Save a file of `examples/sandbox-game/`
+(`src/`, `assets/` or `Cargo.toml`) while the game is open, and in a few seconds
+the open game has it, with the world, where you stand and the sliders as they
+were: try the speed `FAST_FACTOR` in `src/lib.rs` (E while flying), or the
+texture a block declares. The panel's `game` group says what happened. Code that
+does not compile leaves the old game running, with the compiler's error in red
+(all of it in the terminal); code that panics pauses the game, and nothing is
+saved until a fixed one arrives. The terminal tells how long each took. The
+first build needs the `wasm32-unknown-unknown` target, which
+`rust-toolchain.toml` installs.
+
 A save is a directory: `%APPDATA%\HIVE\saves\sandbox\<name>` on Windows,
 `~/.local/share/hive/saves/sandbox/<name>` on Linux (or under `$XDG_DATA_HOME`)
 and `~/Library/Application Support/HIVE/saves/sandbox/<name>` on macOS. In a
@@ -126,7 +139,7 @@ about a minute; do not touch its window. With `--record`, R starts and stops
 recording (the background is red meanwhile, and it stops by itself at 90 s),
 and the file is written when the window closes. To make it the flight that F
 and `--benchmark` fly, copy it over
-`examples/sandbox/assets/flights/default.flight` and rebuild.
+`examples/sandbox-game/assets/flights/default.flight` and rebuild.
 
 The web build always opens the terrain.
 
@@ -138,6 +151,11 @@ the repository root:
 trunk -C examples/sandbox serve
 ```
 
+While it serves, saving a file of `examples/sandbox-game/` (or of
+`examples/sandbox/`) rebuilds the web build and reloads the page. Unlike on
+desktop, where the open game takes the new code and goes on, the reload starts
+the game again from its save.
+
 This repository pins Rust 1.95.0 (`rust-toolchain.toml`), older than the Rust
 that current Trunk releases need to compile, so `cargo install trunk` run
 inside it fails. Install Trunk instead from its prebuilt binary (the
@@ -148,7 +166,9 @@ inside it fails. Install Trunk instead from its prebuilt binary (the
 To give a build to others, use the script below, not `cargo build --release`:
 a plain release binary holds the paths of the machine that built it, the user's
 name among them. It writes `target/dist/release/sandbox` (`.exe` on Windows)
-and `target/dist/web`, and fails if such a path is left.
+and `target/dist/web`, and fails if such a path is left. The native program
+loads the game from `sandbox_game.wasm` beside it, which the script puts there:
+give both.
 
 ```sh
 sh scripts/dist.sh          # or: native, web

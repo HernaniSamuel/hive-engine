@@ -17,10 +17,13 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use hive_api::{MAX_STREAM_RADIUS, StreamArea, StreamError};
 use hive_jobs::{Finished, JobGroup, Jobs};
 use hive_persistence::{Save, Setting, TerrainId, TerrainRecord};
-use hive_world::{BlockId, BlockRegistry, ChunkBlocks, ChunkPos, WorldPos};
+use hive_world::{BlockId, BlockRegistry, ChunkBlocks, ChunkPos};
 use hive_worldgen::{GENERATOR_VERSION, Generator, TerrainDef, WorldGenDef};
+
+use crate::convert;
 
 /// The mixed chunks a tick takes into the world, at most: about 21 µs each to
 /// store (the M8b plan's prototype), so 1.3 ms. A chunk of a single block,
@@ -31,10 +34,6 @@ const MIXED_CHUNKS_PER_TICK: usize = 64;
 /// the 9200 of view distance 12 then load in at least 36 ticks on native. A
 /// change of request costs at most these.
 const MAX_GENERATING: usize = 256;
-
-/// The largest radius of a request, the largest measured (ADR 0025): about
-/// 24 000 chunks within one more.
-const MAX_RADIUS: u32 = 16;
 
 /// The entries the log of changed chunks keeps, the newest: a
 /// reader further behind looks at every chunk. A step of the centre at radius
@@ -79,40 +78,6 @@ impl ChangeLog {
         Some(self.entries.iter().skip(skip).copied())
     }
 }
-
-/// Where to stream the world, for [`World::stream`](crate::World::stream): the
-/// chunks around a centre.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StreamArea {
-    /// The block whose chunk is the middle of the area.
-    pub center: WorldPos,
-    /// How far, in chunks and in a straight line in all three axes, every chunk
-    /// has its neighbours: the engine loads the chunks within `radius + 1` of
-    /// the centre's and unloads those beyond `radius + 2`. At most 16.
-    pub radius: u32,
-}
-
-/// Why [`World::stream`](crate::World::stream) refused a request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StreamError {
-    /// A block of the definition is not one this game declared.
-    UnknownBlock(BlockId),
-    /// The area's radius is above 16 chunks.
-    RadiusTooLarge,
-}
-
-impl fmt::Display for StreamError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnknownBlock(id) => {
-                write!(f, "block id {} is not one the game declared", id.index())
-            }
-            Self::RadiusTooLarge => write!(f, "the radius is above {MAX_RADIUS} chunks"),
-        }
-    }
-}
-
-impl std::error::Error for StreamError {}
 
 /// A plane of chunks through the centre's, as the client's map shows it.
 // Only the client (feature `client`) reads it outside the tests.
@@ -267,7 +232,7 @@ fn offset_from(center: ChunkPos, offset: [i32; 3]) -> Option<ChunkPos> {
 }
 
 /// The offsets of the chunks within `radius + 1` of a centre, by distance, x, y
-/// and z. `radius` is at most [`MAX_RADIUS`].
+/// and z. `radius` is at most [`MAX_STREAM_RADIUS`].
 fn offsets(radius: u32) -> Vec<[i32; 3]> {
     let reach = radius as i32 + 1;
     let squared = |[x, y, z]: [i32; 3]| x * x + y * y + z * z;
@@ -292,8 +257,8 @@ pub(crate) struct Streaming {
     /// The chunks the game wrote to whose edit is not yet in the `Save`:
     /// loaded, or any chunk of a world without a request.
     unsaved: BTreeSet<ChunkPos>,
-    /// The world's registry, for the jobs that decode: cloned once, since it
-    /// does not change after the world is made.
+    /// The world's registry, for the jobs that decode: cloned once each time the
+    /// world's changes, at a reload.
     registry: Arc<BlockRegistry>,
     /// The chunks with a job whose result has not been taken: at most one job
     /// each.
@@ -327,10 +292,18 @@ impl Streaming {
         }
     }
 
+    /// Gives the jobs submitted from here on the new registry of the world,
+    /// which has every block of the old one under the same ids (ADR 0036), so
+    /// the results of the jobs in flight still fit.
+    pub(crate) fn set_registry(&mut self, registry: Arc<BlockRegistry>) {
+        self.registry = registry;
+    }
+
     /// Makes `def` over `area` the request. It only records it: the work is
     /// [`update`](Self::update)'s. The first request removes every chunk of
-    /// `world`, whose registry `def`'s blocks are checked against, and forgets
-    /// which were unsaved; `save` keeps what it has.
+    /// `world` and forgets which were unsaved; `save` keeps what it has. The
+    /// blocks of `def` are of `world`'s registry, which the caller's conversion
+    /// from the Game API's ids gives.
     ///
     /// # Errors
     ///
@@ -343,17 +316,10 @@ impl Streaming {
         area: &StreamArea,
     ) -> Result<(), StreamError> {
         let def = def.clamped();
-        let terrain = def.terrain;
-        if let Some(id) = [terrain.surface, terrain.soil, terrain.rock]
-            .into_iter()
-            .find(|id| id.index() >= world.registry().len())
-        {
-            return Err(StreamError::UnknownBlock(id));
-        }
-        if area.radius > MAX_RADIUS {
+        if area.radius > MAX_STREAM_RADIUS {
             return Err(StreamError::RadiusTooLarge);
         }
-        let center = area.center.chunk();
+        let center = convert::engine_pos(area.center).chunk();
 
         let Some(request) = &mut self.request else {
             let written: Vec<ChunkPos> = world.chunks().map(|(pos, _)| pos).collect();
@@ -748,11 +714,12 @@ impl fmt::Debug for Streaming {
 #[cfg(test)]
 mod tests {
     use hive_world::{BlockProperties, CHUNK_SIZE, Chunk, RegistryBuilder};
-    use hive_worldgen::TerrainDef;
 
     use super::*;
+    use crate::convert::{api_block, api_pos};
     use crate::{
-        EditError, Frame, Game, PresentInput, Runner, Setup, SetupError, TickInput, TickRate, World,
+        BlockId, EditError, Frame, Game, PresentInput, Runner, Setup, SetupError, TerrainDef,
+        TickInput, TickRate, World, WorldGenDef, WorldPos, WorldState,
     };
 
     const SIZE: i64 = CHUNK_SIZE as i64;
@@ -814,7 +781,7 @@ mod tests {
             };
             builder.register(name, properties).expect("a new name")
         });
-        (builder.build(), ids)
+        (builder.build(), ids.map(api_block))
     }
 
     /// Flat terrain far above the chunks of these tests, so that each one
@@ -848,7 +815,7 @@ mod tests {
     /// A world with inline jobs, so that a test decides when each one runs.
     struct Fixture {
         jobs: Jobs,
-        world: World,
+        world: WorldState,
         ids: [BlockId; 3],
     }
 
@@ -856,12 +823,12 @@ mod tests {
         fn new() -> Self {
             let jobs = Jobs::inline();
             let (registry, ids) = blocks();
-            let world = World::new(registry, &jobs);
+            let world = WorldState::new(registry, &jobs);
             Self { jobs, world, ids }
         }
 
         /// What a tick does around `Game::tick`, which here is `game`.
-        fn tick<R>(&mut self, game: impl FnOnce(&mut World) -> R) -> R {
+        fn tick<R>(&mut self, game: impl FnOnce(&mut WorldState) -> R) -> R {
             self.world.receive_chunks();
             let result = game(&mut self.world);
             self.world.update_stream();
@@ -938,6 +905,57 @@ mod tests {
         }
     }
 
+    /// The registry of [`blocks`] and `test:new` after them, and the latter.
+    fn with_a_new_block() -> (BlockRegistry, BlockId) {
+        let (old, _) = blocks();
+        let mut builder = RegistryBuilder::new();
+        let mut new = None;
+        for name in ["test:grass", "test:dirt", "test:stone", "test:new"] {
+            let properties = *old
+                .properties(old.id("test:grass").expect("declared"))
+                .expect("declared");
+            new = Some(builder.register(name, properties).expect("a new name"));
+        }
+        (builder.build(), api_block(new.expect("registered")))
+    }
+
+    #[test]
+    fn a_block_added_by_a_reload_survives_leaving_and_coming_back() {
+        let mut f = Fixture::new();
+        let rock = f.ids[2];
+        let area = around(0, 0, 0, 1);
+        f.load(rock, area);
+        let (registry, new) = with_a_new_block();
+        f.world.reload(registry, 0);
+        let pos = block_of(0, 0, 0);
+        f.world.set_block(pos, new).expect("loaded");
+        f.load(rock, around(20, 0, 0, 1));
+        assert!(!f.world.is_loaded(pos));
+        // The job that decodes the edit needs the new name.
+        f.load(rock, area);
+        assert_eq!(f.world.block(pos), new);
+    }
+
+    #[test]
+    fn a_saved_edit_decoded_across_a_reload_arrives_as_it_was_saved() {
+        let mut f = Fixture::new();
+        let [grass, _, rock] = f.ids;
+        let area = around(0, 0, 0, 1);
+        f.load(rock, area);
+        let pos = block_of(0, 0, 0);
+        f.world.set_block(pos, grass).expect("loaded");
+        f.load(rock, around(20, 0, 0, 1));
+        // Back: the jobs that decode the edit are submitted and not run.
+        f.stream(rock, area);
+        assert!(!f.world.streaming().generating.is_empty());
+        assert!(!f.world.is_loaded(pos));
+
+        f.world.reload(with_a_new_block().0, 0);
+        f.world.finish_loading();
+        assert_eq!(f.world.block(pos), grass);
+        assert_eq!(f.world.block(block_of(0, -1, 0)), rock);
+    }
+
     #[test]
     fn each_chunk_within_the_radius_has_its_six_neighbours() {
         let mut f = Fixture::new();
@@ -946,7 +964,10 @@ mod tests {
             f.load(stone, around(x, y, z, 4));
             for pos in ball([x, y, z], 4) {
                 for side in neighbours(pos) {
-                    assert!(f.world.is_loaded(side.origin()), "{pos:?} {side:?}");
+                    assert!(
+                        f.world.is_loaded(api_pos(side.origin())),
+                        "{pos:?} {side:?}"
+                    );
                 }
             }
         }
@@ -963,7 +984,7 @@ mod tests {
         f.stream(rock, area);
         assert_eq!(f.world.arrived(origin), None);
         f.world.finish_loading();
-        let version = |world: &World| world.inner().chunk(origin).expect("full").version();
+        let version = |world: &WorldState| world.inner().chunk(origin).expect("full").version();
         assert!(version(&f.world) <= f.world.arrived(origin).expect("loaded"));
 
         f.world
@@ -1077,17 +1098,17 @@ mod tests {
         let emptied = chunk(1, 0, 0);
         let all_air: Vec<(WorldPos, BlockId)> =
             Chunk::blocks(f.world.inner().chunk(emptied).expect("loaded"))
-                .map(|(local, _)| (emptied.block(local), BlockId::AIR))
+                .map(|(local, _)| (api_pos(emptied.block(local)), BlockId::AIR))
                 .collect();
         f.world.set_blocks(&all_air).expect("loaded");
 
         f.load(stone, around(50, 0, 0, 2));
         assert!(f.chunk_positions().iter().all(|p| p.x() > 10));
         f.load(stone, area);
-        assert!(f.world.is_loaded(emptied.origin()));
+        assert!(f.world.is_loaded(api_pos(emptied.origin())));
         // All air, which the world holds as no chunk at all.
         assert!(f.world.inner().chunk(emptied).is_none());
-        assert_eq!(f.world.block(emptied.origin()), BlockId::AIR);
+        assert_eq!(f.world.block(api_pos(emptied.origin())), BlockId::AIR);
     }
 
     #[test]
@@ -1140,7 +1161,7 @@ mod tests {
                 opaque: true,
                 textures: None,
             };
-            builder.register(name, properties).expect("a new name")
+            api_block(builder.register(name, properties).expect("a new name"))
         })[3]
     }
 
@@ -1165,7 +1186,10 @@ mod tests {
         f.load(dirt, around(0, 0, 0, 2));
         assert_eq!(f.loaded(), ball([0, 0, 0], 3));
         for (pos, chunk) in f.world.inner().chunks() {
-            assert!(chunk.blocks().all(|(_, id)| id == dirt), "{pos:?}");
+            assert!(
+                chunk.blocks().all(|(_, id)| api_block(id) == dirt),
+                "{pos:?}"
+            );
         }
         assert_eq!(f.chunk_positions(), ball([0, 0, 0], 3));
         // Another terrain starts without edits.
@@ -1244,7 +1268,7 @@ mod tests {
         f.world.finish_loading();
         assert_eq!(f.world.block(edit), grass);
         for (pos, chunk) in f.world.inner().chunks() {
-            let rock = |(_, id)| id == stone || id == grass;
+            let rock = |(_, id)| [stone, grass].contains(&api_block(id));
             assert!(chunk.blocks().all(rock), "{pos:?}");
         }
 
@@ -1309,7 +1333,11 @@ mod tests {
                 number("terrain.wavelength", 160.0),
             ],
         };
-        let record = terrain_record(&def, &registry);
+        let record_of = |def: &WorldGenDef| {
+            let def = convert::engine_world_gen(&registry, def).expect("declared");
+            terrain_record(&def, &registry)
+        };
+        let record = record_of(&def);
         assert_eq!(record, expected);
         // Minus zero is written as zero.
         let bits = |record: &TerrainRecord| match record.settings[1].1 {
@@ -1318,7 +1346,7 @@ mod tests {
         };
         assert_eq!(bits(&record), 0);
         def.terrain.base_height = 0.0;
-        assert_eq!(bits(&terrain_record(&def, &registry)), 0);
+        assert_eq!(bits(&record_of(&def)), 0);
     }
 
     #[test]
@@ -1327,7 +1355,8 @@ mod tests {
         let [_, dirt, stone] = f.ids;
         let mut save = Save::new();
         let registry = f.world.inner().registry().clone();
-        let record = terrain_record(&solid(stone), &registry);
+        let def = convert::engine_world_gen(&registry, &solid(stone)).unwrap();
+        let record = terrain_record(&def, &registry);
         let old = save.terrain(TerrainRecord {
             generator: GENERATOR_VERSION + 1,
             ..record
@@ -1657,7 +1686,7 @@ mod tests {
         // so the comparison is over the ones every run has.
         for pos in ball([3, 1, 0], 3) {
             let [a, b] = [&threaded, &inline].map(|r| {
-                assert!(r.world().is_loaded(pos.origin()), "{pos:?}");
+                assert!(r.world().is_loaded(api_pos(pos.origin())), "{pos:?}");
                 r.world().inner().chunk(pos)
             });
             assert_eq!(a.is_some(), b.is_some(), "{pos:?}");

@@ -6,8 +6,8 @@
 //! The files are written by `scripts/make-sounds.mjs`: for each block two steps
 //! and the sound of its breaking.
 
-use hive::math::{I64Vec3, Vec2, Vec3};
-use hive::{
+use hive_api::math::{I64Vec3, Vec2, Vec3};
+use hive_api::{
     ActionId, BlockId, Button, Setup, SetupError, SoundDef, SoundId, SoundPlay, World, WorldPos,
 };
 
@@ -65,33 +65,33 @@ impl Materials {
             material(
                 blocks.stone,
                 [
-                    hive::sound!("sandbox:stone_step1", "assets/sounds/stone_step1.wav"),
-                    hive::sound!("sandbox:stone_step2", "assets/sounds/stone_step2.wav"),
-                    hive::sound!("sandbox:stone_break", "assets/sounds/stone_break.wav"),
+                    hive_api::sound!("sandbox:stone_step1", "assets/sounds/stone_step1.wav"),
+                    hive_api::sound!("sandbox:stone_step2", "assets/sounds/stone_step2.wav"),
+                    hive_api::sound!("sandbox:stone_break", "assets/sounds/stone_break.wav"),
                 ],
             )?,
             material(
                 blocks.dirt,
                 [
-                    hive::sound!("sandbox:dirt_step1", "assets/sounds/dirt_step1.wav"),
-                    hive::sound!("sandbox:dirt_step2", "assets/sounds/dirt_step2.wav"),
-                    hive::sound!("sandbox:dirt_break", "assets/sounds/dirt_break.wav"),
+                    hive_api::sound!("sandbox:dirt_step1", "assets/sounds/dirt_step1.wav"),
+                    hive_api::sound!("sandbox:dirt_step2", "assets/sounds/dirt_step2.wav"),
+                    hive_api::sound!("sandbox:dirt_break", "assets/sounds/dirt_break.wav"),
                 ],
             )?,
             material(
                 blocks.brick,
                 [
-                    hive::sound!("sandbox:brick_step1", "assets/sounds/brick_step1.wav"),
-                    hive::sound!("sandbox:brick_step2", "assets/sounds/brick_step2.wav"),
-                    hive::sound!("sandbox:brick_break", "assets/sounds/brick_break.wav"),
+                    hive_api::sound!("sandbox:brick_step1", "assets/sounds/brick_step1.wav"),
+                    hive_api::sound!("sandbox:brick_step2", "assets/sounds/brick_step2.wav"),
+                    hive_api::sound!("sandbox:brick_break", "assets/sounds/brick_break.wav"),
                 ],
             )?,
             material(
                 blocks.grass,
                 [
-                    hive::sound!("sandbox:grass_step1", "assets/sounds/grass_step1.wav"),
-                    hive::sound!("sandbox:grass_step2", "assets/sounds/grass_step2.wav"),
-                    hive::sound!("sandbox:grass_break", "assets/sounds/grass_break.wav"),
+                    hive_api::sound!("sandbox:grass_step1", "assets/sounds/grass_step1.wav"),
+                    hive_api::sound!("sandbox:grass_step2", "assets/sounds/grass_step2.wav"),
+                    hive_api::sound!("sandbox:grass_break", "assets/sounds/grass_break.wav"),
                 ],
             )?,
         ]))

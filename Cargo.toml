@@ -41,6 +41,11 @@ web-sys = { version = "0.3.107", features = [
     "AbortSignal", "DomException", "IdbDatabase", "IdbFactory", "IdbObjectStore",
     "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "IdbTransactionMode",
 ] }
+# The runtime of game modules on native, a long-term support version (ADR 0034).
+# 48 is the newest that builds with our Rust 1.95.
+wasmtime = { version = "48.0.12", default-features = false, features = [
+    "cranelift", "parallel-compilation", "runtime", "std",
+] }
 web-time = "1.1.0"
 wgpu = "31.0.1"
 winit = "0.30.13"

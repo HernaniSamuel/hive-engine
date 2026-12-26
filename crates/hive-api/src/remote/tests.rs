@@ -1,0 +1,503 @@
+//! A game played through the bytes and [`dispatch`] against the same game
+//! linked to its host.
+
+use std::collections::BTreeMap;
+
+use glam::{Vec2, Vec3};
+
+use super::Remote;
+use crate::wire::Wire;
+use crate::{
+    ActionId, BlockDef, BlockId, BlockTextures, BoxMove, Button, Color, Cube, Declarations,
+    EditError, Frame, Game, Host, KnownNames, Look, MoveStart, Moved, Op, Options, ParamId,
+    PlayError, PresentInput, Ray, RayHit, RestoreError, Setup, SetupError, SoundDef, SoundId,
+    SoundPlay, StreamArea, StreamError, Target, TerrainDef, TextureDef, Tick, TickInput, TickRate,
+    World, WorldGenDef, WorldPos, dispatch,
+};
+
+/// An engine of a few rules: ground below 0, chunks loaded within 64 blocks of
+/// the origin on x, and the refusals of the real one.
+#[derive(Debug, Default, PartialEq)]
+struct Toy {
+    blocks: BTreeMap<(i64, i64, i64), BlockId>,
+    declared_blocks: usize,
+    declared_sounds: usize,
+    streamed: Vec<(u64, u32)>,
+    sounds: Vec<(usize, [u32; 3])>,
+}
+
+impl Toy {
+    fn new(declared: &Declarations) -> Self {
+        Self {
+            // `hive:air` is not declared.
+            declared_blocks: declared.blocks.len() + 1,
+            declared_sounds: declared.sounds.len(),
+            ..Self::default()
+        }
+    }
+}
+
+impl Host for Toy {
+    fn block(&self, pos: WorldPos) -> BlockId {
+        let ground = if pos.y < 0 {
+            BlockId::new(1)
+        } else {
+            BlockId::AIR
+        };
+        *self.blocks.get(&(pos.x, pos.y, pos.z)).unwrap_or(&ground)
+    }
+
+    fn set_blocks(&mut self, edits: &[(WorldPos, BlockId)]) -> Result<(), EditError> {
+        for &(pos, id) in edits {
+            if id.index() >= self.declared_blocks {
+                return Err(EditError::UnknownBlock(id));
+            }
+            if !self.is_loaded(pos) {
+                return Err(EditError::NotLoaded(pos));
+            }
+        }
+        for &(pos, id) in edits {
+            self.blocks.insert((pos.x, pos.y, pos.z), id);
+        }
+        Ok(())
+    }
+
+    fn is_loaded(&self, pos: WorldPos) -> bool {
+        pos.x.unsigned_abs() < 64
+    }
+
+    fn raycast(&self, ray: &Ray) -> Option<RayHit> {
+        if !(ray.origin.is_finite() && ray.direction.is_finite()) {
+            return None;
+        }
+        let direction = ray.direction.try_normalize()?;
+        let mut before = None;
+        let mut distance = 0.0;
+        while distance <= ray.reach.min(32.0) {
+            let at = (ray.origin + direction * distance).floor();
+            let block = WorldPos::new(at.x as i64, at.y as i64, at.z as i64);
+            if self.block(block) != BlockId::AIR {
+                return Some(RayHit {
+                    block,
+                    before,
+                    distance,
+                });
+            }
+            before = Some(block);
+            distance += 0.25;
+        }
+        None
+    }
+
+    fn move_box(&mut self, request: &BoxMove) -> Moved {
+        let valid = request.position.is_finite() && request.motion.is_finite();
+        let mut position = request.position;
+        if valid {
+            position += request.motion;
+        }
+        let on_ground = valid && position.y <= 0.0;
+        if on_ground {
+            position.y = 0.0;
+        }
+        Moved {
+            position,
+            stopped_x: false,
+            stopped_y: on_ground,
+            stopped_z: false,
+            on_ground,
+            start: if valid {
+                MoveStart::Free
+            } else {
+                MoveStart::Invalid
+            },
+        }
+    }
+
+    fn stream(&mut self, def: &WorldGenDef, area: &StreamArea) -> Result<(), StreamError> {
+        let terrain = def.terrain;
+        for id in [terrain.surface, terrain.soil, terrain.rock] {
+            if id.index() >= self.declared_blocks {
+                return Err(StreamError::UnknownBlock(id));
+            }
+        }
+        if area.radius > 16 {
+            return Err(StreamError::RadiusTooLarge);
+        }
+        self.streamed.push((def.seed, area.radius));
+        Ok(())
+    }
+
+    fn play_sound(&mut self, play: &SoundPlay) -> Result<(), PlayError> {
+        if play.sound.index() >= self.declared_sounds {
+            return Err(PlayError::UnknownSound(play.sound));
+        }
+        if !(play.position.is_finite() && play.volume.is_finite() && play.pitch.is_finite()) {
+            return Err(PlayError::NotFinite);
+        }
+        self.sounds.push((
+            play.sound.index(),
+            play.position.to_array().map(f32::to_bits),
+        ));
+        Ok(())
+    }
+}
+
+/// A game that uses every operation, good and refused, and writes down what
+/// each one answered.
+struct Walker {
+    jump: Option<ActionId>,
+    speed_param: Option<ParamId>,
+    stone: BlockId,
+    step: Option<SoundId>,
+    speed: f32,
+    position: Vec3,
+    look: Vec2,
+    answers: Vec<String>,
+}
+
+impl Walker {
+    fn from_options(options: &Options) -> Self {
+        let height = options.get("height").and_then(|text| text.parse().ok());
+        Self {
+            jump: None,
+            speed_param: None,
+            stone: BlockId::AIR,
+            step: None,
+            speed: 1.0,
+            position: Vec3::new(0.5, height.unwrap_or(0.0), 0.5),
+            look: Vec2::ZERO,
+            answers: Vec::new(),
+        }
+    }
+
+    fn answer(&mut self, what: impl std::fmt::Debug) {
+        self.answers.push(format!("{what:?}"));
+    }
+}
+
+impl Game for Walker {
+    fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
+        self.jump = Some(setup.action("test:jump", Button::Space)?);
+        self.speed_param = Some(setup.param("test:speed", 0.0..=4.0, 1.0)?);
+        let texture = setup.texture(&TextureDef {
+            name: "test:stone".to_owned(),
+            png: vec![1, 2, 3],
+            path: None,
+        })?;
+        self.stone = setup.block(&BlockDef {
+            textures: Some(BlockTextures::all(texture)),
+            ..BlockDef::new("test:stone")
+        })?;
+        self.step = Some(setup.sound(&SoundDef {
+            name: "test:step".to_owned(),
+            wav: vec![4, 5],
+        })?);
+        Ok(())
+    }
+
+    fn tick(&mut self, input: &TickInput, world: &mut World) {
+        if let Some(value) = self.speed_param.and_then(|id| input.param(id)) {
+            self.speed = value;
+        }
+        self.look += input.look.delta();
+        let jumping = self.jump.is_some_and(|id| input.down(id));
+        let motion = Vec3::new(self.speed * 0.5, if jumping { 1.0 } else { -0.5 }, 0.0);
+        let moved = world.move_box(&BoxMove {
+            position: self.position,
+            size: Vec3::ONE,
+            motion,
+        });
+        self.position = moved.position;
+        self.answer(moved);
+
+        let feet = WorldPos::new(self.position.x.floor() as i64, -1, 0);
+        self.answer(world.block(feet));
+        self.answer(world.is_loaded(feet));
+        self.answer(world.raycast(&Ray {
+            origin: self.position + Vec3::Y * 2.0,
+            direction: Vec3::NEG_Y,
+            reach: 8.0,
+        }));
+        self.answer(world.set_block(feet, BlockId::AIR));
+        self.answer(world.set_blocks(&[(WorldPos::new(0, 3, 0), self.stone)]));
+        // An id no one declared, a chunk not loaded and odd numbers.
+        self.answer(world.set_block(feet, BlockId::new(999)));
+        self.answer(world.set_block(WorldPos::new(i64::MIN, 0, i64::MAX), self.stone));
+        self.answer(world.raycast(&Ray {
+            origin: Vec3::NAN,
+            direction: Vec3::X,
+            reach: f32::INFINITY,
+        }));
+        self.answer(world.move_box(&BoxMove {
+            position: Vec3::splat(f32::NAN),
+            size: Vec3::ONE,
+            motion: Vec3::ZERO,
+        }));
+
+        let terrain = TerrainDef {
+            base_height: 1.0,
+            amplitude: 2.0,
+            wavelength: 3.0,
+            octaves: 4,
+            roughness: 0.5,
+            soil_depth: 2,
+            surface: self.stone,
+            soil: self.stone,
+            rock: self.stone,
+        };
+        let def = WorldGenDef {
+            seed: input.tick.0,
+            terrain,
+        };
+        let area = StreamArea {
+            center: feet,
+            radius: 4,
+        };
+        self.answer(world.stream(&def, &area));
+        self.answer(world.stream(&def, &StreamArea { radius: 99, ..area }));
+        let unknown = WorldGenDef {
+            terrain: TerrainDef {
+                rock: BlockId::new(500),
+                ..terrain
+            },
+            ..def
+        };
+        self.answer(world.stream(&unknown, &area));
+
+        let play = SoundPlay {
+            sound: self.step.expect("declared in init"),
+            position: self.position,
+            volume: 1.0,
+            pitch: 1.0,
+        };
+        self.answer(world.play_sound(&play));
+        self.answer(world.play_sound(&SoundPlay {
+            sound: SoundId::new(7),
+            ..play
+        }));
+        self.answer(world.play_sound(&SoundPlay {
+            volume: f32::NAN,
+            ..play
+        }));
+    }
+
+    fn present(&self, input: &PresentInput, frame: &mut Frame) {
+        frame.clear_color.r = input.alpha;
+        frame.camera.position = self.position;
+        frame.camera.fov_y = self.look.x + input.look.delta().x;
+        frame.cubes.push(Cube {
+            center: self.position,
+            size: self.speed,
+            color: Color::default(),
+        });
+        frame.target = Some(Target {
+            reach: 5.0,
+            color: Color::default(),
+        });
+        frame.crosshair = Some(Color::from_srgb(1.0, 1.0, 1.0));
+    }
+
+    fn save(&self, out: &mut Vec<u8>) {
+        out.extend(
+            self.position
+                .to_array()
+                .iter()
+                .flat_map(|v| v.to_le_bytes()),
+        );
+    }
+
+    fn restore(&mut self, saved: &[u8]) -> Result<(), RestoreError> {
+        let &[x0, x1, x2, x3, y0, y1, y2, y3, z0, z1, z2, z3] = saved else {
+            return Err(RestoreError(format!("{} bytes", saved.len())));
+        };
+        self.position = Vec3::new(
+            f32::from_le_bytes([x0, x1, x2, x3]),
+            f32::from_le_bytes([y0, y1, y2, y3]),
+            f32::from_le_bytes([z0, z1, z2, z3]),
+        );
+        Ok(())
+    }
+}
+
+/// What a value becomes on the other side: encoded and decoded again.
+fn across<T: Wire>(value: &T) -> T {
+    let mut bytes = Vec::new();
+    value.encode(&mut bytes);
+    T::decode(&bytes).expect("it decodes")
+}
+
+fn inputs(walker: &Walker) -> Vec<TickInput> {
+    let (jump, speed) = (walker.jump.unwrap(), walker.speed_param.unwrap());
+    (0..20)
+        .map(|tick| {
+            let mut input = TickInput {
+                tick: Tick(tick),
+                look: Look::new(Vec2::new(tick as f32, -1.0)),
+                ..TickInput::default()
+            };
+            if tick % 7 < 3 {
+                input.down.insert(jump);
+            }
+            if tick == 0 || tick == 9 {
+                input.params.set(speed, 1.0 + tick as f32 / 4.0);
+            }
+            input
+        })
+        .collect()
+}
+
+const PRESENT: PresentInput = PresentInput {
+    alpha: 0.25,
+    look: Look::ZERO,
+};
+
+/// Runs a tick of the module's side: the game, over a host that is at the end of
+/// the bytes.
+fn hosted_tick(game: &mut Walker, input: &TickInput, engine: &mut Toy) {
+    let mut remote = Remote::new(|op: Op, request: &[u8], reply: &mut Vec<u8>| {
+        dispatch(op, request, engine, reply).expect("the request decodes");
+        assert!(reply.len() <= op.max_reply(), "{op:?}: {}", reply.len());
+    });
+    game.tick(&across(input), &mut World::new(&mut remote));
+}
+
+#[test]
+fn a_game_played_through_dispatch_matches_the_linked_one() {
+    let options = Options::new().with("height", "3");
+    let rate = TickRate::DEFAULT;
+
+    let mut linked = Walker::from_options(&options);
+    let mut setup = Setup::new(rate);
+    linked.init(&mut setup).unwrap();
+    let declared = setup.into_declarations();
+
+    // `hive_init`: the options, the rate and the known names go in, the
+    // declarations come out.
+    let (options, (rate, known)): (Options, (TickRate, KnownNames)) =
+        across(&(options, (rate, KnownNames::default())));
+    let mut hosted = Walker::from_options(&options);
+    let mut setup = Setup::with_known(rate, &known);
+    let result = hosted.init(&mut setup).map(|()| setup.into_declarations());
+    let sent: Result<Declarations, SetupError> = across(&result);
+    assert_eq!(sent, Ok(declared.clone()));
+
+    let mut linked_engine = Toy::new(&declared);
+    let mut hosted_engine = Toy::new(&sent.unwrap());
+    for input in inputs(&linked) {
+        linked.tick(&input, &mut World::new(&mut linked_engine));
+        hosted_tick(&mut hosted, &input, &mut hosted_engine);
+
+        let mut expected = Frame::default();
+        linked.present(&PRESENT, &mut expected);
+        let mut frame = Frame::default();
+        hosted.present(&across(&PRESENT), &mut frame);
+        assert_eq!(across(&frame), expected, "tick {}", input.tick.0);
+    }
+
+    assert_eq!(hosted.answers, linked.answers);
+    assert_eq!(hosted_engine, linked_engine);
+    // The scenario did reach the refusals it is meant to carry.
+    for refused in [
+        "UnknownBlock(BlockId(999))",
+        "NotLoaded",
+        "RadiusTooLarge",
+        "UnknownBlock(BlockId(500))",
+        "UnknownSound",
+        "NotFinite",
+        "Invalid",
+    ] {
+        assert!(
+            linked.answers.iter().any(|a| a.contains(refused)),
+            "{refused}"
+        );
+    }
+    assert!(!linked_engine.sounds.is_empty() && !linked_engine.blocks.is_empty());
+
+    // The state crosses as the bytes it is, and the result of taking it back.
+    let mut state = Vec::new();
+    hosted.save(&mut state);
+    let mut next = Walker::from_options(&Options::new());
+    assert_eq!(across(&next.restore(&state)), Ok(()));
+    assert_eq!(next.position, linked.position);
+    let refused: Result<(), RestoreError> = across(&next.restore(&state[1..]));
+    assert_eq!(refused, Err(RestoreError("11 bytes".to_owned())));
+}
+
+#[test]
+fn a_request_that_is_not_the_arguments_leaves_the_host_alone() {
+    let mut host = Toy {
+        declared_blocks: 2,
+        declared_sounds: 1,
+        ..Toy::default()
+    };
+    let mut reply = vec![9];
+    for op in Op::ALL {
+        for request in [&[][..], &[7], &[0xFF; 200]] {
+            assert!(
+                dispatch(op, request, &mut host, &mut reply).is_err(),
+                "{op:?} {request:?}"
+            );
+            assert!(reply.is_empty());
+        }
+    }
+    assert_eq!(
+        host,
+        Toy {
+            declared_blocks: 2,
+            declared_sounds: 1,
+            ..Toy::default()
+        }
+    );
+}
+
+#[test]
+fn the_imports_have_these_names_and_numbers() {
+    let names: Vec<&str> = Op::ALL.iter().map(|op| op.name()).collect();
+    assert_eq!(
+        names,
+        [
+            "block",
+            "set_blocks",
+            "is_loaded",
+            "raycast",
+            "move_box",
+            "stream",
+            "play_sound"
+        ]
+    );
+    for (number, op) in Op::ALL.into_iter().enumerate() {
+        assert_eq!(op as usize, number);
+    }
+}
+
+#[test]
+fn the_largest_reply_of_each_operation_is_its_maximum() {
+    fn len<T: Wire>(value: &T) -> usize {
+        let mut bytes = Vec::new();
+        value.encode(&mut bytes);
+        bytes.len()
+    }
+    let pos = WorldPos::new(1, 2, 3);
+    let id = BlockId::new(1);
+    let largest = [
+        len(&id),
+        len(&Err::<(), _>(EditError::NotLoaded(pos))),
+        len(&true),
+        len(&Some(RayHit {
+            block: pos,
+            before: Some(pos),
+            distance: 1.0,
+        })),
+        len(&Moved {
+            position: Vec3::ZERO,
+            stopped_x: true,
+            stopped_y: true,
+            stopped_z: true,
+            on_ground: true,
+            start: MoveStart::Invalid,
+        }),
+        len(&Err::<(), _>(StreamError::UnknownBlock(id))),
+        len(&Err::<(), _>(PlayError::UnknownSound(SoundId::new(1)))),
+    ];
+    assert_eq!(largest, Op::ALL.map(Op::max_reply));
+}

@@ -13,7 +13,7 @@ use std::error::Error;
 use std::fmt;
 use std::io;
 
-use hive_assets::TextureError;
+use hive_assets::{TextureArray, TextureError};
 use hive_audio::AudioSettings;
 use hive_diagnostics::{Instant, Metrics, Settings, Stopwatch};
 use hive_platform::IS_WEB;
@@ -30,11 +30,12 @@ use super::debug::{
 };
 use super::drawing::{ChunkDrawing, ChunkSettings};
 use super::history::FrameSettings;
+use super::modules::GameStatus;
 use super::panel::{PRESENT, RENDER, SIM, SavePanel};
 use super::saving::{SaveSettings, SaveStatus};
 use super::scene::scene_of;
 use super::textures;
-use crate::{Frame, Game, Runner, SetupError, TickRate};
+use crate::{Frame, GameFault, Program, Runner, SetupError, TickRate};
 use hive_jobs::Jobs;
 
 /// What [`screenshot`] renders: the picture's size and how far the game runs
@@ -92,6 +93,11 @@ pub struct Screenshot {
     /// given; `None` leaves the group out. Without
     /// [`debug_panel`](Self::debug_panel) it shows nowhere.
     pub save_status: Option<SaveStatus>,
+    /// Show the panel's group `game`, as the window of a hosted game does,
+    /// with this as its line. A screenshot takes no new module, so it says
+    /// what it is given; `None` leaves the group out. Without
+    /// [`debug_panel`](Self::debug_panel) it shows nowhere.
+    pub game_status: Option<GameStatus>,
 }
 
 /// A rendered picture: `width * height` pixels, RGBA, 8 bits per channel,
@@ -151,6 +157,9 @@ impl Image {
 pub enum ScreenshotError {
     /// The game's `init` was refused ([`SetupError`]).
     Setup(SetupError),
+    /// A hosted game's module failed, as it started or in a tick or `present`:
+    /// there is no picture of a game that is not running.
+    Module(GameFault),
     /// A texture the game declared cannot be used: not a PNG that can be a
     /// texture, or of another size than the others.
     Texture {
@@ -178,6 +187,7 @@ impl fmt::Display for ScreenshotError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Setup(e) => write!(f, "the game could not start: {e}"),
+            Self::Module(fault) => write!(f, "the game's module failed: {fault}"),
             Self::Texture { name, error } => {
                 write!(f, "the texture {name:?} cannot be used: {error}")
             }
@@ -195,9 +205,19 @@ impl Error for ScreenshotError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Setup(e) => Some(e),
+            Self::Module(fault) => Some(fault),
             Self::Texture { error, .. } => Some(error),
             Self::Render(e) => Some(e),
             Self::Size { .. } | Self::Unsupported => None,
+        }
+    }
+}
+
+impl From<GameFault> for ScreenshotError {
+    fn from(fault: GameFault) -> Self {
+        match fault {
+            GameFault::Setup(error) => Self::Setup(error),
+            fault => Self::Module(fault),
         }
     }
 }
@@ -238,21 +258,16 @@ impl From<RenderError> for ScreenshotError {
 /// [`ScreenshotError::Unsupported`] on the web, before anything is
 /// rendered; [`ScreenshotError::Setup`] if the game's `init` fails;
 /// [`ScreenshotError::Texture`] if a texture it declared cannot be used;
+/// [`ScreenshotError::Module`] if a hosted game's module fails, then or while
+/// it runs;
 /// [`ScreenshotError::Size`] for a zero side or one over the device's limit;
 /// [`ScreenshotError::Render`] when there is no adapter (not even a software
 /// one), the device is refused or lost, or the pixels cannot be read.
-pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, ScreenshotError> {
+pub fn screenshot<P: Program>(game: P, spec: &Screenshot) -> Result<Image, ScreenshotError> {
     if IS_WEB {
         return Err(ScreenshotError::Unsupported);
     }
-    let jobs = match spec.jobs_per_tick {
-        Some(_) => Jobs::inline(),
-        None => Jobs::new(),
-    };
-    let mut runner =
-        Runner::with_jobs(game, spec.tick_rate, jobs).map_err(ScreenshotError::Setup)?;
-    let textures = textures::decode(runner.textures())
-        .map_err(|(name, error)| ScreenshotError::Texture { name, error })?;
+    let (mut runner, textures) = start(game, spec)?;
     // The device comes before the ticks, so a bad size fails at once.
     let mut offscreen =
         block_on(Offscreen::new(spec.width, spec.height)).ok_or(ScreenshotError::Unsupported)??;
@@ -326,10 +341,12 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
                 history: timer.history(),
                 failed: Failed::default(),
                 chunks: &chunk_cache,
+                game: spec.game_status.as_ref(),
                 save: spec.save_status.as_ref().map(|status| SavePanel {
                     settings: &mut save_settings,
                     status: Some(status),
                     generator: None,
+                    paused: false,
                 }),
             };
             panel.run(input, &mut runner, &mut metrics, &mut groups, shown)
@@ -351,6 +368,9 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
         metrics.record(RENDER, stopwatch.elapsed());
         timer.end(&mut metrics, 0, true);
     }
+    if let Some(fault) = runner.fault() {
+        return Err(fault.clone().into());
+    }
     let rgba = block_on(offscreen.read_rgba8()).ok_or(ScreenshotError::Unsupported)??;
     Ok(Image {
         width: spec.width,
@@ -359,10 +379,26 @@ pub fn screenshot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, Screensh
     })
 }
 
+/// The runner of a picture of `game`, with its textures decoded.
+fn start<P: Program>(
+    game: P,
+    spec: &Screenshot,
+) -> Result<(Runner<P>, TextureArray), ScreenshotError> {
+    let jobs = match spec.jobs_per_tick {
+        Some(_) => Jobs::inline(),
+        None => Jobs::new(),
+    };
+    let runner = Runner::with_jobs(game, spec.tick_rate, jobs)
+        .map_err(|error| ScreenshotError::from(Into::<GameFault>::into(error)))?;
+    let textures = textures::decode(runner.textures())
+        .map_err(|(name, error)| ScreenshotError::Texture { name, error })?;
+    Ok((runner, textures))
+}
+
 /// Runs the ticks of `spec`, each as a frame of the loop, with the jobs it
 /// asks for after each and the chunks meshed then.
-fn run_ticks<G: Game>(
-    runner: &mut Runner<G>,
+fn run_ticks<P: Program>(
+    runner: &mut Runner<P>,
     spec: &Screenshot,
     (chunk_cache, chunk_settings): (&mut ChunkCache, ChunkSettings),
     (metrics, timer): (&mut Metrics, &mut FrameTimer),
@@ -425,7 +461,8 @@ fn raw_input(width: u32, height: u32, max_texture_side: u32, time: f64) -> RawIn
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Color, TickInput};
+    use crate::module_game::tests::{fixture, hex, module};
+    use crate::{Color, Game, TickInput};
 
     /// Clears to a grey that grows by 10 sRGB levels per tick, so the picture
     /// says how many ticks ran and with which alpha it was presented.
@@ -492,7 +529,7 @@ mod tests {
     /// unknown), so these tests take turns: an empirical guard, as there.
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn shoot<G: Game>(game: G, spec: &Screenshot) -> Result<Image, ScreenshotError> {
+    fn shoot<P: Program>(game: P, spec: &Screenshot) -> Result<Image, ScreenshotError> {
         let _turn = ONE_AT_A_TIME
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -512,6 +549,7 @@ mod tests {
             jobs_per_tick: None,
             collision_boxes: false,
             save_status: None,
+            game_status: None,
         }
     }
 
@@ -526,7 +564,7 @@ mod tests {
 
         fn tick(&mut self, _input: &TickInput, world: &mut crate::World) {
             // The one block declared has the id after air's.
-            let stone = world.inner().registry().id("test:stone").expect("declared");
+            let stone = crate::BlockId::new(1);
             let def = crate::WorldGenDef {
                 seed: 1,
                 terrain: crate::TerrainDef {
@@ -1275,6 +1313,73 @@ mod tests {
         ));
     }
 
+    /// The options of a game of the hosting fixture with a textured block, seen
+    /// from in front of the row its ticks write. No terrain: what a tick can
+    /// write in a streamed world depends on when its chunks arrive.
+    fn hosted_options(extra: &[(&str, &str)]) -> crate::Options {
+        let texture = texture_def("fixture:x", 4, |x, _| {
+            if x < 2 { [200, 40, 40] } else { [40, 200, 40] }
+        });
+        let textures = format!("fixture:x={}", hex(&texture.png));
+        let pairs = [
+            ("blocks", "fixture:a@fixture:x"),
+            ("textures", textures.as_str()),
+            ("camera", "4,1.5,5"),
+        ];
+        pairs
+            .iter()
+            .chain(extra)
+            .fold(crate::Options::new(), |options, (name, text)| {
+                options.with(name, text)
+            })
+    }
+
+    #[test]
+    fn a_hosted_screenshot_is_the_linked_one() {
+        let picture = Screenshot {
+            width: 96,
+            height: 64,
+            ..spec(8, 30)
+        };
+        let linked = shoot(fixture::create(&hosted_options(&[])), &picture).unwrap();
+        let game = crate::ModuleGame::new(module(), hosted_options(&[])).unwrap();
+        let hosted = shoot(game, &picture).unwrap();
+        assert_eq!(hosted, linked);
+        // The blocks, not the clear color alone.
+        assert!(drawn_pixels(&hosted) > 300);
+    }
+
+    #[test]
+    fn a_screenshot_of_a_module_that_fails_is_an_error() {
+        for entry in ["init", "tick", "present"] {
+            let options = hosted_options(&[("panic", entry)]);
+            let game = crate::ModuleGame::new(module(), options).unwrap();
+            let error = shoot(game, &spec(2, 30)).expect_err(entry);
+            assert!(
+                matches!(error, ScreenshotError::Module(GameFault::Panic(_))),
+                "{entry}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_game_status_is_drawn_on_the_panel_alone() {
+        let failed = Screenshot {
+            game_status: Some(GameStatus::Failed("error[E0308]".to_owned())),
+            ..panel_spec(true)
+        };
+        let shown = shoot(Cubed, &failed).unwrap();
+        assert_ne!(shown, shoot(Cubed, &panel_spec(true)).unwrap());
+        let hidden = Screenshot {
+            debug_panel: false,
+            ..failed
+        };
+        assert_eq!(
+            shoot(Cubed, &hidden).unwrap(),
+            shoot(Cubed, &panel_spec(false)).unwrap()
+        );
+    }
+
     #[test]
     fn pixel_reads_row_major_from_the_top() {
         let image = Image {
@@ -1340,7 +1445,7 @@ mod tests {
 
         fn tick(&mut self, _input: &TickInput, world: &mut crate::World) {
             // The one block declared has the id after air's.
-            let floor = world.inner().registry().id("test:floor").expect("declared");
+            let floor = crate::BlockId::new(1);
             let edits: Vec<_> = (0..5)
                 .flat_map(|x| (0..5).map(move |z| (crate::WorldPos::new(x, 0, z), floor)))
                 .collect();

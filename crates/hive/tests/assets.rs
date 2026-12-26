@@ -58,7 +58,7 @@ fn no_asset_of_the_workspace_is_too_large_for_git() {
     assert!(
         files
             .iter()
-            .any(|(path, _)| path.ends_with("examples/sandbox/assets/textures/stone.png")),
+            .any(|(path, _)| path.ends_with("examples/sandbox-game/assets/textures/stone.png")),
         "the sandbox's textures were not found: {files:?}"
     );
     let found = too_large(&files);
