@@ -36,7 +36,21 @@ so the API offers general building blocks, not one feature per mod. Two kinds
 of mod test its design: portals seen and walked through (Immersive Portals) and
 ships made of blocks (Valkyrien Skies). A planner who adds to the API asks
 whether it would serve them. An idea no building block covers needs a new
-operation in the engine. How several mods run together is decided after M12.
+operation in the engine.
+
+**Intention: a base game made of mods.** The sandbox grows into a game of our
+own, made to be modified: the template for other games and the showcase of the
+engine. It is itself a set of mods with no privilege: walking, the terrain, the
+ships and the rest use the same Game API as anyone's mod, and each can be turned
+off. A game is then a list of mods and their settings, with or without ours.
+Its content stays the game's, never the engine's (ADR 0012). Each showcase is a
+mod too, in a world made for them; the worlds that screenshots and benchmarks
+measure stay as they are, so their numbers stay comparable. Today the engine
+runs one module, and the phase "Mods and entities" brings several; until then,
+new parts of the sandbox are kept apart in its code, so that they can become
+mods, and a planner who adds to the API records what happens when two mods use
+it at once: their requests add up (blocks, sounds), or one owner is needed (the
+camera, the terrain, a setting).
 
 **Intention: a world practically infinite in every direction**, up and down
 included: no artificial limit on height or depth, only that of the block
@@ -137,7 +151,7 @@ records how. The first to need a decision writes the ADR.
   *You see:* change the game's code while it runs; the open game picks up the change, with the world and the player where they were.
 - [ ] **M12b Modules on the web.** The browser hosts the same module file, and reloads it.
   *You see:* the same, in a browser.
-- [ ] **M12c Engine settings from games.** A game reads and sets the engine's values (sound, echo, the save interval, ...) while it runs; what is the player's alone stays out.
+- [ ] **M12c Engine settings from games.** A game reads and sets the engine's values (sound, echo, the save interval, ...) while it runs; what is the player's alone stays out. Its plan says who wins when two mods set the same value.
   *You hear:* the game's own code changes the echo from one place to another.
 
 ## Phase 2 — Performance (any order; one module per milestone)
@@ -171,6 +185,26 @@ only, ...) and its quality levels to the panel.
 - Water: reflection, refraction, waves
 - Volumetric clouds and light shafts
 
+## Mods and entities (sketch; a phase of its own, after phase 1 and before phase 4)
+
+Before multiplayer, since a server and its clients must agree on which mods
+run. It has no number, so that what already says "phase 4" stays right.
+
+- Several modules at once: a list of mods, their load order and dependencies
+- Conflicts: what adds up, what has one owner, and the same result every time
+  when two mods change the same block
+- Mods that talk to each other
+- Turning a mod on or off in an existing world, and what its blocks, state and
+  settings become in the save
+- Limits: the calls and time of each mod, a mod that fails or never returns
+  (ADR 0034), how long an old ABI version is supported (ADR 0033)
+- Entities: kinds declared by mods (ADR 0012), stored, moved and drawn by the
+  engine; then NPCs, many at once
+- The sandbox split into mods, as the base game
+
+*You see:* the base game with a list of its mods; turn one off and play without
+it, and add one that somebody else wrote.
+
 ## Phase 4 — Multiplayer (sketch; planned when phase 1 is done)
 
 Built on the rules of ADR 0004, followed since M0.
@@ -185,6 +219,6 @@ Built on the rules of ADR 0004, followed since M0.
 *You see:* two windows, one on desktop and one in a browser, editing the
 same world, each seeing the other's changes.
 
-Later phases (modding beyond M12, portals across dimensions, voxel structures
-that move, tools, cancelling the echo of speakers in the microphone, ADR 0029)
-are added when phase 1 is done.
+Later phases (portals across dimensions, voxel structures that move, tools,
+cancelling the echo of speakers in the microphone, ADR 0029) are added when
+phase 1 is done.
