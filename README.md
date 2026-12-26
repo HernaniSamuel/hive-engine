@@ -13,8 +13,9 @@ own voice, on desktop and in the browser. See
 `cargo test` and the quality gate need a GPU or a software adapter (WARP on
 Windows, lavapipe on Linux); without one the tests fail by design.
 
-The quality gate also needs [Node](https://nodejs.org) 18 or later on `PATH`:
-its `worldgen-wasm` gate runs the world generator compiled to WebAssembly and
+`cargo test` and the quality gate also need [Node](https://nodejs.org) 18 or
+later on `PATH`: tests run what hosts game modules in a browser, and the
+`worldgen-wasm` gate runs the world generator compiled to WebAssembly and
 compares its chunks with native's.
 
 On Linux, building needs the ALSA headers and `pkg-config`, for the sound

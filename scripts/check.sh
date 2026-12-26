@@ -43,12 +43,15 @@ headless() {
 # Clippy for the web, the module's side of `hive-api` included (ADR 0033), which
 # a game module alone compiles: an example is not among the targets clippy takes
 # by default, so the fixture that exports it is named, and so is the feature that
-# makes the sandbox's game a module.
+# makes the sandbox's game a module, and the cases of `hive-module` that run in
+# Node.
 clippy_wasm() {
     cargo clippy --workspace --target wasm32-unknown-unknown -- -D warnings || return $?
     cargo clippy -p hive-api --example module_fixture --target wasm32-unknown-unknown \
         -- -D warnings || return $?
     cargo clippy -p sandbox-game --features module --target wasm32-unknown-unknown \
+        -- -D warnings || return $?
+    cargo clippy -p hive-module --example wasm_cases --target wasm32-unknown-unknown \
         -- -D warnings
 }
 

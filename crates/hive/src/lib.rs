@@ -44,8 +44,8 @@
 //!   takes its state every second of ticks. A module that fails pauses the
 //!   game ([`Runner::fault`], a [`GameFault`]): no tick runs, the last picture
 //!   stays and nothing is saved (ADR 0036). One that fails as it starts stops
-//!   it from starting. [`HOSTS_MODULES`] is false where there is no runtime,
-//!   the web until M12b.
+//!   it from starting. Every build hosts modules, with wasmtime on native and
+//!   the browser's own engine on the web (ADR 0034).
 //! - **Reload** (ADR 0036): [`Runner::reload`] swaps a hosted game's module
 //!   between two ticks and keeps the world, giving the new game the old one's
 //!   state, or the last one taken if it failed. Blocks and textures keep their
@@ -186,7 +186,7 @@ pub use hive_api::{
 };
 #[cfg(feature = "client")]
 pub use hive_assets::{SoundError, TextureError};
-pub use hive_module::{Module, ModuleError, SUPPORTED as HOSTS_MODULES};
+pub use hive_module::{Module, ModuleError};
 pub use hive_persistence::{SaveError, SaveFile};
 #[cfg(feature = "client")]
 pub use hive_platform::storage::{SaveName, SaveNameError};

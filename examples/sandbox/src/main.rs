@@ -11,12 +11,11 @@
 //! `terrain-<name>` or `shapes-<name>`, and `--no-save` plays without one.
 //! `--record`, `--benchmark` and `--screenshot` never open a save.
 //!
-//! The window plays the game as a WebAssembly module (ADR 0035), where the
-//! engine runs one (`hive::HOSTS_MODULES`: on desktop): under `cargo run` it is
-//! built first, and again after each change of the game's sources, which the
-//! open game then takes; elsewhere it is the file beside the program
-//! (`rebuild.rs`). On the web, and for `--record` and `--benchmark`, the game
-//! is linked into the program.
+//! The window plays the game as a WebAssembly module (ADR 0035) on desktop:
+//! under `cargo run` it is built first, and again after each change of the
+//! game's sources, which the open game then takes; elsewhere it is the file
+//! beside the program (`rebuild.rs`). On the web, and for `--record` and
+//! `--benchmark`, the game is linked into the program.
 //!
 //! `--record <file>` lets R start and stop a recording of a camera flight, at
 //! most 90 s; the file is written when the window closes. `--benchmark` flies
@@ -53,8 +52,9 @@
 //! It takes no other argument.
 //!
 //! It is layer 6 of `docs/ARCHITECTURE.md`: it may use `hive`, `hive-api` and
-//! games, and no engine crate. It has no `cfg` for the platform: `hive::run`,
-//! `hive::screenshot` and `hive::benchmark` do that work.
+//! games, and no engine crate. Its one `cfg!` for the platform picks how the
+//! window gets its game; the rest of that work is `hive::run`'s,
+//! `hive::screenshot`'s and `hive::benchmark`'s.
 
 mod rebuild;
 
@@ -524,16 +524,16 @@ fn window(tick_rate: TickRate, save: Option<SaveName>) -> Config {
     }
 }
 
-/// Runs the window on the game `options` ask for: as a module that is built
-/// again as its sources change, where the engine hosts one, and linked into the
-/// program elsewhere.
+/// Runs the window on the game `options` ask for: on desktop as a module that
+/// is built again as its sources change, and linked into the program on the
+/// web.
 fn play(options: &Options, config: Config) -> Result<(), Box<dyn Error>> {
-    if hive::HOSTS_MODULES {
+    if cfg!(target_arch = "wasm32") {
+        hive::run(create(options), config)?;
+    } else {
         let (module, updates) = rebuild::window()?;
         let game = ModuleGame::new(&module, options.clone())?;
         hive::run_module(game, updates, config)?;
-    } else {
-        hive::run(create(options), config)?;
     }
     Ok(())
 }

@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0037; builds on 0033, 0034, 0035, 0036
 Implementer model: sonnet
+Base: 869e1cd
 Goal: The browser hosts the same module file as desktop, and reloads it.
 
 You see:
@@ -148,7 +149,7 @@ Dependencies:
   `Cargo.lock`, through wasmtime's feature `wat`.
 
 ## 1. feat(module): run modules in the browser
-- Status: todo
+- Status: done
 - Changes: `hive-module` (`web.rs`, `imports`, the docs); `hive` and its docs without
   `HOSTS_MODULES`; the sandbox's launcher asks `cfg!(target_arch = "wasm32")` instead
   until step 4, and still links the game on the web; its docs and ARCHITECTURE.md where
@@ -162,6 +163,41 @@ Dependencies:
   number of cases run, so a run that ends early does not pass. Added: a module that
   catches an import's exception still faults. The three rows of the table are tested on
   each platform.
+- Decisions:
+  - A stack overflow inside an import is recovered from, which the design does not foresee.
+    The exception goes through the engine's frames, so the `RefCell` borrow is never given
+    back and the next access panicked (seen in Node with an endless recursion that calls an
+    import). After each export, `Instance::recover` finds such a borrow, drops the closures
+    and makes the cell again from its contents: the imports are kept, the call is a `Trap`,
+    and the module can no longer reach them. In safe Rust, with no guess of stack depth.
+    What stays: the operation cut short may be half done, and the engine's own stack in
+    linear memory is not rewound. The instance holds its state in an `Option` for this.
+  - From the review: V8 lets no module catch a stack overflow (seen with `catch_all`, for
+    one starting in a JavaScript frame and one in wasm), so there the `Trap` after a caught
+    one, and the import that finds the state borrowed, are not reached by overflowing.
+    Both stay, as other engines may let it be caught. Their case leaves an operation with
+    `wasm_bindgen::throw_str`, which loses the borrow the same way, can be caught and does
+    not depend on the stack's size.
+  - What both implementations must do alike moved to `lib.rs`: the names `hive`, `memory`
+    and `hive_buffer`, `range`, and `operate` (the room for the reply, the operation, the
+    length of what it replied), so that the faults cannot drift apart.
+  - A web import copies the request into a `Vec` of the instance's: the operation takes a
+    slice, and JavaScript's memory cannot be borrowed as one.
+  - A result that is any number is taken as a `u32` through `i64`, so a negative `i32`
+    gives back its 32 bits. A float result cannot be told from an integer one.
+  - The shared cases are listed once, by the macros `for_each_case` and `for_each_web_case`,
+    so that no platform can leave one out and the native test knows how many Node must run.
+  - The catching case uses `try`/`catch_all` of the first exception proposal: V8 runs it
+    without a flag on Node 18 and later, unlike `try_table` on Node 22. It is web only,
+    since wasmtime gives a module no way to catch an import's error.
+  - Two shared cases beyond those moved: an import over memory grown during the call (the
+    view of the memory must be new) and the stack overflow.
+  - The helper is `scripts/node_example.rs`, included by path: step 2's caller is in
+    another layer and no crate should own it. It builds into `CARGO_TARGET_TMPDIR/node`, so
+    that the module's path is known without reading cargo's metadata (no new dependency);
+    the first run therefore builds the `wasm32` dependencies again, about 2 minutes.
+  - `wat` is asked for as `1.264.0`, the version wasmtime already locks, and replaces the
+    dev dependency on wasmtime's feature `wat`.
 
 ## 2. test(sandbox): play the module in Node as on desktop
 - Status: todo

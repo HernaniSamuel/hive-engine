@@ -1,17 +1,10 @@
 //! [`Module`] and [`Instance`] over wasmtime (ADR 0034).
 
-use std::ops::Range;
+use std::ops::{DerefMut, Range};
 
 use wasmtime::{Caller, Engine, Extern, ExternType, Linker, Memory, Store, TypedFunc};
 
-use crate::{Imports, ModuleError};
-
-/// The module imports are taken from.
-const NAMESPACE: &str = "hive";
-/// The export that holds the bytes of requests and replies.
-const MEMORY: &str = "memory";
-/// The export that gives the buffer of requests and replies of the exports.
-const BUFFER: &str = "hive_buffer";
+use crate::{BUFFER, Imports, MEMORY, ModuleError, NAMESPACE, operate, range};
 
 /// A compiled module, which any number of [`Instance`]s can run. It can be
 /// compiled off the thread that runs it.
@@ -163,7 +156,7 @@ impl<I: Imports> Instance<I> {
     }
 
     /// What answers the imports.
-    pub fn imports(&mut self) -> &mut I {
+    pub fn imports(&mut self) -> impl DerefMut<Target = I> + '_ {
         &mut self.store.data_mut().imports
     }
 
@@ -208,46 +201,19 @@ impl ImportCall {
         let (data, state) = memory.data_and_store_mut(&mut caller);
         let request = range(data.len(), self.request.0, self.request.1)?;
         let out = range(data.len(), self.reply.0, self.reply.1)?;
-        let needed = state.imports.max_reply(self.index);
-        if out.len() < needed {
-            return Err(ModuleError::SmallReply {
-                import: self.name,
-                capacity: out.len(),
-                needed,
-            });
-        }
-        state.reply.clear();
-        let refused = |message| ModuleError::Import {
-            import: self.name,
-            message,
-        };
-        state
-            .imports
-            .call(self.index, &data[request], &mut state.reply)
-            .map_err(refused)?;
+        operate(
+            &mut state.imports,
+            self.index,
+            self.name,
+            &data[request],
+            out.len(),
+            &mut state.reply,
+        )?;
         let len = state.reply.len();
-        // A mistake of the engine, not of the module: better a fault than a
-        // write past the room the module gave.
-        if len > out.len() {
-            return Err(refused(format!(
-                "replied {len} bytes, above its largest reply"
-            )));
-        }
         data[out.start..out.start + len].copy_from_slice(&state.reply);
         // At most the capacity, a `u32`.
         Ok(len as u32)
     }
-}
-
-/// The range of `len` bytes at `address`, if it is inside a memory of `size`
-/// bytes.
-fn range(size: usize, address: u32, len: u32) -> Result<Range<usize>, ModuleError> {
-    let start = address as usize;
-    start
-        .checked_add(len as usize)
-        .filter(|&end| end <= size)
-        .map(|end| start..end)
-        .ok_or(ModuleError::OutOfBounds)
 }
 
 /// The error of a failed call: the one an import raised, or else the trap.

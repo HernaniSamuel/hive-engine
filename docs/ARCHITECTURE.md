@@ -23,7 +23,7 @@ A crate is created by the milestone that first needs it, not before.
 |---|---|---|---|
 | 0 Foundation | `hive-diagnostics` | metric names, the stopwatch, per-frame statistics, settings types | skeleton |
 | 0 Foundation | `hive-jobs` | background work on threads (native) or time-sliced (web) | skeleton |
-| 0 Foundation | `hive-module` | compiling and running WebAssembly modules that exchange bytes with the engine, with wasmtime on native; unsupported on the web until M12b | skeleton |
+| 0 Foundation | `hive-module` | compiling and running WebAssembly modules that exchange bytes with the engine, with wasmtime on native and the browser's own engine on the web | skeleton |
 | 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | skeleton |
 | 1 Data | `hive-assets` | decoding textures, their mip levels and texture arrays, and sounds; block models later | skeleton |
 | 2 Systems | `hive-worldgen` | terrain, biomes, structures | skeleton |
@@ -842,9 +842,10 @@ run their tests under Miri.
   `client/modules.rs` the window's side of it (`hive::run_module`).
   `crates/hive-api/examples/module_fixture.rs` is a module for their tests and
   for the benchmark `cargo bench -p hive --bench module`.
-- `hive_module::Instance` (`crates/hive-module/src/native.rs`): one running
-  copy of a `Module`, whose exports it calls and whose imports an `Imports`
-  answers, all as bytes (ADR 0034).
+- `hive_module::Instance` (`crates/hive-module/src/native.rs` over wasmtime,
+  `web.rs` over the browser's `WebAssembly`): one running copy of a `Module`,
+  whose exports it calls and whose imports an `Imports` answers, all as bytes
+  (ADR 0034). `tests/cases` are what both do, run on wasmtime and in Node.
 - `crates/hive/src/world.rs`: the engine's side of `World`, `WorldState`.
 - `hive::Runner` (`crates/hive/src/runner.rs`): the loop without a window,
   which tests and a dedicated server drive; `open` and `save` are a game over
