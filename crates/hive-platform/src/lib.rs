@@ -7,8 +7,8 @@
 //! # What it does
 //!
 //! - [`time::Instant`]: a monotonic clock that works on the web.
-//! - [`IS_WEB`]: whether this build runs in a browser, for the few messages
-//!   that differ (the code above this crate has no `cfg` of its own).
+//! - [`IS_WEB`]: whether this build runs in a browser, for the few messages and
+//!   choices that differ (the code above this crate has no `cfg` of its own).
 //! - [`init_logging`]: sends the `log` facade to stderr (native) or the
 //!   browser console (web), and on the web turns panics into console errors.
 //! - With the feature `audio` (the module `audio`): the sound output, which
@@ -81,8 +81,11 @@ use std::sync::Once;
 
 /// True when built for the browser (`wasm32`), false on desktop.
 ///
-/// For text that depends on the platform, such as which fix to suggest for a
-/// missing GPU. Code that behaves differently belongs in this crate instead.
+/// For the crates above this one, which have no `cfg` of their own: for text
+/// that depends on the platform, such as which fix to suggest for a missing
+/// GPU, and to choose or refuse what only one platform has, such as a benchmark,
+/// the watching of files or `hive::run_served`. Code that calls a platform's own
+/// API belongs in this crate instead.
 pub const IS_WEB: bool = cfg!(target_arch = "wasm32");
 
 /// Sends `log` records to the right place for the platform; safe to call again.

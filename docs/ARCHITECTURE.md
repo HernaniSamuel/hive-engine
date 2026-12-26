@@ -179,9 +179,10 @@ Each is defined (in code, with docs) by the milestone listed.
    *build file* beside it, text in UTF-8 with the line `hive-build 1`, the
    page's version, the module's version and why the last build failed, if it
    did. The page reads it as it starts and twice a second, and calls
-   `run_module` with what a changed text brings: a new page version reloads the
-   page, an error is sent as `Failed`, and anything else fetches the module and
-   sends it as `Ready`. There is no `Building`. A page that finds no build file
+   `run_module` once, with the first module. A changed text with a new page
+   version reloads the page; otherwise what it brings is sent to the running game
+   as a `ModuleUpdate`: an error as `Failed`, and else the module, fetched, as
+   `Ready`. There is no `Building`. A page that finds no build file
    in its first two looks stops looking. A first module that cannot be fetched
    or does not start is shown in the page (`RunError::Fetch`,
    `RunError::Module`), and the next change of the build file reloads the page.
@@ -258,9 +259,12 @@ threads by default, no `std::fs`, no `std::time::Instant`, and GPU setup is
 async. Code that differs per platform lives in `hive-platform`, `hive-jobs` or
 `hive-module`, or in the module's side of `hive-api`, which exists only in
 WebAssembly (ADR 0034), behind `cfg(target_arch = "wasm32")`, never scattered
-through systems. The one exception outside them is a launcher (ADR 0037): the
-sandbox's `main.rs` has a `cfg` that picks which half is built, the desktop's,
-with the command line and cargo, or the page's.
+through systems. Outside them there are two exceptions. One is a launcher (ADR
+0037): the sandbox's `main.rs` has a `cfg` that picks which half is built, the
+desktop's, with the command line and cargo, or the page's. The other is for tests
+only: the example that plays the sandbox's module in Node (`play_module` of
+`sandbox-game`) is empty on native, and its `wasm-bindgen` is a `wasm32` dev
+dependency.
 
 ### Saves
 
