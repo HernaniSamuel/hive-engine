@@ -10,6 +10,7 @@
 //! the time the loop took to come back.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
@@ -17,6 +18,7 @@ use std::time::Duration;
 use hive_diagnostics::Metrics;
 use hive_platform::IS_WEB;
 use hive_platform::time::Instant;
+use hive_render::{FrustumCulling, RenderSettings};
 
 use super::panel::FRAME;
 use super::{Config, Mode, RunError, fatal, start};
@@ -42,13 +44,17 @@ pub struct Benchmark {
     pub ticks: u32,
     /// The longest a frame may take; the report counts those over it.
     pub budget: Duration,
+    /// Whether the chunks outside the camera's view are left out
+    /// (`RenderSettings::frustum_culling`): what a run with `Off` measures
+    /// against one with `On`.
+    pub frustum_culling: FrustumCulling,
 }
 
 /// The frame times of a [`benchmark`], counted after its skipped ticks.
 ///
 /// Its `Display` is the report as text, one figure per line. With no frame
-/// counted every time is zero.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// counted every time is zero and there are no averages.
+#[derive(Clone, Debug, PartialEq)]
 pub struct BenchmarkReport {
     /// Frames counted.
     pub frames: usize,
@@ -64,6 +70,15 @@ pub struct BenchmarkReport {
     pub budget: Duration,
     /// Frames that took longer than the budget.
     pub over_budget: usize,
+    /// Each timing metric recorded in a counted frame, by name, in name order:
+    /// its sum over the counted frames divided by their number, truncated to
+    /// the nanosecond, so that a frame without it counts as zero. The metric
+    /// `frame` is left out, as in [`SlowFrame::timings`], which also says how
+    /// the others overlap.
+    pub timings: Vec<(&'static str, Duration)>,
+    /// Each gauge set in a counted frame, by name, in name order, averaged as
+    /// [`BenchmarkReport::timings`] is.
+    pub gauges: Vec<(&'static str, f64)>,
     /// The slowest frames, at most five, slowest first.
     pub slowest: Vec<SlowFrame>,
 }
@@ -86,13 +101,41 @@ pub struct SlowFrame {
     pub timings: Vec<(&'static str, Duration)>,
 }
 
+/// The sum of every metric over the frames counted, by name. It is added up as
+/// the frames come, so that a run does not keep every frame's gauges, and the
+/// maps iterate in name order, which the report lists them in.
+#[derive(Debug, Default)]
+struct Totals {
+    timings: BTreeMap<&'static str, Duration>,
+    gauges: BTreeMap<&'static str, u64>,
+}
+
+impl Totals {
+    /// Adds one counted frame's metrics.
+    fn add(
+        &mut self,
+        timings: &[(&'static str, Duration)],
+        gauges: impl IntoIterator<Item = (&'static str, u64)>,
+    ) {
+        for &(name, time) in timings {
+            let sum = self.timings.entry(name).or_default();
+            *sum = sum.saturating_add(time);
+        }
+        for (name, value) in gauges {
+            let sum = self.gauges.entry(name).or_default();
+            *sum = sum.saturating_add(value);
+        }
+    }
+}
+
 impl BenchmarkReport {
-    /// The statistics of `frames`, given in the order they were drawn.
+    /// The statistics of `frames`, given in the order they were drawn, with
+    /// the averages of `totals`, their metrics' sums.
     ///
     /// The percentiles are by nearest rank: the value at position
     /// `ceil(p% of the count)` of the sorted times, so each is a frame that
     /// happened.
-    fn new(frames: &[SlowFrame], budget: Duration) -> Self {
+    fn new(frames: &[SlowFrame], totals: &Totals, budget: Duration) -> Self {
         let mut slowest = frames.to_vec();
         // Stable: of two equal times the earlier frame is listed first.
         slowest.sort_by_key(|frame| std::cmp::Reverse(frame.time));
@@ -110,6 +153,19 @@ impl BenchmarkReport {
         let max = slowest.first().map_or(Duration::ZERO, |f| f.time);
         let over_budget = slowest.iter().filter(|f| f.time > budget).count();
         slowest.truncate(SLOWEST);
+        // A total comes from a counted frame, so `count` is not zero where
+        // these divide by it. A run of 2^32 frames does not end.
+        let frames = u32::try_from(count).unwrap_or(u32::MAX);
+        let timings = totals
+            .timings
+            .iter()
+            .map(|(&name, &sum)| (name, sum / frames))
+            .collect();
+        let gauges = totals
+            .gauges
+            .iter()
+            .map(|(&name, &sum)| (name, sum as f64 / f64::from(frames)))
+            .collect();
         Self {
             frames: count,
             // A mean of `Duration`s is no longer than the longest, which
@@ -120,6 +176,8 @@ impl BenchmarkReport {
             max,
             budget,
             over_budget,
+            timings,
+            gauges,
             slowest,
         }
     }
@@ -142,6 +200,14 @@ impl fmt::Display for BenchmarkReport {
         writeln!(f, "99th percentile: {}", Millis(self.percentile_99))?;
         writeln!(f, "maximum: {}", Millis(self.max))?;
         writeln!(f, "over {}: {}", Millis(self.budget), self.over_budget)?;
+        writeln!(f, "average per frame:")?;
+        for (name, time) in &self.timings {
+            // Four decimals: a part of a frame can be a few microseconds.
+            writeln!(f, "  {name} {:.4} ms", time.as_secs_f64() * 1e3)?;
+        }
+        for (name, value) in &self.gauges {
+            writeln!(f, "  {name} {value:.2}")?;
+        }
         write!(f, "slowest:")?;
         for frame in &self.slowest {
             write!(f, "\n  {} at tick {}", Millis(frame.time), frame.tick.0)?;
@@ -162,9 +228,12 @@ pub(super) struct BenchmarkRun {
     /// The skipped ticks and the measured ones.
     end_tick: u64,
     budget: Duration,
+    frustum_culling: FrustumCulling,
     /// Where the last frame started and the ticks run when it was drawn.
     previous: Option<(Instant, Tick)>,
     frames: Vec<SlowFrame>,
+    /// The metrics of `frames`, added up.
+    totals: Totals,
     /// The skipped ticks are over and the window had the size asked for: from
     /// here on a change of the window spoils the run.
     measuring: bool,
@@ -179,8 +248,10 @@ impl BenchmarkRun {
             skip_ticks,
             end_tick: skip_ticks + u64::from(benchmark.ticks),
             budget: benchmark.budget,
+            frustum_culling: benchmark.frustum_culling,
             previous: None,
             frames: Vec::new(),
+            totals: Totals::default(),
             measuring: false,
             finished: false,
         }
@@ -189,6 +260,13 @@ impl BenchmarkRun {
     /// The size the window is asked for.
     pub(super) fn size(&self) -> (u32, u32) {
         self.size
+    }
+
+    /// Makes `settings` those the run is measured with: vsync off, so that no
+    /// frame waits for the screen, and the benchmark's culling.
+    pub(super) fn set_render_settings(&self, settings: &mut RenderSettings) {
+        settings.vsync = false;
+        settings.frustum_culling = self.frustum_culling;
     }
 
     /// Takes a frame that started at `now`, after its ticks brought the
@@ -223,6 +301,10 @@ impl BenchmarkRun {
                 .filter(|&(metric, _)| metric != FRAME)
                 .map(|(metric, time)| (metric.name(), time))
                 .collect();
+            let gauges = metrics
+                .last_frame_gauges()
+                .map(|(metric, value)| (metric.name(), value));
+            self.totals.add(&timings, gauges);
             timings.sort_by_key(|&(_, time)| std::cmp::Reverse(time));
             self.frames.push(SlowFrame {
                 tick: ran,
@@ -263,7 +345,7 @@ impl BenchmarkRun {
     /// The report, once the run is over.
     pub(super) fn report(&self) -> Option<BenchmarkReport> {
         self.finished
-            .then(|| BenchmarkReport::new(&self.frames, self.budget))
+            .then(|| BenchmarkReport::new(&self.frames, &self.totals, self.budget))
     }
 }
 
@@ -322,6 +404,28 @@ mod tests {
             skip_ticks,
             ticks,
             budget: ms(10),
+            frustum_culling: FrustumCulling::On,
+        }
+    }
+
+    #[test]
+    fn a_run_measures_without_vsync_and_with_the_culling_asked_for() {
+        for culling in [
+            FrustumCulling::On,
+            FrustumCulling::Off,
+            FrustumCulling::Frozen,
+        ] {
+            let run = BenchmarkRun::new(&Benchmark {
+                frustum_culling: culling,
+                ..spec(0, 1)
+            });
+            let mut settings = RenderSettings {
+                vsync: true,
+                ..RenderSettings::default()
+            };
+            run.set_render_settings(&mut settings);
+            assert!(!settings.vsync);
+            assert_eq!(settings.frustum_culling, culling);
         }
     }
 
@@ -341,7 +445,7 @@ mod tests {
     fn the_statistics_of_known_frame_times() {
         // 1 to 200 ms, out of order: 7 and 200 have no common factor.
         let times = (0..200).map(|i| i * 7 % 200 + 1);
-        let report = BenchmarkReport::new(&frames(times), ms(197));
+        let report = BenchmarkReport::new(&frames(times), &Totals::default(), ms(197));
         assert_eq!(report.frames, 200);
         assert_eq!(report.mean, Duration::from_micros(100_500));
         assert_eq!(report.median, ms(100));
@@ -358,7 +462,7 @@ mod tests {
 
     #[test]
     fn few_frames_and_none() {
-        let one = BenchmarkReport::new(&frames([4]), ms(10));
+        let one = BenchmarkReport::new(&frames([4]), &Totals::default(), ms(10));
         assert_eq!(
             (one.median, one.percentile_99, one.max),
             (ms(4), ms(4), ms(4))
@@ -366,16 +470,17 @@ mod tests {
         assert_eq!(one.slowest.len(), 1);
 
         // An even count: the median is the lower of the two middle times.
-        let two = BenchmarkReport::new(&frames([8, 2]), ms(10));
+        let two = BenchmarkReport::new(&frames([8, 2]), &Totals::default(), ms(10));
         assert_eq!((two.median, two.percentile_99), (ms(2), ms(8)));
 
-        let none = BenchmarkReport::new(&[], ms(10));
+        let none = BenchmarkReport::new(&[], &Totals::default(), ms(10));
         assert_eq!(none.frames, 0);
         assert_eq!(
             (none.mean, none.median, none.percentile_99, none.max),
             (ms(0), ms(0), ms(0), ms(0))
         );
         assert!(none.slowest.is_empty());
+        assert!(none.timings.is_empty() && none.gauges.is_empty());
     }
 
     #[test]
@@ -448,6 +553,50 @@ mod tests {
     }
 
     #[test]
+    fn every_metric_is_averaged_over_the_counted_frames() {
+        const SIM: Metric = Metric::new("sim");
+        const MESH: Metric = Metric::new("mesh");
+        const TRIANGLES: Metric = Metric::new("render.triangles");
+        const CHUNKS: Metric = Metric::new("render.chunks");
+        let mut run = BenchmarkRun::new(&spec(1, 3));
+        let mut metrics = Metrics::new();
+        let mut now = Instant::now();
+        // What each frame records, with the ticks run when it is drawn. The
+        // first is drawn within the skipped ticks.
+        let script: [(u64, &[_], &[_]); 4] = [
+            (1, &[(SIM, ms(900)), (MESH, ms(900))], &[(CHUNKS, 900)]),
+            (2, &[(SIM, ms(3))], &[(TRIANGLES, 10), (CHUNKS, 1)]),
+            (3, &[(SIM, ms(4)), (MESH, ms(6))], &[(CHUNKS, 2)]),
+            (4, &[(SIM, ms(5))], &[(TRIANGLES, 1), (CHUNKS, 2)]),
+        ];
+        for (tick, timings, gauges) in script {
+            assert!(!run.frame(now, Tick(tick), SIZE, &metrics).unwrap());
+            for &(metric, time) in timings {
+                metrics.record(metric, time);
+            }
+            for &(metric, value) in gauges {
+                metrics.gauge(metric, value);
+            }
+            now += ms(10);
+            metrics.end_frame(now);
+            // Recorded by the loop before it hands the next frame over.
+            metrics.record(FRAME, ms(10));
+        }
+        assert!(run.frame(now, Tick(5), SIZE, &metrics).unwrap());
+        let report = run.report().expect("the run is over");
+        assert_eq!(report.frames, 3);
+        // `mesh` was in one frame of the three, and counts zero in the others.
+        assert_eq!(report.timings, [("mesh", ms(2)), ("sim", ms(4))]);
+        assert_eq!(
+            report.gauges,
+            [
+                ("render.chunks", 5.0 / 3.0),
+                ("render.triangles", 11.0 / 3.0)
+            ]
+        );
+    }
+
+    #[test]
     fn the_window_must_have_the_size_when_the_skipped_ticks_end() {
         let mut run = BenchmarkRun::new(&spec(2, 3));
         let now = Instant::now();
@@ -485,7 +634,13 @@ mod tests {
         let budget = Duration::from_micros(16_700);
         let mut frames = frames([4, 20, 5]);
         frames[1].timings = vec![("frame.work", ms(19)), ("mesh", ms(12))];
-        let report = BenchmarkReport::new(&frames, budget);
+        let mut totals = Totals::default();
+        totals.add(
+            &[("render.scene", Duration::from_micros(318))],
+            [("render.chunks", 2000)],
+        );
+        totals.add(&[("mesh", ms(12))], [("render.chunks", 2)]);
+        let report = BenchmarkReport::new(&frames, &totals, budget);
         assert_eq!(
             report.to_string(),
             "frames: 3\n\
@@ -494,6 +649,10 @@ mod tests {
              99th percentile: 20.00 ms\n\
              maximum: 20.00 ms\n\
              over 16.70 ms: 1\n\
+             average per frame:\n  \
+             mesh 4.0000 ms\n  \
+             render.scene 0.1060 ms\n  \
+             render.chunks 667.33\n\
              slowest:\n  \
              20.00 ms at tick 2: frame.work 19.00 ms, mesh 12.00 ms\n  \
              5.00 ms at tick 3\n  \

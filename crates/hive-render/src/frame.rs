@@ -5,12 +5,16 @@ use hive_diagnostics::{Metrics, Stopwatch};
 use crate::UiFrame;
 use crate::crosshair::CrosshairPainter;
 use crate::cube::CubePainter;
+use crate::culling::{ChunkCounts, Culler};
 use crate::depth::DEPTH_CLEAR;
 use crate::device::Gpu;
 use crate::lines::LinePainter;
 use crate::mesh::MeshPainter;
-use crate::metrics::{RENDER_CHUNK_UPLOADS, RENDER_SCENE, RENDER_TRIANGLES, RENDER_UI};
-use crate::scene::Scene;
+use crate::metrics::{
+    RENDER_CHUNK_UPLOADS, RENDER_CHUNKS, RENDER_CHUNKS_CULLED, RENDER_SCENE, RENDER_TRIANGLES,
+    RENDER_UI,
+};
+use crate::scene::{Scene, view_projection};
 use crate::textures::BlockTextureGroup;
 use crate::ui::UiPainter;
 
@@ -40,6 +44,8 @@ pub(crate) struct Painters<'a> {
     pub(crate) crosshair: &'a mut CrosshairPainter,
     /// The block textures the cube and mesh pipelines bind.
     pub(crate) textures: &'a BlockTextureGroup,
+    /// Which chunks the frame draws.
+    pub(crate) culler: &'a mut Culler,
     pub(crate) ui: &'a mut UiPainter,
 }
 
@@ -55,8 +61,9 @@ pub(crate) struct Painters<'a> {
 ///
 /// The time spent preparing and encoding the scene is added to `RENDER_SCENE`
 /// in `metrics`, and that of `ui` to `RENDER_UI`; with no `ui` nothing is
-/// recorded for it. `RENDER_CHUNK_UPLOADS` and `RENDER_TRIANGLES` are set every
-/// frame, the first to 0 when no chunk changed.
+/// recorded for it. `RENDER_CHUNK_UPLOADS`, `RENDER_TRIANGLES`, `RENDER_CHUNKS`
+/// and `RENDER_CHUNKS_CULLED` are set every frame, the first to 0 when no chunk
+/// changed.
 pub(crate) fn encode_frame(
     gpu: &Gpu,
     painters: &mut Painters<'_>,
@@ -76,6 +83,8 @@ pub(crate) fn encode_frame(
     metrics.record(RENDER_SCENE, stopwatch.elapsed());
     metrics.gauge(RENDER_CHUNK_UPLOADS, u64::from(drawn.uploads));
     metrics.gauge(RENDER_TRIANGLES, drawn.triangles);
+    metrics.gauge(RENDER_CHUNKS, drawn.chunks.drawn);
+    metrics.gauge(RENDER_CHUNKS_CULLED, drawn.chunks.culled);
 
     // With nothing to draw there is no pass, so a frame without a panel costs
     // what it did before the panel existed.
@@ -93,6 +102,8 @@ struct Drawn {
     uploads: u32,
     /// Triangles its fill draws.
     triangles: u64,
+    /// The chunks of both painters, drawn and left out.
+    chunks: ChunkCounts,
 }
 
 /// The scene pass: clears the color to the scene's color and the depth to
@@ -113,18 +124,24 @@ fn draw_scene(
         lines,
         crosshair,
         textures,
+        culler,
         ..
     } = painters;
     let textures = textures.group();
+    // One matrix for the shaders' uniform and for the culling, so that both
+    // use the same bits.
+    let aspect = target.size.0 as f32 / target.size.1 as f32;
+    let matrix = view_projection(&scene.camera, aspect);
+    let frustum = culler.frame(&matrix);
     let cube_uploads = cubes.prepare(
         &gpu.device,
         &gpu.queue,
-        &scene.camera,
+        &matrix,
         scene.cubes,
         scene.chunks,
-        target.size,
+        frustum.as_ref(),
     );
-    let mesh_uploads = meshes.prepare(&gpu.device, &gpu.queue, scene.chunks);
+    let mesh_uploads = meshes.prepare(&gpu.device, &gpu.queue, scene.chunks, frustum.as_ref());
     lines.prepare(&gpu.device, &gpu.queue, scene.chunks, scene.boxes);
     crosshair.prepare(&gpu.queue, scene.crosshair, target.size);
     let [r, g, b] = scene.clear;
@@ -167,6 +184,7 @@ fn draw_scene(
     Drawn {
         uploads: cube_uploads.saturating_add(mesh_uploads),
         triangles: cubes.triangles() + meshes.triangles(),
+        chunks: cubes.in_view() + meshes.in_view(),
     }
 }
 

@@ -33,7 +33,7 @@ const WAITING: Color32 = Color32::from_rgb(96, 96, 96);
 const GENERATING: Color32 = Color32::from_rgb(232, 120, 24);
 /// Loaded, with a chunk that has no mesh yet.
 const NOT_MESHED: Color32 = Color32::from_rgb(232, 216, 48);
-/// Loaded, with a mesh on the screen.
+/// Loaded, with a mesh to draw, in view or not.
 const DRAWN: Color32 = Color32::from_rgb(48, 176, 72);
 /// Loaded, with no face to show: air, or buried.
 const NOTHING: Color32 = Color32::from_rgb(56, 104, 184);

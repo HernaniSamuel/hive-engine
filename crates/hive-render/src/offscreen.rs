@@ -12,6 +12,7 @@ use crate::Presented;
 use crate::RenderError;
 use crate::crosshair::CrosshairPainter;
 use crate::cube::CubePainter;
+use crate::culling::Culler;
 use crate::depth::DepthBuffer;
 use crate::device::Gpu;
 use crate::frame::{FrameTarget, Painters, encode_frame};
@@ -48,6 +49,8 @@ pub struct Offscreen {
     lines: LinePainter,
     crosshair: CrosshairPainter,
     textures: BlockTextureGroup,
+    /// Chooses the chunks each frame draws.
+    culler: Culler,
     /// Made once: the texture never changes size. In an `Option` because
     /// that is what [`DepthBuffer::view_for`] takes.
     depth: Option<DepthBuffer>,
@@ -120,6 +123,7 @@ impl Offscreen {
             lines,
             crosshair,
             textures,
+            culler: Culler::default(),
             depth,
             texture,
             ui_format: PLAIN_FORMAT,
@@ -142,8 +146,8 @@ impl Offscreen {
     /// Applies `settings` to the frames after this call, as
     /// [`Renderer::apply_settings`](crate::Renderer::apply_settings) does for a
     /// window: here [`RenderSettings::chunk_borders`],
-    /// [`RenderSettings::wireframe`] and [`RenderSettings::textures`] mean
-    /// something, and there is no surface to present (`vsync` is ignored).
+    /// [`RenderSettings::wireframe`], [`RenderSettings::textures`] and
+    /// [`RenderSettings::frustum_culling`] mean something, and there is no surface to present (`vsync` is ignored).
     /// Until called, the target runs with
     /// [`RenderSettings::default`], so a picture of a scene with chunks
     /// depends on the build profile unless the caller applies its own
@@ -152,6 +156,7 @@ impl Offscreen {
         self.lines.set_borders_enabled(settings.chunk_borders);
         self.cubes.set_wireframe(settings.wireframe);
         self.meshes.set_wireframe(settings.wireframe);
+        self.culler.set_mode(settings.frustum_culling);
         self.textures
             .set_enabled(&self.gpu.queue, settings.textures);
     }
@@ -175,7 +180,8 @@ impl Offscreen {
     /// The texture changes of `ui` are applied before drawing and the frees
     /// after it, as `Renderer::render` does, and the time of the frame is added
     /// to `metrics` as there: `render.scene`, the gauges
-    /// `render.chunk_uploads`, `render.triangles`, `render.ui` (only when `ui`
+    /// `render.chunk_uploads`, `render.triangles`, `render.chunks`,
+    /// `render.chunks_culled`, `render.ui` (only when `ui`
     /// is given) and `render.submit`; there is no surface, so no
     /// `render.acquire`.
     ///
@@ -219,6 +225,7 @@ impl Offscreen {
                 lines: &mut self.lines,
                 crosshair: &mut self.crosshair,
                 textures: &self.textures,
+                culler: &mut self.culler,
                 ui: &mut self.painter,
             },
             &target,
@@ -261,6 +268,7 @@ impl Offscreen {
                 lines: &mut self.lines,
                 crosshair: &mut self.crosshair,
                 textures: &self.textures,
+                culler: &mut self.culler,
                 ui: &mut self.painter,
             },
             self.ui_format,

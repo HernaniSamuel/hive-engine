@@ -92,6 +92,13 @@ the camera in the top-right corner, seen from above (at its height) and under
 that from the side (from the south, up is up), colored by how far each chunk has
 got: waiting, generating, loaded and not meshed, drawn, or nothing to draw.
 
+Chunks outside the camera's view are not drawn. The panel's `render` group has
+the choice `frustum culling`: `on`; `off`, which draws every chunk, with the
+same picture; and `frozen`, which keeps the view of the moment you choose it,
+so that flying out of that view shows that nothing was drawn behind or beside
+it. The metrics `render.chunks` and `render.chunks_culled` count the chunks
+drawn and left out.
+
 The game saves itself, every 5 s (the `interval (s)` of the panel's `save`
 group, 1 to 60), when the window is minimized or the tab hidden, and when it
 closes; the line under the slider says when it last did, or in red why it could
@@ -139,11 +146,16 @@ only, each alone on the command line:
 ```sh
 cargo run --release -p sandbox -- --benchmark             # fly it, print the frame times
 cargo run --release -p sandbox -- --benchmark vertical    # the same, down underground and up
+cargo run --release -p sandbox -- --benchmark --no-culling  # also drawing what is out of view
 cargo run -p sandbox -- --record my.flight                # R records a flight of your own
 ```
 
 `--benchmark` needs a screen of at least 1920×1080 and closes by itself after
-about a minute; do not touch its window. With `--record`, R starts and stops
+about a minute; do not touch its window. Its report has the frame times, the
+average per frame of every metric (what each part took, and counts such as
+`render.triangles`) and the slowest frames. `--no-culling`, also after
+`vertical`, draws every chunk, to compare against; the report's first line then
+ends in `, culling off`. With `--record`, R starts and stops
 recording (the background is red meanwhile, and it stops by itself at 90 s),
 and the file is written when the window closes. To make it the flight that F
 and `--benchmark` fly, copy it over

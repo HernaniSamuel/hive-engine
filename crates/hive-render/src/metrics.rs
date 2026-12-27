@@ -29,7 +29,19 @@ pub const RENDER_SUBMIT: Metric = Metric::new("render.submit");
 pub const RENDER_CHUNK_UPLOADS: Metric = Metric::new("render.chunk_uploads");
 
 /// A gauge: the triangles the scene pass's fill draws in the frame: 12 for
-/// each cube, loose or in a chunk, plus a third of the indices of each chunk
-/// mesh. The chunk borders' lines are not counted. Set every frame, 0 for an
-/// empty scene.
+/// each cube, loose or in a chunk drawn, plus a third of the indices of each
+/// chunk mesh drawn. Chunks left out by frustum culling and the chunk borders'
+/// lines are not counted. Set every frame, 0 for an empty scene.
 pub const RENDER_TRIANGLES: Metric = Metric::new("render.triangles");
+
+/// A gauge: the chunks with something to draw that the frame drew. Set every
+/// frame. A chunk with no cube and an empty mesh is in neither this nor
+/// [`RENDER_CHUNKS_CULLED`], so the sum of the two does not depend on the
+/// camera.
+pub const RENDER_CHUNKS: Metric = Metric::new("render.chunks");
+
+/// A gauge: the chunks with something to draw that the frame left out, being
+/// outside the view
+/// ([`RenderSettings::frustum_culling`](crate::RenderSettings)). Set every
+/// frame, 0 with culling off.
+pub const RENDER_CHUNKS_CULLED: Metric = Metric::new("render.chunks_culled");

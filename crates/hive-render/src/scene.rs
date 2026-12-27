@@ -126,12 +126,19 @@ pub enum ChunkGeometry<'a> {
 /// reused for other geometry), and the cost of a chunk that does not change is
 /// a draw call, not an upload. A caller that changes a chunk's geometry in
 /// place (`remesh every frame`) gives it a new version each time.
+///
+/// The caller also promises that the geometry lies inside the box of `size`
+/// blocks on each side whose minimum corner is `origin`, and that `size`
+/// changes only with `version`. A chunk whose box is outside the camera's view
+/// is not drawn
+/// ([`RenderSettings::frustum_culling`](crate::RenderSettings)), so geometry
+/// outside the box disappears with it; nothing checks this.
 #[derive(Clone, Copy, Debug)]
 pub struct SceneChunk<'a> {
     /// The chunk's minimum corner, in blocks: the key its buffers are kept under.
     pub origin: [i64; 3],
-    /// The length of the chunk's edge, in blocks. The geometry does not depend
-    /// on it; the chunk borders use it.
+    /// The length of the chunk's edge, in blocks: the box the geometry lies
+    /// in, which culling tests and the chunk borders outline.
     pub size: u32,
     /// What the caller says `geometry` is a version of; compared for equality
     /// only (it need not grow).

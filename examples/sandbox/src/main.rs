@@ -30,7 +30,10 @@
 //! the recorded flight once with `hive::benchmark` in a 1920×1080 window and
 //! prints the report: run it in release. `--benchmark vertical` does the same
 //! with the flight computed in code, down through the ground and up into the
-//! sky. All are desktop only and use the terrain at the default tick rate.
+//! sky. `--no-culling`, after either, draws the chunks outside the camera's
+//! view too, to measure against, and the report's first line then ends in
+//! `, culling off`. All are desktop only and use the terrain at the default
+//! tick rate.
 //!
 //! `cargo run -p sandbox -- --screenshot chunk` renders the scene `chunk` (the
 //! shapes from the start view after a fixed number of ticks, the culling mesh,
@@ -57,7 +60,9 @@
 //! panel's group `save` and a save that failed. The scene `reload` is `panel`
 //! with a failed build of the game's module on the panel's group `game`. The
 //! scene `rooms` is the brick room of the rooms from inside after 1 s of ticks,
-//! under the panel, in a picture of the size of `sound`, borders off.
+//! under the panel, in a picture of the size of `sound`, borders off. Every
+//! scene leaves out the chunks outside its view, as the window does, which
+//! does not change the picture.
 //! `--screenshot` is desktop only; with `--hosted` after the scene it takes the
 //! picture of the game as a module, to `target/screenshots/<scene>-hosted.png`.
 //! It takes no other argument.

@@ -563,6 +563,24 @@ count) at upload. A chunk that changes kind of geometry at one origin is
 uploaded by one painter and freed by the other. The gauge `render.chunk_uploads`
 is the number of uploads in the frame (of either kind) and `render.triangles`
 the triangles the scene pass's fill draws (12 a cube, `indices / 3` a mesh).
+With `RenderSettings::frustum_culling` `On` (the default; a choice of the panel,
+not one of the settings a game asks for) the chunks, of cubes or of meshes,
+whose box is wholly outside the camera's view are not drawn (`culling.rs`): a
+`SceneChunk` promises that its geometry lies inside the box of `size` blocks at
+`origin`. The box is tested against the left, right, bottom, top and near planes
+(there is no far one) of the same matrix the shaders get, computed once a frame,
+with a slack of 2^-20 of the terms' absolute sum, so that rounding never leaves
+out something the GPU would show; a box outside the view but outside no single
+plane, near a corner, is drawn. A chunk left out keeps its buffers and is still
+uploaded when it changes, so turning uploads nothing. The draw order does not
+change, so the picture is the same to the byte. `Frozen`, the third choice, is
+a debug view: it goes on culling with the frustum of the last frame drawn `On`
+or `Off` (of its own first frame if there was none), so flying out of that view
+shows what was left out; choosing `On` or `Off` lets go of it. Loose cubes,
+boxes, the crosshair and the chunk borders are not culled. The gauges
+`render.chunks` and `render.chunks_culled` count the chunks with something to draw that were drawn
+and left out (an empty one is in neither), and `render.triangles` what is
+drawn.
 `hive`'s client feeds it from the world: `ChunkCache` (`client/chunks.rs`) keeps
 each chunk's geometry in the mode of `ChunkDrawing` (`client/drawing.rs`):
 `Cubes` (one instance per non-air block, M3), `NaiveMesh` or `CullingMesh` (the
@@ -754,7 +772,9 @@ world of more than 8 chunks, as in the window). `Screenshot::collision_boxes`
 draws the collision boxes of the last tick (above), each where its move started,
 since `alpha` is 0. `Screenshot::save_status` adds the panel's group `save`
 with that line under it, and `Screenshot::game_status` the group `game` with
-that line. `Screenshot::wireframe` (`Wireframe`,
+that line. `Screenshot::frustum_culling` (`FrustumCulling`, re-exported by
+`hive`) says whether the chunks outside the view are left out, which does not
+change the picture. `Screenshot::wireframe` (`Wireframe`,
 re-exported by `hive`) is applied the same way, so the edges of the triangles
 (`on`) and the hidden ones (`x-ray`) are in a picture only when the spec says.
 A test renders one world in the three modes and finds the pictures equal within
@@ -816,12 +836,16 @@ way.
 
 **Benchmark.** `hive::benchmark(game, &Benchmark)` (`client` feature, desktop
 only; `client/benchmark.rs`) is the window loop of `run` with vsync, hot reload
-and the panel off and no keyboard or mouse input to the game, in a window
+and the panel off and no keyboard or mouse input to the game, with the frustum
+culling of `Benchmark::frustum_culling` (`Off` gives the run to measure the
+culling against), in a window
 without decorations of `size` physical pixels. It closes by itself after
 `skip_ticks + ticks` ticks and returns a `BenchmarkReport` of the frames drawn
 after the skipped ticks (a frame's time is the gap to the next redraw): mean,
-median, 99th percentile, maximum, the frames over `budget` and the five slowest
-with their tick and the timing metrics recorded in them. Its `Display` is the report as text. A window that does not
+median, 99th percentile, maximum, the frames over `budget`, the average per
+frame of every timing and gauge recorded (a frame without one counts as zero;
+`frame` itself is left out) and the five slowest with their tick and the timing
+metrics recorded in them. Its `Display` is the report as text. A window that does not
 have the size when the skipped ticks end is `RunError::WindowSize`; one closed
 before the end, or hidden or resized while frames are measured, is
 `RunError::Interrupted`; on the web the call is `RunError::Unsupported`.
@@ -1018,7 +1042,8 @@ run their tests under Miri.
   `flight.rs` plays, records and reads camera flights;
   the one in `assets/flights/default.flight` is what F plays and `--benchmark`
   flies, the engine's frame-time benchmark, and `--benchmark vertical` flies
-  one computed there, down through the ground and up into the sky.
+  one computed there, down through the ground and up into the sky; `--no-culling`
+  after either measures the same flight with every chunk drawn.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): its launcher, the
   program, which plays the game as a module. `main.rs` picks `desktop.rs` or,
   on the web, `page.rs`, which fetches the module beside the page
