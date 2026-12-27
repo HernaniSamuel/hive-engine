@@ -40,7 +40,9 @@
 //!   `Wireframe::XRay` also the edges of the faces hidden behind others, in
 //!   grey (a second draw of the same geometry after the fill, which tests
 //!   against the fill's depth for what is farther); `textures` shows the block
-//!   textures (on by default). `RenderSettings` implements
+//!   textures (on by default); `frustum_culling` (on by default) leaves out of
+//!   the draw the chunks wholly outside the camera's view, without changing
+//!   the picture. `RenderSettings` implements
 //!   [`Settings`](hive_diagnostics::Settings) under the name `render`.
 //!   [`Offscreen::apply_settings`] takes the same struct (`vsync` means
 //!   nothing there).
@@ -60,6 +62,12 @@
 //!   changes, and frees them when the origin leaves the scene or changes kind
 //!   of geometry. The camera is uploaded for every scene, with cubes or
 //!   without.
+//! - Frustum culling (`culling.rs`): each chunk's box, `size` blocks from its
+//!   origin, is tested against the five planes of the very matrix the shaders
+//!   get (left, right, bottom, top, near; there is no far plane), with a slack
+//!   for rounding, so that a box holding anything the GPU would show is never
+//!   left out. Cube chunks and mesh chunks alike; a chunk left out keeps its
+//!   buffers and is uploaded when it changes.
 //! - Boxes and the crosshair: the twelve edges of each [`SceneBox`] are 1 px
 //!   lines in its color, hidden where something is in front of them
 //!   (`lines.wgsl`). The crosshair ([`Scene::crosshair`]) is a plus in the
@@ -68,9 +76,9 @@
 //!   and under the debug UI.
 //! - Timings: `render` adds [`RENDER_ACQUIRE`], [`RENDER_SCENE`],
 //!   [`RENDER_UI`] and [`RENDER_SUBMIT`] to the `Metrics` it is given, in the
-//!   frame the caller has open, and sets the gauges [`RENDER_CHUNK_UPLOADS`]
-//!   and [`RENDER_TRIANGLES`]; the caller closes the frame, and times the
-//!   whole call itself.
+//!   frame the caller has open, and sets the gauges [`RENDER_CHUNK_UPLOADS`],
+//!   [`RENDER_TRIANGLES`], [`RENDER_CHUNKS`] and [`RENDER_CHUNKS_CULLED`];
+//!   the caller closes the frame, and times the whole call itself.
 //! - The egui painter: [`UiFrame`] is what egui produced for a frame (meshes,
 //!   texture changes, scale), and `render` draws it over the scene. egui is
 //!   re-exported as [`egui`], so the caller uses the version this crate was
@@ -110,8 +118,9 @@
 //!   quad (a [`ChunkMesh`](hive_mesh::ChunkMesh)'s or a cube's): geometry that
 //!   is not quads, such as block models, needs another way to find its edges.
 //! - It draws no shadows, specular light, more than one light, sky or
-//!   anti-aliasing, and does no culling of cubes or chunks: it draws every cube
-//!   and mesh it is given (frustum culling is phase 2). Its textures are the
+//!   anti-aliasing. It culls no loose cube, box or line, and no chunk hidden
+//!   behind others (occlusion culling): only chunks outside the view are left
+//!   out. Its textures are the
 //!   block faces' color only: no transparency, normal or roughness maps,
 //!   anisotropic filtering or animation, and it decodes no picture and makes no
 //!   mip level (`hive-assets` does). It does not read chunks or the block
@@ -152,6 +161,7 @@
 
 mod crosshair;
 mod cube;
+mod culling;
 mod depth;
 mod device;
 mod frame;
@@ -175,7 +185,8 @@ mod ui;
 
 pub use egui;
 pub use metrics::{
-    RENDER_ACQUIRE, RENDER_CHUNK_UPLOADS, RENDER_SCENE, RENDER_SUBMIT, RENDER_TRIANGLES, RENDER_UI,
+    RENDER_ACQUIRE, RENDER_CHUNK_UPLOADS, RENDER_CHUNKS, RENDER_CHUNKS_CULLED, RENDER_SCENE,
+    RENDER_SUBMIT, RENDER_TRIANGLES, RENDER_UI,
 };
 pub use offscreen::Offscreen;
 pub use renderer::{Presented, RenderError, Renderer};
@@ -183,7 +194,7 @@ pub use scene::{
     ChunkGeometry, CubeInstance, FOV_Y_FALLBACK, FOV_Y_RANGE, Scene, SceneBox, SceneCamera,
     SceneChunk, view_projection,
 };
-pub use settings::{RenderSettings, Wireframe};
+pub use settings::{FrustumCulling, RenderSettings, Wireframe};
 pub use shaders::{SHADER_FILES, ShaderError, ShaderFile};
 pub use surface::{SurfaceAction, SurfaceStatus, clamp_size, surface_action, surface_formats};
 pub use ui::UiFrame;

@@ -28,6 +28,48 @@ pub struct RenderSettings {
     /// shows its flat color, as a block without textures always does. On by
     /// default in every build profile.
     pub textures: bool,
+    /// Leave out of the draw the chunks wholly outside the camera's view. It
+    /// does not change the picture, only the work: it is a choice so that the
+    /// two can be compared. On by default in every build profile.
+    pub frustum_culling: FrustumCulling,
+}
+
+/// Whether the chunks outside the camera's view are drawn
+/// ([`RenderSettings::frustum_culling`]).
+///
+/// Culled chunks are still uploaded when they change, and the chunk borders
+/// are drawn for every chunk. Loose cubes, boxes and the crosshair are not
+/// culled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FrustumCulling {
+    /// A chunk whose box is wholly outside the view is not drawn.
+    #[default]
+    On,
+    /// Every chunk with something to draw is drawn.
+    Off,
+}
+
+impl FrustumCulling {
+    /// The names the panel lists, in the order of [`FrustumCulling::index`].
+    pub(crate) const NAMES: &'static [&'static str] = &["on", "off"];
+
+    /// The position in [`FrustumCulling::NAMES`].
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::On => 0,
+            Self::Off => 1,
+        }
+    }
+
+    /// The choice at `index` of [`FrustumCulling::NAMES`], or the default,
+    /// `On`, for an index out of range: a visitor may write any `usize`
+    /// (contract 4).
+    pub(crate) fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::Off,
+            _ => Self::On,
+        }
+    }
 }
 
 /// How the edges of the triangles are drawn over the scene's faces
@@ -80,13 +122,14 @@ impl Default for RenderSettings {
     /// borders on in a debug build, where they help while developing, and off
     /// in a release build, which a player runs. The wireframe off: a debug view
     /// turned on by hand, in every profile. Textures on: they are the picture
-    /// the game declared.
+    /// the game declared. Frustum culling on: the same picture for less work.
     fn default() -> Self {
         Self {
             vsync: true,
             chunk_borders: cfg!(debug_assertions),
             wireframe: Wireframe::Off,
             textures: true,
+            frustum_culling: FrustumCulling::On,
         }
     }
 }
@@ -103,6 +146,11 @@ impl Settings for RenderSettings {
         visitor.choice("wireframe", Wireframe::NAMES, &mut selected);
         self.wireframe = Wireframe::from_index(selected);
         visitor.toggle("textures", &mut self.textures);
+        let mut selected = self.frustum_culling.index();
+        // Not `culling`: the group `chunks` has a drawing of that name, about
+        // the faces between blocks.
+        visitor.choice("frustum culling", FrustumCulling::NAMES, &mut selected);
+        self.frustum_culling = FrustumCulling::from_index(selected);
     }
 }
 
@@ -162,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_are_named_render_and_list_their_toggles_and_the_wireframe_choice() {
+    fn the_settings_are_named_render_and_list_their_toggles_and_their_choices() {
         let mut settings = RenderSettings::default();
         assert_eq!(settings.name(), "render");
         let mut fields = Fields::default();
@@ -177,7 +225,10 @@ mod tests {
         );
         assert_eq!(
             fields.choices,
-            [("wireframe", &["off", "on", "x-ray"][..], 0)]
+            [
+                ("wireframe", &["off", "on", "x-ray"][..], 0),
+                ("frustum culling", &["on", "off"][..], 0)
+            ]
         );
         assert_eq!(fields.others, 0);
     }
@@ -234,6 +285,42 @@ mod tests {
         assert_eq!(settings.wireframe, Wireframe::On);
         settings.visit(&mut Pick(2));
         assert_eq!(settings.wireframe, Wireframe::XRay);
+    }
+
+    #[test]
+    fn frustum_culling_is_on_by_default_and_its_names_round_trip() {
+        assert_eq!(
+            RenderSettings::default().frustum_culling,
+            FrustumCulling::On
+        );
+        for (index, name) in FrustumCulling::NAMES.iter().enumerate() {
+            assert_eq!(FrustumCulling::from_index(index).index(), index, "{name}");
+        }
+        assert_eq!(FrustumCulling::from_index(1), FrustumCulling::Off);
+        assert_eq!(FrustumCulling::from_index(2), FrustumCulling::On);
+        assert_eq!(FrustumCulling::from_index(usize::MAX), FrustumCulling::On);
+    }
+
+    #[test]
+    fn a_visitor_choosing_off_on_the_frustum_culling_field_turns_it_off() {
+        struct Pick(&'static str, usize);
+        impl SettingsVisitor for Pick {
+            fn toggle(&mut self, _: &'static str, _: &mut bool) {}
+            fn quality(&mut self, _: &'static str, _: &mut hive_diagnostics::Quality) {}
+            fn budget(&mut self, _: hive_diagnostics::Metric, _: &mut std::time::Duration) {}
+            fn choice(&mut self, label: &'static str, _: &'static [&'static str], i: &mut usize) {
+                if label == self.0 {
+                    *i = self.1;
+                }
+            }
+            fn slider(&mut self, _: &Slider, _: &mut f32) {}
+        }
+        let mut settings = RenderSettings::default();
+        settings.visit(&mut Pick("frustum culling", 1));
+        assert_eq!(settings.frustum_culling, FrustumCulling::Off);
+        assert_eq!(settings.wireframe, Wireframe::Off);
+        settings.visit(&mut Pick("frustum culling", 0));
+        assert_eq!(settings.frustum_culling, FrustumCulling::On);
     }
 
     #[test]

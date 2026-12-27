@@ -190,7 +190,7 @@ second one (shadows) keeps a list per view instead.
     when there is nothing under it, as `slowest:` is.
 
 ## 2. perf(render): draw only the chunks in view
-- Status: todo
+- Status: done
 - Changes: `hive-render` (`culling.rs` new; `settings.rs` with `On` and `Off`;
   `frame.rs`, `cube.rs`, `mesh.rs`, `scene.rs` docs, `metrics.rs`, `renderer.rs`,
   `offscreen.rs`, and `lib.rs`, whose docs say it does no culling);
@@ -208,6 +208,29 @@ second one (shadows) keeps a list per view instead.
   time. The gauges add up. A chunk that changes while out of view uploads in that
   frame, not in the one that sees it. The setting's index and its field on the
   panel.
+- Decisions:
+  - `Culler` has only `mode` in this step; `last` comes with `Frozen`, which
+    uses it. `frame` already takes `&mut self`, as the design says, so that
+    step 3 changes no caller.
+  - `ChunkCounts` (drawn and culled, in `culling.rs`) holds the one rule for
+    "drawn": `decide` returns it and counts it, so the two painters cannot count
+    differently. Each painter keeps its own, set by `prepare`, and `frame.rs`
+    adds the two.
+  - `Frustum::new` and the slack are as in the design; the slack is the
+    constant `SLACK`, written `1.0 / 1_048_576.0` to need no cast.
+  - The GPU tests are in `culling.rs`, not in a painter's module, since they
+    cover both painters. The grid is 3×3×3 chunks of 32 with a block in each of
+    their eight corners (so a box culled wrongly loses pixels), seen at 128×128
+    from off the middle of the middle chunk, every 30 degrees of yaw at five
+    pitches. An empty chunk beside the grid pins that it is in neither gauge.
+  - The test of points uses a linear congruential sequence (no new dependency),
+    puts two points in three on the edges of the view, where rounding decides,
+    and checks boxes of 1, 8 and 32 blocks, both the one of the grid and the one
+    with the point on its upper faces. It asserts that over 20 000 points were
+    inside, so that it cannot pass by testing nothing.
+  - Test chunks whose cubes lay outside their box got one that holds them: the
+    cube tests' chunk is now 128 blocks at (−64, −64, −64), for its longest row,
+    and the cube chunk of the triangle gauge's test is at (−16, −16, −32).
 
 ## 3. feat(render): freeze the culled view
 - Status: todo

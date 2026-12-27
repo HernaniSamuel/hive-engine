@@ -9,6 +9,7 @@ use wgpu::rwh::HasDisplayHandle;
 
 use crate::crosshair::CrosshairPainter;
 use crate::cube::CubePainter;
+use crate::culling::Culler;
 use crate::depth::DepthBuffer;
 use crate::device::Gpu;
 use crate::frame::{FrameTarget, Painters, encode_frame};
@@ -119,6 +120,8 @@ pub struct Renderer {
     lines: LinePainter,
     crosshair: CrosshairPainter,
     textures: BlockTextureGroup,
+    /// Chooses the chunks each frame draws.
+    culler: Culler,
     /// The scene pass's depth buffer, the size of the surface texture drawn
     /// last; made again when that changes.
     depth: Option<DepthBuffer>,
@@ -207,6 +210,7 @@ impl Renderer {
             lines,
             crosshair,
             textures,
+            culler: Culler::default(),
             depth: None,
             gpu,
             format,
@@ -273,14 +277,16 @@ impl Renderer {
     }
 
     /// Applies `settings`: reconfigures the surface when the present mode they
-    /// ask for is not the one it has, turns the chunk borders and the block
-    /// textures on or off and chooses how the faces' edges are drawn
-    /// ([`RenderSettings::wireframe`]) for the frames after this call. Until
+    /// ask for is not the one it has, turns the chunk borders, the block
+    /// textures and frustum culling on or off and chooses how the faces' edges
+    /// are drawn ([`RenderSettings::wireframe`]) for the frames after this
+    /// call. Until
     /// called, the renderer runs with [`RenderSettings::default`].
     pub fn apply_settings(&mut self, settings: &RenderSettings) {
         self.lines.set_borders_enabled(settings.chunk_borders);
         self.cubes.set_wireframe(settings.wireframe);
         self.meshes.set_wireframe(settings.wireframe);
+        self.culler.set_mode(settings.frustum_culling);
         self.textures
             .set_enabled(&self.gpu.queue, settings.textures);
         let mode = present_mode(settings.vsync);
@@ -324,6 +330,7 @@ impl Renderer {
                 lines: &mut self.lines,
                 crosshair: &mut self.crosshair,
                 textures: &self.textures,
+                culler: &mut self.culler,
                 ui: &mut self.painter,
             },
             self.ui_format,
@@ -339,8 +346,8 @@ impl Renderer {
     ///
     /// The time of its parts is added to `metrics`, in the frame the caller
     /// has open: `render.acquire` (the surface texture, where a vsynced
-    /// present waits), `render.scene`, the gauges `render.chunk_uploads` and
-    /// `render.triangles`,
+    /// present waits), `render.scene`, the gauges `render.chunk_uploads`,
+    /// `render.triangles`, `render.chunks` and `render.chunks_culled`,
     /// `render.ui` (only when `ui` is given) and `render.submit`. A skipped
     /// frame records what it did.
     ///
@@ -497,6 +504,7 @@ impl Renderer {
                 lines: &mut self.lines,
                 crosshair: &mut self.crosshair,
                 textures: &self.textures,
+                culler: &mut self.culler,
                 ui: &mut self.painter,
             },
             &target,

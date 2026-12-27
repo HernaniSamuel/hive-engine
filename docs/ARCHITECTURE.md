@@ -563,6 +563,21 @@ count) at upload. A chunk that changes kind of geometry at one origin is
 uploaded by one painter and freed by the other. The gauge `render.chunk_uploads`
 is the number of uploads in the frame (of either kind) and `render.triangles`
 the triangles the scene pass's fill draws (12 a cube, `indices / 3` a mesh).
+With `RenderSettings::frustum_culling` `On` (the default; a choice of the panel,
+not one of the settings a game asks for) the chunks, of cubes or of meshes,
+whose box is wholly outside the camera's view are not drawn (`culling.rs`): a
+`SceneChunk` promises that its geometry lies inside the box of `size` blocks at
+`origin`. The box is tested against the left, right, bottom, top and near planes
+(there is no far one) of the same matrix the shaders get, computed once a frame,
+with a slack of 2^-20 of the terms' absolute sum, so that rounding never leaves
+out something the GPU would show; a box outside the view but outside no single
+plane, near a corner, is drawn. A chunk left out keeps its buffers and is still
+uploaded when it changes, so turning uploads nothing. The draw order does not
+change, so the picture is the same to the byte. Loose cubes, boxes, the
+crosshair and the chunk borders are not culled. The gauges `render.chunks` and
+`render.chunks_culled` count the chunks with something to draw that were drawn
+and left out (an empty one is in neither), and `render.triangles` what is
+drawn.
 `hive`'s client feeds it from the world: `ChunkCache` (`client/chunks.rs`) keeps
 each chunk's geometry in the mode of `ChunkDrawing` (`client/drawing.rs`):
 `Cubes` (one instance per non-air block, M3), `NaiveMesh` or `CullingMesh` (the

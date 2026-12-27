@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 use hive_mesh::{ChunkMesh, MeshVertex};
 
 use crate::cube::{ChunkPlan, PipelineKind, Pipelines, plan_chunks};
+use crate::culling::{ChunkCounts, Frustum};
 use crate::scene::{ChunkGeometry, SceneChunk};
 use crate::settings::Wireframe;
 use crate::shaders::{MESH_SOURCE, create_module};
@@ -56,6 +57,13 @@ struct MeshBuffer {
     /// Indices to draw; may be less than the index buffer holds, and is 0 for
     /// a chunk whose mesh is empty.
     index_count: u32,
+    /// The `SceneChunk::size` this mesh was uploaded with: the edge of the box
+    /// it lies in.
+    size: u32,
+    /// Whether this frame draws the chunk: it has a mesh and the view sees it.
+    /// Set by `prepare`; the draws, the origins and the counts read nothing
+    /// else.
+    visible: bool,
 }
 
 /// The two buffers of a chunk's mesh.
@@ -92,6 +100,8 @@ pub(crate) struct MeshPainter {
     /// The chunks' buffers by origin: the scene's last, in origin order (a
     /// fixed draw order, ADR 0004).
     chunks: BTreeMap<[i64; 3], MeshBuffer>,
+    /// The chunks drawn and left out in the frame, set by `prepare`.
+    in_view: ChunkCounts,
 }
 
 impl MeshPainter {
@@ -129,6 +139,7 @@ impl MeshPainter {
             origins,
             scratch: Vec::new(),
             chunks: BTreeMap::new(),
+            in_view: ChunkCounts::default(),
         }
     }
 
@@ -160,9 +171,10 @@ impl MeshPainter {
     }
 
     /// Uploads the meshes of the `chunks` whose version changed, frees the
-    /// buffers of chunks that no longer carry a mesh, and writes the origins
-    /// of the chunks to draw. What [`paint`](Self::paint) then draws. Returns
-    /// how many chunks were uploaded.
+    /// buffers of chunks that no longer carry a mesh, chooses the chunks to
+    /// draw (those `frustum` sees, or all of them with none) and writes their
+    /// origins. What [`paint`](Self::paint) then draws. Returns how many chunks
+    /// were uploaded.
     ///
     /// # Panics
     ///
@@ -173,6 +185,7 @@ impl MeshPainter {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         chunks: &[SceneChunk<'_>],
+        frustum: Option<&Frustum>,
     ) -> u32 {
         let ChunkPlan { upload, free } = plan_chunks(
             chunks,
@@ -187,13 +200,19 @@ impl MeshPainter {
             self.upload_chunk(device, queue, &chunks[index]);
         }
 
-        // The draw order is the map's, and `paint` skips the chunks with
-        // nothing to draw, so the origins are those of the chunks it draws.
+        let mut in_view = ChunkCounts::default();
+        for (&origin, chunk) in &mut self.chunks {
+            chunk.visible = in_view.decide(frustum, origin, chunk.size, chunk.index_count > 0);
+        }
+        self.in_view = in_view;
+
+        // The draw order is the map's, and `paint` draws the visible chunks,
+        // so the origins are those of the chunks it draws.
         self.scratch.clear();
         self.scratch.extend(
             self.chunks
                 .iter()
-                .filter(|(_, chunk)| chunk.index_count > 0)
+                .filter(|(_, chunk)| chunk.visible)
                 .map(|(origin, _)| origin.map(|c| c as f32)),
         );
         if !self.scratch.is_empty() {
@@ -224,8 +243,11 @@ impl MeshPainter {
             version: chunk.version,
             gpu: None,
             index_count: 0,
+            size: chunk.size,
+            visible: false,
         });
         stored.version = chunk.version;
+        stored.size = chunk.size;
         stored.index_count = u32::try_from(mesh.indices.len()).unwrap_or(u32::MAX);
         if mesh.is_empty() {
             return;
@@ -252,12 +274,17 @@ impl MeshPainter {
         queue.write_buffer(&gpu.indices.buffer, 0, index_bytes);
     }
 
+    /// The chunks of meshes [`paint`](Self::paint) draws and leaves out.
+    pub(crate) fn in_view(&self) -> ChunkCounts {
+        self.in_view
+    }
+
     /// Triangles [`paint`](Self::paint) draws: a third of the indices of the
-    /// meshes it has.
+    /// visible meshes.
     pub(crate) fn triangles(&self) -> u64 {
         self.chunks
             .values()
-            .filter(|chunk| chunk.gpu.is_some())
+            .filter(|chunk| chunk.visible)
             .map(|chunk| u64::from(chunk.index_count) / 3)
             .sum()
     }
@@ -294,7 +321,7 @@ impl MeshPainter {
         }
     }
 
-    /// One `draw_indexed` a chunk that has something to draw, with `pipeline`.
+    /// One `draw_indexed` a visible chunk, with `pipeline`.
     fn draw(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -303,11 +330,9 @@ impl MeshPainter {
         pipeline: &wgpu::RenderPipeline,
     ) {
         let mut instance = 0_u32;
-        for chunk in self.chunks.values() {
+        for chunk in self.chunks.values().filter(|chunk| chunk.visible) {
+            // A visible chunk has indices, and so buffers.
             let Some(gpu) = &chunk.gpu else { continue };
-            if chunk.index_count == 0 {
-                continue;
-            }
             // The first chunk drawn sets the pipeline and the buffers every
             // draw shares.
             if instance == 0 {
@@ -821,7 +846,8 @@ mod tests {
         let chunks = [
             with(ORIGIN, 1, &two),
             SceneChunk {
-                origin: [32, 0, 0],
+                // A box that holds the cubes, which are in view.
+                origin: [-16, -16, -32],
                 size: 32,
                 version: 1,
                 geometry: ChunkGeometry::Cubes(&chunk_cubes),

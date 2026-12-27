@@ -14,8 +14,11 @@
 
 use std::collections::BTreeMap;
 
+use glam::Mat4;
+
+use crate::culling::{ChunkCounts, Frustum};
 use crate::depth::DEPTH_FORMAT;
-use crate::scene::{ChunkGeometry, CubeInstance, SceneCamera, SceneChunk, view_projection};
+use crate::scene::{ChunkGeometry, CubeInstance, SceneChunk};
 use crate::settings::Wireframe;
 use crate::shaders::{CUBE_SOURCE, create_module};
 use crate::textures::BlockTextureGroup;
@@ -44,6 +47,12 @@ struct ChunkBuffer {
     instances: Option<GrowBuffer>,
     /// Cubes to draw; may be less than the buffer holds.
     count: u32,
+    /// The `SceneChunk::size` these cubes were uploaded with: the edge of the
+    /// box they lie in.
+    size: u32,
+    /// Whether this frame draws the chunk: it has cubes and the view sees it.
+    /// Set by `prepare`; the draw and the counts read nothing else.
+    visible: bool,
 }
 
 /// What to do with the chunk buffers for a scene, decided before any GPU call.
@@ -232,6 +241,8 @@ pub(crate) struct CubePainter {
     /// The chunks' buffers by origin: the scene's last, in `ChunkPos` order of
     /// their origins (a fixed draw order, ADR 0004).
     chunks: BTreeMap<[i64; 3], ChunkBuffer>,
+    /// The chunks drawn and left out in the frame, set by `prepare`.
+    in_view: ChunkCounts,
 }
 
 impl CubePainter {
@@ -299,6 +310,7 @@ impl CubePainter {
             instances,
             count: 0,
             chunks: BTreeMap::new(),
+            in_view: ChunkCounts::default(),
         }
     }
 
@@ -341,24 +353,27 @@ impl CubePainter {
         self.wireframe = wireframe;
     }
 
-    /// Uploads the camera for a target of `size` pixels (for every scene, with
+    /// Uploads the camera's matrix `view_projection` (for every scene, with
     /// or without cubes: the lines of the frame read it too), the loose
     /// `cubes`, and the cubes of the `chunks` whose version changed; frees the
-    /// buffers of chunks the scene no longer has. What
+    /// buffers of chunks the scene no longer has; and chooses the chunks to
+    /// draw, those `frustum` sees, or all of them with none. What
     /// [`paint`](Self::paint) then draws. Returns how many chunks were
     /// uploaded.
     pub(crate) fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        camera: &SceneCamera,
+        view_projection: &Mat4,
         cubes: &[CubeInstance],
         chunks: &[SceneChunk<'_>],
-        size: (u32, u32),
+        frustum: Option<&Frustum>,
     ) -> u32 {
-        let aspect = size.0 as f32 / size.1 as f32;
-        let matrix = view_projection(camera, aspect);
-        queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&matrix.to_cols_array()));
+        queue.write_buffer(
+            &self.camera,
+            0,
+            bytemuck::bytes_of(&view_projection.to_cols_array()),
+        );
 
         self.count = 0;
         if !cubes.is_empty() {
@@ -380,6 +395,11 @@ impl CubePainter {
         for &index in &plan.upload {
             self.upload_chunk(device, queue, &chunks[index]);
         }
+        let mut in_view = ChunkCounts::default();
+        for (&origin, chunk) in &mut self.chunks {
+            chunk.visible = in_view.decide(frustum, origin, chunk.size, chunk.count > 0);
+        }
+        self.in_view = in_view;
         // A chunk buffer is written once per upload, so the plan's length is
         // the frame's count, however many chunks were drawn.
         u32::try_from(plan.upload.len()).unwrap_or(u32::MAX)
@@ -395,8 +415,11 @@ impl CubePainter {
             version: chunk.version,
             instances: None,
             count: 0,
+            size: chunk.size,
+            visible: false,
         });
         stored.version = chunk.version;
+        stored.size = chunk.size;
         stored.count = instance_count(cubes);
         if cubes.is_empty() {
             return;
@@ -420,12 +443,18 @@ impl CubePainter {
         self.chunks.len()
     }
 
-    /// Triangles [`paint`](Self::paint) draws: 12 a cube, loose or in a chunk.
+    /// The chunks of cubes [`paint`](Self::paint) draws and leaves out.
+    pub(crate) fn in_view(&self) -> ChunkCounts {
+        self.in_view
+    }
+
+    /// Triangles [`paint`](Self::paint) draws: 12 a cube, loose or in a chunk
+    /// drawn.
     pub(crate) fn triangles(&self) -> u64 {
         let in_chunks: u64 = self
             .chunks
             .values()
-            .filter(|chunk| chunk.instances.is_some())
+            .filter(|chunk| chunk.visible)
             .map(|chunk| u64::from(chunk.count))
             .sum();
         (u64::from(self.count) + in_chunks) * TRIANGLES_PER_CUBE
@@ -448,7 +477,7 @@ impl CubePainter {
         }
     }
 
-    /// The draw calls for the loose cubes and every chunk's cubes with
+    /// The draw calls for the loose cubes and the visible chunks' cubes with
     /// `pipeline`.
     fn draw(
         &self,
@@ -470,8 +499,8 @@ impl CubePainter {
             pass.set_vertex_buffer(0, self.instances.buffer.slice(..));
             pass.draw(0..VERTICES_PER_CUBE, 0..self.count);
         }
-        for chunk in self.chunks.values() {
-            if let (Some(instances), true) = (&chunk.instances, chunk.count > 0) {
+        for chunk in self.chunks.values().filter(|chunk| chunk.visible) {
+            if let Some(instances) = &chunk.instances {
                 bind(pass);
                 pass.set_vertex_buffer(0, instances.buffer.slice(..));
                 pass.draw(0..VERTICES_PER_CUBE, 0..chunk.count);
@@ -562,7 +591,7 @@ mod tests {
         CLEAR_BYTES, assert_all_pixels_near, clear_color, gauge, linear_to_srgb_byte, offscreen,
         origin_camera, read, render_frame, set_wireframe, srgb_to_linear,
     };
-    use crate::{Scene, test_support};
+    use crate::{Scene, SceneCamera, test_support};
 
     const WIDTH: u32 = 64;
     const HEIGHT: u32 = 64;
@@ -1049,8 +1078,10 @@ mod tests {
     /// A chunk of `cubes` at a fixed origin, as the version says.
     fn with(version: u64, cubes: &[CubeInstance]) -> SceneChunk<'_> {
         SceneChunk {
-            origin: [0, 0, -32],
-            size: 32,
+            // A box that holds the cubes of these tests, the longest row
+            // included.
+            origin: [-64, -64, -64],
+            size: 128,
             version,
             geometry: ChunkGeometry::Cubes(cubes),
         }
