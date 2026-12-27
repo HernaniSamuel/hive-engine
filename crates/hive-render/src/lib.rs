@@ -14,7 +14,8 @@
 //!
 //! - [`Renderer::new`]: creates the wgpu instance, the surface of a window,
 //!   the adapter and the device, and configures the surface
-//!   (`wgpu::Limits::default()`, no optional features, the present mode of
+//!   (`wgpu::Limits::default()`, no optional feature but timestamp queries
+//!   where the adapter has them, the present mode of
 //!   [`RenderSettings::default`]: `Fifo`).
 //! - [`Renderer::resize`] and [`Renderer::render`]: one frame is one
 //!   `render(scene, ui, metrics)`; it recovers from an outdated or lost
@@ -80,6 +81,13 @@
 //!   frame the caller has open, and sets the gauges [`RENDER_CHUNK_UPLOADS`],
 //!   [`RENDER_TRIANGLES`], [`RENDER_CHUNKS`] and [`RENDER_CHUNKS_CULLED`];
 //!   the caller closes the frame, and times the whole call itself.
+//! - GPU times (ADR 0041): where the adapter has `TIMESTAMP_QUERY`, each pass
+//!   is timed by the GPU and recorded as [`GPU_SCENE`] and [`GPU_UI`]. A result
+//!   is recorded by a later `render` than the frame it measures, one frame's a
+//!   call, and up to 8 frames can be on their way (more are not measured). In a
+//!   window nothing waits for them; [`Offscreen`] first waits for the render
+//!   before, so that the second render has the first's times. Without the
+//!   feature the metrics are absent and the picture is the same.
 //! - The egui painter: [`UiFrame`] is what egui produced for a frame (meshes,
 //!   texture changes, scale), and `render` draws it over the scene. egui is
 //!   re-exported as [`egui`], so the caller uses the version this crate was
@@ -107,6 +115,8 @@
 //!   anything that gives raw window and display handles (winit's `Window`
 //!   does, on desktop and on the web), and the sizes in physical pixels. Both
 //!   differences between native and web belong to `hive-platform`.
+//! - It depends on no optional feature of the device to draw: timestamp
+//!   queries only observe.
 //! - It does not recover from a lost device: [`RenderError::DeviceLost`] is
 //!   fatal. Recreating the device and its resources waits for the render graph
 //!   (phase 3), when passes own GPU resources.
@@ -166,6 +176,7 @@ mod culling;
 mod depth;
 mod device;
 mod frame;
+mod gpu_timer;
 mod lines;
 mod mesh;
 mod metrics;
@@ -186,8 +197,8 @@ mod ui;
 
 pub use egui;
 pub use metrics::{
-    RENDER_ACQUIRE, RENDER_CHUNK_UPLOADS, RENDER_CHUNKS, RENDER_CHUNKS_CULLED, RENDER_SCENE,
-    RENDER_SUBMIT, RENDER_TRIANGLES, RENDER_UI,
+    GPU_SCENE, GPU_UI, RENDER_ACQUIRE, RENDER_CHUNK_UPLOADS, RENDER_CHUNKS, RENDER_CHUNKS_CULLED,
+    RENDER_SCENE, RENDER_SUBMIT, RENDER_TRIANGLES, RENDER_UI,
 };
 pub use offscreen::Offscreen;
 pub use renderer::{Presented, RenderError, Renderer};

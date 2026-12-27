@@ -349,7 +349,9 @@ impl Renderer {
     /// present waits), `render.scene`, the gauges `render.chunk_uploads`,
     /// `render.triangles`, `render.chunks` and `render.chunks_culled`,
     /// `render.ui` (only when `ui` is given) and `render.submit`. A skipped
-    /// frame records what it did.
+    /// frame records what it did. Where the device has timestamp queries, the
+    /// GPU's times of an earlier frame, `gpu.scene` and `gpu.ui`, are recorded
+    /// too once they arrive (ADR 0041).
     ///
     /// An outdated or lost surface is recovered here, and that frame is
     /// skipped; the caller keeps calling once per frame.
@@ -497,7 +499,7 @@ impl Renderer {
             size,
         };
         let commands = encode_frame(
-            &self.gpu,
+            &mut self.gpu,
             &mut Painters {
                 cubes: &mut self.cubes,
                 meshes: &mut self.meshes,
@@ -516,5 +518,10 @@ impl Renderer {
         self.gpu.queue.submit([commands]);
         self.gpu.queue.present(texture);
         metrics.record(RENDER_SUBMIT, stopwatch.elapsed());
+        // Nothing polls here: a later submit runs the callback on native, the
+        // browser does on the web.
+        if let Some(timer) = &mut self.gpu.timer {
+            timer.map();
+        }
     }
 }

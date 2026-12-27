@@ -27,6 +27,11 @@ use crate::{Game, Tick, TickRate};
 /// How many of the slowest frames a report lists.
 const SLOWEST: usize = 5;
 
+/// The start of the name of a time the GPU measured (`hive-render`'s
+/// `gpu.scene` and `gpu.ui`, and the passes to come), which is that of an
+/// earlier frame than the one it is recorded in (ADR 0041).
+const GPU_PREFIX: &str = "gpu.";
+
 /// What [`benchmark`] runs and what it measures against.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Benchmark {
@@ -74,13 +79,33 @@ pub struct BenchmarkReport {
     /// its sum over the counted frames divided by their number, truncated to
     /// the nanosecond, so that a frame without it counts as zero. The metric
     /// `frame` is left out, as in [`SlowFrame::timings`], which also says how
-    /// the others overlap.
+    /// the others overlap, and so are the GPU's times
+    /// ([`BenchmarkReport::gpu`]).
     pub timings: Vec<(&'static str, Duration)>,
     /// Each gauge set in a counted frame, by name, in name order, averaged as
     /// [`BenchmarkReport::timings`] is.
     pub gauges: Vec<(&'static str, f64)>,
+    /// The GPU's times (`gpu.scene`, `gpu.ui`), by name, in name order: none
+    /// where the device has no timestamp queries (ADR 0041). A time arrives
+    /// some frames after the one it measures, so these are those recorded in
+    /// the counted frames: the first may be of skipped frames, and those of
+    /// the last are missing.
+    pub gpu: Vec<GpuAverage>,
     /// The slowest frames, at most five, slowest first.
     pub slowest: Vec<SlowFrame>,
+}
+
+/// The mean of one of the GPU's times in a [`BenchmarkReport`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuAverage {
+    /// The metric's name.
+    pub name: &'static str,
+    /// Its sum divided by [`GpuAverage::frames`], truncated to the nanosecond:
+    /// unlike [`BenchmarkReport::timings`], a frame without it does not count
+    /// as zero.
+    pub mean: Duration,
+    /// How many counted frames recorded it.
+    pub frames: usize,
 }
 
 /// One of the slowest frames of a [`BenchmarkReport`].
@@ -97,7 +122,8 @@ pub struct SlowFrame {
     /// They overlap and do not add up to `time`: `frame.work` holds all the
     /// loop did (what `time` has beyond it passed outside the frame's work),
     /// `render` holds the `render.*`, and `worldgen`, `audio.mix` and, in a
-    /// streamed world, `mesh` are work of other threads.
+    /// streamed world, `mesh` are work of other threads. The GPU's times are
+    /// not here: they are of an earlier frame.
     pub timings: Vec<(&'static str, Duration)>,
 }
 
@@ -108,14 +134,18 @@ pub struct SlowFrame {
 struct Totals {
     timings: BTreeMap<&'static str, Duration>,
     gauges: BTreeMap<&'static str, u64>,
+    /// The sum of each GPU time and how many frames recorded it.
+    gpu: BTreeMap<&'static str, (Duration, u32)>,
 }
 
 impl Totals {
-    /// Adds one counted frame's metrics.
+    /// Adds one counted frame's metrics. `gpu` holds its GPU times, which are
+    /// not in `timings`.
     fn add(
         &mut self,
         timings: &[(&'static str, Duration)],
         gauges: impl IntoIterator<Item = (&'static str, u64)>,
+        gpu: &[(&'static str, Duration)],
     ) {
         for &(name, time) in timings {
             let sum = self.timings.entry(name).or_default();
@@ -124,6 +154,11 @@ impl Totals {
         for (name, value) in gauges {
             let sum = self.gauges.entry(name).or_default();
             *sum = sum.saturating_add(value);
+        }
+        for &(name, time) in gpu {
+            let (sum, frames) = self.gpu.entry(name).or_default();
+            *sum = sum.saturating_add(time);
+            *frames = frames.saturating_add(1);
         }
     }
 }
@@ -166,6 +201,16 @@ impl BenchmarkReport {
             .iter()
             .map(|(&name, &sum)| (name, sum as f64 / f64::from(frames)))
             .collect();
+        let gpu = totals
+            .gpu
+            .iter()
+            .map(|(&name, &(sum, frames))| GpuAverage {
+                name,
+                // An entry is made by a frame that recorded it: not zero.
+                mean: sum / frames,
+                frames: frames as usize,
+            })
+            .collect();
         Self {
             frames: count,
             // A mean of `Duration`s is no longer than the longest, which
@@ -178,6 +223,7 @@ impl BenchmarkReport {
             over_budget,
             timings,
             gauges,
+            gpu,
             slowest,
         }
     }
@@ -207,6 +253,13 @@ impl fmt::Display for BenchmarkReport {
         }
         for (name, value) in &self.gauges {
             writeln!(f, "  {name} {value:.2}")?;
+        }
+        if !self.gpu.is_empty() {
+            writeln!(f, "average on the GPU:")?;
+            for GpuAverage { name, mean, frames } in &self.gpu {
+                let millis = mean.as_secs_f64() * 1e3;
+                writeln!(f, "  {name} {millis:.4} ms over {frames} frames")?;
+            }
         }
         write!(f, "slowest:")?;
         for frame in &self.slowest {
@@ -295,16 +348,17 @@ impl BenchmarkRun {
             && ran.0 > self.skip_ticks
         {
             // Without `frame`, which is recorded in the frame after the one it
-            // measures: here it would be the time of the frame before.
-            let mut timings: Vec<_> = metrics
+            // measures: here it would be the time of the frame before. The
+            // GPU's times are of earlier frames too, so they are kept apart.
+            let (gpu, mut timings): (Vec<_>, Vec<_>) = metrics
                 .last_frame()
                 .filter(|&(metric, _)| metric != FRAME)
                 .map(|(metric, time)| (metric.name(), time))
-                .collect();
+                .partition(|(name, _)| name.starts_with(GPU_PREFIX));
             let gauges = metrics
                 .last_frame_gauges()
                 .map(|(metric, value)| (metric.name(), value));
-            self.totals.add(&timings, gauges);
+            self.totals.add(&timings, gauges, &gpu);
             timings.sort_by_key(|&(_, time)| std::cmp::Reverse(time));
             self.frames.push(SlowFrame {
                 tick: ran,
@@ -480,7 +534,7 @@ mod tests {
             (ms(0), ms(0), ms(0), ms(0))
         );
         assert!(none.slowest.is_empty());
-        assert!(none.timings.is_empty() && none.gauges.is_empty());
+        assert!(none.timings.is_empty() && none.gauges.is_empty() && none.gpu.is_empty());
     }
 
     #[test]
@@ -597,6 +651,52 @@ mod tests {
     }
 
     #[test]
+    fn gpu_times_are_averaged_over_the_frames_that_have_them_and_left_out_of_the_slowest() {
+        const SIM: Metric = Metric::new("sim");
+        const SCENE: Metric = Metric::new("gpu.scene");
+        const UI: Metric = Metric::new("gpu.ui");
+        let mut run = BenchmarkRun::new(&spec(0, 4));
+        let mut metrics = Metrics::new();
+        let mut now = Instant::now();
+        // What each of the four frames records.
+        let script: [&[_]; 4] = [
+            &[(SIM, ms(1))],
+            &[(SIM, ms(1)), (SCENE, ms(30)), (UI, ms(1))],
+            &[(SIM, ms(1))],
+            &[(SIM, ms(1)), (SCENE, ms(10))],
+        ];
+        for (tick, timings) in (1..).zip(script) {
+            assert!(!run.frame(now, Tick(tick), SIZE, &metrics).unwrap());
+            for &(metric, time) in timings {
+                metrics.record(metric, time);
+            }
+            now += ms(5);
+            metrics.end_frame(now);
+        }
+        assert!(run.frame(now, Tick(5), SIZE, &metrics).unwrap());
+        let report = run.report().expect("the run is over");
+        assert_eq!(
+            report.gpu,
+            [
+                GpuAverage {
+                    name: "gpu.scene",
+                    mean: ms(20),
+                    frames: 2,
+                },
+                GpuAverage {
+                    name: "gpu.ui",
+                    mean: ms(1),
+                    frames: 1,
+                },
+            ]
+        );
+        assert_eq!(report.timings, [("sim", ms(1))]);
+        for frame in &report.slowest {
+            assert_eq!(frame.timings, [("sim", ms(1))]);
+        }
+    }
+
+    #[test]
     fn the_window_must_have_the_size_when_the_skipped_ticks_end() {
         let mut run = BenchmarkRun::new(&spec(2, 3));
         let now = Instant::now();
@@ -638,8 +738,9 @@ mod tests {
         totals.add(
             &[("render.scene", Duration::from_micros(318))],
             [("render.chunks", 2000)],
+            &[("gpu.scene", Duration::from_micros(106))],
         );
-        totals.add(&[("mesh", ms(12))], [("render.chunks", 2)]);
+        totals.add(&[("mesh", ms(12))], [("render.chunks", 2)], &[]);
         let report = BenchmarkReport::new(&frames, &totals, budget);
         assert_eq!(
             report.to_string(),
@@ -653,6 +754,8 @@ mod tests {
              mesh 4.0000 ms\n  \
              render.scene 0.1060 ms\n  \
              render.chunks 667.33\n\
+             average on the GPU:\n  \
+             gpu.scene 0.1060 ms over 1 frames\n\
              slowest:\n  \
              20.00 ms at tick 2: frame.work 19.00 ms, mesh 12.00 ms\n  \
              5.00 ms at tick 3\n  \

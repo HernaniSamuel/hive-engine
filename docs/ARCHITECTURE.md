@@ -124,7 +124,8 @@ Each is defined (in code, with docs) by the milestone listed.
    checked at compile time, recorded into the `Metrics` that the caller passes
    (no global recorder, ADR 0008), which keeps the mean and maximum over the
    last second. Optimization claims are backed by these numbers or by
-   benchmarks.
+   benchmarks. The GPU's times of the renderer's passes are metrics too
+   (`gpu.scene`, `gpu.ui`), where the device has timestamp queries (ADR 0041).
 6. **Game API** (`hive::Game`, from M0; `hive-api`, M12, ADR 0035: the trait
    `Game`, `Setup`, `World` over the trait `Host`, and their types, which `hive`
    implements and re-exports). What games may do,
@@ -686,6 +687,21 @@ constructor each, so they cannot draw differently;
 pass's CPU time (uploading the camera, the cubes, the meshes and the changed
 chunks, encoding) is the metric `render.scene`.
 
+**GPU times** (ADR 0041; `gpu_timer.rs`). The device is asked for
+`TIMESTAMP_QUERY` where the adapter offers it, the only optional feature, and
+drawing does not depend on it. Each pass writes a timestamp at its start and its
+end (a query set of 4: *scene*, then *ui*); after the passes the ones encoded are
+resolved and copied to a free buffer of a ring of 8, which is mapped after the
+submit. A frame with no free buffer is not measured. Each frame records at most
+one earlier frame's times, the oldest that has arrived, as `gpu.scene` and
+`gpu.ui`; a pair whose end is before its start is dropped. In a window nothing
+polls or waits: the submit runs the callbacks on native, the browser on the web.
+`Offscreen::render` first waits for the work of the render before, so that a
+screenshot with the panel, which renders four times, lists them: its first
+render has no egui pass (egui only lays the new panel out), so `gpu.ui` is first
+there for the fourth. Without the
+feature the two metrics are absent.
+
 **Block textures.** `Renderer::set_block_textures` (and the same on `Offscreen`)
 uploads a `hive_assets::TextureArray`, every mip level, as one
 `Rgba8UnormSrgb` array texture, bound as group 1 of the cube and mesh pipelines
@@ -760,9 +776,9 @@ with no display, and the sandbox's `--screenshot`, use it. A machine without a
 GPU needs a software adapter (`Offscreen` falls back to one). With
 `Screenshot::debug_panel` the debug panel (below) is drawn over the picture,
 listing the real timings of the screenshot's own frames: every tick is recorded
-as a frame of the loop, and the picture is rendered three times, the last one
-kept, so that egui has sized the panel and it lists the `ui` and `render.*`
-timings of the earlier renders. The world's chunks are drawn too, from the world
+as a frame of the loop, and the picture is rendered four times, the last one
+kept, so that egui has sized the panel and it lists the `ui`, `render.*` and
+`gpu.*` timings of the earlier renders. The world's chunks are drawn too, from the world
 the game's ticks wrote (`client/chunks.rs`, the same cache as the window's, so
 the two pictures are drawn alike), `Screenshot::chunk_borders` says whether
 their borders are on: the screenshot applies it to its `Offscreen`, so a picture
@@ -783,7 +799,7 @@ cubes
 and the naive mesh. A world that streams
 is loaded whole (`Runner::finish_loading`) and then every chunk the window would
 mesh is meshed, with no per-frame budget. The cache meshes
-in the first of a panel scene's three renders and not in the later two, so the
+in the first of a panel scene's four renders and not in the later three, so the
 panel lists `mesh.chunks` with a maximum of 1. With
 `Screenshot::jobs_per_tick` at `Some(n)` a streamed world is instead left
 partly loaded: the game gets a pool with no threads, each tick is followed by
@@ -845,7 +861,10 @@ after the skipped ticks (a frame's time is the gap to the next redraw): mean,
 median, 99th percentile, maximum, the frames over `budget`, the average per
 frame of every timing and gauge recorded (a frame without one counts as zero;
 `frame` itself is left out) and the five slowest with their tick and the timing
-metrics recorded in them. Its `Display` is the report as text. A window that does not
+metrics recorded in them. The GPU's times (`gpu.*`) are in neither of the two:
+they arrive some frames late, so `BenchmarkReport::gpu` gives the mean of each
+over the counted frames that recorded it (`GpuAverage`). Its `Display` is the
+report as text. A window that does not
 have the size when the skipped ticks end is `RunError::WindowSize`; one closed
 before the end, or hidden or resized while frames are measured, is
 `RunError::Interrupted`; on the web the call is `RunError::Unsupported`.

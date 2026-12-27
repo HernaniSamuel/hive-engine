@@ -8,6 +8,7 @@ use crate::cube::CubePainter;
 use crate::culling::{ChunkCounts, Culler};
 use crate::depth::DEPTH_CLEAR;
 use crate::device::Gpu;
+use crate::gpu_timer::{SCENE_PASS, UI_PASS};
 use crate::lines::LinePainter;
 use crate::mesh::MeshPainter;
 use crate::metrics::{
@@ -64,8 +65,12 @@ pub(crate) struct Painters<'a> {
 /// recorded for it. `RENDER_CHUNK_UPLOADS`, `RENDER_TRIANGLES`, `RENDER_CHUNKS`
 /// and `RENDER_CHUNKS_CULLED` are set every frame, the first to 0 when no chunk
 /// changed.
+///
+/// Where the device has timestamp queries, this records the times of an
+/// earlier frame that have arrived (ADR 0041) and makes each pass write its
+/// own. The caller submits the commands and then calls `GpuTimer::map`.
 pub(crate) fn encode_frame(
-    gpu: &Gpu,
+    gpu: &mut Gpu,
     painters: &mut Painters<'_>,
     target: &FrameTarget<'_>,
     scene: &Scene<'_>,
@@ -78,6 +83,11 @@ pub(crate) fn encode_frame(
             label: Some("hive frame"),
         });
 
+    if let Some(timer) = &mut gpu.timer {
+        timer.collect(metrics);
+        timer.begin();
+    }
+
     let stopwatch = Stopwatch::start();
     let drawn = draw_scene(&mut encoder, gpu, painters, target, scene);
     metrics.record(RENDER_SCENE, stopwatch.elapsed());
@@ -88,10 +98,16 @@ pub(crate) fn encode_frame(
 
     // With nothing to draw there is no pass, so a frame without a panel costs
     // what it did before the panel existed.
+    let mut passes = 1;
     if let Some(ui) = ui {
         let stopwatch = Stopwatch::start();
-        draw_ui(&mut encoder, gpu, painters.ui, target, ui);
+        if draw_ui(&mut encoder, gpu, painters.ui, target, ui) {
+            passes = 2;
+        }
         metrics.record(RENDER_UI, stopwatch.elapsed());
+    }
+    if let Some(timer) = &mut gpu.timer {
+        timer.resolve(&mut encoder, passes);
     }
     encoder.finish()
 }
@@ -170,6 +186,10 @@ fn draw_scene(
             }),
             stencil_ops: None,
         }),
+        timestamp_writes: gpu
+            .timer
+            .as_ref()
+            .and_then(|timer| timer.writes(SCENE_PASS)),
         ..wgpu::RenderPassDescriptor::default()
     });
     cubes.paint(&mut pass, textures);
@@ -189,15 +209,16 @@ fn draw_scene(
 }
 
 /// The egui pass over what the frame already holds: nothing when the painter
-/// finds nothing to draw.
+/// finds nothing to draw. Returns whether it encoded a pass.
 fn draw_ui(
     encoder: &mut wgpu::CommandEncoder,
     gpu: &Gpu,
     painter: &mut UiPainter,
     target: &FrameTarget<'_>,
     ui: &UiFrame<'_>,
-) {
-    if painter.prepare(gpu, ui, [target.size.0, target.size.1], target.ui_format) {
+) -> bool {
+    let drawn = painter.prepare(gpu, ui, [target.size.0, target.size.1], target.ui_format);
+    if drawn {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("ui"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -209,8 +230,10 @@ fn draw_ui(
                     store: wgpu::StoreOp::Store,
                 },
             })],
+            timestamp_writes: gpu.timer.as_ref().and_then(|timer| timer.writes(UI_PASS)),
             ..wgpu::RenderPassDescriptor::default()
         });
         painter.paint(&mut pass, target.ui_format);
     }
+    drawn
 }

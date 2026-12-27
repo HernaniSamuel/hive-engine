@@ -30,7 +30,8 @@
 //!   and whoever takes the result records it (ADR 0020).
 //! - No clock of its own: `end_frame` takes the instant, so tests drive time
 //!   exactly. Only [`Stopwatch`] reads the clock.
-//! - No timeline, flame graph or GPU timing.
+//! - No timeline, flame graph or GPU timing of its own: the renderer times its
+//!   passes on the GPU and records them like any other time (ADR 0041).
 //!
 //! # Invariants
 //!

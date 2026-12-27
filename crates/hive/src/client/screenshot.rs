@@ -56,9 +56,9 @@ pub struct Screenshot {
     /// the state of the last tick.
     pub ticks: u32,
     /// Draw the debug panel over the picture, as the window shows it. The
-    /// scene is then rendered three times and the last picture kept, so that
-    /// the panel lists the `ui` and `render.*` timings of the earlier renders
-    /// as well as the ticks', in a window egui has had time to size.
+    /// scene is then rendered four times and the last picture kept, so that
+    /// the panel lists the `ui`, `render.*` and `gpu.*` timings of the earlier
+    /// renders as well as the ticks', in a window egui has had time to size.
     pub debug_panel: bool,
     /// Draw the twelve edges of each chunk of the world over the picture
     /// ([`RenderSettings::chunk_borders`]). Set here, not left to the build
@@ -256,8 +256,8 @@ impl From<RenderError> for ScreenshotError {
 /// their blocks with the textures the game declared) are
 /// what the picture shows, drawn by
 /// the same code as the window's frame. With `spec.debug_panel` the debug panel
-/// is drawn over it, listing the timings of the ticks and of the first two of
-/// its three renders (the last render's own are not yet recorded when the panel
+/// is drawn over it, listing the timings of the ticks and of the first three of
+/// its four renders (the last render's own are not yet recorded when the panel
 /// is built), and the game's parameters at their defaults; a world that streams
 /// also has the map of its chunks, in the top-right corner.
 ///
@@ -489,10 +489,13 @@ fn render_settings(spec: &Screenshot) -> RenderSettings {
 
 /// How many times a screenshot with the panel renders, keeping the last. egui
 /// sizes a new window and the columns of a table from the frame before, so
-/// the first run is only a layout; the second lists the timings of the first
-/// render (`ui`, `render.*`) with columns sized for fewer rows; the third has
-/// the finished panel.
-const PANEL_RENDERS: u32 = 3;
+/// the first run is only a layout, which draws nothing, so the first render has
+/// no egui pass; the second lists the timings of the first render (`ui`,
+/// `render.*`) with columns sized for fewer rows; the third has the finished
+/// panel. The fourth is for the GPU's times, which each render records for the
+/// one before it (ADR 0041): the first egui pass is the second render's, so
+/// `gpu.ui` is recorded by the third, after its panel was built.
+const PANEL_RENDERS: u32 = 4;
 
 /// What egui is given for a screenshot's frame: a screen of the picture's
 /// size at scale 1, in focus, at `time` seconds.

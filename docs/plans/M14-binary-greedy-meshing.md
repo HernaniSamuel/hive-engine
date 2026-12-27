@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0039, 0040, 0041 (builds on 0008, 0014, 0015, 0023, 0036)
 Implementer model: sonnet
+Base: 0516f2105918427550e37d502d658520d536e508
 Goal: neighbouring faces that look the same become one rectangle, found 32
 blocks at a time, with the GPU's time and the memory measured first.
 
@@ -95,7 +96,7 @@ and mapped after the submit. A frame with no free slot is not measured. Each
 frame takes **at most one** finished slot, the oldest: two would be summed by
 `Metrics::record`. A pair whose end is before its start is dropped; a failed map
 frees its slot. In `Offscreen`, `render` first waits for the work of the render
-before (`device.poll`), so that a panel screenshot, which renders three times,
+before (`device.poll`), so that a panel screenshot, which renders four times,
 always lists the times. In a window nothing polls: on native the submit runs the
 callbacks of finished maps, on the web the browser does. Ticks become time by
 `queue.get_timestamp_period()`. The queries are resolved as one range from 0, of
@@ -196,7 +197,7 @@ the GPU's times; the others stay.
 Dependencies: none new.
 
 ## 1. feat(render): time the passes on the GPU
-- Status: todo
+- Status: done
 - Changes: `hive-render` (`gpu_timer.rs`, `device.rs`, `frame.rs`, `metrics.rs`,
   `renderer.rs`, `offscreen.rs`, `lib.rs`; their docs that say "no optional
   features"), `hive` (`client/benchmark.rs`),
@@ -206,6 +207,36 @@ Dependencies: none new.
   is the same); the ring gives results oldest first, one a frame, and skips when
   full, and ticks are multiplied by the period, tested without a GPU; the report averages GPU times over the frames that
   have them and keeps them out of the slowest.
+- Decisions:
+  - `encode_frame` takes `&mut Gpu` instead of `&Gpu`: it collects, begins and
+    resolves on the timer the `Gpu` holds, and the passes borrow it immutably in
+    between; the two targets call `GpuTimer::map` after their submit, the only
+    part that must follow it.
+  - The ring is a circular queue (`Ring`, apart from any GPU type, so that it is
+    tested without one): only the oldest slot is ever taken, so a newer result
+    that arrived first waits and the order holds. A failed map counts as the
+    frame's one slot taken.
+  - A slot's state is an `AtomicU8` the mapping callback sets: the callback may
+    run on another thread, and nothing needs to wait on it.
+  - A slot holds how many passes its frame encoded (1, or 2 with the panel);
+    the scene is pass 0 and the UI pass 1, so what is resolved is a prefix.
+  - Ticks become whole nanoseconds, rounded.
+  - A failed wait, or a failed map or read, is only logged at debug level: the
+    measurement must not stop a frame, and a lost device has its own check.
+  - `Offscreen` waits only when it has a timer.
+  - The benchmark tells a GPU time by the prefix `gpu.` of its name, not by a
+    list, so that the passes of phase 3 need no change there. `GpuAverage::frames`
+    is a `usize` like `BenchmarkReport::frames`. The text lists them after the
+    gauges, under `average on the GPU:`, with the frames of each, and leaves the
+    block out when there are none. Those recorded in counted frames are averaged,
+    though the first may measure skipped ones: a few among thousands.
+  - The test without the feature drops the `Offscreen`'s timer, which is all
+    that differs on an adapter without it; the tests that expect times expect
+    none on such an adapter.
+  - Chosen by the owner, on the implementer's question: a panel screenshot
+    renders four times, not three (`PANEL_RENDERS`). egui's first run of a new
+    window draws nothing, so the first UI pass is the second render's, and its
+    time, recorded by the third, only reaches the panel of the fourth.
 
 ## 2. feat(hive): show the memory of the blocks and the meshes
 - Status: todo

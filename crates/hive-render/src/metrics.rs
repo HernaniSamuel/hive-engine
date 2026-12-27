@@ -45,3 +45,13 @@ pub const RENDER_CHUNKS: Metric = Metric::new("render.chunks");
 /// ([`RenderSettings::frustum_culling`](crate::RenderSettings)). Set every
 /// frame, 0 with culling off.
 pub const RENDER_CHUNKS_CULLED: Metric = Metric::new("render.chunks_culled");
+
+/// The time the GPU took for the scene pass, from timestamp queries (ADR
+/// 0041). Recorded some frames after the frame it measures, at most one
+/// frame's in each, and never where the device has no timestamp queries.
+/// Browsers may round it (Chrome to 100 µs).
+pub const GPU_SCENE: Metric = Metric::new("gpu.scene");
+
+/// The time the GPU took for the debug UI's pass, as [`GPU_SCENE`]. A frame
+/// whose UI had nothing to draw has no such pass.
+pub const GPU_UI: Metric = Metric::new("gpu.ui");
