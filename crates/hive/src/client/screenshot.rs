@@ -1029,7 +1029,7 @@ mod tests {
     }
 
     /// A few chunks' worth of blocks of three kinds that cross a chunk border
-    /// (x = 32), with holes in them, so that the three drawing modes differ in
+    /// (x = 32), with holes in them, so that the drawing modes differ in
     /// what they build: the culling mesh leaves out the faces between blocks
     /// and across the border, the naive one keeps them, the cubes are whole.
     /// The kinds differ by color, or, when `textured`, by their textures.
@@ -1157,9 +1157,9 @@ mod tests {
         shoot(world, &spec).unwrap()
     }
 
-    /// The pictures of `Shapes` in the three drawing modes, in the order
-    /// cubes, naive mesh, culling mesh.
-    fn shapes_in_the_three_modes(wireframe: Wireframe) -> [Image; 3] {
+    /// The pictures of `Shapes` in the three drawing modes that merge no faces,
+    /// in the order cubes, naive mesh, culling mesh.
+    fn shapes_in_the_unmerged_modes(wireframe: Wireframe) -> [Image; 3] {
         [
             ChunkDrawing::Cubes,
             ChunkDrawing::NaiveMesh,
@@ -1196,8 +1196,8 @@ mod tests {
     }
 
     #[test]
-    fn the_three_drawing_modes_give_the_same_picture() {
-        let [cubes, naive, culling] = shapes_in_the_three_modes(Wireframe::Off);
+    fn the_unmerged_drawing_modes_give_the_same_picture() {
+        let [cubes, naive, culling] = shapes_in_the_unmerged_modes(Wireframe::Off);
 
         // The picture shows something: not the clear color alone.
         let drawn = drawn_pixels(&cubes);
@@ -1208,7 +1208,7 @@ mod tests {
     }
 
     #[test]
-    fn with_textures_the_three_drawing_modes_give_the_same_picture() {
+    fn with_textures_the_unmerged_drawing_modes_give_the_same_picture() {
         let textured = || Shapes {
             textured: true,
             ..Shapes::default()
@@ -1276,16 +1276,16 @@ mod tests {
     }
 
     #[test]
-    fn with_the_wireframe_on_the_three_drawing_modes_give_the_same_picture() {
-        let [cubes, naive, culling] = shapes_in_the_three_modes(Wireframe::On);
+    fn with_the_wireframe_on_the_unmerged_drawing_modes_give_the_same_picture() {
+        let [cubes, naive, culling] = shapes_in_the_unmerged_modes(Wireframe::On);
 
         // The edges are drawn (how many pixels they darken is the next
         // test's): this is not the plain picture, so the three below are not
         // equal for having no edges at all.
-        let [plain, ..] = shapes_in_the_three_modes(Wireframe::Off);
+        let [plain, ..] = shapes_in_the_unmerged_modes(Wireframe::Off);
         assert_ne!(cubes, plain, "the wireframe is on and draws nothing");
 
-        // The visible triangles are the same in the three modes, so their
+        // The visible triangles are the same in these modes, so their
         // edges are.
         assert_same_picture("cubes and naive", &cubes, &naive);
         assert_same_picture("cubes and culling", &cubes, &culling);
@@ -1320,7 +1320,7 @@ mod tests {
 
     #[test]
     fn the_x_ray_grey_is_not_in_the_picture_without_it() {
-        let [cubes, naive, culling] = shapes_in_the_three_modes(Wireframe::Off);
+        let [cubes, naive, culling] = shapes_in_the_unmerged_modes(Wireframe::Off);
         for (name, image) in [("cubes", &cubes), ("naive", &naive), ("culling", &culling)] {
             assert_eq!(grey_pixels(image), 0, "{name} with the wireframe off");
         }
@@ -1331,7 +1331,7 @@ mod tests {
     #[test]
     fn with_the_x_ray_cubes_and_the_naive_mesh_give_the_same_picture_and_the_culling_mesh_less_grey()
      {
-        let [cubes, naive, culling] = shapes_in_the_three_modes(Wireframe::XRay);
+        let [cubes, naive, culling] = shapes_in_the_unmerged_modes(Wireframe::XRay);
 
         // Cubes and the naive mesh draw every face of every block, so their
         // hidden edges are the same.

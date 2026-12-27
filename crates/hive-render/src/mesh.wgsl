@@ -63,9 +63,10 @@ fn base_color(texture: u32, uv: vec2<f32>, color: vec3<f32>) -> vec3<f32> {
 
 // The light of `cube.wgsl`, constant for constant: the two shaders must agree
 // so that a chunk looks the same drawn as cubes or as a mesh. The GPU test
-// `a_meshed_block_draws_the_pixels_of_its_cube` and the three-mode screenshot
-// test of `hive` catch a drift, and a change made for good goes in both
-// shaders (and in the tests' copies, and the reference images).
+// `a_meshed_block_draws_the_pixels_of_its_cube` and the screenshot tests of
+// `hive` that compare the drawing modes catch a drift, and a change made for
+// good goes in both shaders (and in the tests' copies, and the reference
+// images).
 const SUN_DIRECTION: vec3<f32> = normalize(vec3<f32>(0.3, 1.0, 0.5));
 const AMBIENT: f32 = 0.25;
 const DIFFUSE: f32 = 0.75;
