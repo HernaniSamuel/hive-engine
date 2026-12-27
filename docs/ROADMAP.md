@@ -62,12 +62,12 @@ or on such a range.
 a solar system at real scale; that is an example of the reach wanted, not a
 planned feature. One limit stands in the way today: positions are `f32`, which
 shake far from the origin (ADR 0010 names the way out: draw relative to the
-camera, and give positions a chunk part). Block coordinates are `i64` since M8b
-(ADR 0024), before M11 writes them to disk; shaders, which have no `i64` in
-WebGPU, keep getting `f32`. Each milestone that touches positions or fixes a
-coordinate in a format (M9 physics, M11 saves, M12a the module API, phase 4 the
-network) weighs this, and its planner records how it keeps larger scales
-possible.
+camera, and give positions a chunk part; phase 2 has an item for it). Block
+coordinates are `i64` since M8b (ADR 0024), before M11 writes them to disk;
+shaders, which have no `i64` in WebGPU, keep getting `f32`. Each milestone that
+touches positions or fixes a coordinate in a format (M9 physics, M11 saves, M12a
+the module API, phase 4 the network) weighs this, and its planner records how it
+keeps larger scales possible.
 
 **Intention: games set the engine's values, while they run.** Sound, lighting,
 physics and the rest have good defaults, and a game may change them at any
@@ -326,6 +326,20 @@ chosen:
   happens where the flow meets a chunk that is not loaded. It draws them plainly;
   their look is phase 3's. *You see:* swim across a river, then break its bank
   and watch the water run out
+- Large distances from the origin, the way out ADR 0010 names, in two parts that
+  may be two milestones. Drawing relative to the camera: the CPU subtracts
+  its position from each chunk's origin before the shader gets it, so that
+  what is near the camera has small, exact numbers wherever it is. Today the
+  picture shakes far out, and the holes between merged faces return: 8 a view
+  100 km away and over a thousand at 1000 km (ADR 0040). Then positions with a
+  chunk part, for players, physics, sounds, the Game API and the saves: an `f32`
+  moves in steps of 8 mm at 100 km and 6 cm at 1000 km. The second is the larger
+  one, and dearer with every game and module written against `f32` positions, so
+  it comes before the phase of mods and entities. Its planner settles what a
+  module sees as a position and what becomes of old saves; the first's keeps
+  several views possible (the intention of virtual reality). *You see:* the
+  same hills 1000 km from the origin as beside it, with no dots of sky between
+  the blocks and, after the second part, the same smooth walk
 - Level of detail for distant chunks, to see many times farther than today's 16
   chunks. More than simpler meshes: distant terrain generated coarse from the
   start, edits still seen from afar, no gaps where two levels meet. Its planner
