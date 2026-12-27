@@ -347,7 +347,8 @@ impl Renderer {
     /// The time of its parts is added to `metrics`, in the frame the caller
     /// has open: `render.acquire` (the surface texture, where a vsynced
     /// present waits), `render.scene`, the gauges `render.chunk_uploads`,
-    /// `render.triangles`, `render.chunks` and `render.chunks_culled`,
+    /// `render.triangles`, `render.chunks`, `render.chunks_culled` and
+    /// `render.chunks_kib`,
     /// `render.ui` (only when `ui` is given) and `render.submit`. A skipped
     /// frame records what it did. Where the device has timestamp queries, the
     /// GPU's times of an earlier frame, `gpu.scene` and `gpu.ui`, are recorded

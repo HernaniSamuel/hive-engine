@@ -181,7 +181,7 @@ impl Offscreen {
     /// after it, as `Renderer::render` does, and the time of the frame is added
     /// to `metrics` as there: `render.scene`, the gauges
     /// `render.chunk_uploads`, `render.triangles`, `render.chunks`,
-    /// `render.chunks_culled`, `render.ui` (only when `ui`
+    /// `render.chunks_culled`, `render.chunks_kib`, `render.ui` (only when `ui`
     /// is given) and `render.submit`; there is no surface, so no
     /// `render.acquire`.
     ///

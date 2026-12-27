@@ -443,6 +443,15 @@ impl CubePainter {
         self.chunks.len()
     }
 
+    /// The bytes of every chunk's buffers, drawn or not.
+    pub(crate) fn buffer_bytes(&self) -> u64 {
+        self.chunks
+            .values()
+            .filter_map(|chunk| chunk.instances.as_ref())
+            .map(GrowBuffer::capacity)
+            .sum()
+    }
+
     /// The chunks of cubes [`paint`](Self::paint) draws and leaves out.
     pub(crate) fn in_view(&self) -> ChunkCounts {
         self.in_view

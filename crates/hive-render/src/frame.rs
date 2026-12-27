@@ -12,8 +12,8 @@ use crate::gpu_timer::{SCENE_PASS, UI_PASS};
 use crate::lines::LinePainter;
 use crate::mesh::MeshPainter;
 use crate::metrics::{
-    RENDER_CHUNK_UPLOADS, RENDER_CHUNKS, RENDER_CHUNKS_CULLED, RENDER_SCENE, RENDER_TRIANGLES,
-    RENDER_UI,
+    RENDER_CHUNK_UPLOADS, RENDER_CHUNKS, RENDER_CHUNKS_CULLED, RENDER_CHUNKS_KIB, RENDER_SCENE,
+    RENDER_TRIANGLES, RENDER_UI,
 };
 use crate::scene::{Scene, view_projection};
 use crate::textures::BlockTextureGroup;
@@ -62,9 +62,9 @@ pub(crate) struct Painters<'a> {
 ///
 /// The time spent preparing and encoding the scene is added to `RENDER_SCENE`
 /// in `metrics`, and that of `ui` to `RENDER_UI`; with no `ui` nothing is
-/// recorded for it. `RENDER_CHUNK_UPLOADS`, `RENDER_TRIANGLES`, `RENDER_CHUNKS`
-/// and `RENDER_CHUNKS_CULLED` are set every frame, the first to 0 when no chunk
-/// changed.
+/// recorded for it. `RENDER_CHUNK_UPLOADS`, `RENDER_TRIANGLES`, `RENDER_CHUNKS`,
+/// `RENDER_CHUNKS_CULLED` and `RENDER_CHUNKS_KIB` are set every frame, the
+/// first to 0 when no chunk changed.
 ///
 /// Where the device has timestamp queries, this records the times of an
 /// earlier frame that have arrived (ADR 0041) and makes each pass write its
@@ -95,6 +95,7 @@ pub(crate) fn encode_frame(
     metrics.gauge(RENDER_TRIANGLES, drawn.triangles);
     metrics.gauge(RENDER_CHUNKS, drawn.chunks.drawn);
     metrics.gauge(RENDER_CHUNKS_CULLED, drawn.chunks.culled);
+    metrics.gauge(RENDER_CHUNKS_KIB, drawn.chunk_bytes.div_ceil(1024));
 
     // With nothing to draw there is no pass, so a frame without a panel costs
     // what it did before the panel existed.
@@ -120,6 +121,8 @@ struct Drawn {
     triangles: u64,
     /// The chunks of both painters, drawn and left out.
     chunks: ChunkCounts,
+    /// The bytes of both painters' chunk buffers.
+    chunk_bytes: u64,
 }
 
 /// The scene pass: clears the color to the scene's color and the depth to
@@ -205,6 +208,7 @@ fn draw_scene(
         uploads: cube_uploads.saturating_add(mesh_uploads),
         triangles: cubes.triangles() + meshes.triangles(),
         chunks: cubes.in_view() + meshes.in_view(),
+        chunk_bytes: cubes.buffer_bytes() + meshes.buffer_bytes(),
     }
 }
 

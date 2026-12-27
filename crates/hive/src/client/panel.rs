@@ -45,6 +45,15 @@ pub(super) const WORLDGEN: Metric = Metric::new("worldgen");
 /// A timing: bringing the chunks' geometry up to the world, on this thread.
 pub(super) const CHUNKS: Metric = Metric::new("chunks");
 
+/// A gauge: the KiB, rounded up, of the blocks of the world's chunks on the
+/// heap (`Chunk::heap_bytes`): not the chunks stored as one block, nor the
+/// edits kept for chunks that left.
+pub(super) const MEMORY_BLOCKS_KIB: Metric = Metric::new("memory.blocks_kib");
+
+/// A gauge: the KiB, rounded up, that the chunk cache's geometry takes on the
+/// CPU, by the capacity of its vectors.
+pub(super) const MEMORY_MESHES_KIB: Metric = Metric::new("memory.meshes_kib");
+
 /// A timing: the jobs run on this thread after the frame, where there are no
 /// workers.
 pub(super) const JOBS: Metric = Metric::new("jobs");

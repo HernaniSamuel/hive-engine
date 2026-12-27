@@ -65,8 +65,9 @@ struct Draw {
     index_count: u32,
 }
 
-/// A buffer that only grows, rewritten whole every frame. Shared with the cube
-/// painter, whose instance buffer follows the same rule.
+/// A buffer that grows as needed and keeps its size when what it holds gets
+/// smaller, unless its owner asks it to [`fit`](Self::fit). Shared with the
+/// scene's painters.
 pub(crate) struct GrowBuffer {
     pub(crate) buffer: wgpu::Buffer,
     capacity: u64,
@@ -91,7 +92,22 @@ impl GrowBuffer {
 
     /// Replaces the buffer by a larger one if `needed` bytes do not fit.
     pub(crate) fn reserve(&mut self, device: &wgpu::Device, needed: u64) {
-        let capacity = grown_capacity(self.capacity, needed);
+        self.resize(device, grown_capacity(self.capacity, needed));
+    }
+
+    /// [`reserve`](Self::reserve), and replaces the buffer by one of `needed`
+    /// bytes if they are less than half of it, so that the memory comes back.
+    /// What it held is lost whenever the buffer is replaced.
+    pub(crate) fn fit(&mut self, device: &wgpu::Device, needed: u64) {
+        self.resize(device, fitted_capacity(self.capacity, needed));
+    }
+
+    /// The bytes the buffer was made with.
+    pub(crate) fn capacity(&self) -> u64 {
+        self.capacity
+    }
+
+    fn resize(&mut self, device: &wgpu::Device, capacity: u64) {
         if capacity != self.capacity {
             self.buffer = create_buffer(device, self.label, self.usage, capacity);
             self.capacity = capacity;
@@ -121,6 +137,18 @@ fn grown_capacity(current: u64, needed: u64) -> u64 {
         current
     } else {
         needed.next_power_of_two()
+    }
+}
+
+/// The capacity [`GrowBuffer::fit`] leaves a buffer of `current` bytes that
+/// is to hold `needed`: exactly `needed` when they are less than half of it,
+/// and as [`grown_capacity`] otherwise. A buffer just grown is less than twice
+/// what it was grown for, so a mesh that stays does not shrink it.
+fn fitted_capacity(current: u64, needed: u64) -> u64 {
+    if needed.saturating_mul(2) < current {
+        needed
+    } else {
+        grown_capacity(current, needed)
     }
 }
 
@@ -1076,6 +1104,16 @@ mod tests {
         assert_eq!(grown_capacity(16_384, 16_385), 32_768);
         assert_eq!(grown_capacity(16_384, 240_000), 262_144);
         assert_eq!(grown_capacity(262_144, 16_385), 262_144);
+    }
+
+    #[test]
+    fn a_fitted_buffer_shrinks_only_under_half() {
+        assert_eq!(fitted_capacity(1000, 500), 1000);
+        assert_eq!(fitted_capacity(1000, 499), 499);
+        assert_eq!(fitted_capacity(1000, 1000), 1000);
+        assert_eq!(fitted_capacity(1000, 1001), 1024);
+        // Just grown, the same contents keep it.
+        assert_eq!(fitted_capacity(1024, 513), 1024);
     }
 
     #[test]

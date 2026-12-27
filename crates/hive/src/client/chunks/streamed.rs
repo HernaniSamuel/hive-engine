@@ -196,7 +196,8 @@ impl ChunkCache {
     /// Records `mesh.chunks` (those, every call), `mesh` (the time the jobs of
     /// the results taken in the call ran, not this call's; only if any),
     /// `mesh.edits` (the time the call took to mesh edited chunks; only if
-    /// any) and `jobs.in_flight` (generating and meshing).
+    /// any), `jobs.in_flight` (generating and meshing) and the two `memory.*`
+    /// gauges.
     pub(super) fn update_streamed(
         &mut self,
         world: &crate::WorldState,
@@ -232,7 +233,8 @@ impl ChunkCache {
         taken.built
     }
 
-    fn record(&self, world: &crate::WorldState, taken: &Taken, metrics: &mut Metrics) {
+    fn record(&mut self, world: &crate::WorldState, taken: &Taken, metrics: &mut Metrics) {
+        self.record_memory(world.inner(), metrics);
         metrics.gauge(MESH_CHUNKS, taken.built as u64);
         if let Some(time) = taken.time {
             metrics.record(MESH, time);
@@ -545,7 +547,7 @@ mod tests {
 
     use super::*;
     use crate::client::drawing::ChunkSettings;
-    use crate::client::panel::CHUNKS;
+    use crate::client::panel::{CHUNKS, MEMORY_BLOCKS_KIB, MEMORY_MESHES_KIB};
     use crate::convert::api_block;
     use crate::{BlockId, StreamArea, TerrainDef, WorldGenDef, WorldPos};
 
@@ -1176,6 +1178,11 @@ mod tests {
         assert_eq!(gauge(&metrics, MESH_CHUNKS), Some(built));
         assert!(metrics.timing(MESH).is_some());
         assert_eq!(gauge(&metrics, JOBS_IN_FLIGHT), Some(0));
+        // The ground is a chunk of one block here and there, and meshes.
+        assert!(gauge(&metrics, MEMORY_MESHES_KIB) > Some(0));
+        let arrays = f.world.inner().chunks().map(|(_, c)| c.heap_bytes());
+        let blocks = arrays.sum::<usize>().div_ceil(1024) as u64;
+        assert_eq!(gauge(&metrics, MEMORY_BLOCKS_KIB), Some(blocks));
     }
 
     /// One frame's update that is allowed no meshing job: how many meshes came

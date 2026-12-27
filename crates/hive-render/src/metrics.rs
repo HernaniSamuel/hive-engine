@@ -34,6 +34,13 @@ pub const RENDER_CHUNK_UPLOADS: Metric = Metric::new("render.chunk_uploads");
 /// lines are not counted. Set every frame, 0 for an empty scene.
 pub const RENDER_TRIANGLES: Metric = Metric::new("render.triangles");
 
+/// A gauge: the KiB, rounded up, of every chunk's vertex, index and instance
+/// buffers on the GPU, drawn or not: what was asked of the device, not what the
+/// driver rounds it to. The buffers that are not a chunk's (the loose cubes,
+/// the origins, the lines, the textures, the UI) are not in it. Set every
+/// frame.
+pub const RENDER_CHUNKS_KIB: Metric = Metric::new("render.chunks_kib");
+
 /// A gauge: the chunks with something to draw that the frame drew. Set every
 /// frame. A chunk with no cube and an empty mesh is in neither this nor
 /// [`RENDER_CHUNKS_CULLED`], so the sum of the two does not depend on the

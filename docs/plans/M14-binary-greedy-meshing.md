@@ -239,7 +239,7 @@ Dependencies: none new.
     time, recorded by the third, only reaches the panel of the fourth.
 
 ## 2. feat(hive): show the memory of the blocks and the meshes
-- Status: todo
+- Status: done
 - Changes: `hive-world` (`chunk.rs`), `hive-render` (`cube.rs`, `mesh.rs`,
   `ui.rs`, `metrics.rs`, `frame.rs`), `hive` (`client/chunks.rs`,
   `client/chunks/streamed.rs`, `client/panel.rs`); ARCHITECTURE.md.
@@ -247,6 +247,76 @@ Dependencies: none new.
   gauges follow a chunk edited, replaced and removed; the GPU gauge falls when a
   chunk leaves the scene, when its mesh shrinks to under half and when it empties. The commit body has the flight's report with every new
   number: the baseline of phase 2.
+- Decisions:
+  - `GrowBuffer` gains `fit` (reserve, and shrink to the exact size when less
+    than half is needed) and `capacity`; only chunk meshes call `fit`, so the
+    other users of the buffer keep theirs, a chunk of cubes included, as the
+    Design asks it of meshes only. The vertex and the index buffer are fitted
+    each on its own; exactly half is kept. A buffer that grows again goes to the
+    next power of two, as before.
+  - `render.chunks_kib` sums both painters' chunk buffers every frame, one pass
+    over the chunks, as `render.triangles` does; the loose cubes, origins,
+    lines, textures and UI are not chunks' buffers and are not in it.
+  - The KiB of the three gauges are rounded up, so that something held never
+    reads 0.
+  - `Chunk::heap_bytes` follows the stored form: an array of equal ids is 65 536.
+  - The two `memory.*` names are in `client/panel.rs`, beside `chunks` and the
+    other gauges of the client.
+  - The cache sets `memory.*` in the in-place update and in the streamed one's
+    record (so `finish` too), not in `update`, so that the tests of the in-place
+    way need no `WorldState`; the time is part of `chunks`.
+  - `memory.meshes_kib` sums the entries on every call, cubes' instances
+    included; jobs' meshes not taken yet are not in it.
+  - The test of a smaller mesh reusing its buffers now shrinks 3 blocks to 2,
+    not 1, which would replace them.
+- Baseline:
+
+  `--benchmark` in release on this step's code (culling mesh), RTX 3060, Vulkan,
+  driver 621.40, one run.
+
+  ```text
+  flight: recorded
+  frames: 109717
+  mean: 0.55 ms
+  median: 0.52 ms
+  99th percentile: 0.86 ms
+  maximum: 6.49 ms
+  over 16.70 ms: 0
+  average per frame:
+    audio 0.0039 ms
+    chunks 0.0168 ms
+    frame.work 0.5068 ms
+    jobs 0.0001 ms
+    mesh 0.0131 ms
+    present 0.0007 ms
+    render 0.4550 ms
+    render.acquire 0.1564 ms
+    render.scene 0.0980 ms
+    render.submit 0.1085 ms
+    sim 0.0021 ms
+    worldgen 0.0141 ms
+    audio.voice 0.00
+    audio.voices 0.00
+    jobs.in_flight 25.55
+    memory.blocks_kib 55847.37
+    memory.meshes_kib 160371.63
+    mesh.chunks 0.05
+    render.chunk_uploads 0.03
+    render.chunks 227.30
+    render.chunks_culled 523.34
+    render.chunks_kib 116856.87
+    render.triangles 477826.48
+    sim.ticks 0.02
+    worldgen.chunks 0.43
+  average on the GPU:
+    gpu.scene 0.1992 ms over 109717 frames
+  slowest:
+    6.49 ms at tick 620: frame.work 6.45 ms, render 6.40 ms, render.acquire 5.98 ms, render.submit 0.15 ms, render.scene 0.13 ms, chunks 0.01 ms, audio 0.00 ms, present 0.00 ms, jobs 0.00 ms
+    5.32 ms at tick 907: frame.work 5.28 ms, render 5.22 ms, render.acquire 4.87 ms, render.submit 0.12 ms, render.scene 0.12 ms, chunks 0.03 ms, audio 0.00 ms, present 0.00 ms, jobs 0.00 ms
+    4.59 ms at tick 1012: frame.work 4.54 ms, chunks 2.66 ms, sim 1.09 ms, render 0.72 ms, render.scene 0.39 ms, render.submit 0.18 ms, render.acquire 0.02 ms, audio 0.00 ms, present 0.00 ms, jobs 0.00 ms
+    4.14 ms at tick 1425: worldgen 6.18 ms, frame.work 4.05 ms, sim 1.59 ms, render 1.22 ms, chunks 1.17 ms, render.scene 0.52 ms, render.submit 0.35 ms, render.acquire 0.05 ms, audio 0.00 ms, present 0.00 ms, jobs 0.00 ms
+    3.52 ms at tick 1032: worldgen 8.41 ms, frame.work 3.46 ms, sim 1.44 ms, render 1.01 ms, chunks 0.95 ms, render.scene 0.52 ms, render.submit 0.22 ms, render.acquire 0.02 ms, audio 0.00 ms, present 0.00 ms, jobs 0.00 ms
+  ```
 
 ## 3. feat(mesh): add the binary greedy mesher
 - Status: todo
@@ -297,6 +367,9 @@ Dependencies: none new.
   `sandbox` (`desktop.rs`: the scenes but `xray`, `--mesher`), README.md,
   CLAUDE.md if its text on the scenes changes, ARCHITECTURE.md (crate map:
   `hive-mesh` optimized).
+  Chosen by the owner after step 2: the scene `panel` becomes tall enough to show
+  the panel's whole list, `render.triangles` and `render.chunks_kib` included;
+  the panel itself stays as it is. CLAUDE.md's text on the scenes follows.
 - Tests: the arguments parse, and refuse anything else; each scene states its
   drawing; the scene `terrain` is the same picture with both meshers within a
   stated tolerance. The commit body has both flights, three runs each, medians.

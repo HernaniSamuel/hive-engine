@@ -564,6 +564,10 @@ count) at upload. A chunk that changes kind of geometry at one origin is
 uploaded by one painter and freed by the other. The gauge `render.chunk_uploads`
 is the number of uploads in the frame (of either kind) and `render.triangles`
 the triangles the scene pass's fill draws (12 a cube, `indices / 3` a mesh).
+A chunk's buffers grow to the next power of two when what they hold outgrows
+them; a mesh that needs less than half of one gets a new one of its size, and an
+empty mesh drops both. The gauge `render.chunks_kib` is what was asked of the
+device for every chunk's buffers, drawn or not.
 With `RenderSettings::frustum_culling` `On` (the default; a choice of the panel,
 not one of the settings a game asks for) the chunks, of cubes or of meshes,
 whose box is wholly outside the camera's view are not drawn (`culling.rs`): a
@@ -636,7 +640,13 @@ something only without threads.
 The version it hands the renderer is its own counter's, taken at each build, so
 an origin never gets one twice. It records `mesh.chunks` (the chunks built in
 the frame, every frame) and `mesh` (the time of a frame that built any), in the
-window and in screenshots alike. The mode and `remesh every frame` are the
+window and in screenshots alike. It also sets two gauges of memory, counting
+what the engine asked for and not what the allocator rounds it to:
+`memory.blocks_kib`, the block arrays of the world's chunks
+(`Chunk::heap_bytes`: none for a chunk stored as one block; summed again only
+when the world's version changed; the edits kept for chunks that left are not in
+it), and `memory.meshes_kib`, the capacity of the geometry it holds on the CPU.
+The mode and `remesh every frame` are the
 panel's `chunks` settings group (`ChunkSettings`, next to `render`); the group
 is the app's, not the renderer's, since what a mesher does is not the
 renderer's. The camera uniform is written for every scene, with cubes or

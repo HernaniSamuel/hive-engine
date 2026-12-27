@@ -79,7 +79,8 @@
 //! - Timings: `render` adds [`RENDER_ACQUIRE`], [`RENDER_SCENE`],
 //!   [`RENDER_UI`] and [`RENDER_SUBMIT`] to the `Metrics` it is given, in the
 //!   frame the caller has open, and sets the gauges [`RENDER_CHUNK_UPLOADS`],
-//!   [`RENDER_TRIANGLES`], [`RENDER_CHUNKS`] and [`RENDER_CHUNKS_CULLED`];
+//!   [`RENDER_TRIANGLES`], [`RENDER_CHUNKS`], [`RENDER_CHUNKS_CULLED`] and
+//!   [`RENDER_CHUNKS_KIB`];
 //!   the caller closes the frame, and times the whole call itself.
 //! - GPU times (ADR 0041): where the adapter has `TIMESTAMP_QUERY`, each pass
 //!   is timed by the GPU and recorded as [`GPU_SCENE`] and [`GPU_UI`]. A result
@@ -198,7 +199,7 @@ mod ui;
 pub use egui;
 pub use metrics::{
     GPU_SCENE, GPU_UI, RENDER_ACQUIRE, RENDER_CHUNK_UPLOADS, RENDER_CHUNKS, RENDER_CHUNKS_CULLED,
-    RENDER_SCENE, RENDER_SUBMIT, RENDER_TRIANGLES, RENDER_UI,
+    RENDER_CHUNKS_KIB, RENDER_SCENE, RENDER_SUBMIT, RENDER_TRIANGLES, RENDER_UI,
 };
 pub use offscreen::Offscreen;
 pub use renderer::{Presented, RenderError, Renderer};
