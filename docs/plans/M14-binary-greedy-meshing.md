@@ -1,0 +1,271 @@
+# Plan: M14 Binary greedy meshing
+
+Status: Approved
+ADRs: 0039, 0040, 0041 (builds on 0008, 0014, 0015, 0023, 0036)
+Implementer model: sonnet
+Goal: neighbouring faces that look the same become one rectangle, found 32
+blocks at a time, with the GPU's time and the memory measured first.
+
+You see:
+The same terrain with about a third of the triangles, and large rectangles in
+the wireframe. The panel's `drawing` gains `greedy` and now works in the terrain
+too: switching between `greedy` and `culling` remeshes it from the centre
+outwards while it stays on screen. Beside the triangles, the panel lists the time
+the GPU takes for the scene and for the panel, and the memory of the blocks and
+of the meshes. Agents check with `--screenshot wireframe`, `terrain`,
+`mountains`, `editing` and `panel`, the second and the fourth with `--hosted`
+too.
+
+Done when:
+- The recorded flight (`--benchmark`, development machine: RTX 3060, Vulkan,
+  1080p) beats `--benchmark --mesher culling`, both of the final commit, by the
+  medians of three runs each, taken in turns. The prototype's numbers are the
+  targets' source:
+
+  | average | culling | prototype | target |
+  |---|---|---|---|
+  | `render.triangles` | 477 843 | 170 756 | ≤ 200 000 |
+  | `gpu.scene` | 0.200 ms | 0.106 ms | ≤ 0.14 ms |
+  | bytes of mesh to draw | 114 MiB | 41 MiB | `render.chunks_kib` ≤ half of culling's |
+  | mean frame | 0.54 ms | 0.45 ms | no longer than culling's |
+
+- `cargo bench -p hive-mesh`, medians in µs (`checker` is the worst case, and
+  `empty` an array of air):
+
+  | chunk | culling | prototype | target |
+  |---|---|---|---|
+  | `terrain` | 262 | 90 | ≤ 130 |
+  | `solid` | 360 | 41 | ≤ 100 |
+  | `noise` | 1003 | 729 | ≤ 1003 |
+  | `checker` | 986 | 1421 | ≤ 1600 |
+  | `empty` | 12.6 | 35 | ≤ 50 |
+  | `buried` | 0.007 | 0.007 | ≤ 1 |
+
+- Cut into unit faces, a greedy mesh is exactly the culling mesh, each face
+  once, on every chunk of the shared tests (test).
+- Over 20 fixed views of hills at 320×180 the greedy mesh shows at most 2 holes,
+  and at least 20 with the widening set to 0, so the test can fail (test, ADR
+  0040). The prototype gave 0 and over 100, on the software adapter too.
+- The reference images pass unchanged, as they did with the prototype.
+- `scripts/check.sh` passes.
+- Manual: the owner flies over the terrain on desktop and in a browser, turns
+  the wireframe on, switches the mesher and sees no flickering dots; and looks
+  whether the browser's panel lists `gpu.scene`.
+
+Out of scope:
+- The packed vertex, one shared index buffer, freeing the CPU's copy of a mesh
+  after its upload: the next items of phase 2.
+- Light and ambient occlusion: phase 3, by position (ADR 0039).
+- Merging across chunks: a chunk's mesh stays its own.
+- A benchmark in a browser: the Web Workers item of phase 2.
+- Drawing relative to the camera, without which holes return 100 km from the
+  origin: no milestone yet (ADRs 0010, 0040).
+- The open issues: none makes this milestone's criteria unreliable. #28 (rare
+  slow frames) touches the maximum, which is not a criterion here.
+
+Defaults taken without asking:
+- `greedy` is the default everywhere. `cubes` and `naive` stay limited to worlds
+  of 8 chunks; a larger or streamed world draws them as `greedy`.
+- Looks are compared, not ids: two blocks with the same color and texture on a
+  face merge.
+- The mesher and the GPU times are debug views, so no game setting reaches them
+  (ADR 0038). `remesh every frame` still does not apply to a streamed world.
+- Memory is shown in KiB, as gauges whose names end in `_kib`, so `Metrics`
+  needs no units. It counts what the engine asked for, not what the allocator or
+  the driver rounds it to.
+- No new reference image: merged rectangles are checked exactly, on the mesh.
+
+Intentions of the roadmap:
+- *Structures that move, dimensions:* a mesh stays in its chunk's coordinates and
+  the widening follows the face's own axes, so nothing assumes a grid aligned
+  with the world.
+- *Very large scales, no limit of height:* no world coordinate enters a mesh.
+
+## Design
+
+**`hive-diagnostics`**: no change but its docs ("no GPU timing": the renderer
+does it).
+
+**`hive-render`** (layer 3), `gpu_timer.rs`, ADR 0041. `Gpu::new` requests
+`adapter.features() & TIMESTAMP_QUERY` and holds an `Option<GpuTimer>`: a query
+set of 4 (start and end of the passes `scene` and `ui`), a resolve buffer and a
+ring of 8 readback buffers. The passes get `timestamp_writes`; after them the
+queries of the passes that were encoded are resolved and copied to a free slot,
+and mapped after the submit. A frame with no free slot is not measured. Each
+frame takes **at most one** finished slot, the oldest: two would be summed by
+`Metrics::record`. A pair whose end is before its start is dropped; a failed map
+frees its slot. In `Offscreen`, `render` first waits for the work of the render
+before (`device.poll`), so that a panel screenshot, which renders three times,
+always lists the times. In a window nothing polls: on native the submit runs the
+callbacks of finished maps, on the web the browser does. Ticks become time by
+`queue.get_timestamp_period()`. The queries are resolved as one range from 0, of
+2 or 4, since a second one would have to start 256 bytes into the buffer. New metrics `GPU_SCENE` (`gpu.scene`) and `GPU_UI`
+(`gpu.ui`). With no feature, one line in the log.
+
+The gauge `RENDER_CHUNKS_KIB` (`render.chunks_kib`): the capacity of every
+chunk's GPU buffers, cubes and meshes, drawn or not. A mesh that needs less than
+half of its buffer gets a new one of its size, so that switching the mesher gives
+the memory back; today a buffer never shrinks. An empty mesh drops its buffers.
+
+The camera uniform grows from 64 to 80 bytes: the matrix, then a `vec4<f32>`
+whose `x` is `2 * tan(fov_y / 2) / height`, the size of a pixel at distance 1,
+from the same clamped `fov_y` as the matrix. `lines.wgsl` does not read it. In
+`mesh.wgsl` and `cube.wgsl`, which must agree, `const WIDEN: f32 = 1.0 / 32.0`
+(pixels) and
+
+    clip = view_projection * vec4(corner, 1.0)
+    wide = dir * max(clip.w, 0.0) * pixel * WIDEN
+    position = clip + view_projection * vec4(wide, 0.0)
+
+where `dir` is −1 or +1 along the face's `across` and `up` axes; `mesh.wgsl`
+finds it from `vertex_index % 4` and the face, by the rule of `CORNERS` in
+`hive-mesh`. The `uv` is that of the chunk-local position plus `wide` (over the
+cube's size in `cube.wgsl`). `quad` is as before, and `edge_coverage` adds
+`WIDEN` to `EDGE_INNER` and `EDGE_OUTER` for the four sides, not the diagonal:
+without that the image `wireframe` fails, by 440 pixels against 288.
+
+**`hive-world`** (layer 1). `Chunk::heap_bytes(&self) -> usize`: 0 for a chunk
+stored as one block, 65 536 for an array.
+
+**`hive-mesh`** (layer 2), `greedy.rs`:
+
+```rust
+pub struct BinaryGreedyMesher;                    // name "greedy"
+impl ChunkMesh {
+    /// A rectangle from the block at `cell`, `size` blocks along each axis,
+    /// 1 along the face's own.
+    pub fn push_rect(&mut self, cell: [u8; 3], size: [u8; 3], face: Face,
+                     color: [f32; 3], texture: u32);
+}
+impl BlockTable { pub(crate) fn look(&self, id: BlockId, face: Face) -> u32; }
+```
+
+`push_quad` is `push_rect` of one block. `look` numbers the distinct pairs of color
+bits and texture when the table is made; an id the table lacks has a number of
+its own. The mesher, for a chunk not air and not buried:
+
+1. Copies the ids as the culling mesher does, and builds one `u32` a row of 32
+   blocks along x, for "not air" and for "opaque". No bit set: done.
+2. Rearranges the rows so that each of the 32 layers across a face's axis is 32
+   words. About 24 KiB on the stack.
+
+   | face's axis | a bit is | a word is | from the rows |
+   |---|---|---|---|
+   | x | z | y | transposed, 32×32 bits |
+   | y | x | z | as they are |
+   | z | x | y | regrouped |
+
+3. For each face and layer, visible = solid and not opaque in the next layer,
+   one word at a time. The next layer of the last one is the neighbour chunk's
+   border, read only where the layer has blocks (ADR 0023).
+4. In each layer takes the lowest visible bit of the lowest word, grows over the
+   next bits while they are set and the looks equal, then over the next words
+   while the whole run matches, clears the rectangle and emits it. The order is
+   faces as in `Face::ALL`, then layers, words and bits, all rising.
+
+Unlike the culling mesher it has no special case for a solid chunk of one block:
+the prototype takes 41 µs.
+
+**`hive`** (layer 4). `ChunkDrawing::GreedyMesh`, the new default, listed last
+(`greedy`), so the others keep their index. `ChunkDrawing::in_large_world(self)`
+gives `CullingMesh` for itself and `GreedyMesh` for the rest; a world of more
+than 8 chunks and a streamed one use it. The streamed cache keeps the drawing it
+builds; when it changes, every chunk is looked at again, as after a reload that
+changed a look (ADR 0036), and drawn with its old mesh until the new one arrives.
+One at the edge that is no longer surrounded keeps the old mesh until it is
+again, as after a reload: the picture is the same. In a world built in place a
+new drawing starts from an empty mesh, so the old one's memory goes.
+A job carries its drawing, and a result of another is dropped and its chunk
+looked at again. Edits meshed in the frame use the current one.
+
+Gauges `memory.blocks_kib` (`heap_bytes` over the world's chunks, summed again
+only when `World::version` changed; not the edits kept for chunks that left) and
+`memory.meshes_kib` (the capacity of the cache's geometry on the CPU), recorded
+by the chunk cache.
+
+`Benchmark::chunk_drawing: ChunkDrawing`. `BenchmarkReport::gpu:
+Vec<GpuAverage>` (`name`, `mean` over the frames that recorded it, `frames`); GPU
+times are in neither `timings` nor `SlowFrame::timings`.
+
+**`sandbox`**: `--benchmark [vertical] [--no-culling] [--mesher culling]`, and
+the report's first line says so.
+
+Native and web run the same code. Contracts of ARCHITECTURE.md: metrics (5) gains
+the GPU's times; the others stay.
+
+Dependencies: none new.
+
+## 1. feat(render): time the passes on the GPU
+- Status: todo
+- Changes: `hive-render` (`gpu_timer.rs`, `device.rs`, `frame.rs`, `metrics.rs`,
+  `renderer.rs`, `offscreen.rs`, `lib.rs`; their docs that say "no optional
+  features"), `hive` (`client/benchmark.rs`),
+  `hive-diagnostics` docs; ARCHITECTURE.md (metrics, passes, benchmark).
+- Tests: two `Offscreen` renders record `gpu.scene`, and `gpu.ui` only after a
+  frame with a panel (on a device without the feature: neither, and the picture
+  is the same); the ring gives results oldest first, one a frame, and skips when
+  full, and ticks are multiplied by the period, tested without a GPU; the report averages GPU times over the frames that
+  have them and keeps them out of the slowest.
+
+## 2. feat(hive): show the memory of the blocks and the meshes
+- Status: todo
+- Changes: `hive-world` (`chunk.rs`), `hive-render` (`cube.rs`, `mesh.rs`,
+  `ui.rs`, `metrics.rs`, `frame.rs`), `hive` (`client/chunks.rs`,
+  `client/chunks/streamed.rs`, `client/panel.rs`); ARCHITECTURE.md.
+- Tests: a uniform chunk has 0 bytes, one with a block changed 65 536; the
+  gauges follow a chunk edited, replaced and removed; the GPU gauge falls when a
+  chunk leaves the scene, when its mesh shrinks to under half and when it empties. The commit body has the flight's report with every new
+  number: the baseline of phase 2.
+
+## 3. feat(mesh): add the binary greedy mesher
+- Status: todo
+- Changes: `hive-mesh` (`greedy.rs`, `mesh.rs`, `table.rs`, `culling.rs` if a
+  helper is shared, `lib.rs`), `tests/meshers.rs`, `benches/meshers.rs`;
+  ARCHITECTURE.md (swappable implementations).
+- Tests: the shared suite, its checks of one-block quads kept for the other two;
+  the greedy mesh cut into unit faces equals the culling mesh on noise of several
+  blocks with all six neighbours, on the checkerboard and on chunks of one block;
+  a full chunk is 6 rectangles; a floor of two looks splits between them; two
+  blocks with one look merge, and only on the faces where it is the same; a
+  non-opaque block keeps the faces inside; `push_rect` keeps the corner order for
+  each face. Benchmark numbers in the commit body.
+
+## 4. feat(render): widen block faces to close the seams
+- Status: todo
+- Changes: `mesh.wgsl`, `cube.wgsl`, `cube.rs` (the uniform), `frame.rs`,
+  `scene.rs` if the pixel size goes beside `view_projection`; `lib.rs`,
+  ARCHITECTURE.md.
+- Tests: holes over 20 fixed views as in "Done when" (the 0 through
+  `reload_shader`), on hills of value noise built in the test, up to 36 blocks
+  high with waves of 40 and 9 blocks, the culling mesh as the reference; the same
+  count 9984 blocks from the origin, which guards ADR 0040's 10 km and not the
+  choice of clip space; the pixel size for known fields of view and
+  heights. The tests that compare cubes and meshes, here and in `hive`'s
+  `client/screenshot.rs`, and the reference images pass with their tolerances
+  untouched, as they did with the prototype: a failure is a bug here. If a
+  reference image still fails, stop and show the owner.
+
+## 5. feat(hive): choose the mesher in every world
+- Status: todo
+- Changes: `hive` (`client/drawing.rs`, `client/chunks.rs`,
+  `client/chunks/streamed.rs`, `client/panel.rs`, `client/debug.rs`,
+  `client/screenshot.rs`); ARCHITECTURE.md. The default stays `culling`.
+- Tests: a streamed world changes mesher with every chunk drawn all the while,
+  and ends with the new one's mesh in every surrounded chunk; a job of the old mesher finishing late
+  is dropped and its chunk meshed again; an edit uses the current mesher;
+  `cubes` and `naive` become `greedy` in a large or streamed world and return in
+  a small one; the panel's lines say so; the picture is that of the culling mesh
+  within the suite's tolerance, textured or not, without the wireframe, which
+  differs by design. The suite's `Shapes` alternates its blocks so that nothing
+  merges: this test needs a world of large areas of one block, and checks that
+  its wireframe does differ.
+
+## 6. perf(hive): draw with the greedy mesher
+- Status: todo
+- Changes: `hive` (the default; `client/benchmark.rs`, `client/app.rs`),
+  `sandbox` (`desktop.rs`: the scenes but `xray`, `--mesher`), README.md,
+  CLAUDE.md if its text on the scenes changes, ARCHITECTURE.md (crate map:
+  `hive-mesh` optimized).
+- Tests: the arguments parse, and refuse anything else; each scene states its
+  drawing; the scene `terrain` is the same picture with both meshers within a
+  stated tolerance. The commit body has both flights, three runs each, medians.
