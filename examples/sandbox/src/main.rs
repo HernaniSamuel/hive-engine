@@ -31,15 +31,17 @@
 //! prints the report: run it in release. `--benchmark vertical` does the same
 //! with the flight computed in code, down through the ground and up into the
 //! sky. `--no-culling`, after either, draws the chunks outside the camera's
-//! view too, to measure against, and the report's first line then ends in
-//! `, culling off`. All are desktop only and use the terrain at the default
-//! tick rate.
+//! view too, and `--mesher culling`, last, meshes the chunks with the culling
+//! mesher instead of the greedy one, both to measure against; the report's
+//! first line then says `, culling off` or `, mesher culling`. All are desktop
+//! only and use the terrain at the default tick rate.
 //!
 //! `cargo run -p sandbox -- --screenshot chunk` renders the scene `chunk` (the
-//! shapes from the start view after a fixed number of ticks, the culling mesh,
+//! shapes from the start view after a fixed number of ticks, the greedy mesh,
 //! chunk borders on) to `target/screenshots/chunk.png` without opening a
 //! window, and exits: how agents see what a step draws. The scene `panel` is
-//! the same with the debug panel; `wireframe` is the same as `chunk` with the
+//! the same with the debug panel, in a picture of 1280×960, tall enough for
+//! the panel's list of timings and gauges; `wireframe` is the same as `chunk` with the
 //! edges of every visible triangle drawn over the faces, and `xray` is the
 //! naive mesh with the edges of the hidden faces too (the panel's `wireframe`
 //! choice, `on` and `x-ray`). The scene `terrain` is the terrain from its start
@@ -58,7 +60,8 @@
 //! 1280×1600, tall enough to show the panel's `audio` group; its narrower view
 //! leaves only a corner of the cube. The scene `saving` is `sound` with the
 //! panel's group `save` and a save that failed. The scene `reload` is `panel`
-//! with a failed build of the game's module on the panel's group `game`. The
+//! at its size, with a failed build of the game's module on the panel's group
+//! `game`. The
 //! scene `rooms` is the brick room of the rooms from inside after 1 s of ticks,
 //! under the panel, in a picture of the size of `sound`, borders off. Every
 //! scene leaves out the chunks outside its view, as the window does, which

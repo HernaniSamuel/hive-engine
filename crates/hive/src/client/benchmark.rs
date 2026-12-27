@@ -20,8 +20,9 @@ use hive_platform::IS_WEB;
 use hive_platform::time::Instant;
 use hive_render::{FrustumCulling, RenderSettings};
 
+use super::drawing::ChunkSettings;
 use super::panel::FRAME;
-use super::{Config, Mode, RunError, fatal, start};
+use super::{ChunkDrawing, Config, Mode, RunError, fatal, start};
 use crate::{Game, Tick, TickRate};
 
 /// How many of the slowest frames a report lists.
@@ -53,6 +54,10 @@ pub struct Benchmark {
     /// (`RenderSettings::frustum_culling`): what a run with `Off` measures
     /// against one with `On`.
     pub frustum_culling: FrustumCulling,
+    /// How the chunks are drawn: what a run with one mesher measures against
+    /// one with another. A large or streamed world draws `cubes` and `naive`
+    /// as `greedy`, as the panel's choice does.
+    pub chunk_drawing: ChunkDrawing,
 }
 
 /// The frame times of a [`benchmark`], counted after its skipped ticks.
@@ -282,6 +287,7 @@ pub(super) struct BenchmarkRun {
     end_tick: u64,
     budget: Duration,
     frustum_culling: FrustumCulling,
+    chunk_drawing: ChunkDrawing,
     /// Where the last frame started and the ticks run when it was drawn.
     previous: Option<(Instant, Tick)>,
     frames: Vec<SlowFrame>,
@@ -302,6 +308,7 @@ impl BenchmarkRun {
             end_tick: skip_ticks + u64::from(benchmark.ticks),
             budget: benchmark.budget,
             frustum_culling: benchmark.frustum_culling,
+            chunk_drawing: benchmark.chunk_drawing,
             previous: None,
             frames: Vec::new(),
             totals: Totals::default(),
@@ -320,6 +327,12 @@ impl BenchmarkRun {
     pub(super) fn set_render_settings(&self, settings: &mut RenderSettings) {
         settings.vsync = false;
         settings.frustum_culling = self.frustum_culling;
+    }
+
+    /// The settings of the chunks the run is measured with: the benchmark's
+    /// drawing, rebuilding only what changed.
+    pub(super) fn chunk_settings(&self) -> ChunkSettings {
+        ChunkSettings::drawing(self.chunk_drawing)
     }
 
     /// Takes a frame that started at `now`, after its ticks brought the
@@ -459,6 +472,7 @@ mod tests {
             ticks,
             budget: ms(10),
             frustum_culling: FrustumCulling::On,
+            chunk_drawing: ChunkDrawing::default(),
         }
     }
 
@@ -480,6 +494,17 @@ mod tests {
             run.set_render_settings(&mut settings);
             assert!(!settings.vsync);
             assert_eq!(settings.frustum_culling, culling);
+        }
+    }
+
+    #[test]
+    fn a_run_draws_the_chunks_as_asked() {
+        for drawing in [ChunkDrawing::CullingMesh, ChunkDrawing::GreedyMesh] {
+            let run = BenchmarkRun::new(&Benchmark {
+                chunk_drawing: drawing,
+                ..spec(0, 1)
+            });
+            assert_eq!(run.chunk_settings(), ChunkSettings::drawing(drawing));
         }
     }
 

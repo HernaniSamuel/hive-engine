@@ -138,7 +138,7 @@ enum Scene {
     /// The shapes seen from the start view after `SCENE_TICKS` ticks, borders
     /// on, no panel.
     Chunk,
-    /// The same, with the debug panel over it.
+    /// The same, with the debug panel over it, in a picture of `PANEL_SIZE`.
     Panel,
     /// The same as `Chunk`, with the edges of every visible triangle drawn
     /// over the faces (`Wireframe::On`).
@@ -160,8 +160,8 @@ enum Scene {
     /// The shapes with the collision boxes on, borders off: a body pushed
     /// against a step of the stairs, seen from farther than the reach.
     Collision,
-    /// `Panel` in a picture of `SOUND_SIZE`, so that the whole panel is seen,
-    /// down to its `audio` group.
+    /// `Panel` in a picture of `SOUND_SIZE`, so that the panel is seen down to
+    /// its `audio` group.
     Sound,
     /// `Sound` with the panel's `save` group and `SAVE_FAILURE` under it.
     Saving,
@@ -199,9 +199,15 @@ const SCREENSHOT_HZ: u32 = 30;
 /// quickly.
 const SCREENSHOT_SIZE: (u32, u32) = (1280, 720);
 
+/// Size of the scenes `panel` and `reload`: the width of the others, and a
+/// height at which the panel shows its whole list of timings and gauges, which
+/// ends some 830 px down (at 720 it was cut before `render.triangles`), with
+/// room for a few metrics more.
+const PANEL_SIZE: (u32, u32) = (SCREENSHOT_SIZE.0, 960);
+
 /// Size of the scenes `sound`, `saving` and `rooms`: the width of the others,
-/// and the height the whole panel takes, its `audio` group being below the edge
-/// of `panel`.
+/// and the height the panel's settings take down to its `audio` group, which is
+/// below the edge of `panel`.
 const SOUND_SIZE: (u32, u32) = (SCREENSHOT_SIZE.0, 1600);
 
 /// What the scene `saving` says of its save, as a full disk would.
@@ -313,6 +319,7 @@ impl Scene {
 
     fn spec(self) -> Screenshot {
         let (width, height) = match self {
+            Self::Panel | Self::Reload => PANEL_SIZE,
             Self::Sound | Self::Saving | Self::Rooms => SOUND_SIZE,
             _ => SCREENSHOT_SIZE,
         };
@@ -346,7 +353,7 @@ impl Scene {
             // whose faces between blocks the x-ray shows.
             chunk_drawing: match self {
                 Self::XRay => ChunkDrawing::NaiveMesh,
-                _ => ChunkDrawing::CullingMesh,
+                _ => ChunkDrawing::GreedyMesh,
             },
             // Off unless the scene is about the edges, stated like the two
             // above.
@@ -384,8 +391,9 @@ fn benchmark_flight(vertical: bool) -> (&'static str, Flight) {
 }
 
 /// What `--benchmark` runs: its flight once, at its own tick rate, after the
-/// ticks the game holds its start, with `culling` (`Off` with `--no-culling`).
-fn benchmark_of(flight: &Flight, culling: FrustumCulling) -> Benchmark {
+/// ticks the game holds its start, with `culling` (`Off` with `--no-culling`)
+/// and the chunks drawn as `drawing` (`CullingMesh` with `--mesher culling`).
+fn benchmark_of(flight: &Flight, culling: FrustumCulling, drawing: ChunkDrawing) -> Benchmark {
     Benchmark {
         title: "HIVE sandbox benchmark".to_owned(),
         tick_rate: flight.rate(),
@@ -395,18 +403,25 @@ fn benchmark_of(flight: &Flight, culling: FrustumCulling) -> Benchmark {
         ticks: flight.ticks() as u32,
         budget: BENCHMARK_BUDGET,
         frustum_culling: culling,
+        chunk_drawing: drawing,
     }
 }
 
-/// The first line of a benchmark's report: which flight, and that culling was
-/// off if it was, so that saved reports are told apart.
-fn report_heading(flight: &str, culling: FrustumCulling) -> String {
+/// The first line of a benchmark's report: which flight, that culling was off
+/// if it was, and that the mesher was the culling one if it was, so that saved
+/// reports are told apart.
+fn report_heading(flight: &str, culling: FrustumCulling, drawing: ChunkDrawing) -> String {
     let off = if culling == FrustumCulling::Off {
         ", culling off"
     } else {
         ""
     };
-    format!("flight: {flight}{off}")
+    let mesher = if drawing == ChunkDrawing::CullingMesh {
+        ", mesher culling"
+    } else {
+        ""
+    };
+    format!("flight: {flight}{off}{mesher}")
 }
 
 /// What the command line asks for.
@@ -416,11 +431,12 @@ enum Command {
     Run(TickRate, WorldKind, Option<SaveName>),
     /// Render a scene to a file and exit; `hosted`, of the game as a module.
     Screenshot { scene: Scene, hosted: bool },
-    /// Fly a flight, the recorded one or the vertical one, with this culling,
-    /// and print how long the frames took.
+    /// Fly a flight, the recorded one or the vertical one, with this culling
+    /// and drawing of chunks, and print how long the frames took.
     Benchmark {
         vertical: bool,
         culling: FrustumCulling,
+        drawing: ChunkDrawing,
     },
     /// Open the window on the terrain, with R recording to this file.
     Record(PathBuf),
@@ -428,27 +444,15 @@ enum Command {
 
 /// Reads the command line: `--tick-rate <hz>`, `--world <name>` and
 /// `--save <name>` or `--no-save` for the window, or one of
-/// `--screenshot <scene> [--hosted]`, `--benchmark [vertical] [--no-culling]`
-/// and `--record <file>` alone.
+/// `--screenshot <scene> [--hosted]`,
+/// `--benchmark [vertical] [--no-culling] [--mesher culling]` and
+/// `--record <file>` alone.
 fn parse_command(args: impl IntoIterator<Item = String>) -> Result<Command, UsageError> {
     let args: Vec<String> = args.into_iter().collect();
     if !args.iter().any(|arg| arg == "--screenshot") {
         if args.iter().any(|arg| arg == "--benchmark") {
             let words: Vec<&str> = args.iter().map(String::as_str).collect();
-            let (vertical, culling) = match words.as_slice() {
-                ["--benchmark"] => (false, FrustumCulling::On),
-                ["--benchmark", "vertical"] => (true, FrustumCulling::On),
-                ["--benchmark", "--no-culling"] => (false, FrustumCulling::Off),
-                ["--benchmark", "vertical", "--no-culling"] => (true, FrustumCulling::Off),
-                _ => {
-                    return Err(UsageError(
-                        "--benchmark takes only `vertical` and then `--no-culling`, \
-                         and no other argument"
-                            .to_owned(),
-                    ));
-                }
-            };
-            return Ok(Command::Benchmark { vertical, culling });
+            return parse_benchmark(&words);
         }
         if args.iter().any(|arg| arg == "--record") {
             return match args.as_slice() {
@@ -489,6 +493,47 @@ fn parse_command(args: impl IntoIterator<Item = String>) -> Result<Command, Usag
                 .to_owned(),
         )),
     }
+}
+
+/// Reads `--benchmark [vertical] [--no-culling] [--mesher culling]`, the words
+/// in that order.
+fn parse_benchmark(words: &[&str]) -> Result<Command, UsageError> {
+    /// Takes `option` off the front of `rest`, and says whether it was there.
+    fn take<'a>(rest: &mut &'a [&'a str], option: &[&'a str]) -> bool {
+        match rest.strip_prefix(option) {
+            Some(after) => {
+                *rest = after;
+                true
+            }
+            None => false,
+        }
+    }
+
+    let mut rest = words;
+    let benchmark = take(&mut rest, &["--benchmark"]);
+    let vertical = take(&mut rest, &["vertical"]);
+    let culling = if take(&mut rest, &["--no-culling"]) {
+        FrustumCulling::Off
+    } else {
+        FrustumCulling::On
+    };
+    let drawing = if take(&mut rest, &["--mesher", "culling"]) {
+        ChunkDrawing::CullingMesh
+    } else {
+        ChunkDrawing::GreedyMesh
+    };
+    if !benchmark || !rest.is_empty() {
+        return Err(UsageError(
+            "--benchmark takes only `vertical`, `--no-culling` and `--mesher culling`, \
+             in that order, and no other argument"
+                .to_owned(),
+        ));
+    }
+    Ok(Command::Benchmark {
+        vertical,
+        culling,
+        drawing,
+    })
 }
 
 /// Renders `scene` and writes it to `<screenshot_dir()>/<scene>.png`, or with
@@ -573,12 +618,16 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         Command::Run(tick_rate, world, save) => {
             play(&options(world, Opening::Window), window(tick_rate, save))?;
         }
-        Command::Benchmark { vertical, culling } => {
+        Command::Benchmark {
+            vertical,
+            culling,
+            drawing,
+        } => {
             let (name, flight) = benchmark_flight(vertical);
-            let benchmark = benchmark_of(&flight, culling);
+            let benchmark = benchmark_of(&flight, culling, drawing);
             let game = create(&options(WorldKind::Terrain, Opening::View)).benchmarking(flight);
             let report = hive::benchmark(game, &benchmark)?;
-            let heading = report_heading(name, culling);
+            let heading = report_heading(name, culling, drawing);
             writeln!(std::io::stdout(), "{heading}\n{report}")?;
         }
         Command::Record(path) => record(&path)?,
@@ -822,74 +871,35 @@ pub(crate) mod tests {
     }
 
     /// Every scene states its world, drawing, wireframe and borders, so none
-    /// depends on a default: `wireframe` is the culling mesh with `on`, `xray`
-    /// the naive mesh with `x-ray`, and the others have it `off`; only
-    /// `terrain`, `streaming` and `mountains` show the terrain, without
-    /// borders, and only `streaming` shows it partly loaded.
+    /// depends on a default: `xray` is the naive mesh with `x-ray` and the
+    /// others the greedy one, `wireframe` has `on` and the rest `off`; only
+    /// `terrain`, `streaming` and `mountains` show the terrain; the shapes have
+    /// borders but in `editing` and `collision`; only `streaming` is partly
+    /// loaded.
     #[test]
     fn the_scenes_carry_their_drawing_and_wireframe() {
-        use WorldKind::{Shapes, Terrain};
-        for (scene, world, drawing, wireframe) in [
-            (
-                Scene::Chunk,
-                Shapes,
-                ChunkDrawing::CullingMesh,
-                Wireframe::Off,
-            ),
-            (
-                Scene::Panel,
-                Shapes,
-                ChunkDrawing::CullingMesh,
-                Wireframe::Off,
-            ),
-            (
-                Scene::Wireframe,
-                Shapes,
-                ChunkDrawing::CullingMesh,
-                Wireframe::On,
-            ),
-            (
-                Scene::XRay,
-                Shapes,
-                ChunkDrawing::NaiveMesh,
-                Wireframe::XRay,
-            ),
-            (
-                Scene::Terrain,
-                Terrain,
-                ChunkDrawing::CullingMesh,
-                Wireframe::Off,
-            ),
-            (
-                Scene::Streaming,
-                Terrain,
-                ChunkDrawing::CullingMesh,
-                Wireframe::Off,
-            ),
-            (
-                Scene::Mountains,
-                Terrain,
-                ChunkDrawing::CullingMesh,
-                Wireframe::Off,
-            ),
-            (
-                Scene::Sound,
-                Shapes,
-                ChunkDrawing::CullingMesh,
-                Wireframe::Off,
-            ),
-            (
-                Scene::Saving,
-                Shapes,
-                ChunkDrawing::CullingMesh,
-                Wireframe::Off,
-            ),
-        ] {
+        use WorldKind::{Rooms, Shapes, Terrain};
+        for scene in Scene::ALL {
+            let world = match scene {
+                Scene::Terrain | Scene::Streaming | Scene::Mountains => Terrain,
+                Scene::Rooms => Rooms,
+                _ => Shapes,
+            };
+            let (drawing, wireframe) = match scene {
+                Scene::Wireframe => (ChunkDrawing::GreedyMesh, Wireframe::On),
+                Scene::XRay => (ChunkDrawing::NaiveMesh, Wireframe::XRay),
+                _ => (ChunkDrawing::GreedyMesh, Wireframe::Off),
+            };
             assert_eq!(scene.world(), world, "{}", scene.name());
             let spec = scene.spec();
             assert_eq!(spec.chunk_drawing, drawing, "{}", scene.name());
             assert_eq!(spec.wireframe, wireframe, "{}", scene.name());
-            assert_eq!(spec.chunk_borders, world == Shapes, "{}", scene.name());
+            assert_eq!(
+                spec.chunk_borders,
+                world == Shapes && !matches!(scene, Scene::Editing | Scene::Collision),
+                "{}",
+                scene.name()
+            );
             assert_eq!(
                 spec.jobs_per_tick.is_some(),
                 scene == Scene::Streaming,
@@ -897,6 +907,52 @@ pub(crate) mod tests {
                 scene.name()
             );
         }
+    }
+
+    #[test]
+    fn the_panel_scene_is_the_chunk_scene_with_the_panel_in_a_taller_picture() {
+        let (chunk, panel) = (Scene::Chunk.spec(), Scene::Panel.spec());
+        assert_eq!((panel.width, panel.height), (1280, 960));
+        assert_eq!(
+            panel,
+            Screenshot {
+                height: 960,
+                debug_panel: true,
+                ..chunk
+            }
+        );
+    }
+
+    /// Merging faces changes what is meshed and not what is seen: the pictures
+    /// differ only where the widened seams of the two meshes fall apart.
+    #[test]
+    fn the_terrain_scene_is_the_same_with_both_meshers() {
+        let greedy = shoot(Scene::Terrain);
+        let culling = {
+            let _turn = ONE_AT_A_TIME
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let spec = Screenshot {
+                chunk_drawing: ChunkDrawing::CullingMesh,
+                ..Scene::Terrain.spec()
+            };
+            hive::screenshot(Scene::Terrain.game(), &spec).unwrap()
+        };
+        assert_eq!(
+            (greedy.width, greedy.height),
+            (culling.width, culling.height)
+        );
+        // The tolerance of `hive`'s comparisons of drawing modes: at most 0.5%
+        // of the pixels more than 2 levels off in a channel. Measured here
+        // (RTX 3060, Vulkan): 511 of 921 600, 0.06%.
+        let differing = greedy
+            .rgba
+            .chunks_exact(4)
+            .zip(culling.rgba.chunks_exact(4))
+            .filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 2))
+            .count();
+        let allowed = greedy.rgba.len() / 4 / 200;
+        assert!(differing <= allowed, "{differing} pixels differ");
     }
 
     #[test]
@@ -997,37 +1053,66 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_benchmark_and_record_arguments() {
-        for (line, vertical, culling) in [
-            (&["--benchmark"][..], false, FrustumCulling::On),
-            (&["--benchmark", "vertical"], true, FrustumCulling::On),
-            (&["--benchmark", "--no-culling"], false, FrustumCulling::Off),
+    fn the_benchmark_arguments() {
+        use ChunkDrawing::{CullingMesh, GreedyMesh};
+        use FrustumCulling::{Off, On};
+        for (line, vertical, culling, drawing) in [
+            (&["--benchmark"][..], false, On, GreedyMesh),
+            (&["--benchmark", "vertical"], true, On, GreedyMesh),
+            (&["--benchmark", "--no-culling"], false, Off, GreedyMesh),
             (
                 &["--benchmark", "vertical", "--no-culling"],
                 true,
-                FrustumCulling::Off,
+                Off,
+                GreedyMesh,
+            ),
+            (
+                &["--benchmark", "--mesher", "culling"],
+                false,
+                On,
+                CullingMesh,
+            ),
+            (
+                &["--benchmark", "vertical", "--mesher", "culling"],
+                true,
+                On,
+                CullingMesh,
+            ),
+            (
+                &["--benchmark", "--no-culling", "--mesher", "culling"],
+                false,
+                Off,
+                CullingMesh,
+            ),
+            (
+                &[
+                    "--benchmark",
+                    "vertical",
+                    "--no-culling",
+                    "--mesher",
+                    "culling",
+                ],
+                true,
+                Off,
+                CullingMesh,
             ),
         ] {
             assert_eq!(
                 parse_command(args(line)).unwrap(),
-                Command::Benchmark { vertical, culling },
+                Command::Benchmark {
+                    vertical,
+                    culling,
+                    drawing
+                },
                 "{line:?}"
             );
         }
-        assert_eq!(
-            parse_command(args(&["--record", "a.flight"])).unwrap(),
-            Command::Record(PathBuf::from("a.flight"))
-        );
+    }
+
+    #[test]
+    fn what_the_benchmark_arguments_refuse() {
         for (line, want) in [
-            (&["--record"][..], "expects a file"),
-            (&["--record", "--benchmark"], "--benchmark takes only"),
-            (&["--record", "--tick-rate"], "no other argument"),
-            (&["--record", "a", "--tick-rate", "30"], "no other argument"),
-            (
-                &["--record", "a", "--world", "terrain"],
-                "no other argument",
-            ),
-            (&["--world", "shapes", "--record", "a"], "no other argument"),
+            (&["--record", "--benchmark"][..], "--benchmark takes only"),
             (&["--benchmark", "--tick-rate", "30"], "no other argument"),
             (&["--world", "terrain", "--benchmark"], "no other argument"),
             (&["--benchmark", "--record", "a"], "no other argument"),
@@ -1047,14 +1132,57 @@ pub(crate) mod tests {
                 &["--benchmark", "--no-culling", "--no-culling"],
                 "no other argument",
             ),
+            (&["--benchmark", "--mesher"], "no other argument"),
+            (&["--benchmark", "--mesher", "greedy"], "no other argument"),
+            (&["--benchmark", "--mesher", "naive"], "no other argument"),
+            (&["--benchmark", "culling"], "no other argument"),
+            (
+                &["--benchmark", "--mesher", "culling", "--no-culling"],
+                "no other argument",
+            ),
+            (
+                &["--benchmark", "--mesher", "culling", "vertical"],
+                "no other argument",
+            ),
+            (&["--mesher", "culling", "--benchmark"], "no other argument"),
+            (&["--mesher", "culling"], "unknown argument"),
+            (
+                &["--screenshot", "chunk", "--mesher", "culling"],
+                "no other argument",
+            ),
             (&["--no-culling"], "unknown argument"),
-            (&["--record", "a", "--no-culling"], "no other argument"),
             (
                 &["--screenshot", "chunk", "--no-culling"],
                 "no other argument",
             ),
             (
                 &["--benchmark", "--screenshot", "chunk"],
+                "no other argument",
+            ),
+        ] {
+            let message = parse_command(args(line)).unwrap_err().to_string();
+            assert!(message.contains(want), "{line:?}: {message}");
+        }
+    }
+
+    #[test]
+    fn the_record_arguments() {
+        assert_eq!(
+            parse_command(args(&["--record", "a.flight"])).unwrap(),
+            Command::Record(PathBuf::from("a.flight"))
+        );
+        for (line, want) in [
+            (&["--record"][..], "expects a file"),
+            (&["--record", "--tick-rate"], "no other argument"),
+            (&["--record", "a", "--tick-rate", "30"], "no other argument"),
+            (
+                &["--record", "a", "--world", "terrain"],
+                "no other argument",
+            ),
+            (&["--world", "shapes", "--record", "a"], "no other argument"),
+            (&["--record", "a", "--no-culling"], "no other argument"),
+            (
+                &["--record", "a", "--mesher", "culling"],
                 "no other argument",
             ),
             (
@@ -1072,12 +1200,21 @@ pub(crate) mod tests {
         for (vertical, name) in [(false, "recorded"), (true, "vertical")] {
             let (named, flight) = benchmark_flight(vertical);
             assert_eq!(named, name);
-            let benchmark = benchmark_of(&flight, FrustumCulling::On);
+            let greedy = ChunkDrawing::GreedyMesh;
+            let benchmark = benchmark_of(&flight, FrustumCulling::On, greedy);
             assert_eq!(benchmark.frustum_culling, FrustumCulling::On);
+            assert_eq!(benchmark.chunk_drawing, greedy);
             assert_eq!(
-                benchmark_of(&flight, FrustumCulling::Off),
+                benchmark_of(&flight, FrustumCulling::Off, greedy),
                 Benchmark {
                     frustum_culling: FrustumCulling::Off,
+                    ..benchmark.clone()
+                }
+            );
+            assert_eq!(
+                benchmark_of(&flight, FrustumCulling::On, ChunkDrawing::CullingMesh),
+                Benchmark {
+                    chunk_drawing: ChunkDrawing::CullingMesh,
                     ..benchmark.clone()
                 }
             );
@@ -1090,15 +1227,36 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_report_says_when_culling_was_off() {
-        assert_eq!(
-            report_heading("recorded", FrustumCulling::On),
-            "flight: recorded"
-        );
-        assert_eq!(
-            report_heading("vertical", FrustumCulling::Off),
-            "flight: vertical, culling off"
-        );
+    fn a_report_says_when_culling_was_off_and_the_mesher_culling() {
+        use ChunkDrawing::{CullingMesh, GreedyMesh};
+        for (flight, culling, drawing, heading) in [
+            (
+                "recorded",
+                FrustumCulling::On,
+                GreedyMesh,
+                "flight: recorded",
+            ),
+            (
+                "vertical",
+                FrustumCulling::Off,
+                GreedyMesh,
+                "flight: vertical, culling off",
+            ),
+            (
+                "recorded",
+                FrustumCulling::On,
+                CullingMesh,
+                "flight: recorded, mesher culling",
+            ),
+            (
+                "vertical",
+                FrustumCulling::Off,
+                CullingMesh,
+                "flight: vertical, culling off, mesher culling",
+            ),
+        ] {
+            assert_eq!(report_heading(flight, culling, drawing), heading);
+        }
     }
 
     /// The save's name goes with its world.
@@ -1231,13 +1389,22 @@ pub(crate) mod tests {
         assert!(!is_green(Vec3::new(12.0, 14.3, 20.5)));
     }
 
-    /// The `panel` scene is the `chunk` one with the panel over it: the same
-    /// size, and at least 1% of the pixels differ (enough that the panel is
-    /// visibly there, not a rounding difference).
+    /// The `panel` scene is the `chunk` one with the panel over it: at the
+    /// size of `panel`, at least 1% of the pixels differ (enough that the panel
+    /// is visibly there, not a rounding difference).
     #[test]
     fn the_panel_scene_differs_from_chunk() {
-        let chunk = shoot(Scene::Chunk);
         let panel = shoot(Scene::Panel);
+        let chunk = {
+            let _turn = ONE_AT_A_TIME
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let spec = Screenshot {
+                height: PANEL_SIZE.1,
+                ..Scene::Chunk.spec()
+            };
+            hive::screenshot(Scene::Chunk.game(), &spec).unwrap()
+        };
         assert_eq!((panel.width, panel.height), (chunk.width, chunk.height));
         let differing = chunk
             .rgba
@@ -1252,7 +1419,7 @@ pub(crate) mod tests {
         );
         // The panel is in the top-left corner; the opposite corner is clear.
         assert_ne!(chunk.pixel(20, 20), panel.pixel(20, 20));
-        assert_eq!(chunk.pixel(1279, 719), panel.pixel(1279, 719));
+        assert_eq!(chunk.pixel(1279, 959), panel.pixel(1279, 959));
     }
 
     /// The wireframe scenes render the textured world too, each with its edges

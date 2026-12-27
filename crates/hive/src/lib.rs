@@ -109,11 +109,12 @@
 //!   game's parameters as sliders); and [`screenshot`] runs a game for a number
 //!   of ticks and renders it to an [`Image`], with or without the panel, with
 //!   no window (desktop only). Both draw the world's chunks as `hive-mesh`'s
-//!   face-culling mesh by default; the panel's `chunks` group switches live to
-//!   the greedy mesh, the naive mesh or M3's instanced cubes ([`ChunkDrawing`], which a
-//!   [`Screenshot`] states too, as it does the [`Wireframe`] of the renderer's
-//!   debug view and the [`FrustumCulling`] that leaves out the chunks outside
-//!   the camera's view, which a [`Benchmark`] states as well). The panel's `physics` group outlines the boxes
+//!   greedy mesh by default; the panel's `chunks` group switches live to the
+//!   face-culling mesh, the naive mesh or M3's instanced cubes
+//!   ([`ChunkDrawing`]). A [`Screenshot`] states that choice too, as it does
+//!   the [`Wireframe`] of the renderer's debug view and the [`FrustumCulling`]
+//!   that leaves out the chunks outside the camera's view; a [`Benchmark`]
+//!   states the drawing and the culling. The panel's `physics` group outlines the boxes
 //!   [`World::move_box`] moved and the blocks that stopped them
 //!   ([`Screenshot::collision_boxes`] in a picture). A world of more than 8 chunks draws
 //!   the cubes and the naive mesh as greedy. So does a world that streams,

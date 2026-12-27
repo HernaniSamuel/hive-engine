@@ -27,7 +27,7 @@ A crate is created by the milestone that first needs it, not before.
 | 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | skeleton |
 | 1 Data | `hive-assets` | decoding textures, their mip levels and texture arrays, and sounds; block models later | skeleton |
 | 2 Systems | `hive-worldgen` | terrain, biomes, structures | skeleton |
-| 2 Systems | `hive-mesh` | chunk → GPU-ready geometry | skeleton |
+| 2 Systems | `hive-mesh` | chunk → GPU-ready geometry | optimized |
 | 2 Systems | `hive-lighting` | CPU light propagation (block light, skylight) | planned (phase 3) |
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | skeleton |
 | 2 Systems | `hive-audio` | mixing sounds placed around a listener, muffled behind blocks, with reverb from the surroundings | skeleton |
@@ -241,7 +241,8 @@ stored as one opaque block), give an empty mesh at once; of another opaque
 chunk stored as one block it visits only the borders. The mesh is the one the
 same blocks in an array give.
 
-The binary greedy mesher (M14, ADR 0039) makes the culling mesher's faces and
+The binary greedy mesher (M14, ADR 0039), the one the client draws with by
+default, makes the culling mesher's faces and
 merges the neighbouring ones of one plane that look the same (equal color and
 texture on that face) into rectangles, which stay inside their chunk. It finds
 the visible faces 32 blocks at a time, in `u32` rows rearranged for each axis;
@@ -607,7 +608,7 @@ drawn.
 each chunk's geometry in the mode of `ChunkDrawing` (`client/drawing.rs`):
 `Cubes` (one instance per non-air block, M3), `NaiveMesh`, `CullingMesh` or
 `GreedyMesh` (the mesh of `hive-mesh`'s mesher of that name; the default is the
-culling one). It
+greedy one). It
 builds a chunk only when it has to: the chunk's version changed (the world's),
 the mode changed, `remesh every frame` is on, or (in the mesh modes, which read
 the six face neighbours) the version of a neighbour's border that touches it
@@ -891,7 +892,8 @@ way.
 only; `client/benchmark.rs`) is the window loop of `run` with vsync, hot reload
 and the panel off and no keyboard or mouse input to the game, with the frustum
 culling of `Benchmark::frustum_culling` (`Off` gives the run to measure the
-culling against), in a window
+culling against) and the chunks drawn as `Benchmark::chunk_drawing`
+(`CullingMesh` gives the run to measure the greedy mesher against), in a window
 without decorations of `size` physical pixels. It closes by itself after
 `skip_ticks + ticks` ticks and returns a `BenchmarkReport` of the frames drawn
 after the skipped ticks (a frame's time is the gap to the next redraw): mean,
@@ -1100,7 +1102,8 @@ run their tests under Miri.
   the one in `assets/flights/default.flight` is what F plays and `--benchmark`
   flies, the engine's frame-time benchmark, and `--benchmark vertical` flies
   one computed there, down through the ground and up into the sky; `--no-culling`
-  after either measures the same flight with every chunk drawn.
+  after either measures the same flight with every chunk drawn, and
+  `--mesher culling`, last, with the culling mesher instead of the greedy one.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): its launcher, the
   program, which plays the game as a module. `main.rs` picks `desktop.rs` or,
   on the web, `page.rs`, which fetches the module beside the page

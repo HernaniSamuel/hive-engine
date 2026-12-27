@@ -858,7 +858,8 @@ mod tests {
     fn a_new_mesher_remeshes_everything_while_every_chunk_is_drawn() {
         let mut f = Fixture::new();
         f.load(&hills(f.rocks[0]), around(0, 0, 0, 2));
-        settle(&mut f);
+        // Not the default, so that the first change below is one.
+        settle_as(&mut f, ChunkDrawing::CullingMesh);
         let drawn = f.drawn();
         assert!(drawn.len() > 3, "{drawn:?}");
         let surrounded = f.held(inside(3));

@@ -484,7 +484,7 @@ Dependencies: none new.
     `debug.rs` finds them by their start.
 
 ## 6. perf(hive): draw with the greedy mesher
-- Status: todo
+- Status: done
 - Changes: `hive` (the default; `client/benchmark.rs`, `client/app.rs`),
   `sandbox` (`desktop.rs`: the scenes but `xray`, `--mesher`), README.md,
   CLAUDE.md if its text on the scenes changes, ARCHITECTURE.md (crate map:
@@ -495,3 +495,49 @@ Dependencies: none new.
 - Tests: the arguments parse, and refuse anything else; each scene states its
   drawing; the scene `terrain` is the same picture with both meshers within a
   stated tolerance. The commit body has both flights, three runs each, medians.
+- Decisions:
+  - The scene `panel` is 1280×960 (`PANEL_SIZE`): its list of timings and gauges
+    ends some 830 px down, with room for a few metrics more, and a 4:3 view
+    still shows the cube of the chosen block whole, which the 1600 of `sound`
+    does not. The settings below the list scroll, as before.
+  - `reload` takes the same size, being defined as the scene `panel` with a
+    failed build. Its error stands above the list, so the list's end is below
+    the edge there. `streaming` stays at 720, and `sound`, `saving` and `rooms`
+    at 1600.
+  - The test that `panel` differs from `chunk` renders `chunk` at 960 to compare
+    them pixel by pixel; a new one pins that `panel` is `chunk` with the panel
+    in the taller picture.
+  - `--benchmark` takes its words in one order, `vertical`, `--no-culling`,
+    `--mesher culling`, as strict as before; `--mesher` takes only `culling`,
+    as the Design writes it. The report's first line ends in `, mesher culling`,
+    after `, culling off` when both are asked for. The parsing moved to
+    `parse_benchmark`, since each new option doubled the list of patterns.
+  - `Benchmark::chunk_drawing` reaches the app as
+    `BenchmarkRun::chunk_settings`, which `App::measure` assigns, so that it is
+    tested without a window.
+  - The terrain's two pictures may differ by more than 2 levels in at most 0.5%
+    of the pixels, the tolerance of `hive`'s comparisons of drawing modes.
+    Measured (RTX 3060, Vulkan): 511 of 921 600, 0.06%.
+  - The streamed test of a change of mesher starts from `culling`, since its
+    first change, to `greedy`, is no change from the new default.
+  - The test of every scene's drawing now goes through all of them, `rooms`,
+    `reload`, `editing` and `collision` included.
+  - CLAUDE.md's text on the scenes gives the size of `panel`, as the step asks.
+- Benchmark:
+
+  `--benchmark` against `--benchmark --mesher culling`, release, the finished
+  code of this step, RTX 3060, Vulkan, driver 621.40, 1080p, three runs each,
+  taken in turns (greedy first). Medians, with the single runs in the order
+  they were taken.
+
+  | average | culling | greedy | target | met |
+  |---|---|---|---|---|
+  | `render.triangles` | 477 868 (477 844, 477 878, 477 868) | 170 752 (170 757, 170 740, 170 752) | ≤ 200 000 | yes |
+  | `gpu.scene`, ms | 0.2021 (0.2015, 0.2021, 0.2023) | 0.1059 (0.1053, 0.1059, 0.1064) | ≤ 0.14 | yes |
+  | `render.chunks_kib` | 116 851 (116 860, 116 851, 116 847) | 41 706 (41 705, 41 707, 41 706) | ≤ half of culling's (58 426) | yes, 36% |
+  | mean frame, ms | 0.55 (0.55, 0.55, 0.55) | 0.45 (0.45, 0.45, 0.45) | no longer than culling's | yes |
+
+  Also, medians: frames 108 479 and 132 827; 99th percentile 0.87 and 0.77 ms;
+  `memory.meshes_kib` 160 361 and 60 895; `mesh` 0.0130 and 0.0048 ms;
+  `memory.blocks_kib` 55 843 and 55 841. No frame of the six runs was over
+  16.7 ms.

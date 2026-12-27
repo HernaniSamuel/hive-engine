@@ -36,12 +36,13 @@ pub enum ChunkDrawing {
     /// `hive-mesh`'s `NaiveMesher`: the geometry of the cubes as one mesh, six
     /// faces for every non-air block.
     NaiveMesh,
-    /// `hive-mesh`'s `CullingMesher`: only the faces no opaque block hides. The
-    /// default, the one a game wants.
-    #[default]
+    /// `hive-mesh`'s `CullingMesher`: only the faces no opaque block hides, one
+    /// square each.
     CullingMesh,
     /// `hive-mesh`'s `BinaryGreedyMesher`: the faces of the culling mesh, with
     /// neighbouring ones that look the same merged into rectangles (ADR 0039).
+    /// The default, the one a game wants.
+    #[default]
     GreedyMesh,
 }
 
@@ -189,10 +190,10 @@ mod tests {
     }
 
     #[test]
-    fn the_default_is_the_culling_mesh_with_no_remeshing() {
-        assert_eq!(ChunkDrawing::default(), ChunkDrawing::CullingMesh);
+    fn the_default_is_the_greedy_mesh_with_no_remeshing() {
+        assert_eq!(ChunkDrawing::default(), ChunkDrawing::GreedyMesh);
         let settings = ChunkSettings::default();
-        assert_eq!(settings.drawing, ChunkDrawing::CullingMesh);
+        assert_eq!(settings.drawing, ChunkDrawing::GreedyMesh);
         assert!(!settings.remesh_every_frame);
     }
 
@@ -204,8 +205,8 @@ mod tests {
         settings.visit(&mut fields);
         assert_eq!(
             fields.choices,
-            [("drawing", ChunkDrawing::NAMES, 2)],
-            "the culling mesh is the third option"
+            [("drawing", ChunkDrawing::NAMES, 3)],
+            "the greedy mesh is the fourth option"
         );
         assert_eq!(fields.toggles, [("remesh every frame", false)]);
         assert_eq!(fields.others, 0);
