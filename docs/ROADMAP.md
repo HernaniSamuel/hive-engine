@@ -270,16 +270,12 @@ comparison.
   *You see:* the triangles and drawn chunks on the panel fall and rise as the camera turns, with the same picture; culling switched on and off live.
 - [x] **M14 Binary greedy meshing.** Neighbouring faces that look the same become one rectangle, found 32 blocks at a time with bit operations; a third mesher beside the naive and the culling ones. Its planner records how it leaves room for the light and ambient occlusion of phase 3, which stop faces from merging if a vertex carries them. Its first step measures what the rest of this phase is judged by: the time the GPU takes for each pass, where the device can tell, and the memory of the chunks and of their meshes, on the panel and in the benchmark's report.
   *You see:* the same picture with far fewer triangles on the panel, and large rectangles in the wireframe; the mesher switched live; the GPU's time and the memory beside them.
+- [ ] **M15 Packed mesh format.** A face of a chunk mesh takes 8 bytes instead of 152: one record a face, from which the vertex shader makes the four corners, as [Voxy](https://github.com/MCRcortex/voxy), a mod that shows Minecraft from afar, does; and one index buffer shared by every chunk, since all are made of quads. The old format is not kept to compare with: it would double the mesh, the shader and the pipelines (ADR 0042).
+  *You see:* the same picture, with the memory of the meshes on the panel about 19 times smaller.
 
 Not numbered yet, in the order suggested today; each gets its number when it is
 chosen:
 
-- Packed vertex format (one `u32` per vertex), and one index buffer shared by
-  every chunk, since all are made of quads: a face takes 152 bytes today and
-  would take 16. Its planner weighs a step further: one record of 8 bytes a
-  face, from which the vertex shader makes the four corners, as
-  [Voxy](https://github.com/MCRcortex/voxy), a mod that shows Minecraft from
-  afar, does
 - Generation and meshing off the frame's thread on the web, in Web Workers
   behind the interface of `hive-jobs` (ADR 0020); today they share it with the
   drawing. It starts with a benchmark that runs in a browser, since today's is
