@@ -571,7 +571,7 @@ impl ChunkCache {
 #[cfg(test)]
 mod tests {
     use hive_diagnostics::Instant;
-    use hive_mesh::{BlockTable, CullingMesher};
+    use hive_mesh::{BlockTable, CullingMesher, FaceLook, NO_TEXTURE};
     use hive_render::{ChunkGeometry, SceneChunk};
     use hive_world::{BlockProperties, RegistryBuilder};
 
@@ -997,10 +997,12 @@ mod tests {
         assert_eq!(frame(&mut f), 1);
         let mesh = f.mesh_of(chunk(0, 0, 0));
         assert_eq!(mesh, &f.mesh_in_place(chunk(0, 0, 0)));
+        // As the mesh holds it (ADR 0042).
+        let color = FaceLook::new([0.25; 3], NO_TEXTURE).color();
         assert!(
             mesh.vertices
                 .iter()
-                .any(|vertex| vertex.color.map(f32::to_bits) == [0.25_f32.to_bits(); 3]),
+                .any(|vertex| vertex.color.map(f32::to_bits) == color.map(f32::to_bits)),
             "the new block is drawn in its color"
         );
     }

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use glam::{Mat3, Quat, Vec3};
 use hive_assets::{TextureArray, TextureImage};
-use hive_mesh::{ChunkMesh, NO_TEXTURE};
+use hive_mesh::{ChunkMesh, FaceLook, NO_TEXTURE};
 
 use crate::test_support::{
     assert_matches_golden, block_mesh, linear_to_srgb_byte, looking_at, offscreen, pixel_of,
@@ -142,12 +142,13 @@ enum Block {
 }
 
 impl Block {
-    /// The cube whose face `i` shows layer `layers[i]`.
+    /// The cube whose face `i` shows layer `layers[i]`, in [`COLOR`] rounded
+    /// as a mesh holds it (ADR 0042), as the engine's cubes are.
     fn cube(layers: [u32; 6]) -> Self {
         Self::Cube(CubeInstance {
             center: middle().to_array(),
             size: 1.0,
-            color: COLOR,
+            color: FaceLook::new(COLOR, NO_TEXTURE).color(),
             textures: layers,
         })
     }

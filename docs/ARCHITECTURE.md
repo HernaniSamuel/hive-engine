@@ -233,7 +233,10 @@ pub trait Mesher: Send + Sync {
 A `ChunkView` is a chunk, its six face neighbours and a `BlockTable`, borrowed
 from the world; a `ChunkSnapshot` holds the same, to be meshed off the main
 thread. `ChunkMesh` and `MeshVertex` are defined by `hive-mesh` and uploaded by
-`hive-render` as they are (ADR 0014).
+`hive-render` as they are (ADR 0014). The `BlockTable` holds each face's
+`FaceLook` (ADR 0042): its color clamped to 0–1 and rounded to 256 sRGB steps a
+channel, and its texture layer. Cubes and meshes are drawn with the rounded
+color.
 
 The culling mesher reads how a chunk is stored (M8b). Air stored as one block,
 and a buried chunk (`ChunkView::is_buried`: it and its six neighbours are each
@@ -244,7 +247,7 @@ same blocks in an array give.
 The binary greedy mesher (M14, ADR 0039), the one the client draws with by
 default, makes the culling mesher's faces and
 merges the neighbouring ones of one plane that look the same (equal color and
-texture on that face) into rectangles, which stay inside their chunk. It finds
+texture on that face, the color as a mesh can hold it) into rectangles, which stay inside their chunk. It finds
 the visible faces 32 blocks at a time, in `u32` rows rearranged for each axis;
 cut into unit faces its mesh is the culling one, which the shared tests check.
 

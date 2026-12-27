@@ -3,7 +3,7 @@
 //! neighbour hides) come after the shared ones.
 
 // The floats compared here are exact by construction: whole numbers (positions
-// of corners) and constants copied through a mesher unchanged (colors).
+// of corners) and colors a mesher copies from the table unchanged.
 #![allow(clippy::float_cmp)]
 // Clippy exempts `unwrap` only inside `#[test]` functions, not in the helpers
 // that build a world for them.
@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use hive_mesh::{
     BinaryGreedyMesher, BlockTable, ChunkMesh, ChunkSnapshot, ChunkView, CullingMesher, Face,
-    Mesher, NO_TEXTURE, NaiveMesher,
+    FaceLook, Mesher, NO_TEXTURE, NaiveMesher,
 };
 use hive_world::{
     BlockId, BlockProperties, BlockTextures, ChunkBlocks, ChunkPos, RegistryBuilder, World,
@@ -22,6 +22,11 @@ use hive_world::{
 };
 
 const STONE_COLOR: [f32; 3] = [0.25, 0.5, 0.75];
+
+/// An untextured block's `color` as a mesh holds it (ADR 0042).
+fn drawn(color: [f32; 3]) -> [f32; 3] {
+    FaceLook::new(color, NO_TEXTURE).color()
+}
 
 /// Every mesher under test.
 fn meshers() -> Vec<Box<dyn Mesher>> {
@@ -174,7 +179,7 @@ fn one_block_gives_six_quads_inside_its_cell() {
             faces.push(face);
             for v in quad {
                 assert_eq!(v.face, face.index(), "{name}");
-                assert_eq!(v.color, STONE_COLOR, "{name}");
+                assert_eq!(v.color, drawn(STONE_COLOR), "{name}");
                 for (axis, base) in [5.0, 6.0, 7.0].into_iter().enumerate() {
                     assert!(
                         (base..=base + 1.0).contains(&v.position[axis]),
@@ -362,7 +367,7 @@ fn a_non_opaque_block_is_still_drawn() {
         f.world.set_block(WorldPos::new(0, 0, 0), f.glass).unwrap();
         let mesh = mesher_mesh(&*mesher, &f);
         assert_eq!(mesh.triangle_count(), 12, "{name}");
-        assert_eq!(mesh.vertices[0].color, [0.1, 0.2, 0.3], "{name}");
+        assert_eq!(mesh.vertices[0].color, drawn([0.1, 0.2, 0.3]), "{name}");
     }
 }
 
@@ -495,10 +500,14 @@ fn the_block_table_has_each_blocks_opacity_and_color() {
     assert!(!t.is_opaque(BlockId::AIR));
     assert!(t.is_opaque(f.stone));
     assert!(!t.is_opaque(f.glass));
-    assert_eq!(t.color(f.stone), STONE_COLOR);
-    assert_eq!(t.color(f.glass), [0.1, 0.2, 0.3]);
+    assert_eq!(t.color(f.stone), drawn(STONE_COLOR));
+    assert_eq!(t.color(f.glass), drawn([0.1, 0.2, 0.3]));
     for face in Face::ALL {
         assert_eq!(t.texture(f.stone, face), NO_TEXTURE);
+        assert_eq!(
+            t.look(f.stone, face),
+            FaceLook::new(STONE_COLOR, NO_TEXTURE)
+        );
     }
 }
 
@@ -1269,35 +1278,8 @@ fn greedy_merges_two_blocks_only_on_the_faces_where_they_look_the_same() {
     }
 }
 
-#[test]
-fn greedy_merges_unknown_ids_with_each_other_and_with_no_known_block() {
-    let magenta = BlockProperties {
-        color: [1.0, 0.0, 1.0],
-        opaque: true,
-        textures: None,
-    };
-    // The table knows the first block of the registry alone, which looks just
-    // as an unknown one is drawn; the world's two others are unknown to it.
-    let mut small = RegistryBuilder::new();
-    small.register("game:magenta", magenta).unwrap();
-    let table = BlockTable::new(&small.build());
-    let mut big = RegistryBuilder::new();
-    let [known, first, second] = ["game:magenta", "game:first", "game:second"]
-        .map(|name| big.register(name, magenta).unwrap());
-    let mut world = World::new(big.build());
-    world
-        .set_blocks(&[
-            (WorldPos::new(1, 1, 1), known),
-            (WorldPos::new(2, 1, 1), first),
-            (WorldPos::new(3, 1, 1), second),
-        ])
-        .unwrap();
-    let view = ChunkView::new(&world, &table, chunk_pos(0, 0, 0)).unwrap();
-    assert_greedy_is_culling(&view);
-    let mut mesh = ChunkMesh::new();
-    BinaryGreedyMesher.mesh(&view, &mut mesh);
-    // Along x, where each of the four sides is one row of three faces: the
-    // known block's face apart, the two unknown ones' as one rectangle.
+/// The span along x of every top face of `mesh`, sorted.
+fn top_spans(mesh: &ChunkMesh) -> Vec<(f32, f32)> {
     let mut tops: Vec<_> = mesh
         .vertices
         .chunks(4)
@@ -1308,7 +1290,94 @@ fn greedy_merges_unknown_ids_with_each_other_and_with_no_known_block() {
         })
         .collect();
     tops.sort_by(|a, b| a.0.total_cmp(&b.0));
-    assert_eq!(tops, [(1.0, 2.0), (2.0, 4.0)]);
+    tops
+}
+
+#[test]
+fn greedy_merges_colors_that_round_alike() {
+    let mut builder = RegistryBuilder::new();
+    // `near` is under half a step from `plain` and `far` over one.
+    let [plain, near, far] = [
+        ("game:plain", [0.5, 0.5, 0.5]),
+        ("game:near", [0.501, 0.5, 0.5]),
+        ("game:far", [0.51, 0.5, 0.5]),
+    ]
+    .map(|(name, color)| {
+        let properties = BlockProperties {
+            color,
+            opaque: true,
+            textures: None,
+        };
+        builder.register(name, properties).unwrap()
+    });
+    let mut world = World::new(builder.build());
+    world
+        .set_blocks(&[
+            (WorldPos::new(1, 1, 1), plain),
+            (WorldPos::new(2, 1, 1), near),
+            (WorldPos::new(3, 1, 1), far),
+        ])
+        .unwrap();
+    let table = BlockTable::new(world.registry());
+    let view = ChunkView::new(&world, &table, chunk_pos(0, 0, 0)).unwrap();
+    assert_greedy_is_culling(&view);
+    let mut mesh = ChunkMesh::new();
+    BinaryGreedyMesher.mesh(&view, &mut mesh);
+    assert_eq!(top_spans(&mesh), [(1.0, 3.0), (3.0, 4.0)]);
+}
+
+#[test]
+fn greedy_merges_an_unknown_id_with_plain_magenta_and_nothing_else() {
+    // Registers the blocks the table and the world share: one that is almost
+    // magenta, one magenta with a texture and one plain magenta.
+    let shared = |builder: &mut RegistryBuilder| {
+        let texture = builder.register_texture("game:t").unwrap();
+        [
+            ("game:near", [1.0, 0.0, 0.9], None),
+            (
+                "game:textured",
+                [1.0, 0.0, 1.0],
+                Some(BlockTextures::all(texture)),
+            ),
+            ("game:magenta", [1.0, 0.0, 1.0], None),
+        ]
+        .map(|(name, color, textures)| {
+            let properties = BlockProperties {
+                color,
+                opaque: true,
+                textures,
+            };
+            builder.register(name, properties).unwrap()
+        })
+    };
+    let mut small = RegistryBuilder::new();
+    shared(&mut small);
+    let table = BlockTable::new(&small.build());
+    // The two blocks after the shared ones are unknown to the table.
+    let mut big = RegistryBuilder::new();
+    let [near, textured, magenta] = shared(&mut big);
+    let [first, second] = ["game:first", "game:second"].map(|name| {
+        let properties = BlockProperties {
+            color: [0.0; 3],
+            opaque: true,
+            textures: None,
+        };
+        big.register(name, properties).unwrap()
+    });
+    let mut world = World::new(big.build());
+    let row = [near, textured, first, magenta, second];
+    let edits: Vec<_> = (1..)
+        .zip(row)
+        .map(|(x, id)| (WorldPos::new(x, 1, 1), id))
+        .collect();
+    world.set_blocks(&edits).unwrap();
+    let view = ChunkView::new(&world, &table, chunk_pos(0, 0, 0)).unwrap();
+    assert_greedy_is_culling(&view);
+    let mut mesh = ChunkMesh::new();
+    BinaryGreedyMesher.mesh(&view, &mut mesh);
+    // Along x: the two other known blocks apart, then the two unknown ones and
+    // plain magenta as one rectangle.
+    assert_eq!(top_spans(&mesh), [(1.0, 2.0), (2.0, 3.0), (3.0, 6.0)]);
 }
 
 #[test]

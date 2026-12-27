@@ -407,8 +407,7 @@ fn seen_versions(chunk: &Chunk, view: Option<&ChunkView<'_>>) -> SeenVersions {
 mod tests {
     use super::*;
     use hive_diagnostics::Instant;
-    use hive_mesh::NO_TEXTURE;
-    use hive_mesh::{BinaryGreedyMesher, CullingMesher, NaiveMesher};
+    use hive_mesh::{BinaryGreedyMesher, CullingMesher, FaceLook, NO_TEXTURE, NaiveMesher};
     use hive_world::{BlockProperties, BlockTextures, ChunkBlocks, RegistryBuilder, WorldPos};
 
     const MODES: [ChunkDrawing; 4] = [
@@ -559,6 +558,9 @@ mod tests {
         let mut cache = new_cache(&world);
         assert_eq!(update(&mut cache, &world, ChunkDrawing::Cubes), 1);
 
+        // The colors as they are drawn (ADR 0042).
+        let [red_drawn, blue_drawn] = [[1.0, 0.25, 0.5], [0.0, 0.5, 1.0]]
+            .map(|color| FaceLook::new(color, NO_TEXTURE).color());
         let chunks = cache.scene_chunks();
         assert_eq!(chunks.len(), 1);
         assert_eq!((chunks[0].origin, chunks[0].size), ([0, 0, 0], 32));
@@ -569,19 +571,19 @@ mod tests {
                 CubeInstance {
                     center: [0.5, 0.5, 0.5],
                     size: 1.0,
-                    color: [1.0, 0.25, 0.5],
+                    color: red_drawn,
                     textures: [NO_TEXTURE; 6],
                 },
                 CubeInstance {
                     center: [3.5, 4.5, 5.5],
                     size: 1.0,
-                    color: [0.0, 0.5, 1.0],
+                    color: blue_drawn,
                     textures: [NO_TEXTURE; 6],
                 },
                 CubeInstance {
                     center: [31.5, 31.5, 31.5],
                     size: 1.0,
-                    color: [1.0, 0.25, 0.5],
+                    color: red_drawn,
                     textures: [NO_TEXTURE; 6],
                 },
             ]

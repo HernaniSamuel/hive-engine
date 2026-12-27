@@ -174,7 +174,7 @@ Dependencies: none new (`bytemuck` has `NoUninit` with the `derive` it uses).
     before #48 is closed.
 
 ## 2. feat(mesh): round a block's color to what a mesh can hold
-- Status: todo
+- Status: done
 - Changes: `hive-mesh` (`look.rs` with `FaceLook`, `table.rs`, `greedy.rs`,
   `lib.rs`, and the tests of `tests/meshers.rs` that compare exact colors), `hive`
   (the test of `streamed.rs` that looks for the bits of 0.25), `hive-world` (the
@@ -185,6 +185,24 @@ Dependencies: none new (`bytemuck` has `NoUninit` with the `derive` it uses).
   color comes back within half a step; out of range and NaN are clamped; layers 0,
   255, 4094 and `NO_TEXTURE` survive; colors that round alike merge; an unknown id
   merges with plain magenta and with nothing else (the M14 test, changed).
+- Decisions:
+  - The item of #16 in this step is its first: `BlockProperties::color` accepts
+    any value, NaN included. It is now clamped when drawn.
+  - The sRGB curve is the exact one of IEC 61966-2-1 (linear part below
+    0.003 130 8 and 0.040 45), which the WGSL of step 4 has to mirror.
+  - `FaceLook` keeps its two words as ADR 0042 lays them out, geometry bits 0,
+    so step 4 can put a record together by or-ing them.
+  - The look of an unknown id is the constant `FaceLook::UNKNOWN`, written in
+    bits since `powf` is not `const`; a test holds it to `FaceLook::new`.
+  - `BlockTable` drops its `textures` field: `texture` reads the layer from the
+    look, so there is one source. It keeps `colors`, decoded when built, so
+    the meshing loop, which still takes floats until step 4, runs no `powf`.
+  - The tests of the curve write it again in `f64`; "within half a step" is
+    checked as the linear value lying between those half a step (0.501, for the
+    last bits of `f32`) to each side of the stored one, over 10 001 values.
+  - A test of `hive-render` (`texture_tests.rs`), not named by the step, changed
+    too: it compares a hand-made cube with a mesh of the table exactly, so the
+    cube now takes the rounded color, as the engine's cubes do.
 
 ## 3. perf(render): share one index buffer between the chunks
 - Status: todo

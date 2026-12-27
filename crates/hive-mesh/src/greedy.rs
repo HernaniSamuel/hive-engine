@@ -39,8 +39,8 @@ impl Planes {
 
 /// Emits the faces no opaque block hides, as [`CullingMesher`](crate::CullingMesher)
 /// does, and merges those that are neighbours in one plane and look the same
-/// (equal color and equal texture on that face) into rectangles. Name
-/// `"greedy"`.
+/// (equal [`FaceLook`](crate::FaceLook): color once rounded, and texture, of
+/// that face) into rectangles. Name `"greedy"`.
 ///
 /// Cut into unit faces its mesh is the culling one. Blocks of different ids
 /// merge if they look the same, and only on the faces where they do. A

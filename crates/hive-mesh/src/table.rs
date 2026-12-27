@@ -1,8 +1,8 @@
 //! What meshing needs to know about each block, in flat tables.
 
-use std::collections::HashMap;
-
 use hive_world::{BlockId, BlockRegistry, Face};
+
+use crate::look::FaceLook;
 
 /// The layer number of a face that shows no texture: a block without textures,
 /// or an id the table does not know. It is past every layer of a texture array,
@@ -15,10 +15,6 @@ pub const NO_TEXTURE: u32 = u32::MAX;
 /// registry.
 const UNKNOWN_BLOCK_COLOR: [f32; 3] = [1.0, 0.0, 1.0];
 
-/// The look number of every face of a block the table does not know: none of
-/// the known looks has it, the table counting them from 0.
-const UNKNOWN_LOOK: u32 = u32::MAX;
-
 /// Whether each block is opaque, what color it is and which texture each of
 /// its faces shows, indexed by [`BlockId::index`] (ADR 0014).
 ///
@@ -27,27 +23,30 @@ const UNKNOWN_LOOK: u32 = u32::MAX;
 /// the meshing loop reads flat slices and touches no `String`. An id the table
 /// lacks reads as not opaque, magenta and untextured: like air, it hides
 /// nothing.
+///
+/// A color is held as a mesh can hold it, rounded to 256 sRGB steps a channel
+/// ([`FaceLook`], ADR 0042).
 #[derive(Clone, Debug)]
 pub struct BlockTable {
     /// One `bool` a block, apart from the colors: the culling loop reads this
     /// for every neighbour, and a 1-byte slice stays in cache.
     opaque: Vec<bool>,
+    /// The colors of [`looks`](Self::looks), decoded once, so that the meshing
+    /// loop runs no `powf`.
     colors: Vec<[f32; 3]>,
-    /// Layer numbers in [`Face::ALL`] order.
-    textures: Vec<[u32; 6]>,
-    /// A number for each face, in [`Face::ALL`] order: two faces have the same
-    /// one when they are drawn the same (ADR 0039).
-    looks: Vec<[u32; 6]>,
+    /// What each face is drawn as, in [`Face::ALL`] order.
+    looks: Vec<[FaceLook; 6]>,
 }
 
 impl BlockTable {
     /// The table of `registry`: one entry per id it gave, `hive:air` first.
-    /// The color is the block's debug color; a face's layer is its
-    /// `TextureId::index`, or [`NO_TEXTURE`] for a block without textures.
+    /// The color is the block's debug color, clamped and rounded as
+    /// [`FaceLook::new`] does; a face's layer is its `TextureId::index`, or
+    /// [`NO_TEXTURE`] for a block without textures.
     pub fn new(registry: &BlockRegistry) -> Self {
         let mut opaque = Vec::with_capacity(registry.len());
         let mut colors = Vec::with_capacity(registry.len());
-        let mut textures = Vec::with_capacity(registry.len());
+        let mut looks = Vec::with_capacity(registry.len());
         for id in registry.ids() {
             // `ids` only gives ids the registry holds.
             if let Some(properties) = registry.properties(id) {
@@ -55,35 +54,21 @@ impl BlockTable {
                 // shift every later one.
                 debug_assert_eq!(id.index(), opaque.len(), "an id was skipped");
                 opaque.push(properties.opaque);
-                colors.push(properties.color);
-                textures.push(properties.textures.map_or([NO_TEXTURE; 6], |block| {
+                let layers = properties.textures.map_or([NO_TEXTURE; 6], |block| {
                     // An index is below `MAX_TEXTURES`, far inside `u32`.
                     block
                         .by_face()
                         .map(|texture| u32::try_from(texture.index()).unwrap_or(NO_TEXTURE))
-                }));
+                });
+                let faces = layers.map(|layer| FaceLook::new(properties.color, layer));
+                // The six faces have one color.
+                colors.push(faces[0].color());
+                looks.push(faces);
             }
         }
-        // Numbered in the order first seen. Colors are compared by their
-        // bits: what is drawn differently by a single bit does not merge.
-        let mut numbers = HashMap::new();
-        let looks = colors
-            .iter()
-            .zip(&textures)
-            .map(|(color, layers): (&[f32; 3], &[u32; 6])| {
-                layers.map(|texture| {
-                    // At most six looks a block, far below `UNKNOWN_LOOK`.
-                    let next = u32::try_from(numbers.len()).unwrap_or(UNKNOWN_LOOK);
-                    *numbers
-                        .entry((color.map(f32::to_bits), texture))
-                        .or_insert(next)
-                })
-            })
-            .collect();
         Self {
             opaque,
             colors,
-            textures,
             looks,
         }
     }
@@ -95,8 +80,7 @@ impl BlockTable {
     pub fn draws_alike_in(&self, newer: &Self) -> bool {
         let len = self.len();
         newer.opaque.get(..len) == Some(&self.opaque[..])
-            && newer.colors.get(..len) == Some(&self.colors[..])
-            && newer.textures.get(..len) == Some(&self.textures[..])
+            && newer.looks.get(..len) == Some(&self.looks[..])
     }
 
     /// How many blocks the table holds, `hive:air` included.
@@ -116,8 +100,9 @@ impl BlockTable {
         self.opaque.get(id.index()).copied().unwrap_or(false)
     }
 
-    /// The linear RGB color `id` is drawn with: magenta for an id the table
-    /// does not hold.
+    /// The linear RGB color `id` is drawn with, rounded as
+    /// [`FaceLook::color`] is, so that cubes and meshes agree: magenta for an
+    /// id the table does not hold.
     pub fn color(&self, id: BlockId) -> [f32; 3] {
         self.colors
             .get(id.index())
@@ -128,19 +113,17 @@ impl BlockTable {
     /// The texture layer the `face` of `id` shows: [`NO_TEXTURE`] for a block
     /// without textures and for an id the table does not hold.
     pub fn texture(&self, id: BlockId, face: Face) -> u32 {
-        self.textures
-            .get(id.index())
-            .map_or(NO_TEXTURE, |layers| layers[face.index() as usize])
+        self.look(id, face).texture()
     }
 
-    /// What the `face` of `id` looks like, as a number: equal for two faces of
-    /// the same color and texture, so that a mesher can merge them without
-    /// comparing either. All ids the table does not hold share a number that no
-    /// held one has.
-    pub(crate) fn look(&self, id: BlockId, face: Face) -> u32 {
+    /// How the `face` of `id` is drawn: equal for two faces of the same color
+    /// and texture once rounded, so that a mesher can merge them by comparing
+    /// it (ADR 0039). An id the table does not hold looks plain magenta, as any
+    /// block of that color and no texture does.
+    pub fn look(&self, id: BlockId, face: Face) -> FaceLook {
         self.looks
             .get(id.index())
-            .map_or(UNKNOWN_LOOK, |looks| looks[face.index() as usize])
+            .map_or(FaceLook::UNKNOWN, |looks| looks[face.index() as usize])
     }
 }
 
@@ -150,16 +133,16 @@ mod tests {
 
     use super::*;
 
-    /// The table of one block of this opacity, showing the first or the second
-    /// of two textures, and of `more` blocks after it.
-    fn table(opaque: bool, second_texture: bool, more: usize) -> BlockTable {
+    /// The table of one block of this red and opacity, showing the first or the
+    /// second of two textures, and of `more` blocks after it.
+    fn table(red: f32, opaque: bool, second_texture: bool, more: usize) -> BlockTable {
         let mut builder = RegistryBuilder::new();
         let [first, second] =
             ["t:x", "t:y"].map(|name| builder.register_texture(name).expect("a new name"));
         let texture = if second_texture { second } else { first };
         for i in 0..=more {
             let properties = BlockProperties {
-                color: [0.5; 3],
+                color: [red, 0.5, 0.5],
                 opaque,
                 textures: Some(BlockTextures::all(texture)),
             };
@@ -208,19 +191,22 @@ mod tests {
         // A table of an empty registry holds none of them.
         let empty = BlockTable::new(&RegistryBuilder::new().build());
         for id in [plain, tinted] {
-            assert_eq!(empty.look(id, Face::PosX), UNKNOWN_LOOK);
+            assert_eq!(empty.look(id, Face::PosX), FaceLook::UNKNOWN);
         }
-        assert_ne!(table.look(plain, Face::PosX), UNKNOWN_LOOK);
+        assert_ne!(table.look(plain, Face::PosX), FaceLook::UNKNOWN);
     }
 
     #[test]
     fn a_table_draws_alike_in_one_that_only_adds_blocks() {
-        let old = table(true, false, 0);
+        let old = table(0.5, true, false, 0);
         assert!(old.draws_alike_in(&old));
-        assert!(old.draws_alike_in(&table(true, false, 2)));
-        assert!(!old.draws_alike_in(&table(false, false, 0)), "opacity");
-        assert!(!old.draws_alike_in(&table(true, true, 0)), "texture");
+        assert!(old.draws_alike_in(&table(0.5, true, false, 2)));
+        // A color that rounds to the same step is the same picture.
+        assert!(old.draws_alike_in(&table(0.501, true, false, 0)));
+        assert!(!old.draws_alike_in(&table(0.75, true, false, 0)), "color");
+        assert!(!old.draws_alike_in(&table(0.5, false, false, 0)), "opacity");
+        assert!(!old.draws_alike_in(&table(0.5, true, true, 0)), "texture");
         // A table with fewer blocks lacks the look of some.
-        assert!(!table(true, false, 2).draws_alike_in(&old));
+        assert!(!table(0.5, true, false, 2).draws_alike_in(&old));
     }
 }

@@ -27,11 +27,15 @@
 //!   [`ChunkMesh::push_rect`] keep it.
 //! - [`Face`]: the six faces in the order of `cube.wgsl`, re-exported from
 //!   `hive-world`.
-//! - [`BlockTable`]: whether each block is opaque, its color and the texture
-//!   of each face ([`NO_TEXTURE`] for none), built from a frozen registry so
-//!   the meshing loop touches no `String`. After a reload replaced the registry
+//! - [`BlockTable`]: whether each block is opaque, its color, and the texture
+//!   ([`NO_TEXTURE`] for none) and [`FaceLook`] of each face, built from a
+//!   frozen registry so the meshing loop touches no `String`. After a reload replaced the registry
 //!   (ADR 0036), [`BlockTable::draws_alike_in`] says whether old meshes still
 //!   hold.
+//! - [`FaceLook`]: a face's color and texture layer as a mesh can hold them
+//!   (ADR 0042): the color clamped to `0.0..=1.0` and rounded to 256 sRGB
+//!   steps a channel, the layer in 12 bits. Faces with equal looks are drawn
+//!   the same, and the greedy mesher merges them.
 //! - [`ChunkView`]: the chunk, its six face neighbours and the table.
 //!   [`ChunkView::is_buried`] says, without reading a block, that no face can
 //!   show.
@@ -70,6 +74,7 @@
 mod culling;
 mod face;
 mod greedy;
+mod look;
 mod mesh;
 mod metrics;
 mod naive;
@@ -78,6 +83,7 @@ mod view;
 
 pub use culling::CullingMesher;
 pub use greedy::BinaryGreedyMesher;
+pub use look::FaceLook;
 pub use mesh::{ChunkMesh, MeshVertex};
 pub use metrics::{MESH, MESH_CHUNKS};
 pub use naive::NaiveMesher;
