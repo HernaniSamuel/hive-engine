@@ -1323,7 +1323,8 @@ mod tests {
         assert_eq!(gauge(&metrics, MESH_CHUNKS), Some(built));
         assert!(metrics.timing(MESH).is_some());
         assert_eq!(gauge(&metrics, JOBS_IN_FLIGHT), Some(0));
-        // The ground is a chunk of one block here and there, and meshes.
+        // `ground` has its surface inside the chunks of height 0, some of which
+        // the area holds, so a mesh has faces and the gauge is above 0.
         assert!(gauge(&metrics, MEMORY_MESHES_KIB) > Some(0));
         let arrays = f.world.inner().chunks().map(|(_, c)| c.heap_bytes());
         let blocks = arrays.sum::<usize>().div_ceil(1024) as u64;

@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0042 (builds on 0014, 0023, 0036, 0039, 0040)
 Implementer model: sonnet
+Base: 09c6679
 Goal: a face of a chunk mesh takes 8 bytes instead of 152, with one index buffer
 shared by every chunk.
 
@@ -151,12 +152,26 @@ its text on the mesher, the scene pass, the wireframe and the textures does.
 Dependencies: none new (`bytemuck` has `NoUninit` with the `derive` it uses).
 
 ## 1. chore(hive): tidy what the greedy meshing left
-- Status: todo
+- Status: done
 - Changes: the items of issue #48, but the lines of `hive-mesh/src/mesh.rs`,
   which step 3 rewrites.
 - Tests: the panel's two lines of a streamed world checked in full;
   `App::measure` takes the benchmark's chunk and render settings, so
   `--mesher culling` cannot measure `greedy`.
+- Decisions:
+  - `App` takes a `SendEvent` (`Rc<dyn Fn(UserEvent)>`, in `client.rs`) instead
+    of winit's `EventLoopProxy`: a proxy needs an event loop, which a test cannot
+    make portably, so no test could call `App::measure`. `launch` wraps the
+    proxy, and the "the loop ended" note moved there with the ignored error.
+  - The test of `App::measure` asks for `culling` and `FrustumCulling::Off`,
+    neither a default, so it fails if either line is lost.
+  - The panel test checks each of the two lines whole, and that neither is there
+    before the request.
+  - The variable `culling` of the cache test is now `defaults`, which stays true
+    if the default drawing changes again.
+  - The re-wrap of `CLAUDE.md` (scenes `panel` and `reload`) is not done: an
+    agent does not edit that file on another agent's word. Left to the owner,
+    before #48 is closed.
 
 ## 2. feat(mesh): round a block's color to what a mesh can hold
 - Status: todo

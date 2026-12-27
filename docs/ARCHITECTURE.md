@@ -628,9 +628,10 @@ greedy meshes, by the same rule, and `remesh every frame` does not apply to it
 after a changed look (ADR 0036), and drawn with its old mesh until the new one
 arrives; a chunk no longer surrounded keeps the old one until it is again. A job
 carries its drawing, and the result of another is dropped and its chunk looked
-at again; an edit meshed in the frame uses the current one. Its chunks are meshed by jobs of the simulation's pool (except those a
-game's write put out of date, below), from a `ChunkSnapshot`, once they and
-their six neighbours are loaded (one past the world's edge counts as loaded).
+at again; an edit meshed in the frame uses the current one. Its chunks are
+meshed by jobs of the simulation's pool (except those a game's write put out of
+date, below), from a `ChunkSnapshot`, once they and their six neighbours are
+loaded (one past the world's edge counts as loaded).
 The stream keeps a log of the chunks that arrived, left or were written by the
 game (one entry a chunk for a batch), the last 8192, each numbered; the cache
 keeps the number it has read up to, so nobody clears the log and any number of
@@ -685,8 +686,9 @@ of 4 consecutive vertices and a draw's base vertex staying a multiple of 4), and
 the edge test, copied in both shaders, measures the distance to the four sides
 and the diagonal in pixels with `fwidthFine`, about 1 px for a silhouette and 2
 px for an edge two faces share; the four sides are measured 1/32 of a pixel
-further in, as far as the widening moved them, the diagonal is not. It adds no draw and no depth change, so faces
-keep the depth they have with the wireframe off. With `XRay` the edged fill is
+further in, as far as the widening moved them, the diagonal is not. It adds no
+draw and no depth change, so faces keep the depth they have with the wireframe
+off. With `XRay` the edged fill is
 followed, in the same pass, by a third pipeline per shader (`fs_xray`) that
 draws the same buffers again for the edges of the faces behind others, in grey:
 depth `Less` against the fill's (a face is hidden where it is farther;

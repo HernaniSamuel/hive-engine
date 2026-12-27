@@ -289,7 +289,8 @@ impl ChunkCache {
     /// and, in a call that built any, `mesh` (the time of the whole call). A
     /// call that built nothing records no time, as `sim` does for a frame with
     /// no tick, so the mean of `mesh` is the cost of a frame that meshes and
-    /// not that cost spread over the frames that did not.
+    /// not that cost spread over the frames that did not. Every call also sets
+    /// the gauges `memory.blocks_kib` and `memory.meshes_kib`.
     ///
     /// A version is compared for equality, as the renderer does, so the cache
     /// is only right for one world at a time: a different world may reuse a
@@ -1186,15 +1187,15 @@ mod tests {
             .set_blocks(&[(at(1, 2, 3), red), (at(96, 0, 0), red)])
             .unwrap();
         let mut cache = new_cache(&world);
-        let culling = ChunkSettings::default();
+        let defaults = ChunkSettings::default();
 
         // The first frame builds both chunks.
-        assert_eq!(frame(&mut cache, &world, culling), (2, 2, true));
+        assert_eq!(frame(&mut cache, &world, defaults), (2, 2, true));
         // Nothing changed: a gauge of 0, no time.
-        assert_eq!(frame(&mut cache, &world, culling), (0, 0, false));
+        assert_eq!(frame(&mut cache, &world, defaults), (0, 0, false));
         // One chunk was edited.
         world.set_block(at(1, 2, 4), red).unwrap();
-        assert_eq!(frame(&mut cache, &world, culling), (1, 1, true));
+        assert_eq!(frame(&mut cache, &world, defaults), (1, 1, true));
         // A switch of mode builds all of them again.
         let naive = ChunkSettings::drawing(ChunkDrawing::NaiveMesh);
         assert_eq!(frame(&mut cache, &world, naive), (2, 2, true));

@@ -276,6 +276,10 @@ enum UserEvent {
     Renderer(Result<Renderer, RenderError>),
 }
 
+/// How the app sends itself a [`UserEvent`]: through the window loop's proxy.
+/// A function, so that a test can make an app without a loop.
+type SendEvent = Rc<dyn Fn(UserEvent)>;
+
 /// Runs `game` in a window until it is closed.
 ///
 /// Logging is set up first (`hive_platform::init_logging`). The simulation
@@ -400,11 +404,17 @@ fn launch<P: Program>(
     event_loop.set_control_flow(ControlFlow::Wait);
 
     let failure = Rc::new(RefCell::new(None));
+    let proxy = event_loop.create_proxy();
+    let send: SendEvent = Rc::new(move |event| {
+        // The loop having ended is the only way this fails, and then nobody is
+        // left to care.
+        let _ = proxy.send_event(event);
+    });
     let mut app = app::App::new(
         runner,
         app::Assets { textures, sounds },
         config.title,
-        event_loop.create_proxy(),
+        send,
         Rc::clone(&failure),
         config.tick_rate,
         config.hot_reload,

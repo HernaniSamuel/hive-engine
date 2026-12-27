@@ -40,7 +40,7 @@ use hive_platform::window::winit::dpi::{PhysicalPosition, PhysicalSize};
 use hive_platform::window::winit::event::{
     DeviceEvent, DeviceId, ElementState, MouseButton, StartCause, WindowEvent,
 };
-use hive_platform::window::winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
+use hive_platform::window::winit::event_loop::{ActiveEventLoop, ControlFlow};
 use hive_platform::window::winit::keyboard::{KeyCode, PhysicalKey};
 use hive_platform::window::winit::window::{CursorGrabMode, CursorIcon, Window, WindowId};
 use hive_platform::window::{
@@ -70,7 +70,7 @@ use super::scene::scene_of;
 use super::stats::FrameStats;
 use super::textures;
 use super::tuning::Tuning;
-use super::{RunError, UserEvent};
+use super::{RunError, SendEvent, UserEvent};
 use crate::math::Vec2;
 use crate::{Frame, Program, Runner, TextureDef, TickRate};
 
@@ -246,7 +246,7 @@ pub(super) struct Assets {
 pub(super) struct App<P: Program> {
     runner: Runner<P>,
     title: String,
-    proxy: EventLoopProxy<UserEvent>,
+    send: SendEvent,
     /// Where a fatal error goes for `run` to return it (native).
     failure: Rc<RefCell<Option<RunError>>>,
     window: Option<Arc<Window>>,
@@ -325,7 +325,7 @@ impl<P: Program> App<P> {
         runner: Runner<P>,
         assets: Assets,
         title: String,
-        proxy: EventLoopProxy<UserEvent>,
+        send: SendEvent,
         failure: Rc<RefCell<Option<RunError>>>,
         tick_rate: TickRate,
         hot_reload: bool,
@@ -339,7 +339,7 @@ impl<P: Program> App<P> {
         Self {
             runner,
             title,
-            proxy,
+            send,
             failure,
             window: None,
             renderer: None,
@@ -996,13 +996,11 @@ impl<P: Program> ApplicationHandler<UserEvent> for App<P> {
         // On the web this returns at once and the renderer arrives later; on
         // desktop it blocks until the renderer is ready. Either way it comes
         // back as a user event.
-        let proxy = self.proxy.clone();
+        let send = Rc::clone(&self.send);
         let size = self.size;
         spawn(async move {
             let renderer = Renderer::new(window, size.width, size.height).await;
-            // The loop having ended is the only way this fails, and then
-            // nobody is left to care.
-            let _ = proxy.send_event(UserEvent::Renderer(renderer));
+            send(UserEvent::Renderer(renderer));
         });
     }
 
@@ -1161,10 +1159,14 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
+    use hive_jobs::Jobs;
     use hive_platform::watch::POLL_INTERVAL;
+    use hive_render::FrustumCulling;
 
     use super::*;
-    use crate::Image;
+    use crate::client::benchmark::Benchmark;
+    use crate::client::drawing::ChunkDrawing;
+    use crate::{Game, Image, PresentInput, Setup, SetupError, TickInput, World};
 
     /// A directory of its own under the system temp directory, removed on drop.
     struct TempDir(PathBuf);
@@ -1202,6 +1204,55 @@ mod tests {
             png: png(4, 255),
             path,
         }
+    }
+
+    /// Declares nothing and does nothing.
+    struct Idle;
+
+    impl Game for Idle {
+        fn init(&mut self, _: &mut Setup) -> Result<(), SetupError> {
+            Ok(())
+        }
+
+        fn tick(&mut self, _: &TickInput, _: &mut World) {}
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+    }
+
+    #[test]
+    fn a_measured_app_draws_as_the_benchmark_says() {
+        let runner = Runner::with_jobs(Idle, TickRate::DEFAULT, Jobs::inline()).unwrap();
+        let assets = Assets {
+            textures: textures::decode(&[]).unwrap(),
+            sounds: Vec::new(),
+        };
+        let mut app = App::new(
+            runner,
+            assets,
+            "test".to_owned(),
+            Rc::new(|_| {}),
+            Rc::default(),
+            TickRate::DEFAULT,
+            false,
+        );
+        // Neither setting is the default, so a line `measure` lost would show.
+        let run = BenchmarkRun::new(&Benchmark {
+            title: "test".to_owned(),
+            tick_rate: TickRate::DEFAULT,
+            size: (1920, 1080),
+            skip_ticks: 0,
+            ticks: 1,
+            budget: Duration::from_millis(10),
+            frustum_culling: FrustumCulling::Off,
+            chunk_drawing: ChunkDrawing::CullingMesh,
+        });
+
+        app.measure(Rc::new(RefCell::new(run)));
+
+        let wanted = ChunkSettings::drawing(ChunkDrawing::CullingMesh);
+        assert_eq!(app.chunk_settings, wanted);
+        assert_eq!(app.render_settings.frustum_culling, FrustumCulling::Off);
+        assert!(!app.render_settings.vsync);
     }
 
     #[test]
