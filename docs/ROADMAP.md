@@ -268,7 +268,7 @@ comparison.
 
 - [x] **M13 Frustum culling.** Chunks wholly outside the camera's view are not drawn.
   *You see:* the triangles and drawn chunks on the panel fall and rise as the camera turns, with the same picture; culling switched on and off live.
-- [ ] **M14 Binary greedy meshing.** Neighbouring faces that look the same become one rectangle, found 32 blocks at a time with bit operations; a third mesher beside the naive and the culling ones. Its planner records how it leaves room for the light and ambient occlusion of phase 3, which stop faces from merging if a vertex carries them. Its first step measures what the rest of this phase is judged by: the time the GPU takes for each pass, where the device can tell, and the memory of the chunks and of their meshes, on the panel and in the benchmark's report; today only the CPU's time is measured.
+- [x] **M14 Binary greedy meshing.** Neighbouring faces that look the same become one rectangle, found 32 blocks at a time with bit operations; a third mesher beside the naive and the culling ones. Its planner records how it leaves room for the light and ambient occlusion of phase 3, which stop faces from merging if a vertex carries them. Its first step measures what the rest of this phase is judged by: the time the GPU takes for each pass, where the device can tell, and the memory of the chunks and of their meshes, on the panel and in the benchmark's report.
   *You see:* the same picture with far fewer triangles on the panel, and large rectangles in the wireframe; the mesher switched live; the GPU's time and the memory beside them.
 
 Not numbered yet, in the order suggested today; each gets its number when it is
