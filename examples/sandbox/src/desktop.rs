@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hive::{
-    Benchmark, ChunkDrawing, Config, GameStatus, ModuleGame, Options, SaveName, SaveNameError,
-    SaveStatus, Screenshot, TickRate, Wireframe,
+    Benchmark, ChunkDrawing, Config, FrustumCulling, GameStatus, ModuleGame, Options, SaveName,
+    SaveNameError, SaveStatus, Screenshot, TickRate, Wireframe,
 };
 use sandbox_game::{Flight, HOLD_TICKS, Opening, Recording, Sandbox, WorldKind, create, options};
 
@@ -355,6 +355,9 @@ impl Scene {
                 Self::XRay => Wireframe::XRay,
                 _ => Wireframe::Off,
             },
+            // Every scene culls, stated like the above: it does not change
+            // the picture (a test of `terrain` compares the two).
+            frustum_culling: FrustumCulling::On,
             jobs_per_tick: (self == Self::Streaming).then_some(STREAMING_JOBS_PER_TICK),
             collision_boxes: self == Self::Collision,
             save_status: (self == Self::Saving)
@@ -381,8 +384,8 @@ fn benchmark_flight(vertical: bool) -> (&'static str, Flight) {
 }
 
 /// What `--benchmark` runs: its flight once, at its own tick rate, after the
-/// ticks the game holds its start.
-fn benchmark_of(flight: &Flight) -> Benchmark {
+/// ticks the game holds its start, with `culling` (`Off` with `--no-culling`).
+fn benchmark_of(flight: &Flight, culling: FrustumCulling) -> Benchmark {
     Benchmark {
         title: "HIVE sandbox benchmark".to_owned(),
         tick_rate: flight.rate(),
@@ -391,7 +394,19 @@ fn benchmark_of(flight: &Flight) -> Benchmark {
         // A flight is at most 90 s of at most 240 ticks.
         ticks: flight.ticks() as u32,
         budget: BENCHMARK_BUDGET,
+        frustum_culling: culling,
     }
+}
+
+/// The first line of a benchmark's report: which flight, and that culling was
+/// off if it was, so that saved reports are told apart.
+fn report_heading(flight: &str, culling: FrustumCulling) -> String {
+    let off = if culling == FrustumCulling::Off {
+        ", culling off"
+    } else {
+        ""
+    };
+    format!("flight: {flight}{off}")
 }
 
 /// What the command line asks for.
@@ -401,30 +416,39 @@ enum Command {
     Run(TickRate, WorldKind, Option<SaveName>),
     /// Render a scene to a file and exit; `hosted`, of the game as a module.
     Screenshot { scene: Scene, hosted: bool },
-    /// Fly a flight, the recorded one or the vertical one, and print how long
-    /// the frames took.
-    Benchmark { vertical: bool },
+    /// Fly a flight, the recorded one or the vertical one, with this culling,
+    /// and print how long the frames took.
+    Benchmark {
+        vertical: bool,
+        culling: FrustumCulling,
+    },
     /// Open the window on the terrain, with R recording to this file.
     Record(PathBuf),
 }
 
 /// Reads the command line: `--tick-rate <hz>`, `--world <name>` and
 /// `--save <name>` or `--no-save` for the window, or one of
-/// `--screenshot <scene> [--hosted]`, `--benchmark [vertical]` and
-/// `--record <file>` alone.
+/// `--screenshot <scene> [--hosted]`, `--benchmark [vertical] [--no-culling]`
+/// and `--record <file>` alone.
 fn parse_command(args: impl IntoIterator<Item = String>) -> Result<Command, UsageError> {
     let args: Vec<String> = args.into_iter().collect();
     if !args.iter().any(|arg| arg == "--screenshot") {
         if args.iter().any(|arg| arg == "--benchmark") {
-            return match args.as_slice() {
-                [_] => Ok(Command::Benchmark { vertical: false }),
-                [flag, flight] if flag == "--benchmark" && flight == "vertical" => {
-                    Ok(Command::Benchmark { vertical: true })
+            let words: Vec<&str> = args.iter().map(String::as_str).collect();
+            let (vertical, culling) = match words.as_slice() {
+                ["--benchmark"] => (false, FrustumCulling::On),
+                ["--benchmark", "vertical"] => (true, FrustumCulling::On),
+                ["--benchmark", "--no-culling"] => (false, FrustumCulling::Off),
+                ["--benchmark", "vertical", "--no-culling"] => (true, FrustumCulling::Off),
+                _ => {
+                    return Err(UsageError(
+                        "--benchmark takes only `vertical` and then `--no-culling`, \
+                         and no other argument"
+                            .to_owned(),
+                    ));
                 }
-                _ => Err(UsageError(
-                    "--benchmark takes only `vertical` and no other argument".to_owned(),
-                )),
             };
+            return Ok(Command::Benchmark { vertical, culling });
         }
         if args.iter().any(|arg| arg == "--record") {
             return match args.as_slice() {
@@ -549,12 +573,13 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         Command::Run(tick_rate, world, save) => {
             play(&options(world, Opening::Window), window(tick_rate, save))?;
         }
-        Command::Benchmark { vertical } => {
+        Command::Benchmark { vertical, culling } => {
             let (name, flight) = benchmark_flight(vertical);
-            let benchmark = benchmark_of(&flight);
+            let benchmark = benchmark_of(&flight, culling);
             let game = create(&options(WorldKind::Terrain, Opening::View)).benchmarking(flight);
             let report = hive::benchmark(game, &benchmark)?;
-            writeln!(std::io::stdout(), "flight: {name}\n{report}")?;
+            let heading = report_heading(name, culling);
+            writeln!(std::io::stdout(), "{heading}\n{report}")?;
         }
         Command::Record(path) => record(&path)?,
         Command::Screenshot { scene, hosted } => {
@@ -765,6 +790,37 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn every_scene_culls() {
+        for scene in Scene::ALL {
+            assert_eq!(
+                scene.spec().frustum_culling,
+                FrustumCulling::On,
+                "{}",
+                scene.name()
+            );
+        }
+    }
+
+    /// Culling leaves out only what would not be seen. That the choice reaches
+    /// the renderer, and that some chunks are then left out, `hive`'s and
+    /// `hive-render`'s tests show.
+    #[test]
+    fn the_terrain_scene_is_the_same_with_and_without_culling() {
+        let on = shoot(Scene::Terrain);
+        let off = {
+            let _turn = ONE_AT_A_TIME
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let spec = Screenshot {
+                frustum_culling: FrustumCulling::Off,
+                ..Scene::Terrain.spec()
+            };
+            hive::screenshot(Scene::Terrain.game(), &spec).unwrap()
+        };
+        assert!(on == off, "culling changed the picture of the terrain");
+    }
+
     /// Every scene states its world, drawing, wireframe and borders, so none
     /// depends on a default: `wireframe` is the culling mesh with `on`, `xray`
     /// the naive mesh with `x-ray`, and the others have it `off`; only
@@ -942,14 +998,22 @@ pub(crate) mod tests {
 
     #[test]
     fn the_benchmark_and_record_arguments() {
-        assert_eq!(
-            parse_command(args(&["--benchmark"])).unwrap(),
-            Command::Benchmark { vertical: false }
-        );
-        assert_eq!(
-            parse_command(args(&["--benchmark", "vertical"])).unwrap(),
-            Command::Benchmark { vertical: true }
-        );
+        for (line, vertical, culling) in [
+            (&["--benchmark"][..], false, FrustumCulling::On),
+            (&["--benchmark", "vertical"], true, FrustumCulling::On),
+            (&["--benchmark", "--no-culling"], false, FrustumCulling::Off),
+            (
+                &["--benchmark", "vertical", "--no-culling"],
+                true,
+                FrustumCulling::Off,
+            ),
+        ] {
+            assert_eq!(
+                parse_command(args(line)).unwrap(),
+                Command::Benchmark { vertical, culling },
+                "{line:?}"
+            );
+        }
         assert_eq!(
             parse_command(args(&["--record", "a.flight"])).unwrap(),
             Command::Record(PathBuf::from("a.flight"))
@@ -975,6 +1039,21 @@ pub(crate) mod tests {
             ),
             (&["vertical", "--benchmark"], "no other argument"),
             (
+                &["--benchmark", "--no-culling", "vertical"],
+                "no other argument",
+            ),
+            (&["--no-culling", "--benchmark"], "no other argument"),
+            (
+                &["--benchmark", "--no-culling", "--no-culling"],
+                "no other argument",
+            ),
+            (&["--no-culling"], "unknown argument"),
+            (&["--record", "a", "--no-culling"], "no other argument"),
+            (
+                &["--screenshot", "chunk", "--no-culling"],
+                "no other argument",
+            ),
+            (
                 &["--benchmark", "--screenshot", "chunk"],
                 "no other argument",
             ),
@@ -993,13 +1072,33 @@ pub(crate) mod tests {
         for (vertical, name) in [(false, "recorded"), (true, "vertical")] {
             let (named, flight) = benchmark_flight(vertical);
             assert_eq!(named, name);
-            let benchmark = benchmark_of(&flight);
+            let benchmark = benchmark_of(&flight, FrustumCulling::On);
+            assert_eq!(benchmark.frustum_culling, FrustumCulling::On);
+            assert_eq!(
+                benchmark_of(&flight, FrustumCulling::Off),
+                Benchmark {
+                    frustum_culling: FrustumCulling::Off,
+                    ..benchmark.clone()
+                }
+            );
             assert_eq!(benchmark.size, (1920, 1080));
             assert_eq!(benchmark.tick_rate, flight.rate());
             assert_eq!(benchmark.skip_ticks, 150);
             assert_eq!(benchmark.ticks as usize, flight.ticks());
             assert_eq!(benchmark.budget, Duration::from_micros(16_700));
         }
+    }
+
+    #[test]
+    fn a_report_says_when_culling_was_off() {
+        assert_eq!(
+            report_heading("recorded", FrustumCulling::On),
+            "flight: recorded"
+        );
+        assert_eq!(
+            report_heading("vertical", FrustumCulling::Off),
+            "flight: vertical, culling off"
+        );
     }
 
     /// The save's name goes with its world.

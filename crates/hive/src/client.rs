@@ -101,7 +101,7 @@ use hive_render::{RenderError, Renderer};
 
 pub use benchmark::{Benchmark, BenchmarkReport, SlowFrame, benchmark};
 pub use drawing::ChunkDrawing;
-pub use hive_render::Wireframe;
+pub use hive_render::{FrustumCulling, Wireframe};
 pub use modules::{GameStatus, ModuleUpdate};
 pub use saving::SaveStatus;
 pub use screenshot::{Image, Screenshot, ScreenshotError, screenshot};

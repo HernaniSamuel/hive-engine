@@ -18,6 +18,7 @@ use std::time::Duration;
 use hive_diagnostics::Metrics;
 use hive_platform::IS_WEB;
 use hive_platform::time::Instant;
+use hive_render::{FrustumCulling, RenderSettings};
 
 use super::panel::FRAME;
 use super::{Config, Mode, RunError, fatal, start};
@@ -43,6 +44,10 @@ pub struct Benchmark {
     pub ticks: u32,
     /// The longest a frame may take; the report counts those over it.
     pub budget: Duration,
+    /// Whether the chunks outside the camera's view are left out
+    /// (`RenderSettings::frustum_culling`): what a run with `Off` measures
+    /// against one with `On`.
+    pub frustum_culling: FrustumCulling,
 }
 
 /// The frame times of a [`benchmark`], counted after its skipped ticks.
@@ -223,6 +228,7 @@ pub(super) struct BenchmarkRun {
     /// The skipped ticks and the measured ones.
     end_tick: u64,
     budget: Duration,
+    frustum_culling: FrustumCulling,
     /// Where the last frame started and the ticks run when it was drawn.
     previous: Option<(Instant, Tick)>,
     frames: Vec<SlowFrame>,
@@ -242,6 +248,7 @@ impl BenchmarkRun {
             skip_ticks,
             end_tick: skip_ticks + u64::from(benchmark.ticks),
             budget: benchmark.budget,
+            frustum_culling: benchmark.frustum_culling,
             previous: None,
             frames: Vec::new(),
             totals: Totals::default(),
@@ -253,6 +260,13 @@ impl BenchmarkRun {
     /// The size the window is asked for.
     pub(super) fn size(&self) -> (u32, u32) {
         self.size
+    }
+
+    /// Makes `settings` those the run is measured with: vsync off, so that no
+    /// frame waits for the screen, and the benchmark's culling.
+    pub(super) fn set_render_settings(&self, settings: &mut RenderSettings) {
+        settings.vsync = false;
+        settings.frustum_culling = self.frustum_culling;
     }
 
     /// Takes a frame that started at `now`, after its ticks brought the
@@ -390,6 +404,28 @@ mod tests {
             skip_ticks,
             ticks,
             budget: ms(10),
+            frustum_culling: FrustumCulling::On,
+        }
+    }
+
+    #[test]
+    fn a_run_measures_without_vsync_and_with_the_culling_asked_for() {
+        for culling in [
+            FrustumCulling::On,
+            FrustumCulling::Off,
+            FrustumCulling::Frozen,
+        ] {
+            let run = BenchmarkRun::new(&Benchmark {
+                frustum_culling: culling,
+                ..spec(0, 1)
+            });
+            let mut settings = RenderSettings {
+                vsync: true,
+                ..RenderSettings::default()
+            };
+            run.set_render_settings(&mut settings);
+            assert!(!settings.vsync);
+            assert_eq!(settings.frustum_culling, culling);
         }
     }
 

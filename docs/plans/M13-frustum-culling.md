@@ -256,7 +256,7 @@ second one (shadows) keeps a list per view instead.
     setting never changes the picture, now except `Frozen`.
 
 ## 4. feat(sandbox): fly the benchmark without culling
-- Status: todo
+- Status: done
 - Changes: `hive` (`FrustumCulling` re-exported as `Wireframe` is;
   `Benchmark::frustum_culling`; `Screenshot::frustum_culling`, applied like
   `wireframe`), `examples/sandbox` (`--benchmark [vertical] [--no-culling]`, in
@@ -269,3 +269,18 @@ second one (shadows) keeps a list per view instead.
   settings and a benchmark's carry the choice they are given (without this, the
   next test could pass with the choice lost on the way); the scene `terrain` has
   the same bytes `On` and `Off`.
+- Decisions:
+  - `--benchmark`'s settings are set by `BenchmarkRun::set_render_settings`,
+    which `App::measure` calls, and which now turns vsync off too: an `App`
+    needs an event loop to be made, so the test that the choice is carried is
+    of the run.
+  - `Command::Benchmark` holds a `FrustumCulling`, not a flag: it goes as it is
+    to the benchmark and to the report's heading (`report_heading`, a function
+    so that a test reads the first line).
+  - `--no-culling` is accepted only as the last word after `--benchmark` or
+    `--benchmark vertical`; the message of a wrong line names both and their
+    order. Alone it is an unknown argument of the window.
+  - `every_scene_culls` and the comparison of `terrain` `On` and `Off` are
+    tests of their own, not part of
+    `the_scenes_carry_their_drawing_and_wireframe`, which lists only some
+    scenes.

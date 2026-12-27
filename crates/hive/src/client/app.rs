@@ -383,9 +383,9 @@ impl<P: Program> App<P> {
     }
 
     /// Makes this run a benchmark, before the loop starts: vsync and the panel
-    /// off, and no sound output.
+    /// off, the benchmark's culling, and no sound output.
     pub(super) fn measure(&mut self, run: Rc<RefCell<BenchmarkRun>>) {
-        self.render_settings.vsync = false;
+        run.borrow().set_render_settings(&mut self.render_settings);
         self.panel.set_visible(false);
         self.audio.disable();
         self.benchmark = Some(run);

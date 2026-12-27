@@ -112,7 +112,8 @@
 //!   face-culling mesh by default; the panel's `chunks` group switches live to
 //!   the naive mesh or to M3's instanced cubes ([`ChunkDrawing`], which a
 //!   [`Screenshot`] states too, as it does the [`Wireframe`] of the renderer's
-//!   debug view). The panel's `physics` group outlines the boxes
+//!   debug view and the [`FrustumCulling`] that leaves out the chunks outside
+//!   the camera's view, which a [`Benchmark`] states as well). The panel's `physics` group outlines the boxes
 //!   [`World::move_box`] moved and the blocks that stopped them
 //!   ([`Screenshot::collision_boxes`] in a picture). A world that streams is
 //!   instead always drawn as culling meshes, made by jobs a few frames after
@@ -180,9 +181,9 @@ mod world;
 
 #[cfg(feature = "client")]
 pub use client::{
-    Benchmark, BenchmarkReport, ChunkDrawing, Config, GameStatus, Image, ModuleUpdate, RunError,
-    SaveStatus, Screenshot, ScreenshotError, Served, SlowFrame, Wireframe, benchmark, run,
-    run_module, run_served, screenshot,
+    Benchmark, BenchmarkReport, ChunkDrawing, Config, FrustumCulling, GameStatus, Image,
+    ModuleUpdate, RunError, SaveStatus, Screenshot, ScreenshotError, Served, SlowFrame, Wireframe,
+    benchmark, run, run_module, run_served, screenshot,
 };
 pub use clock::FixedClock;
 pub use collector::InputCollector;

@@ -19,7 +19,9 @@ use hive_diagnostics::{Instant, Metrics, Settings, Stopwatch};
 use hive_platform::IS_WEB;
 use hive_platform::window::block_on;
 use hive_render::egui::{Pos2, RawInput, Rect, Vec2};
-use hive_render::{CubeInstance, Offscreen, RenderError, RenderSettings, SceneBox, Wireframe};
+use hive_render::{
+    CubeInstance, FrustumCulling, Offscreen, RenderError, RenderSettings, SceneBox, Wireframe,
+};
 
 use super::audio::Audio;
 use super::bodies::{PhysicsSettings, outline_boxes};
@@ -76,6 +78,13 @@ pub struct Screenshot {
     /// `render` group). Set here, like the borders: the build profile and
     /// `RenderSettings::default` do not decide it.
     pub wireframe: Wireframe,
+    /// Whether the chunks outside the camera's view are left out
+    /// ([`RenderSettings::frustum_culling`], the `frustum culling` choice of
+    /// the panel's `render` group). `On` and `Off` give the same picture.
+    /// [`Frozen`](FrustumCulling::Frozen) culls with the view of the first
+    /// render, which is this picture's own, since a screenshot's camera does
+    /// not move between renders.
+    pub frustum_culling: FrustumCulling,
     /// How much of a streamed world is in the picture. With `None` all of it:
     /// the area is loaded whole and meshed after the ticks. With `Some(n)` the
     /// game gets a pool with no threads, which runs `n` jobs (of generating or
@@ -466,13 +475,14 @@ fn run_ticks<P: Program>(
     }
 }
 
-/// The renderer's settings for a screenshot: the defaults, with the borders
-/// and the wireframe the spec's, so the picture is the same in a debug and a
+/// The renderer's settings for a screenshot: the defaults, with the borders,
+/// the wireframe and the culling the spec's, so the picture is the same in a debug and a
 /// release build.
 fn render_settings(spec: &Screenshot) -> RenderSettings {
     RenderSettings {
         chunk_borders: spec.chunk_borders,
         wireframe: spec.wireframe,
+        frustum_culling: spec.frustum_culling,
         ..RenderSettings::default()
     }
 }
@@ -587,10 +597,26 @@ mod tests {
             chunk_borders: false,
             chunk_drawing: ChunkDrawing::default(),
             wireframe: Wireframe::Off,
+            frustum_culling: FrustumCulling::On,
             jobs_per_tick: None,
             collision_boxes: false,
             save_status: None,
             game_status: None,
+        }
+    }
+
+    #[test]
+    fn a_screenshots_render_settings_carry_its_culling() {
+        for culling in [
+            FrustumCulling::On,
+            FrustumCulling::Off,
+            FrustumCulling::Frozen,
+        ] {
+            let settings = render_settings(&Screenshot {
+                frustum_culling: culling,
+                ..spec(1, 30)
+            });
+            assert_eq!(settings.frustum_culling, culling);
         }
     }
 

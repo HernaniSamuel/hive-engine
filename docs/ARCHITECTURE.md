@@ -772,7 +772,9 @@ world of more than 8 chunks, as in the window). `Screenshot::collision_boxes`
 draws the collision boxes of the last tick (above), each where its move started,
 since `alpha` is 0. `Screenshot::save_status` adds the panel's group `save`
 with that line under it, and `Screenshot::game_status` the group `game` with
-that line. `Screenshot::wireframe` (`Wireframe`,
+that line. `Screenshot::frustum_culling` (`FrustumCulling`, re-exported by
+`hive`) says whether the chunks outside the view are left out, which does not
+change the picture. `Screenshot::wireframe` (`Wireframe`,
 re-exported by `hive`) is applied the same way, so the edges of the triangles
 (`on`) and the hidden ones (`x-ray`) are in a picture only when the spec says.
 A test renders one world in the three modes and finds the pictures equal within
@@ -834,7 +836,9 @@ way.
 
 **Benchmark.** `hive::benchmark(game, &Benchmark)` (`client` feature, desktop
 only; `client/benchmark.rs`) is the window loop of `run` with vsync, hot reload
-and the panel off and no keyboard or mouse input to the game, in a window
+and the panel off and no keyboard or mouse input to the game, with the frustum
+culling of `Benchmark::frustum_culling` (`Off` gives the run to measure the
+culling against), in a window
 without decorations of `size` physical pixels. It closes by itself after
 `skip_ticks + ticks` ticks and returns a `BenchmarkReport` of the frames drawn
 after the skipped ticks (a frame's time is the gap to the next redraw): mean,
@@ -1038,7 +1042,8 @@ run their tests under Miri.
   `flight.rs` plays, records and reads camera flights;
   the one in `assets/flights/default.flight` is what F plays and `--benchmark`
   flies, the engine's frame-time benchmark, and `--benchmark vertical` flies
-  one computed there, down through the ground and up into the sky.
+  one computed there, down through the ground and up into the sky; `--no-culling`
+  after either measures the same flight with every chunk drawn.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): its launcher, the
   program, which plays the game as a module. `main.rs` picks `desktop.rs` or,
   on the web, `page.rs`, which fetches the module beside the page
