@@ -190,6 +190,17 @@ for: dimensions, structures that move, level of detail, large scales, the sky
 above. A plane does not fit a sphere, so the mod hides the distortion and
 decides what going all the way round means.
 
+**Example: a living city made by a mod.** Not a feature of the engine either,
+but a fourth test of the API: cities generated without end, as the Minecraft mod
+Lost Cities does, with cars in the streets and people who walk, work and go
+home. The mod plans the streets on a region map, raises the buildings, decides
+who lives there and what they do, and keeps a rough account of the parts where
+nobody is near, turning it into people and cars when a player comes. The
+engine's share is general: stages and region maps, entities in great numbers,
+structures that move, level of detail, mass edits, and four pieces listed under
+"Mods and entities": building templates, entities placed by generation, region
+maps read by the game, and paths found in bulk.
+
 ## Phase 0 — Foundation
 
 - [x] **M0 Window.** Workspace with `hive`, `hive-platform`, `hive-render`, `examples/sandbox`; a test that checks the layer rule of ARCHITECTURE.md; the main loop with a fixed simulation tick apart from frames, and input turned into commands (ADR 0004).
@@ -345,10 +356,29 @@ run. It has no number, so that what already says "phase 4" stays right.
   stages of several mods, and how a save names the version of a stage
   (`GENERATOR_VERSION` covers only the engine's). *You see:* floating islands
   made by a mod, and a road it laid between two villages
+- Building templates: a group of blocks built in the game, kept as a file, and
+  placed by a stage or by the game, turned and with some blocks swapped for
+  others, so that a few pieces make many buildings. Its planner settles the
+  format, with blocks by name (ADR 0004), and follows the rule for structures
+  that cross the border of a chunk (ADR 0019)
+- Region maps read by the game in its tick, also where no chunk is loaded: cars
+  follow the streets their mod planned. Its planner settles what the game gets
+  while a map is still being made, since the answer must not depend on the speed
+  of the machine (ADR 0004)
 - Limits: the calls and time of each mod, a mod that fails or never returns
   (ADR 0034), how long an old ABI version is supported (ADR 0033)
 - Entities: kinds declared by mods (ADR 0012), stored, moved and drawn by the
   engine; then NPCs, many at once
+- Entities placed by generation: a stage says that a villager lives here or a
+  car is parked there, and the engine hands it to the game once, not each time
+  the chunk loads again. Its planner settles how a save remembers it, and what
+  happens when the terrain is edited before the entity appears
+- Paths found in bulk: the game asks for many at once, saying who goes where and
+  how each kind moves (its size, its step, what it avoids); the engine finds
+  them in jobs, and the answers arrive on a tick that does not depend on the
+  speed of the machine (ADR 0004). Long ways can follow a network of the game's
+  own, such as its streets. Its planner sets the target in numbers, and settles
+  what becomes of a path when a block on it changes
 - Each sound declares its own reach, 48 m by default: thunder carries hundreds of
   metres, a footstep a few. Today one constant in `hive-audio` sets it for every
   sound, and the fall of volume with distance depends on it
