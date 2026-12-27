@@ -1,12 +1,14 @@
 //! How the world's chunks are drawn, and the settings that choose it.
 //!
 //! [`ChunkDrawing`] is the choice (M3's instanced cubes, or one of `hive-mesh`'s
-//! two meshers) and [`ChunkSettings`] is the group of the debug panel that
+//! three meshers) and [`ChunkSettings`] is the group of the debug panel that
 //! changes it live (contract 4, ADR 0006). The cache in [`super::chunks`]
-//! reads both. A world of more than [`MAX_DEBUG_DRAWING_CHUNKS`] chunks is
-//! drawn with the culling mesh whatever the settings ask ([`only_culling`]).
+//! reads both. A large world, one of more than [`MAX_DEBUG_DRAWING_CHUNKS`]
+//! chunks ([`is_large`]) or one that streams, draws `cubes` and `naive` as
+//! `greedy` ([`ChunkDrawing::in_large_world`]).
 
 use hive_diagnostics::{Settings, SettingsVisitor};
+use hive_mesh::{BinaryGreedyMesher, CullingMesher, Mesher, NaiveMesher};
 use hive_world::World;
 
 /// The most chunks a world may have for `cubes` and `naive` to draw it. They
@@ -16,15 +18,16 @@ use hive_world::World;
 /// which the two modes are there to compare.
 pub(super) const MAX_DEBUG_DRAWING_CHUNKS: usize = 8;
 
-/// Whether `world` has too many chunks for any drawing but
-/// [`ChunkDrawing::CullingMesh`]: more than [`MAX_DEBUG_DRAWING_CHUNKS`].
-pub(super) fn only_culling(world: &World) -> bool {
+/// Whether `world` has too many chunks for `cubes` and `naive`: more than
+/// [`MAX_DEBUG_DRAWING_CHUNKS`].
+pub(super) fn is_large(world: &World) -> bool {
     // Stops after the ninth chunk, however many there are.
     world.chunks().nth(MAX_DEBUG_DRAWING_CHUNKS).is_some()
 }
 
-/// How the chunks of the world are drawn: the three ways M4a has, which give the
-/// same picture (a test of `hive` pins it) and differ in what they cost.
+/// How the chunks of the world are drawn: M3's cubes and the three meshes,
+/// which give the same picture (a test of `hive` pins it) and differ in what
+/// they cost.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ChunkDrawing {
     /// One instanced cube per non-air block (M3): the whole box of every block,
@@ -37,12 +40,15 @@ pub enum ChunkDrawing {
     /// default, the one a game wants.
     #[default]
     CullingMesh,
+    /// `hive-mesh`'s `BinaryGreedyMesher`: the faces of the culling mesh, with
+    /// neighbouring ones that look the same merged into rectangles (ADR 0039).
+    GreedyMesh,
 }
 
 impl ChunkDrawing {
     /// The names the panel lists, in the order of [`ChunkDrawing::index`]. One
     /// word each, since the panel shows them in a narrow combo box.
-    pub(super) const NAMES: &'static [&'static str] = &["cubes", "naive", "culling"];
+    pub(super) const NAMES: &'static [&'static str] = &["cubes", "naive", "culling", "greedy"];
 
     /// The position in [`ChunkDrawing::NAMES`].
     pub(super) const fn index(self) -> usize {
@@ -50,6 +56,7 @@ impl ChunkDrawing {
             Self::Cubes => 0,
             Self::NaiveMesh => 1,
             Self::CullingMesh => 2,
+            Self::GreedyMesh => 3,
         }
     }
 
@@ -60,7 +67,29 @@ impl ChunkDrawing {
             0 => Self::Cubes,
             1 => Self::NaiveMesh,
             2 => Self::CullingMesh,
+            3 => Self::GreedyMesh,
             _ => Self::default(),
+        }
+    }
+
+    /// What this drawing is in a large or a streamed world: `culling` stays,
+    /// and the rest become `greedy`, since `cubes` and `naive` draw every face
+    /// and would not fit in memory.
+    pub(super) const fn in_large_world(self) -> Self {
+        match self {
+            Self::CullingMesh => Self::CullingMesh,
+            Self::Cubes | Self::NaiveMesh | Self::GreedyMesh => Self::GreedyMesh,
+        }
+    }
+
+    /// The mesher that makes this drawing's meshes; `None` for `cubes`, which
+    /// has none.
+    pub(super) fn mesher(self) -> Option<&'static dyn Mesher> {
+        match self {
+            Self::Cubes => None,
+            Self::NaiveMesh => Some(&NaiveMesher),
+            Self::CullingMesh => Some(&CullingMesher),
+            Self::GreedyMesh => Some(&BinaryGreedyMesher),
         }
     }
 }
@@ -81,7 +110,7 @@ pub(super) struct ChunkSettings {
 
 impl ChunkSettings {
     /// The group's name, by which the panel finds where to say that the
-    /// drawing is [`only_culling`].
+    /// world draws the choice as another ([`ChunkDrawing::in_large_world`]).
     pub(super) const NAME: &'static str = "chunks";
 
     /// The settings that draw chunks as `drawing` and rebuild only what changed.
@@ -113,10 +142,11 @@ mod tests {
     use hive_diagnostics::Slider;
     use std::time::Duration;
 
-    const ALL: [ChunkDrawing; 3] = [
+    const ALL: [ChunkDrawing; 4] = [
         ChunkDrawing::Cubes,
         ChunkDrawing::NaiveMesh,
         ChunkDrawing::CullingMesh,
+        ChunkDrawing::GreedyMesh,
     ];
 
     /// Records the fields it is shown, and writes `write` to the choice.
@@ -179,7 +209,7 @@ mod tests {
         );
         assert_eq!(fields.toggles, [("remesh every frame", false)]);
         assert_eq!(fields.others, 0);
-        assert_eq!(ChunkDrawing::NAMES, ["cubes", "naive", "culling"]);
+        assert_eq!(ChunkDrawing::NAMES, ["cubes", "naive", "culling", "greedy"]);
     }
 
     #[test]
@@ -193,9 +223,25 @@ mod tests {
 
     #[test]
     fn an_index_out_of_range_is_the_default_drawing() {
-        for index in [3, 100, usize::MAX] {
+        for index in [4, 100, usize::MAX] {
             assert_eq!(ChunkDrawing::from_index(index), ChunkDrawing::default());
         }
+    }
+
+    #[test]
+    fn a_large_world_keeps_culling_and_draws_the_rest_as_greedy() {
+        let large = ALL.map(ChunkDrawing::in_large_world);
+        let [greedy, culling] = [ChunkDrawing::GreedyMesh, ChunkDrawing::CullingMesh];
+        assert_eq!(large, [greedy, greedy, culling, greedy]);
+    }
+
+    #[test]
+    fn every_drawing_but_cubes_has_the_mesher_of_its_name() {
+        let names = ALL.map(|drawing| drawing.mesher().map(Mesher::name));
+        assert_eq!(
+            names,
+            [None, Some("naive"), Some("culling"), Some("greedy")]
+        );
     }
 
     #[test]

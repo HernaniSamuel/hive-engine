@@ -605,8 +605,9 @@ and left out (an empty one is in neither), and `render.triangles` what is
 drawn.
 `hive`'s client feeds it from the world: `ChunkCache` (`client/chunks.rs`) keeps
 each chunk's geometry in the mode of `ChunkDrawing` (`client/drawing.rs`):
-`Cubes` (one instance per non-air block, M3), `NaiveMesh` or `CullingMesh` (the
-mesh of `hive-mesh`'s mesher of that name; the default is the culling one). It
+`Cubes` (one instance per non-air block, M3), `NaiveMesh`, `CullingMesh` or
+`GreedyMesh` (the mesh of `hive-mesh`'s mesher of that name; the default is the
+culling one). It
 builds a chunk only when it has to: the chunk's version changed (the world's),
 the mode changed, `remesh every frame` is on, or (in the mesh modes, which read
 the six face neighbours) the version of a neighbour's border that touches it
@@ -614,13 +615,19 @@ changed, a neighbour appearing or disappearing with blocks there included (ADR
 0023). So one block rebuilds at most 4 chunks in the mesh modes, its own and,
 in a corner, three neighbours. In a world of more than
 `MAX_DEBUG_DRAWING_CHUNKS` (8) chunks it
-builds culling meshes whatever the mode says, since `cubes` and `naive` draw
-every face and a large world would not fit in memory; the panel then says so
-under the group `chunks`, and the setting keeps the choice for a smaller world.
+builds `cubes` and `naive` as `greedy` (`ChunkDrawing::in_large_world`), since
+those two draw every face and a large world would not fit in memory; the panel
+then says so under the group `chunks`, and the setting keeps the choice for a
+smaller world. A chunk built in another mode than before starts from an empty
+mesh, so that the old one's memory goes.
 All of that is the *in place* way, on the frame's thread, for a world that does
-not stream. A streamed one (`client/chunks/streamed.rs`) is always drawn as
-culling meshes, and `remesh every frame` does not apply to it (the panel says
-so). Its chunks are meshed by jobs of the simulation's pool (except those a
+not stream. A streamed one (`client/chunks/streamed.rs`) is drawn as culling or
+greedy meshes, by the same rule, and `remesh every frame` does not apply to it
+(the panel says so). When the drawing changes, every chunk is listed again, as
+after a changed look (ADR 0036), and drawn with its old mesh until the new one
+arrives; a chunk no longer surrounded keeps the old one until it is again. A job
+carries its drawing, and the result of another is dropped and its chunk looked
+at again; an edit meshed in the frame uses the current one. Its chunks are meshed by jobs of the simulation's pool (except those a
 game's write put out of date, below), from a `ChunkSnapshot`, once they and
 their six neighbours are loaded (one past the world's edge counts as loaded).
 The stream keeps a log of the chunks that arrived, left or were written by the
@@ -812,7 +819,7 @@ the game's ticks wrote (`client/chunks.rs`, the same cache as the window's, so
 the two pictures are drawn alike), `Screenshot::chunk_borders` says whether
 their borders are on: the screenshot applies it to its `Offscreen`, so a picture
 does not depend on the build profile, and `Screenshot::chunk_drawing` is the
-`ChunkDrawing` the chunks are built in (culling meshes, whatever it says, in a
+`ChunkDrawing` the chunks are built in (`cubes` and `naive` as `greedy` in a
 world of more than 8 chunks, as in the window). `Screenshot::collision_boxes`
 draws the collision boxes of the last tick (above), each where its move started,
 since `alpha` is 0. `Screenshot::save_status` adds the panel's group `save`
@@ -822,10 +829,11 @@ that line. `Screenshot::frustum_culling` (`FrustumCulling`, re-exported by
 change the picture. `Screenshot::wireframe` (`Wireframe`,
 re-exported by `hive`) is applied the same way, so the edges of the triangles
 (`on`) and the hidden ones (`x-ray`) are in a picture only when the spec says.
-A test renders one world in the three modes and finds the pictures equal within
-a stated tolerance, with the wireframe off and on, and with `x-ray` for the
-cubes
-and the naive mesh. A world that streams
+A test renders one world in the cubes, naive and culling modes and finds the
+pictures equal within a stated tolerance, with the wireframe off and on, and
+with `x-ray` for the cubes and the naive mesh; another finds the greedy mesh's
+picture that of the culling mesh with the wireframe off (with it on, merged
+faces have fewer edges). A world that streams
 is loaded whole (`Runner::finish_loading`) and then every chunk the window would
 mesh is meshed, with no per-frame budget. The cache meshes
 in the first of a panel scene's four renders and not in the later three, so the

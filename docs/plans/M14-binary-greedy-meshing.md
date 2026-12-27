@@ -443,7 +443,7 @@ Dependencies: none new.
     views, not inside the ground.
 
 ## 5. feat(hive): choose the mesher in every world
-- Status: todo
+- Status: done
 - Changes: `hive` (`client/drawing.rs`, `client/chunks.rs`,
   `client/chunks/streamed.rs`, `client/panel.rs`, `client/debug.rs`,
   `client/screenshot.rs`); ARCHITECTURE.md. The default stays `culling`.
@@ -456,6 +456,32 @@ Dependencies: none new.
   differs by design. The suite's `Shapes` alternates its blocks so that nothing
   merges: this test needs a world of large areas of one block, and checks that
   its wireframe does differ.
+- Decisions:
+  - `ChunkDrawing::mesher` (in `client/drawing.rs`) gives each drawing's mesher,
+    so that the in-place way, the streamed jobs and the frame's edits choose it
+    in one place. The streamed cache falls back to the greedy one for `cubes`,
+    which `in_large_world` never gives, instead of panicking.
+  - `only_culling` is renamed `is_large`, and `PanelData::only_culling`
+    `large_world`: a large world no longer draws culling only.
+  - The panel's lines are `over 8 chunks: cubes, naive drawn as greedy`, and for
+    a streamed world two, `streamed world: cubes, naive drawn as greedy` and
+    `streamed world: no remesh every frame`: one line would be far longer than
+    the others.
+    They are there whatever the choice, as the old ones were.
+  - The streamed cache is told the drawing by `follow_drawing`, called by
+    `update` and `finish` beside `follow_registry`, so that `update_streamed`
+    keeps its arguments. A change uses the same `look_at_everything` as a
+    changed look; a buried chunk then gets a new empty mesh with a new version.
+  - In a world built in place the empty mesh replaces the old geometry when the
+    drawing differs, which a test pins on `memory` (`naive` to `greedy`).
+  - Tests: the streamed change goes `greedy`, `culling`, `cubes`, `culling`,
+    `naive`, one job a frame. The picture's world is `Shapes` with
+    `large_areas`: the same box in two halves of one block each, keeping the two
+    inner holes and without the stripes of holes on top. `greedy` also joins the
+    test of a texture's quadrants, and the in-place tests of the mesh modes.
+  - No screenshot scene shows the streamed world's two lines: `streaming` is
+    720 px tall and the panel's `chunks` group is below its edge. A test of
+    `debug.rs` finds them by their start.
 
 ## 6. perf(hive): draw with the greedy mesher
 - Status: todo

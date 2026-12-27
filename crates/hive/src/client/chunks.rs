@@ -5,9 +5,9 @@
 //! other half of that promise: it turns a chunk into cubes or a mesh once per
 //! version, not once per frame, and hands the renderer the same geometry under
 //! the same version until the world changes the chunk (ADR 0013). One cache
-//! serves the three [`ChunkDrawing`]s, so that the mode can change while the
-//! program runs; in a world too large for the other two
-//! ([`only_culling`]) it builds culling meshes whatever the settings ask.
+//! serves every [`ChunkDrawing`], so that the mode can change while the
+//! program runs; in a large world ([`is_large`]) and a streamed one it builds
+//! what [`ChunkDrawing::in_large_world`] says of the mode asked for.
 //!
 //! A world that streams ([`WorldState::stream`](crate::WorldState::stream)) is meshed
 //! another way, by jobs ([`streamed`]), except that the chunks a write of the
@@ -22,15 +22,12 @@ use std::sync::Arc;
 
 use hive_diagnostics::{Metrics, Stopwatch};
 use hive_jobs::Jobs;
-use hive_mesh::{
-    BlockTable, ChunkMesh, ChunkView, CullingMesher, Face, MESH, MESH_CHUNKS, MeshVertex, Mesher,
-    NaiveMesher,
-};
+use hive_mesh::{BlockTable, ChunkMesh, ChunkView, Face, MESH, MESH_CHUNKS, MeshVertex, Mesher};
 use hive_render::{ChunkGeometry, CubeInstance, SceneChunk};
 use hive_world::{BlockId, BlockRegistry, Chunk, ChunkPos, World};
 
 use self::streamed::Streamed;
-use super::drawing::{ChunkDrawing, ChunkSettings, only_culling};
+use super::drawing::{ChunkDrawing, ChunkSettings, is_large};
 use super::panel::{CHUNKS, MEMORY_BLOCKS_KIB, MEMORY_MESHES_KIB};
 use crate::CHUNK_SIZE;
 
@@ -133,7 +130,8 @@ struct Entry {
 }
 
 /// A cache of the geometry of every chunk of a [`World`], in the mode the
-/// settings ask for (the culling mesh in a world of [`only_culling`]), each
+/// settings ask for (as [`ChunkDrawing::in_large_world`] has it in a large or
+/// streamed world), each
 /// chunk rebuilt only when it has to be.
 ///
 /// Each frame the app calls [`update`](Self::update) with the world and the
@@ -231,7 +229,7 @@ impl ChunkCache {
     /// The frame's share of bringing the cache up to `world`, and how many
     /// chunks it built: [`update_in_place`](Self::update_in_place) for a world
     /// that does not stream, and for one that does, a pass over the meshing
-    /// jobs ([`streamed`]), which does not read `settings`.
+    /// jobs ([`streamed`]), of which `settings` chooses only the mesher.
     ///
     /// Records `chunks`, the time of the call, besides what each way records,
     /// and both ways set `memory.blocks_kib` and `memory.meshes_kib`.
@@ -245,6 +243,7 @@ impl ChunkCache {
         let stopwatch = Stopwatch::start();
         let built = match world.stream_center() {
             Some(center) => {
+                self.follow_drawing(settings.drawing);
                 self.update_streamed(world, center, streamed::UPLOAD_BYTES_PER_FRAME, metrics)
             }
             None => self.update_in_place(world.inner(), settings, metrics),
@@ -266,6 +265,7 @@ impl ChunkCache {
             return self.update(world, settings, metrics);
         };
         self.follow_registry(world);
+        self.follow_drawing(settings.drawing);
         let stopwatch = Stopwatch::start();
         let built = self.finish_streamed(world, center, metrics);
         metrics.record(CHUNKS, stopwatch.elapsed());
@@ -273,9 +273,9 @@ impl ChunkCache {
     }
 
     /// Brings the cache up to `world` in the mode of `settings`, meshing on this
-    /// thread, and says how many chunks it built. In a world of [`only_culling`] the mode is
-    /// [`ChunkDrawing::CullingMesh`]; `settings` is not changed, so the mode
-    /// asked for returns with a smaller world.
+    /// thread, and says how many chunks it built. In a large world ([`is_large`]) the
+    /// mode is [`ChunkDrawing::in_large_world`] of the one asked for;
+    /// `settings` is not changed, so that one returns with a smaller world.
     ///
     /// A chunk is built when it is new to the cache, when its version differs
     /// from the one last built from, when the mode differs, when (in the mesh
@@ -301,16 +301,12 @@ impl ChunkCache {
         metrics: &mut Metrics,
     ) -> usize {
         let stopwatch = Stopwatch::start();
-        let drawing = if only_culling(world) {
-            ChunkDrawing::CullingMesh
+        let drawing = if is_large(world) {
+            settings.drawing.in_large_world()
         } else {
             settings.drawing
         };
-        let mesher: Option<&dyn Mesher> = match drawing {
-            ChunkDrawing::Cubes => None,
-            ChunkDrawing::NaiveMesh => Some(&NaiveMesher),
-            ChunkDrawing::CullingMesh => Some(&CullingMesher),
-        };
+        let mesher = drawing.mesher();
         let mut rebuilt = 0;
         for (pos, chunk) in world.chunks() {
             // The view's six neighbour lookups are what tell their versions,
@@ -334,6 +330,11 @@ impl ChunkCache {
                 version: 0,
                 geometry: Geometry::Cubes(Vec::new()),
             });
+            // Another drawing starts from an empty mesh, so that the old
+            // one's memory goes.
+            if entry.drawing != drawing {
+                entry.geometry = Geometry::Mesh(ChunkMesh::new());
+            }
             entry.drawing = drawing;
             entry.seen = seen;
             entry.look = self.look;
@@ -406,14 +407,20 @@ mod tests {
     use super::*;
     use hive_diagnostics::Instant;
     use hive_mesh::NO_TEXTURE;
+    use hive_mesh::{BinaryGreedyMesher, CullingMesher, NaiveMesher};
     use hive_world::{BlockProperties, BlockTextures, ChunkBlocks, RegistryBuilder, WorldPos};
 
-    const MODES: [ChunkDrawing; 3] = [
+    const MODES: [ChunkDrawing; 4] = [
         ChunkDrawing::Cubes,
         ChunkDrawing::NaiveMesh,
         ChunkDrawing::CullingMesh,
+        ChunkDrawing::GreedyMesh,
     ];
-    const MESH_MODES: [ChunkDrawing; 2] = [ChunkDrawing::NaiveMesh, ChunkDrawing::CullingMesh];
+    const MESH_MODES: [ChunkDrawing; 3] = [
+        ChunkDrawing::NaiveMesh,
+        ChunkDrawing::CullingMesh,
+        ChunkDrawing::GreedyMesh,
+    ];
 
     #[test]
     fn a_reload_rebuilds_a_world_in_place_only_when_a_look_changes() {
@@ -737,6 +744,7 @@ mod tests {
         for (drawing, mesher) in [
             (ChunkDrawing::NaiveMesh, &NaiveMesher as &dyn Mesher),
             (ChunkDrawing::CullingMesh, &CullingMesher),
+            (ChunkDrawing::GreedyMesh, &BinaryGreedyMesher),
         ] {
             let mut cache = new_cache(&world);
             update(&mut cache, &world, drawing);
@@ -920,10 +928,10 @@ mod tests {
             world.set_block(at(32, 5, 5), red).unwrap();
             assert_eq!(update(&mut cache, &world, drawing), 2, "{drawing:?}");
             let chunks = cache.scene_chunks();
-            let expected = if drawing == ChunkDrawing::CullingMesh {
-                5
-            } else {
+            let expected = if drawing == ChunkDrawing::NaiveMesh {
                 6
+            } else {
+                5
             };
             assert_eq!(mesh(&chunks[0]).quad_count(), expected, "{drawing:?}");
             assert_eq!(mesh(&chunks[1]).quad_count(), expected, "{drawing:?}");
@@ -1002,10 +1010,10 @@ mod tests {
     }
 
     #[test]
-    fn a_world_of_more_than_eight_chunks_is_drawn_as_culling_until_it_shrinks() {
+    fn a_world_of_more_than_eight_chunks_draws_cubes_and_naive_as_greedy_until_it_shrinks() {
         let (mut world, red, _) = world();
         // Two touching blocks in each chunk, none of the chunks neighbours: 12
-        // quads in `naive`, 10 in `culling`.
+        // quads in `naive`, 10 in `culling`, 6 in `greedy`.
         let pair = |i: i64| [(at(i * 64, 0, 0), red), (at(i * 64 + 1, 0, 0), red)];
         for i in 0..8 {
             world.set_blocks(&pair(i)).unwrap();
@@ -1025,6 +1033,7 @@ mod tests {
             (ChunkDrawing::Cubes, None),
             (ChunkDrawing::NaiveMesh, Some(12)),
             (ChunkDrawing::CullingMesh, Some(10)),
+            (ChunkDrawing::GreedyMesh, Some(6)),
         ];
         // Eight chunks: each mode is as asked.
         for (drawing, quads) in asked {
@@ -1032,11 +1041,16 @@ mod tests {
             assert_eq!(drawn(&cache), [quads; 8], "{drawing:?}");
         }
 
-        // A ninth: culling meshes, whatever is asked.
+        // A ninth: `culling` stays and the rest are `greedy`.
         world.set_blocks(&pair(8)).unwrap();
         for (drawing, _) in asked {
             update(&mut cache, &world, drawing);
-            assert_eq!(drawn(&cache), [Some(10); 9], "{drawing:?}");
+            let quads = if drawing == ChunkDrawing::CullingMesh {
+                10
+            } else {
+                6
+            };
+            assert_eq!(drawn(&cache), [Some(quads); 9], "{drawing:?}");
             // The mode asked for is not the mode built: nothing is stale.
             assert_eq!(update(&mut cache, &world, drawing), 0, "{drawing:?}");
         }
@@ -1046,6 +1060,20 @@ mod tests {
         assert!(world.replace_chunk(ninth, &ChunkBlocks::new()).unwrap());
         assert_eq!(update(&mut cache, &world, ChunkDrawing::NaiveMesh), 8);
         assert_eq!(drawn(&cache), [Some(12); 8]);
+    }
+
+    #[test]
+    fn a_new_drawing_gives_back_the_memory_of_the_old_mesh() {
+        let (mut world, red, _) = world();
+        let line: Vec<_> = (0..32).map(|x| (at(x, 0, 0), red)).collect();
+        world.set_blocks(&line).unwrap();
+        let mut cache = new_cache(&world);
+        update(&mut cache, &world, ChunkDrawing::NaiveMesh);
+        let naive = cache.entries.values().next().unwrap().geometry.heap_bytes();
+        update(&mut cache, &world, ChunkDrawing::GreedyMesh);
+        let greedy = cache.entries.values().next().unwrap().geometry.heap_bytes();
+        // 6 rectangles where there were 192 quads.
+        assert!(greedy * 8 < naive, "{greedy} of {naive} bytes");
     }
 
     #[test]

@@ -66,12 +66,13 @@ pub struct Screenshot {
     pub chunk_borders: bool,
     /// How the world's chunks are drawn: as instanced cubes or as the mesh of
     /// one of `hive-mesh`'s meshers (the `chunks` group of the debug panel in
-    /// the window). The three give the same picture, within what the
+    /// the window). All give the same picture, within what the
     /// rasterizer does with equal triangles. As with the borders, it is set
     /// here and not left to a default, so that a picture says how it was made.
-    /// A world of more than 8 chunks is drawn as culling meshes whatever this
-    /// says, as in the window: the other two draw every face and would not fit
-    /// in memory, so such a picture has no hidden faces for `x-ray` to show.
+    /// A world of more than 8 chunks, and a streamed one, draws `cubes` and
+    /// `naive` as `greedy`, as in the window: those two draw every face and
+    /// would not fit in memory, so such a picture has no hidden faces for
+    /// `x-ray` to show.
     pub chunk_drawing: ChunkDrawing,
     /// How the edges of the triangles are drawn over the faces
     /// ([`RenderSettings::wireframe`], the `wireframe` choice of the panel's
@@ -904,6 +905,7 @@ mod tests {
             ChunkDrawing::Cubes,
             ChunkDrawing::NaiveMesh,
             ChunkDrawing::CullingMesh,
+            ChunkDrawing::GreedyMesh,
         ] {
             let image = shoot(
                 Quadrants::default(),
@@ -1031,9 +1033,14 @@ mod tests {
     /// what they build: the culling mesh leaves out the faces between blocks
     /// and across the border, the naive one keeps them, the cubes are whole.
     /// The kinds differ by color, or, when `textured`, by their textures.
+    ///
+    /// Its blocks alternate, so that no two faces of a plane merge; with
+    /// `large_areas` it is instead a box of two halves, each of one block, with
+    /// the two holes, for the greedy mesh to merge.
     #[derive(Default)]
     struct Shapes {
         textured: bool,
+        large_areas: bool,
         blocks: Vec<crate::BlockId>,
     }
 
@@ -1088,9 +1095,14 @@ mod tests {
                 for y in 0..4 {
                     for z in 0..6 {
                         let hole = (x, y, z) == (31, 1, 2) || (x, y, z) == (32, 1, 2);
-                        let hole = hole || (y == 3 && (x + z) % 3 == 0);
+                        let hole = hole || (!self.large_areas && y == 3 && (x + z) % 3 == 0);
                         if !hole {
-                            let block = self.blocks[(x + y + z) as usize % 3];
+                            let kind = if self.large_areas {
+                                i64::from(z >= 3)
+                            } else {
+                                (x + y + z) % 3
+                            };
+                            let block = self.blocks[kind as usize];
                             edits.push((crate::WorldPos::new(x, y, z), block));
                         }
                     }
@@ -1234,6 +1246,33 @@ mod tests {
             .chunks_exact(4)
             .filter(|p| p[..3].iter().all(|c| c.abs_diff(XRAY_GREY) <= 3))
             .count()
+    }
+
+    #[test]
+    fn the_greedy_mesh_gives_the_picture_of_the_culling_mesh() {
+        for textured in [false, true] {
+            let world = || Shapes {
+                textured,
+                large_areas: true,
+                ..Shapes::default()
+            };
+            let shot = |drawing, wireframe| shoot_world(world(), drawing, wireframe);
+            let culling = shot(ChunkDrawing::CullingMesh, Wireframe::Off);
+            let greedy = shot(ChunkDrawing::GreedyMesh, Wireframe::Off);
+            let drawn = drawn_pixels(&culling);
+            assert!(drawn > 320 * 180 / 10, "only {drawn} pixels are drawn");
+            assert_same_picture("culling and greedy", &culling, &greedy);
+
+            // The merged faces have fewer edges, so the pictures differ with
+            // the wireframe on: the greedy mesher did draw.
+            let culling = shot(ChunkDrawing::CullingMesh, Wireframe::On);
+            let greedy = shot(ChunkDrawing::GreedyMesh, Wireframe::On);
+            let (_, differing) = compare(&culling, &greedy, 2);
+            assert!(
+                differing > 320 * 180 / 200,
+                "textured {textured}: only {differing} pixels of wireframe differ"
+            );
+        }
     }
 
     #[test]

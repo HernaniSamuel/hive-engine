@@ -10,8 +10,13 @@
 //! removed. A buried one ([`ChunkView::is_buried`]) gets its empty mesh with no
 //! job. Until its new mesh arrives a chunk keeps the one it has, and the frame
 //! takes meshes up to [`UPLOAD_BYTES_PER_FRAME`], since each is an upload to
-//! the GPU. The meshes are always culling ones.
+//! the GPU. The meshes are those of the drawing the settings ask for, culling
+//! or greedy ([`ChunkDrawing::in_large_world`]).
 //!
+//! When that drawing changes, every chunk is listed again, as after a changed
+//! look (below), and keeps its old mesh until the new one arrives. A job
+//! carries its drawing, and the result of another is dropped and its chunk
+//! looked at again.
 //! Only the chunks that changed are looked at, and their six neighbours: the
 //! world keeps a log of them, and the cache the number it has read up to, so
 //! any number of ticks a frame is fine. Every chunk is looked at only the first
@@ -32,7 +37,7 @@ use std::time::Duration;
 use hive_diagnostics::{Metrics, Stopwatch};
 use hive_jobs::{Finished, JobGroup, Jobs};
 use hive_mesh::{
-    ChunkMesh, ChunkSnapshot, ChunkView, CullingMesher, MESH, MESH_CHUNKS, MeshVertex, Mesher,
+    BinaryGreedyMesher, ChunkMesh, ChunkSnapshot, ChunkView, MESH, MESH_CHUNKS, MeshVertex, Mesher,
 };
 use hive_world::{ChunkPos, Face};
 
@@ -63,12 +68,16 @@ struct Meshed {
     seen: SeenVersions,
     /// The registry number of the table it was made with.
     registry_number: u64,
+    /// The drawing it was made for.
+    drawing: ChunkDrawing,
     mesh: ChunkMesh,
 }
 
 /// What [`ChunkCache`] keeps for a streamed world besides its entries.
 pub(super) struct Streamed {
     group: JobGroup<Meshed>,
+    /// The drawing the meshes are built in: `culling` or `greedy`.
+    drawing: ChunkDrawing,
     /// The chunks with a job whose result has not been taken.
     in_flight: BTreeSet<ChunkPos>,
     /// The chunks to mesh, nearest first, none buried. One submitted leaves
@@ -80,8 +89,8 @@ pub(super) struct Streamed {
     /// The chunks with a job in flight that was submitted before the mesh the
     /// frame made of them: its result is dropped.
     overtaken: BTreeSet<ChunkPos>,
-    /// The chunks whose result was dropped for being of an older table, to be
-    /// looked at again.
+    /// The chunks whose result was dropped for being of an older table or of
+    /// another drawing, to be looked at again.
     outdated: Vec<ChunkPos>,
     /// The number of the world's changes the entries and `pending` answer to
     /// ([`WorldState::change_count`](crate::WorldState::change_count)); `None` before
@@ -98,6 +107,7 @@ impl Streamed {
     pub(super) fn new(jobs: &Jobs) -> Self {
         Self {
             group: jobs.group(),
+            drawing: ChunkDrawing::default().in_large_world(),
             in_flight: BTreeSet::new(),
             pending: Vec::new(),
             overtaken: BTreeSet::new(),
@@ -119,6 +129,7 @@ impl fmt::Debug for Streamed {
     // Not the job group, which has nothing to show.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Streamed")
+            .field("drawing", &self.drawing)
             .field("in_flight", &self.in_flight)
             .field("pending", &self.pending)
             .field("overtaken", &self.overtaken)
@@ -186,7 +197,23 @@ fn written_since_arrival(
     })
 }
 
+/// The mesher of a streamed world's drawing.
+fn mesher(drawing: ChunkDrawing) -> &'static dyn Mesher {
+    // [`ChunkDrawing::in_large_world`] gives no `cubes`, which alone has none.
+    drawing.mesher().unwrap_or(&BinaryGreedyMesher)
+}
+
 impl ChunkCache {
+    /// Has the streamed meshes built as `drawing` is in a large world, and if
+    /// that is new, every chunk listed again. What is held stays drawn.
+    pub(super) fn follow_drawing(&mut self, drawing: ChunkDrawing) {
+        let drawing = drawing.in_large_world();
+        if drawing != self.streamed.drawing {
+            self.streamed.drawing = drawing;
+            self.streamed.look_at_everything();
+        }
+    }
+
     /// One frame's pass for a streamed world, centred on `center`: takes
     /// finished meshes until they reach `budget` bytes, meshes up to
     /// [`EDIT_MESHES_PER_FRAME`] edited chunks itself, which do not count
@@ -281,12 +308,14 @@ impl ChunkCache {
             pos,
             seen,
             registry_number,
+            drawing,
             mesh,
         } = finished.value;
         self.streamed.in_flight.remove(&pos);
         *taken.time.get_or_insert_default() += finished.time;
-        // A reload came while it ran: its table may lack the look of a block.
-        if registry_number != self.registry_number {
+        // A reload came while it ran, and its table may lack the look of a
+        // block; or the drawing changed.
+        if registry_number != self.registry_number || drawing != self.streamed.drawing {
             self.streamed.overtaken.remove(&pos);
             self.streamed.outdated.push(pos);
             return;
@@ -310,7 +339,7 @@ impl ChunkCache {
         self.entries.insert(
             pos,
             Entry {
-                drawing: ChunkDrawing::CullingMesh,
+                drawing,
                 seen,
                 look: self.look,
                 version: self.last_version,
@@ -322,9 +351,7 @@ impl ChunkCache {
     /// Whether the geometry of the chunk at `pos` shows the versions `seen`.
     fn is_current(&self, pos: ChunkPos, seen: SeenVersions) -> bool {
         self.entries.get(&pos).is_some_and(|entry| {
-            entry.drawing == ChunkDrawing::CullingMesh
-                && entry.seen == seen
-                && entry.look == self.look
+            entry.drawing == self.streamed.drawing && entry.seen == seen && entry.look == self.look
         })
     }
 
@@ -428,7 +455,7 @@ impl ChunkCache {
             // A new version, with nothing to mesh: what the entry held goes.
             self.last_version += 1;
             let entry = Entry {
-                drawing: ChunkDrawing::CullingMesh,
+                drawing: self.streamed.drawing,
                 seen,
                 look: self.look,
                 version: self.last_version,
@@ -485,18 +512,19 @@ impl ChunkCache {
             return false;
         }
         self.last_version += 1;
+        let drawing = self.streamed.drawing;
         let entry = self.entries.entry(pos).or_insert_with(|| Entry {
-            drawing: ChunkDrawing::CullingMesh,
+            drawing,
             seen,
             look: self.look,
             version: 0,
             geometry: Geometry::Mesh(ChunkMesh::new()),
         });
-        entry.drawing = ChunkDrawing::CullingMesh;
+        entry.drawing = drawing;
         entry.seen = seen;
         entry.look = self.look;
         entry.version = self.last_version;
-        entry.geometry.fill_mesh(&CullingMesher, &view);
+        entry.geometry.fill_mesh(mesher(drawing), &view);
         if self.streamed.in_flight.contains(&pos) {
             self.streamed.overtaken.insert(pos);
         }
@@ -521,13 +549,15 @@ impl ChunkCache {
             if !self.is_current(pos, seen) {
                 self.streamed.in_flight.insert(pos);
                 let registry_number = self.registry_number;
+                let drawing = self.streamed.drawing;
                 self.streamed.group.submit(move || {
                     let mut mesh = ChunkMesh::new();
-                    CullingMesher.mesh(&snapshot.view(), &mut mesh);
+                    mesher(drawing).mesh(&snapshot.view(), &mut mesh);
                     Meshed {
                         pos,
                         seen,
                         registry_number,
+                        drawing,
                         mesh,
                     }
                 });
@@ -541,7 +571,7 @@ impl ChunkCache {
 #[cfg(test)]
 mod tests {
     use hive_diagnostics::Instant;
-    use hive_mesh::BlockTable;
+    use hive_mesh::{BlockTable, CullingMesher};
     use hive_render::{ChunkGeometry, SceneChunk};
     use hive_world::{BlockProperties, RegistryBuilder};
 
@@ -730,12 +760,17 @@ mod tests {
             self.cache.entries.get(&pos).map(|entry| entry.version)
         }
 
-        /// The mesh of the chunk at `pos` as the world is now.
+        /// The mesh of the chunk at `pos` as the world is now, in the
+        /// cache's drawing.
         fn mesh_in_place(&self, pos: ChunkPos) -> ChunkMesh {
+            self.mesh_by(mesher(self.cache.streamed.drawing), pos)
+        }
+
+        fn mesh_by(&self, mesher: &dyn Mesher, pos: ChunkPos) -> ChunkMesh {
             let table = BlockTable::new(self.world.inner().registry());
             let view = ChunkView::new(self.world.inner(), &table, pos).expect("the chunk");
             let mut mesh = ChunkMesh::new();
-            CullingMesher.mesh(&view, &mut mesh);
+            mesher.mesh(&view, &mut mesh);
             mesh
         }
 
@@ -769,12 +804,22 @@ mod tests {
             .update(&f.world, ChunkSettings::default(), &mut Metrics::new())
     }
 
+    /// One frame of the window's update with the panel asking for `drawing`.
+    fn frame_as(f: &mut Fixture, drawing: ChunkDrawing) -> usize {
+        let settings = ChunkSettings::drawing(drawing);
+        f.cache.update(&f.world, settings, &mut Metrics::new())
+    }
+
     /// Frames until nothing is left to mesh.
     fn settle(f: &mut Fixture) {
-        frame(f);
+        settle_as(f, ChunkDrawing::default());
+    }
+
+    fn settle_as(f: &mut Fixture, drawing: ChunkDrawing) {
+        frame_as(f, drawing);
         while !f.cache.streamed.in_flight.is_empty() {
             f.mesh_jobs.run_pending(Duration::MAX);
-            frame(f);
+            frame_as(f, drawing);
         }
         assert!(f.cache.streamed.pending.is_empty());
     }
@@ -807,6 +852,103 @@ mod tests {
         settle(&mut f);
         assert_all_fresh(&f);
         assert_ne!(f.mesh_of(drawn[0]), &old[0]);
+    }
+
+    #[test]
+    fn a_new_mesher_remeshes_everything_while_every_chunk_is_drawn() {
+        let mut f = Fixture::new();
+        f.load(&hills(f.rocks[0]), around(0, 0, 0, 2));
+        settle(&mut f);
+        let drawn = f.drawn();
+        assert!(drawn.len() > 3, "{drawn:?}");
+        let surrounded = f.held(inside(3));
+
+        // There and back, so that each mesher replaces the other. `cubes` and
+        // `naive` are `greedy` here.
+        for (asked, mesher) in [
+            (ChunkDrawing::GreedyMesh, &BinaryGreedyMesher as &dyn Mesher),
+            (ChunkDrawing::CullingMesh, &CullingMesher),
+            (ChunkDrawing::Cubes, &BinaryGreedyMesher),
+            (ChunkDrawing::CullingMesh, &CullingMesher),
+            (ChunkDrawing::NaiveMesh, &BinaryGreedyMesher),
+        ] {
+            let old: Vec<ChunkMesh> = drawn.iter().map(|&pos| f.mesh_of(pos).clone()).collect();
+            frame_as(&mut f, asked);
+            // No job of the new mesher has run: all is drawn as before.
+            for (&pos, old) in drawn.iter().zip(&old) {
+                assert_eq!(f.mesh_of(pos), old, "{asked:?} {pos:?}");
+            }
+            // A job a frame: each chunk has its old mesh or the new one.
+            while !f.cache.streamed.in_flight.is_empty() {
+                f.mesh_jobs.run_one();
+                frame_as(&mut f, asked);
+                for (&pos, old) in drawn.iter().zip(&old) {
+                    let mesh = f.mesh_of(pos);
+                    assert!(
+                        mesh == old || *mesh == f.mesh_by(mesher, pos),
+                        "{asked:?} {pos:?}"
+                    );
+                    assert!(!mesh.is_empty(), "{asked:?} {pos:?}");
+                }
+            }
+            assert!(f.cache.streamed.pending.is_empty());
+            for &pos in &surrounded {
+                assert_eq!(*f.mesh_of(pos), f.mesh_by(mesher, pos), "{asked:?} {pos:?}");
+            }
+            // The two meshers differ on hills, so the change was seen.
+            assert!(
+                drawn
+                    .iter()
+                    .zip(&old)
+                    .all(|(&pos, old)| f.mesh_of(pos) != old)
+            );
+        }
+    }
+
+    #[test]
+    fn a_job_of_the_old_mesher_finishing_late_is_dropped_and_made_again() {
+        let mut f = Fixture::new();
+        f.load(&hills(f.rocks[0]), around(0, 0, 0, 2));
+        frame_as(&mut f, ChunkDrawing::CullingMesh);
+        // Meshed by the old mesher, and not taken yet.
+        f.mesh_jobs.run_pending(Duration::MAX);
+        while f.mesh_jobs.run_one() {}
+        let in_flight = f.cache.streamed.in_flight.clone();
+        assert!(!in_flight.is_empty());
+
+        assert_eq!(frame_as(&mut f, ChunkDrawing::GreedyMesh), 0);
+        // Nothing of those results is drawn, and each has a new job.
+        for &pos in &in_flight {
+            assert!(!f.cache.entries.contains_key(&pos), "{pos:?}");
+            assert!(f.cache.streamed.in_flight.contains(&pos), "{pos:?}");
+        }
+        settle_as(&mut f, ChunkDrawing::GreedyMesh);
+        assert_all_fresh(&f);
+        assert!(in_flight.iter().all(|pos| f.cached().contains(pos)));
+    }
+
+    #[test]
+    fn an_edit_is_meshed_in_the_frame_by_the_current_mesher() {
+        let mut f = Fixture::new();
+        f.load(&ground(f.rocks[0]), around(0, 0, 0, 2));
+        settle(&mut f);
+        // A block placed above the ground, and then removed.
+        for (drawing, id) in [
+            (ChunkDrawing::GreedyMesh, f.rocks[1]),
+            (ChunkDrawing::CullingMesh, BlockId::AIR),
+        ] {
+            settle_as(&mut f, drawing);
+            let pos = chunk(0, 0, 0);
+            let version = f.version_of(pos);
+            f.world
+                .set_block(WorldPos::new(5, 20, 5), id)
+                .expect("loaded");
+            // The frame's own mesh: no job has run.
+            assert_eq!(frame_as(&mut f, drawing), 1, "{drawing:?}");
+            assert_ne!(f.version_of(pos), version);
+            let mesher = drawing.mesher().expect("a mesh");
+            assert_eq!(*f.mesh_of(pos), f.mesh_by(mesher, pos), "{drawing:?}");
+        }
     }
 
     #[test]
@@ -1122,7 +1264,9 @@ mod tests {
         for pos in expected {
             assert_eq!(f.mesh_of(pos), &f.mesh_in_place(pos), "{pos:?}");
         }
-        // Meshes, though the settings ask for cubes.
+        // Greedy meshes, though the settings ask for cubes.
+        let drawing = f.cache.streamed.drawing;
+        assert_eq!(drawing, ChunkDrawing::GreedyMesh);
         let is_mesh = |c: &SceneChunk<'_>| matches!(c.geometry, ChunkGeometry::Mesh(_));
         assert!(f.cache.scene_chunks().iter().all(is_mesh));
     }

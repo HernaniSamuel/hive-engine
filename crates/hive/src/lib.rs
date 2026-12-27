@@ -110,13 +110,14 @@
 //!   of ticks and renders it to an [`Image`], with or without the panel, with
 //!   no window (desktop only). Both draw the world's chunks as `hive-mesh`'s
 //!   face-culling mesh by default; the panel's `chunks` group switches live to
-//!   the naive mesh or to M3's instanced cubes ([`ChunkDrawing`], which a
+//!   the greedy mesh, the naive mesh or M3's instanced cubes ([`ChunkDrawing`], which a
 //!   [`Screenshot`] states too, as it does the [`Wireframe`] of the renderer's
 //!   debug view and the [`FrustumCulling`] that leaves out the chunks outside
 //!   the camera's view, which a [`Benchmark`] states as well). The panel's `physics` group outlines the boxes
 //!   [`World::move_box`] moved and the blocks that stopped them
-//!   ([`Screenshot::collision_boxes`] in a picture). A world that streams is
-//!   instead always drawn as culling meshes, made by jobs a few frames after
+//!   ([`Screenshot::collision_boxes`] in a picture). A world of more than 8 chunks draws
+//!   the cubes and the naive mesh as greedy. So does a world that streams,
+//!   whose meshes are made by jobs a few frames after
 //!   streaming changes a chunk, nearest first; the chunks a write of the game's
 //!   put out of date are meshed in the next frame instead, at most 8 a frame,
 //!   and the ones beyond those by the jobs (ADR 0023). Both decode the game's

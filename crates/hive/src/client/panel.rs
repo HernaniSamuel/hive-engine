@@ -140,13 +140,12 @@ pub(super) struct PanelData<'a, 's, 'v> {
     /// The settings structs of every crate that has one, in display order.
     /// The panel changes them in place.
     pub(super) settings: &'a mut [&'s mut dyn Settings],
-    /// The world is too large for any drawing but the culling mesh
-    /// ([`only_culling`](super::drawing::only_culling)): a line under the group
-    /// `chunks` says so, since the choice shown there is then not what is
-    /// drawn.
-    pub(super) only_culling: bool,
-    /// Whether the world streams, so that its chunks are always drawn as
-    /// culling meshes made by jobs: a line under the group `chunks` says so.
+    /// The world is too large for `cubes` and `naive`
+    /// ([`is_large`](super::drawing::is_large)): a line under the group
+    /// `chunks` says that they are drawn as `greedy`.
+    pub(super) large_world: bool,
+    /// Whether the world streams, so that its chunks are meshed by jobs,
+    /// `cubes` and `naive` as `greedy`: lines under the group `chunks` say so.
     pub(super) streamed: bool,
     /// The game's parameters as declared.
     pub(super) params: &'a [ParamDef],
@@ -310,10 +309,11 @@ fn contents(ui: &mut egui::Ui, data: &mut PanelData<'_, '_, '_>, budgets: &Budge
                         continue;
                     }
                     if data.streamed {
-                        ui.label("streamed world: culling, no remesh every frame");
-                    } else if data.only_culling {
+                        ui.label("streamed world: cubes, naive drawn as greedy");
+                        ui.label("streamed world: no remesh every frame");
+                    } else if data.large_world {
                         ui.label(format!(
-                            "over {MAX_DEBUG_DRAWING_CHUNKS} chunks: drawn as culling"
+                            "over {MAX_DEBUG_DRAWING_CHUNKS} chunks: cubes, naive drawn as greedy"
                         ));
                     }
                 }
@@ -757,7 +757,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
-                only_culling: false,
+                large_world: false,
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
@@ -794,7 +794,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
-                only_culling: false,
+                large_world: false,
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
@@ -826,7 +826,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
-                only_culling: false,
+                large_world: false,
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
@@ -856,7 +856,7 @@ mod tests {
                 params: &params,
                 values: &mut values,
                 tick_rate: TickRate::DEFAULT,
-                only_culling: false,
+                large_world: false,
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
@@ -887,7 +887,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
-                only_culling: false,
+                large_world: false,
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
@@ -930,7 +930,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
-                only_culling: false,
+                large_world: false,
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
@@ -1065,7 +1065,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
-                only_culling: false,
+                large_world: false,
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
@@ -1282,7 +1282,7 @@ mod tests {
                     params: &[],
                     values: &mut [],
                     tick_rate: TickRate::DEFAULT,
-                    only_culling: false,
+                    large_world: false,
                     streamed: false,
                     shader_errors: &[],
                     texture_errors: &[],
@@ -1312,10 +1312,10 @@ mod tests {
     }
 
     #[test]
-    fn the_culling_line_is_under_the_chunks_group_only_while_the_world_is_too_large() {
-        const LINE: &str = "over 8 chunks: drawn as culling";
+    fn the_large_world_line_is_under_the_chunks_group_only_while_the_world_is_too_large() {
+        const LINE: &str = "over 8 chunks: cubes, naive drawn as greedy";
         let metrics = Metrics::new();
-        for only_culling in [false, true] {
+        for large_world in [false, true] {
             let mut chunks = ChunkSettings::default();
             let mut after = test_settings();
             let ctx = egui::Context::default();
@@ -1326,7 +1326,7 @@ mod tests {
                     metrics: &metrics,
                     history: &FrameHistory::default(),
                     settings: &mut [&mut chunks, &mut after],
-                    only_culling,
+                    large_world,
                     streamed: false,
                     params: &[],
                     values: &mut [],
@@ -1344,7 +1344,7 @@ mod tests {
                 .filter(|(text, ..)| text == LINE)
                 .map(|(_, pos, _)| pos.y)
                 .collect();
-            if !only_culling {
+            if !large_world {
                 assert!(lines.is_empty(), "{texts:?}");
                 continue;
             }
@@ -1388,7 +1388,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
-                only_culling: false,
+                large_world: false,
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
@@ -1416,7 +1416,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
-                only_culling: false,
+                large_world: false,
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
@@ -1474,7 +1474,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
-                only_culling: false,
+                large_world: false,
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
@@ -1602,7 +1602,7 @@ mod tests {
                 params: &params,
                 values: &mut values,
                 tick_rate: TickRate::DEFAULT,
-                only_culling: false,
+                large_world: false,
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
@@ -1674,7 +1674,7 @@ mod tests {
                     params: &[],
                     values: &mut [],
                     tick_rate: TickRate::DEFAULT,
-                    only_culling: false,
+                    large_world: false,
                     streamed: false,
                     shader_errors: &[],
                     texture_errors: &[],
@@ -1733,7 +1733,7 @@ mod tests {
                         params: &[],
                         values: &mut [],
                         tick_rate: TickRate::DEFAULT,
-                        only_culling: false,
+                        large_world: false,
                         streamed: false,
                         shader_errors: &[],
                         texture_errors: &[],
@@ -1765,7 +1765,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
-                only_culling: false,
+                large_world: false,
                 streamed: false,
                 shader_errors: shaders.as_slice(),
                 texture_errors: textures.as_slice(),
@@ -1790,7 +1790,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
-                only_culling: false,
+                large_world: false,
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
@@ -1817,7 +1817,7 @@ mod tests {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
-                only_culling: false,
+                large_world: false,
                 streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],

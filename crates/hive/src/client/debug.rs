@@ -14,7 +14,7 @@ use hive_render::UiFrame;
 use hive_render::egui::{self, ClippedPrimitive, TexturesDelta};
 
 use super::chunks::ChunkCache;
-use super::drawing::only_culling;
+use super::drawing::is_large;
 use super::history::FrameHistory;
 use super::map::{self, ChunkMap};
 use super::modules::GameStatus;
@@ -302,7 +302,7 @@ impl DebugPanel {
             metrics,
             history: shown.history,
             settings,
-            only_culling: only_culling(runner.world().inner()),
+            large_world: is_large(runner.world().inner()),
             streamed: runner.world().stream_center().is_some(),
             params: runner.simulation().params(),
             values: &mut self.after,
@@ -571,10 +571,10 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_is_told_from_the_world_that_it_draws_culling_only() {
+    fn the_panel_is_told_from_the_world_that_it_is_large() {
         let mut runner = Runner::with_jobs(Large, TickRate::DEFAULT, Jobs::inline()).unwrap();
         let mut panel = DebugPanel::new(TickRate::DEFAULT);
-        let line = "drawn as culling";
+        let line = "over 8 chunks";
         assert!(!panel_says(&mut panel, &mut runner, line), "no chunks yet");
         runner.step();
         assert!(panel_says(&mut panel, &mut runner, line), "nine chunks");
@@ -589,7 +589,7 @@ mod tests {
         // Said as soon as the game asks, before any chunk arrives.
         runner.step();
         assert!(panel_says(&mut panel, &mut runner, line));
-        assert!(!panel_says(&mut panel, &mut runner, "drawn as culling"));
+        assert!(!panel_says(&mut panel, &mut runner, "over 8 chunks"));
     }
 
     #[test]
