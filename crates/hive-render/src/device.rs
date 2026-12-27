@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::RenderError;
+use crate::gpu_timer::GpuTimer;
 
 /// The instance, device and queue, and the flag the device-lost callback sets.
 ///
@@ -17,14 +18,17 @@ pub(crate) struct Gpu {
     pub(crate) instance: wgpu::Instance,
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
+    /// Times the passes (ADR 0041); `None` where the adapter has no timestamp
+    /// queries.
+    pub(crate) timer: Option<GpuTimer>,
     /// Set by the device-lost callback, which may run on another thread.
     device_lost: Arc<AtomicBool>,
 }
 
 impl Gpu {
-    /// Asks `adapter` for a device with no optional features and
-    /// `Limits::default()`, the WebGPU baseline every adapter meets, and
-    /// watches it for loss.
+    /// Asks `adapter` for a device with `TIMESTAMP_QUERY` if it offers it,
+    /// no other optional feature, and `Limits::default()`, the WebGPU baseline
+    /// every adapter meets, and watches it for loss.
     pub(crate) async fn new(
         instance: wgpu::Instance,
         adapter: &wgpu::Adapter,
@@ -32,6 +36,9 @@ impl Gpu {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("hive device"),
+                // The one optional feature: it only observes, and drawing must
+                // never depend on one (ADR 0041).
+                required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
                 ..wgpu::DeviceDescriptor::default()
             })
             .await
@@ -44,10 +51,18 @@ impl Gpu {
             flag.store(true, Ordering::Release);
         });
 
+        let timer = if device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            Some(GpuTimer::new(&device, &queue))
+        } else {
+            log::info!("the adapter has no timestamp queries: no GPU times");
+            None
+        };
+
         Ok(Self {
             instance,
             device,
             queue,
+            timer,
             device_lost,
         })
     }

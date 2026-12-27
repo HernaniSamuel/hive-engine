@@ -34,6 +34,13 @@ pub const RENDER_CHUNK_UPLOADS: Metric = Metric::new("render.chunk_uploads");
 /// lines are not counted. Set every frame, 0 for an empty scene.
 pub const RENDER_TRIANGLES: Metric = Metric::new("render.triangles");
 
+/// A gauge: the KiB, rounded up, of every chunk's vertex, index and instance
+/// buffers on the GPU, drawn or not: what was asked of the device, not what the
+/// driver rounds it to. The buffers that are not a chunk's (the loose cubes,
+/// the origins, the lines, the textures, the UI) are not in it. Set every
+/// frame.
+pub const RENDER_CHUNKS_KIB: Metric = Metric::new("render.chunks_kib");
+
 /// A gauge: the chunks with something to draw that the frame drew. Set every
 /// frame. A chunk with no cube and an empty mesh is in neither this nor
 /// [`RENDER_CHUNKS_CULLED`], so the sum of the two does not depend on the
@@ -45,3 +52,13 @@ pub const RENDER_CHUNKS: Metric = Metric::new("render.chunks");
 /// ([`RenderSettings::frustum_culling`](crate::RenderSettings)). Set every
 /// frame, 0 with culling off.
 pub const RENDER_CHUNKS_CULLED: Metric = Metric::new("render.chunks_culled");
+
+/// The time the GPU took for the scene pass, from timestamp queries (ADR
+/// 0041). Recorded some frames after the frame it measures, at most one
+/// frame's in each, and never where the device has no timestamp queries.
+/// Browsers may round it (Chrome to 100 µs).
+pub const GPU_SCENE: Metric = Metric::new("gpu.scene");
+
+/// The time the GPU took for the debug UI's pass, as [`GPU_SCENE`]. A frame
+/// whose UI had nothing to draw has no such pass.
+pub const GPU_UI: Metric = Metric::new("gpu.ui");

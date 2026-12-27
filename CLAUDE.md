@@ -61,8 +61,8 @@ uses them does not apply.
   exits: `cargo run -p sandbox -- --screenshot <scene>` (alone, no window,
   desktop only) writes `target/screenshots/<scene>.png` and prints the path.
   Scenes: `chunk` (the chunk of textured test shapes from the start view,
-  borders on, no panel), `panel` (the same with the debug panel and its
-  timings), `wireframe` (the same with the edges of every visible triangle drawn
+  borders on, no panel), `panel` (the same with the debug panel, at 1280×960,
+  tall enough for the panel's list of timings and gauges), `wireframe` (the same with the edges of every visible triangle drawn
   over the faces), `xray` (the naive mesh with the edges of the hidden faces
   too), `terrain` (the generated hills from their start view, borders off),
   `streaming` (that view with the terrain partly loaded, under the panel and
@@ -74,8 +74,8 @@ uses them does not apply.
   1280×1600, tall enough to show the panel's `audio` group; its narrower view
   leaves only a corner of the cube of the chosen block), `saving` (the scene
   `sound` with the panel's group `save` and a failed save), `reload` (the
-  scene `panel` with the panel's group `game` and a failed build of the game's
-  module) and `rooms` (the brick room of the world of two rooms from inside,
+  scene `panel`, at its size, with the panel's group `game` and a failed build
+  of the game's module) and `rooms` (the brick room of the world of two rooms from inside,
   with the panel, at the size of `sound`, borders off). Every scene has the
   crosshair and the cube of the chosen block, but `rooms`, whose narrow level
   view leaves the cube out.

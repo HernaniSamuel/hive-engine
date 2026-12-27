@@ -67,8 +67,8 @@ impl Offscreen {
     ///
     /// The default adapter is tried first; if the machine has none, the
     /// fallback (software) one, which is how tests run on a machine with no
-    /// GPU. The device is the same as the window's: no optional features,
-    /// `Limits::default()`.
+    /// GPU. The device is the same as the window's: timestamp queries where the
+    /// adapter has them, no other optional feature, `Limits::default()`.
     ///
     /// # Errors
     ///
@@ -181,9 +181,14 @@ impl Offscreen {
     /// after it, as `Renderer::render` does, and the time of the frame is added
     /// to `metrics` as there: `render.scene`, the gauges
     /// `render.chunk_uploads`, `render.triangles`, `render.chunks`,
-    /// `render.chunks_culled`, `render.ui` (only when `ui`
+    /// `render.chunks_culled`, `render.chunks_kib`, `render.ui` (only when `ui`
     /// is given) and `render.submit`; there is no surface, so no
     /// `render.acquire`.
+    ///
+    /// Where the device has timestamp queries, the call first waits for the
+    /// work of the render before it, and records that frame's `gpu.scene` and,
+    /// if it had a UI pass, `gpu.ui` (ADR 0041). So the first render records
+    /// no GPU time.
     ///
     /// # Errors
     ///
@@ -195,6 +200,14 @@ impl Offscreen {
         metrics: &mut Metrics,
     ) -> Result<Presented, RenderError> {
         self.gpu.check_lost()?;
+        // So that the times of the render before are there to record. The wait
+        // only serves the measurement, so its failure does not stop the frame
+        // (a lost device is found by `check_lost`).
+        if self.gpu.timer.is_some()
+            && let Err(error) = self.gpu.device.poll(wgpu::PollType::wait_indefinitely())
+        {
+            log::debug!("cannot wait for the GPU's times: {error}");
+        }
         if let Some(ui) = &ui {
             let stopwatch = Stopwatch::start();
             self.painter.apply_sets(&self.gpu, ui.textures);
@@ -218,7 +231,7 @@ impl Offscreen {
             size,
         };
         let commands = encode_frame(
-            &self.gpu,
+            &mut self.gpu,
             &mut Painters {
                 cubes: &mut self.cubes,
                 meshes: &mut self.meshes,
@@ -236,6 +249,9 @@ impl Offscreen {
         let stopwatch = Stopwatch::start();
         self.gpu.queue.submit([commands]);
         metrics.record(RENDER_SUBMIT, stopwatch.elapsed());
+        if let Some(timer) = &mut self.gpu.timer {
+            timer.map();
+        }
         if let Some(ui) = &ui {
             let stopwatch = Stopwatch::start();
             self.painter.apply_frees(ui.textures);

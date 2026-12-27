@@ -1,5 +1,7 @@
 //! What meshing needs to know about each block, in flat tables.
 
+use std::collections::HashMap;
+
 use hive_world::{BlockId, BlockRegistry, Face};
 
 /// The layer number of a face that shows no texture: a block without textures,
@@ -13,12 +15,16 @@ pub const NO_TEXTURE: u32 = u32::MAX;
 /// registry.
 const UNKNOWN_BLOCK_COLOR: [f32; 3] = [1.0, 0.0, 1.0];
 
+/// The look number of every face of a block the table does not know: none of
+/// the known looks has it, the table counting them from 0.
+const UNKNOWN_LOOK: u32 = u32::MAX;
+
 /// Whether each block is opaque, what color it is and which texture each of
 /// its faces shows, indexed by [`BlockId::index`] (ADR 0014).
 ///
 /// Built from a frozen registry by whoever meshes (the cache of `hive`, again
 /// after a reload replaces the registry; a benchmark, outside its timing), so
-/// the meshing loop reads three slices and touches no `String`. An id the table
+/// the meshing loop reads flat slices and touches no `String`. An id the table
 /// lacks reads as not opaque, magenta and untextured: like air, it hides
 /// nothing.
 #[derive(Clone, Debug)]
@@ -29,6 +35,9 @@ pub struct BlockTable {
     colors: Vec<[f32; 3]>,
     /// Layer numbers in [`Face::ALL`] order.
     textures: Vec<[u32; 6]>,
+    /// A number for each face, in [`Face::ALL`] order: two faces have the same
+    /// one when they are drawn the same (ADR 0039).
+    looks: Vec<[u32; 6]>,
 }
 
 impl BlockTable {
@@ -55,10 +64,27 @@ impl BlockTable {
                 }));
             }
         }
+        // Numbered in the order first seen. Colors are compared by their
+        // bits: what is drawn differently by a single bit does not merge.
+        let mut numbers = HashMap::new();
+        let looks = colors
+            .iter()
+            .zip(&textures)
+            .map(|(color, layers): (&[f32; 3], &[u32; 6])| {
+                layers.map(|texture| {
+                    // At most six looks a block, far below `UNKNOWN_LOOK`.
+                    let next = u32::try_from(numbers.len()).unwrap_or(UNKNOWN_LOOK);
+                    *numbers
+                        .entry((color.map(f32::to_bits), texture))
+                        .or_insert(next)
+                })
+            })
+            .collect();
         Self {
             opaque,
             colors,
             textures,
+            looks,
         }
     }
 
@@ -106,6 +132,16 @@ impl BlockTable {
             .get(id.index())
             .map_or(NO_TEXTURE, |layers| layers[face.index() as usize])
     }
+
+    /// What the `face` of `id` looks like, as a number: equal for two faces of
+    /// the same color and texture, so that a mesher can merge them without
+    /// comparing either. All ids the table does not hold share a number that no
+    /// held one has.
+    pub(crate) fn look(&self, id: BlockId, face: Face) -> u32 {
+        self.looks
+            .get(id.index())
+            .map_or(UNKNOWN_LOOK, |looks| looks[face.index() as usize])
+    }
 }
 
 #[cfg(test)]
@@ -132,6 +168,49 @@ mod tests {
                 .expect("a new name");
         }
         BlockTable::new(&builder.build())
+    }
+
+    #[test]
+    fn faces_of_one_color_and_texture_have_one_look() {
+        let mut builder = RegistryBuilder::new();
+        let [first, second] =
+            ["t:x", "t:y"].map(|name| builder.register_texture(name).expect("a new name"));
+        let topped = BlockTextures {
+            pos_y: second,
+            ..BlockTextures::all(first)
+        };
+        let [plain, glass, cap, tinted] = [
+            ("t:plain", [0.5; 3], true, BlockTextures::all(first)),
+            ("t:glass", [0.5; 3], false, BlockTextures::all(first)),
+            ("t:cap", [0.5; 3], true, topped),
+            ("t:tinted", [0.25; 3], true, BlockTextures::all(first)),
+        ]
+        .map(|(name, color, opaque, textures)| {
+            let properties = BlockProperties {
+                color,
+                opaque,
+                textures: Some(textures),
+            };
+            builder.register(name, properties).expect("a new name")
+        });
+        let registry = builder.build();
+        let table = BlockTable::new(&registry);
+        for face in Face::ALL {
+            // Opacity is not seen on a face.
+            assert_eq!(table.look(plain, face), table.look(glass, face));
+            assert_eq!(
+                table.look(plain, face) == table.look(cap, face),
+                face != Face::PosY,
+                "{face:?}"
+            );
+            assert_ne!(table.look(plain, face), table.look(tinted, face));
+        }
+        // A table of an empty registry holds none of them.
+        let empty = BlockTable::new(&RegistryBuilder::new().build());
+        for id in [plain, tinted] {
+            assert_eq!(empty.look(id, Face::PosX), UNKNOWN_LOOK);
+        }
+        assert_ne!(table.look(plain, Face::PosX), UNKNOWN_LOOK);
     }
 
     #[test]

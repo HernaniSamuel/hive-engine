@@ -18,10 +18,13 @@
 //! - [`CullingMesher`]: the same, minus the faces an opaque block across them
 //!   hides, neighbour chunks included. It skips the inside of a chunk stored
 //!   as one opaque block, and all of one that is buried.
+//! - [`BinaryGreedyMesher`]: the culling mesh with neighbouring faces that
+//!   look the same merged into rectangles, found 32 blocks at a time
+//!   (ADR 0039).
 //! - [`ChunkMesh`] and [`MeshVertex`]: the output, which `hive-render` uploads
 //!   as it is. A [`ChunkMesh`] is quads (4 vertices and 6 `u32` indices
-//!   each, in a fixed pattern its docs state); [`ChunkMesh::push_quad`]
-//!   keeps it.
+//!   each, in a fixed pattern its docs state); [`ChunkMesh::push_quad`] and
+//!   [`ChunkMesh::push_rect`] keep it.
 //! - [`Face`]: the six faces in the order of `cube.wgsl`, re-exported from
 //!   `hive-world`.
 //! - [`BlockTable`]: whether each block is opaque, its color and the texture
@@ -47,8 +50,10 @@
 //!   chunk when its version, or a neighbour's facing border version
 //!   (`Chunk::border_version`), changes (ADRs 0013, 0023), on whatever
 //!   thread it likes (`hive` meshes a streamed world in jobs, from a
-//!   [`ChunkSnapshot`]). Greedy meshing and a packed vertex are phase 2 and
-//!   ambient occlusion phase 3.
+//!   [`ChunkSnapshot`]). A packed vertex is phase 2.
+//! - It puts no light and no ambient occlusion in a mesh, nor merges by them:
+//!   phase 3 finds them by position (ADR 0039).
+//! - It merges no faces across chunks.
 //! - It has no transparent blocks: `opaque: false` only stops a block from
 //!   hiding its neighbours' faces.
 //!
@@ -64,6 +69,7 @@
 
 mod culling;
 mod face;
+mod greedy;
 mod mesh;
 mod metrics;
 mod naive;
@@ -71,6 +77,7 @@ mod table;
 mod view;
 
 pub use culling::CullingMesher;
+pub use greedy::BinaryGreedyMesher;
 pub use mesh::{ChunkMesh, MeshVertex};
 pub use metrics::{MESH, MESH_CHUNKS};
 pub use naive::NaiveMesher;

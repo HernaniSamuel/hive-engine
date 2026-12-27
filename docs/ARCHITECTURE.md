@@ -27,7 +27,7 @@ A crate is created by the milestone that first needs it, not before.
 | 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | skeleton |
 | 1 Data | `hive-assets` | decoding textures, their mip levels and texture arrays, and sounds; block models later | skeleton |
 | 2 Systems | `hive-worldgen` | terrain, biomes, structures | skeleton |
-| 2 Systems | `hive-mesh` | chunk → GPU-ready geometry | skeleton |
+| 2 Systems | `hive-mesh` | chunk → GPU-ready geometry | optimized |
 | 2 Systems | `hive-lighting` | CPU light propagation (block light, skylight) | planned (phase 3) |
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | skeleton |
 | 2 Systems | `hive-audio` | mixing sounds placed around a listener, muffled behind blocks, with reverb from the surroundings | skeleton |
@@ -124,7 +124,8 @@ Each is defined (in code, with docs) by the milestone listed.
    checked at compile time, recorded into the `Metrics` that the caller passes
    (no global recorder, ADR 0008), which keeps the mean and maximum over the
    last second. Optimization claims are backed by these numbers or by
-   benchmarks.
+   benchmarks. The GPU's times of the renderer's passes are metrics too
+   (`gpu.scene`, `gpu.ui`), where the device has timestamp queries (ADR 0041).
 6. **Game API** (`hive::Game`, from M0; `hive-api`, M12, ADR 0035: the trait
    `Game`, `Setup`, `World` over the trait `Host`, and their types, which `hive`
    implements and re-exports). What games may do,
@@ -239,6 +240,13 @@ and a buried chunk (`ChunkView::is_buried`: it and its six neighbours are each
 stored as one opaque block), give an empty mesh at once; of another opaque
 chunk stored as one block it visits only the borders. The mesh is the one the
 same blocks in an array give.
+
+The binary greedy mesher (M14, ADR 0039), the one the client draws with by
+default, makes the culling mesher's faces and
+merges the neighbouring ones of one plane that look the same (equal color and
+texture on that face) into rectangles, which stay inside their chunk. It finds
+the visible faces 32 blocks at a time, in `u32` rows rearranged for each axis;
+cut into unit faces its mesh is the culling one, which the shared tests check.
 
 The old implementation stays as long as it is useful as a reference in tests.
 
@@ -544,7 +552,18 @@ with back faces culled, lit by one fixed sun with flat per-face normals
 (constants in the shader). Depth is `Depth32Float`, reverse-Z with an infinite
 far plane (ADR 0010): the projection is `view_projection`, the test is
 `Greater`, the near plane is 0.05 m. The depth buffer is the target's size and
-is made again when it changes. After the loose cubes the scene pass draws the
+is made again when it changes. The camera uniform is 80 bytes: the matrix, then
+a `vec4<f32>` whose `x` is the size of a pixel at distance 1,
+`2 * tan(fov_y / 2) / height`, from the field of view the matrix takes.
+`mesh.wgsl` and `cube.wgsl` use it to draw **every face 1/32 of a pixel wider**
+(`WIDEN`, ADR 0040): each corner is moved outwards along the face's `across`
+and `up` axes (in `mesh.wgsl` found from the face and `vertex_index % 4`), in
+clip space after its own transform, by that fraction of a pixel at its
+distance, and not at all behind the camera. Merged faces meet in T-junctions,
+where rounding would otherwise leave single pixels of sky between them; a GPU
+test counts those holes in the greedy mesh against the culling one, near the
+origin and 9984 blocks from it. The meshes keep their whole-number positions.
+`lines.wgsl` reads only the matrix. After the loose cubes the scene pass draws the
 scene's *chunks* (`SceneChunk`: an origin, a size, a version and a
 `ChunkGeometry`, which is either a list of cubes or a `ChunkMesh`). Cubes go
 through the same pipeline: the renderer keeps one instance buffer per origin,
@@ -563,6 +582,10 @@ count) at upload. A chunk that changes kind of geometry at one origin is
 uploaded by one painter and freed by the other. The gauge `render.chunk_uploads`
 is the number of uploads in the frame (of either kind) and `render.triangles`
 the triangles the scene pass's fill draws (12 a cube, `indices / 3` a mesh).
+A chunk's buffers grow to the next power of two when what they hold outgrows
+them; a mesh that needs less than half of one gets a new one of its size, and an
+empty mesh drops both. The gauge `render.chunks_kib` is what was asked of the
+device for every chunk's buffers, drawn or not.
 With `RenderSettings::frustum_culling` `On` (the default; a choice of the panel,
 not one of the settings a game asks for) the chunks, of cubes or of meshes,
 whose box is wholly outside the camera's view are not drawn (`culling.rs`): a
@@ -583,8 +606,9 @@ and left out (an empty one is in neither), and `render.triangles` what is
 drawn.
 `hive`'s client feeds it from the world: `ChunkCache` (`client/chunks.rs`) keeps
 each chunk's geometry in the mode of `ChunkDrawing` (`client/drawing.rs`):
-`Cubes` (one instance per non-air block, M3), `NaiveMesh` or `CullingMesh` (the
-mesh of `hive-mesh`'s mesher of that name; the default is the culling one). It
+`Cubes` (one instance per non-air block, M3), `NaiveMesh`, `CullingMesh` or
+`GreedyMesh` (the mesh of `hive-mesh`'s mesher of that name; the default is the
+greedy one). It
 builds a chunk only when it has to: the chunk's version changed (the world's),
 the mode changed, `remesh every frame` is on, or (in the mesh modes, which read
 the six face neighbours) the version of a neighbour's border that touches it
@@ -592,13 +616,19 @@ changed, a neighbour appearing or disappearing with blocks there included (ADR
 0023). So one block rebuilds at most 4 chunks in the mesh modes, its own and,
 in a corner, three neighbours. In a world of more than
 `MAX_DEBUG_DRAWING_CHUNKS` (8) chunks it
-builds culling meshes whatever the mode says, since `cubes` and `naive` draw
-every face and a large world would not fit in memory; the panel then says so
-under the group `chunks`, and the setting keeps the choice for a smaller world.
+builds `cubes` and `naive` as `greedy` (`ChunkDrawing::in_large_world`), since
+those two draw every face and a large world would not fit in memory; the panel
+then says so under the group `chunks`, and the setting keeps the choice for a
+smaller world. A chunk built in another mode than before starts from an empty
+mesh, so that the old one's memory goes.
 All of that is the *in place* way, on the frame's thread, for a world that does
-not stream. A streamed one (`client/chunks/streamed.rs`) is always drawn as
-culling meshes, and `remesh every frame` does not apply to it (the panel says
-so). Its chunks are meshed by jobs of the simulation's pool (except those a
+not stream. A streamed one (`client/chunks/streamed.rs`) is drawn as culling or
+greedy meshes, by the same rule, and `remesh every frame` does not apply to it
+(the panel says so). When the drawing changes, every chunk is listed again, as
+after a changed look (ADR 0036), and drawn with its old mesh until the new one
+arrives; a chunk no longer surrounded keeps the old one until it is again. A job
+carries its drawing, and the result of another is dropped and its chunk looked
+at again; an edit meshed in the frame uses the current one. Its chunks are meshed by jobs of the simulation's pool (except those a
 game's write put out of date, below), from a `ChunkSnapshot`, once they and
 their six neighbours are loaded (one past the world's edge counts as loaded).
 The stream keeps a log of the chunks that arrived, left or were written by the
@@ -635,7 +665,13 @@ something only without threads.
 The version it hands the renderer is its own counter's, taken at each build, so
 an origin never gets one twice. It records `mesh.chunks` (the chunks built in
 the frame, every frame) and `mesh` (the time of a frame that built any), in the
-window and in screenshots alike. The mode and `remesh every frame` are the
+window and in screenshots alike. It also sets two gauges of memory, counting
+what the engine asked for and not what the allocator rounds it to:
+`memory.blocks_kib`, the block arrays of the world's chunks
+(`Chunk::heap_bytes`: none for a chunk stored as one block; summed again only
+when the world's version changed; the edits kept for chunks that left are not in
+it), and `memory.meshes_kib`, the capacity of the geometry it holds on the CPU.
+The mode and `remesh every frame` are the
 panel's `chunks` settings group (`ChunkSettings`, next to `render`); the group
 is the app's, not the renderer's, since what a mesher does is not the
 renderer's. The camera uniform is written for every scene, with cubes or
@@ -648,7 +684,8 @@ computes; `mesh.wgsl`: `vertex_index % 4`, which relies on `ChunkMesh`'s quads
 of 4 consecutive vertices and a draw's base vertex staying a multiple of 4), and
 the edge test, copied in both shaders, measures the distance to the four sides
 and the diagonal in pixels with `fwidthFine`, about 1 px for a silhouette and 2
-px for an edge two faces share. It adds no draw and no depth change, so faces
+px for an edge two faces share; the four sides are measured 1/32 of a pixel
+further in, as far as the widening moved them, the diagonal is not. It adds no draw and no depth change, so faces
 keep the depth they have with the wireframe off. With `XRay` the edged fill is
 followed, in the same pass, by a third pipeline per shader (`fs_xray`) that
 draws the same buffers again for the edges of the faces behind others, in grey:
@@ -686,6 +723,21 @@ constructor each, so they cannot draw differently;
 pass's CPU time (uploading the camera, the cubes, the meshes and the changed
 chunks, encoding) is the metric `render.scene`.
 
+**GPU times** (ADR 0041; `gpu_timer.rs`). The device is asked for
+`TIMESTAMP_QUERY` where the adapter offers it, the only optional feature, and
+drawing does not depend on it. Each pass writes a timestamp at its start and its
+end (a query set of 4: *scene*, then *ui*); after the passes the ones encoded are
+resolved and copied to a free buffer of a ring of 8, which is mapped after the
+submit. A frame with no free buffer is not measured. Each frame records at most
+one earlier frame's times, the oldest that has arrived, as `gpu.scene` and
+`gpu.ui`; a pair whose end is before its start is dropped. In a window nothing
+polls or waits: the submit runs the callbacks on native, the browser on the web.
+`Offscreen::render` first waits for the work of the render before, so that a
+screenshot with the panel, which renders four times, lists them: its first
+render has no egui pass (egui only lays the new panel out), so `gpu.ui` is first
+there for the fourth. Without the
+feature the two metrics are absent.
+
 **Block textures.** `Renderer::set_block_textures` (and the same on `Offscreen`)
 uploads a `hive_assets::TextureArray`, every mip level, as one
 `Rgba8UnormSrgb` array texture, bound as group 1 of the cube and mesh pipelines
@@ -707,7 +759,8 @@ the top face is seen with -Z up, the bottom one with +Z up):
 
 `mesh.wgsl` uses the chunk-local position, so a quad over several blocks
 repeats its picture with no new vertex data; `cube.wgsl` uses the corner in the
-unit cell. The quad coordinate of the wireframe is separate.
+unit cell. Both add the widening of the corner, so texels stay in place. The
+quad coordinate of the wireframe is separate.
 
 **Look conventions** (ADR 0009). Mouse motion is summed between ticks:
 `TickInput::look` is the sum since the previous tick's input was taken (`x` to
@@ -760,14 +813,14 @@ with no display, and the sandbox's `--screenshot`, use it. A machine without a
 GPU needs a software adapter (`Offscreen` falls back to one). With
 `Screenshot::debug_panel` the debug panel (below) is drawn over the picture,
 listing the real timings of the screenshot's own frames: every tick is recorded
-as a frame of the loop, and the picture is rendered three times, the last one
-kept, so that egui has sized the panel and it lists the `ui` and `render.*`
-timings of the earlier renders. The world's chunks are drawn too, from the world
+as a frame of the loop, and the picture is rendered four times, the last one
+kept, so that egui has sized the panel and it lists the `ui`, `render.*` and
+`gpu.*` timings of the earlier renders. The world's chunks are drawn too, from the world
 the game's ticks wrote (`client/chunks.rs`, the same cache as the window's, so
 the two pictures are drawn alike), `Screenshot::chunk_borders` says whether
 their borders are on: the screenshot applies it to its `Offscreen`, so a picture
 does not depend on the build profile, and `Screenshot::chunk_drawing` is the
-`ChunkDrawing` the chunks are built in (culling meshes, whatever it says, in a
+`ChunkDrawing` the chunks are built in (`cubes` and `naive` as `greedy` in a
 world of more than 8 chunks, as in the window). `Screenshot::collision_boxes`
 draws the collision boxes of the last tick (above), each where its move started,
 since `alpha` is 0. `Screenshot::save_status` adds the panel's group `save`
@@ -777,13 +830,14 @@ that line. `Screenshot::frustum_culling` (`FrustumCulling`, re-exported by
 change the picture. `Screenshot::wireframe` (`Wireframe`,
 re-exported by `hive`) is applied the same way, so the edges of the triangles
 (`on`) and the hidden ones (`x-ray`) are in a picture only when the spec says.
-A test renders one world in the three modes and finds the pictures equal within
-a stated tolerance, with the wireframe off and on, and with `x-ray` for the
-cubes
-and the naive mesh. A world that streams
+A test renders one world in the cubes, naive and culling modes and finds the
+pictures equal within a stated tolerance, with the wireframe off and on, and
+with `x-ray` for the cubes and the naive mesh; another finds the greedy mesh's
+picture that of the culling mesh with the wireframe off (with it on, merged
+faces have fewer edges). A world that streams
 is loaded whole (`Runner::finish_loading`) and then every chunk the window would
 mesh is meshed, with no per-frame budget. The cache meshes
-in the first of a panel scene's three renders and not in the later two, so the
+in the first of a panel scene's four renders and not in the later three, so the
 panel lists `mesh.chunks` with a maximum of 1. With
 `Screenshot::jobs_per_tick` at `Some(n)` a streamed world is instead left
 partly loaded: the game gets a pool with no threads, each tick is followed by
@@ -838,14 +892,18 @@ way.
 only; `client/benchmark.rs`) is the window loop of `run` with vsync, hot reload
 and the panel off and no keyboard or mouse input to the game, with the frustum
 culling of `Benchmark::frustum_culling` (`Off` gives the run to measure the
-culling against), in a window
+culling against) and the chunks drawn as `Benchmark::chunk_drawing`
+(`CullingMesh` gives the run to measure the greedy mesher against), in a window
 without decorations of `size` physical pixels. It closes by itself after
 `skip_ticks + ticks` ticks and returns a `BenchmarkReport` of the frames drawn
 after the skipped ticks (a frame's time is the gap to the next redraw): mean,
 median, 99th percentile, maximum, the frames over `budget`, the average per
 frame of every timing and gauge recorded (a frame without one counts as zero;
 `frame` itself is left out) and the five slowest with their tick and the timing
-metrics recorded in them. Its `Display` is the report as text. A window that does not
+metrics recorded in them. The GPU's times (`gpu.*`) are in neither of the two:
+they arrive some frames late, so `BenchmarkReport::gpu` gives the mean of each
+over the counted frames that recorded it (`GpuAverage`). Its `Display` is the
+report as text. A window that does not
 have the size when the skipped ticks end is `RunError::WindowSize`; one closed
 before the end, or hidden or resized while frames are measured, is
 `RunError::Interrupted`; on the web the call is `RunError::Unsupported`.
@@ -968,7 +1026,8 @@ run their tests under Miri.
   uploads them.
 - `hive_mesh::Mesher` (`crates/hive-mesh/src/lib.rs`): turns a `ChunkView`
   (a chunk, its six neighbours and a `BlockTable`) into a `ChunkMesh`;
-  `NaiveMesher` and `CullingMesher` implement it, and the shared test suite
+  `NaiveMesher`, `CullingMesher` and `BinaryGreedyMesher` implement it, and
+  the shared test suite
   is `crates/hive-mesh/tests/meshers.rs`.
 - `hive_worldgen::Generator` (`crates/hive-worldgen/src/generator.rs`): runs
   named `Stage`s over one chunk, each with seeds of its own (ADR 0019).
@@ -1043,7 +1102,8 @@ run their tests under Miri.
   the one in `assets/flights/default.flight` is what F plays and `--benchmark`
   flies, the engine's frame-time benchmark, and `--benchmark vertical` flies
   one computed there, down through the ground and up into the sky; `--no-culling`
-  after either measures the same flight with every chunk drawn.
+  after either measures the same flight with every chunk drawn, and
+  `--mesher culling`, last, with the culling mesher instead of the greedy one.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): its launcher, the
   program, which plays the game as a module. `main.rs` picks `desktop.rs` or,
   on the web, `page.rs`, which fetches the module beside the page

@@ -45,14 +45,16 @@
 //! - `rooms`: two closed rooms of the same size, one of brick and one of
 //!   dirt, joined by a corridor (`rooms.rs`), written the same way.
 //!
-//! The engine meshes the chunks and draws the mesh of the face-culling mesher
-//! (ADR 0014); the `chunks` group of the debug panel switches live between
-//! three ways of drawing it, which look the same: `cubes` (one instanced cube
-//! per block, M3), `naive` (a mesh with every face of every block) and
-//! `culling` (a mesh without the faces that blocks hide), and its `remesh every
-//! frame` toggle makes the engine build the chunks again in every frame, as
-//! editing blocks does. A world of more than 8 chunks, the terrain's, is drawn
-//! as `culling` whatever is chosen. Behind the world is a background whose hue
+//! The engine meshes the chunks and draws the mesh of the binary greedy mesher
+//! (ADR 0039); the `chunks` group of the debug panel switches live between four
+//! ways of drawing it, which look the same: `cubes` (one instanced cube per
+//! block, M3), `naive` (a mesh with every face of every block), `culling` (a
+//! mesh without the faces that blocks hide) and `greedy`, the default (those
+//! faces, with neighbouring ones that look the same merged into rectangles).
+//! Its `remesh every frame` toggle makes the engine build the chunks again in
+//! every frame, as editing blocks does. A world of more than 8 chunks or a
+//! streamed one, as the terrain is, draws `cubes` and `naive` as `greedy`; a
+//! streamed one ignores the toggle. Behind the world is a background whose hue
 //! turns once every 10 seconds, and a camera to fly around. The simulation
 //! computes the hue at the tick rate and the presentation interpolates it
 //! between ticks, so the color glides at any frame rate; at a low tick rate

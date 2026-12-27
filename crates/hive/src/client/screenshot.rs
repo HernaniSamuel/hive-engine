@@ -56,9 +56,9 @@ pub struct Screenshot {
     /// the state of the last tick.
     pub ticks: u32,
     /// Draw the debug panel over the picture, as the window shows it. The
-    /// scene is then rendered three times and the last picture kept, so that
-    /// the panel lists the `ui` and `render.*` timings of the earlier renders
-    /// as well as the ticks', in a window egui has had time to size.
+    /// scene is then rendered four times and the last picture kept, so that
+    /// the panel lists the `ui`, `render.*` and `gpu.*` timings of the earlier
+    /// renders as well as the ticks', in a window egui has had time to size.
     pub debug_panel: bool,
     /// Draw the twelve edges of each chunk of the world over the picture
     /// ([`RenderSettings::chunk_borders`]). Set here, not left to the build
@@ -66,12 +66,13 @@ pub struct Screenshot {
     pub chunk_borders: bool,
     /// How the world's chunks are drawn: as instanced cubes or as the mesh of
     /// one of `hive-mesh`'s meshers (the `chunks` group of the debug panel in
-    /// the window). The three give the same picture, within what the
+    /// the window). All give the same picture, within what the
     /// rasterizer does with equal triangles. As with the borders, it is set
     /// here and not left to a default, so that a picture says how it was made.
-    /// A world of more than 8 chunks is drawn as culling meshes whatever this
-    /// says, as in the window: the other two draw every face and would not fit
-    /// in memory, so such a picture has no hidden faces for `x-ray` to show.
+    /// A world of more than 8 chunks, and a streamed one, draws `cubes` and
+    /// `naive` as `greedy`, as in the window: those two draw every face and
+    /// would not fit in memory, so such a picture has no hidden faces for
+    /// `x-ray` to show.
     pub chunk_drawing: ChunkDrawing,
     /// How the edges of the triangles are drawn over the faces
     /// ([`RenderSettings::wireframe`], the `wireframe` choice of the panel's
@@ -256,8 +257,8 @@ impl From<RenderError> for ScreenshotError {
 /// their blocks with the textures the game declared) are
 /// what the picture shows, drawn by
 /// the same code as the window's frame. With `spec.debug_panel` the debug panel
-/// is drawn over it, listing the timings of the ticks and of the first two of
-/// its three renders (the last render's own are not yet recorded when the panel
+/// is drawn over it, listing the timings of the ticks and of the first three of
+/// its four renders (the last render's own are not yet recorded when the panel
 /// is built), and the game's parameters at their defaults; a world that streams
 /// also has the map of its chunks, in the top-right corner.
 ///
@@ -489,10 +490,13 @@ fn render_settings(spec: &Screenshot) -> RenderSettings {
 
 /// How many times a screenshot with the panel renders, keeping the last. egui
 /// sizes a new window and the columns of a table from the frame before, so
-/// the first run is only a layout; the second lists the timings of the first
-/// render (`ui`, `render.*`) with columns sized for fewer rows; the third has
-/// the finished panel.
-const PANEL_RENDERS: u32 = 3;
+/// the first run is only a layout, which draws nothing, so the first render has
+/// no egui pass; the second lists the timings of the first render (`ui`,
+/// `render.*`) with columns sized for fewer rows; the third has the finished
+/// panel. The fourth is for the GPU's times, which each render records for the
+/// one before it (ADR 0041): the first egui pass is the second render's, so
+/// `gpu.ui` is recorded by the third, after its panel was built.
+const PANEL_RENDERS: u32 = 4;
 
 /// What egui is given for a screenshot's frame: a screen of the picture's
 /// size at scale 1, in focus, at `time` seconds.
@@ -901,6 +905,7 @@ mod tests {
             ChunkDrawing::Cubes,
             ChunkDrawing::NaiveMesh,
             ChunkDrawing::CullingMesh,
+            ChunkDrawing::GreedyMesh,
         ] {
             let image = shoot(
                 Quadrants::default(),
@@ -1024,13 +1029,18 @@ mod tests {
     }
 
     /// A few chunks' worth of blocks of three kinds that cross a chunk border
-    /// (x = 32), with holes in them, so that the three drawing modes differ in
+    /// (x = 32), with holes in them, so that the drawing modes differ in
     /// what they build: the culling mesh leaves out the faces between blocks
     /// and across the border, the naive one keeps them, the cubes are whole.
     /// The kinds differ by color, or, when `textured`, by their textures.
+    ///
+    /// Its blocks alternate, so that no two faces of a plane merge; with
+    /// `large_areas` it is instead a box of two halves, each of one block, with
+    /// the two holes, for the greedy mesh to merge.
     #[derive(Default)]
     struct Shapes {
         textured: bool,
+        large_areas: bool,
         blocks: Vec<crate::BlockId>,
     }
 
@@ -1085,9 +1095,14 @@ mod tests {
                 for y in 0..4 {
                     for z in 0..6 {
                         let hole = (x, y, z) == (31, 1, 2) || (x, y, z) == (32, 1, 2);
-                        let hole = hole || (y == 3 && (x + z) % 3 == 0);
+                        let hole = hole || (!self.large_areas && y == 3 && (x + z) % 3 == 0);
                         if !hole {
-                            let block = self.blocks[(x + y + z) as usize % 3];
+                            let kind = if self.large_areas {
+                                i64::from(z >= 3)
+                            } else {
+                                (x + y + z) % 3
+                            };
+                            let block = self.blocks[kind as usize];
                             edits.push((crate::WorldPos::new(x, y, z), block));
                         }
                     }
@@ -1142,9 +1157,9 @@ mod tests {
         shoot(world, &spec).unwrap()
     }
 
-    /// The pictures of `Shapes` in the three drawing modes, in the order
-    /// cubes, naive mesh, culling mesh.
-    fn shapes_in_the_three_modes(wireframe: Wireframe) -> [Image; 3] {
+    /// The pictures of `Shapes` in the three drawing modes that merge no faces,
+    /// in the order cubes, naive mesh, culling mesh.
+    fn shapes_in_the_unmerged_modes(wireframe: Wireframe) -> [Image; 3] {
         [
             ChunkDrawing::Cubes,
             ChunkDrawing::NaiveMesh,
@@ -1181,8 +1196,8 @@ mod tests {
     }
 
     #[test]
-    fn the_three_drawing_modes_give_the_same_picture() {
-        let [cubes, naive, culling] = shapes_in_the_three_modes(Wireframe::Off);
+    fn the_unmerged_drawing_modes_give_the_same_picture() {
+        let [cubes, naive, culling] = shapes_in_the_unmerged_modes(Wireframe::Off);
 
         // The picture shows something: not the clear color alone.
         let drawn = drawn_pixels(&cubes);
@@ -1193,7 +1208,7 @@ mod tests {
     }
 
     #[test]
-    fn with_textures_the_three_drawing_modes_give_the_same_picture() {
+    fn with_textures_the_unmerged_drawing_modes_give_the_same_picture() {
         let textured = || Shapes {
             textured: true,
             ..Shapes::default()
@@ -1234,16 +1249,43 @@ mod tests {
     }
 
     #[test]
-    fn with_the_wireframe_on_the_three_drawing_modes_give_the_same_picture() {
-        let [cubes, naive, culling] = shapes_in_the_three_modes(Wireframe::On);
+    fn the_greedy_mesh_gives_the_picture_of_the_culling_mesh() {
+        for textured in [false, true] {
+            let world = || Shapes {
+                textured,
+                large_areas: true,
+                ..Shapes::default()
+            };
+            let shot = |drawing, wireframe| shoot_world(world(), drawing, wireframe);
+            let culling = shot(ChunkDrawing::CullingMesh, Wireframe::Off);
+            let greedy = shot(ChunkDrawing::GreedyMesh, Wireframe::Off);
+            let drawn = drawn_pixels(&culling);
+            assert!(drawn > 320 * 180 / 10, "only {drawn} pixels are drawn");
+            assert_same_picture("culling and greedy", &culling, &greedy);
+
+            // The merged faces have fewer edges, so the pictures differ with
+            // the wireframe on: the greedy mesher did draw.
+            let culling = shot(ChunkDrawing::CullingMesh, Wireframe::On);
+            let greedy = shot(ChunkDrawing::GreedyMesh, Wireframe::On);
+            let (_, differing) = compare(&culling, &greedy, 2);
+            assert!(
+                differing > 320 * 180 / 200,
+                "textured {textured}: only {differing} pixels of wireframe differ"
+            );
+        }
+    }
+
+    #[test]
+    fn with_the_wireframe_on_the_unmerged_drawing_modes_give_the_same_picture() {
+        let [cubes, naive, culling] = shapes_in_the_unmerged_modes(Wireframe::On);
 
         // The edges are drawn (how many pixels they darken is the next
         // test's): this is not the plain picture, so the three below are not
         // equal for having no edges at all.
-        let [plain, ..] = shapes_in_the_three_modes(Wireframe::Off);
+        let [plain, ..] = shapes_in_the_unmerged_modes(Wireframe::Off);
         assert_ne!(cubes, plain, "the wireframe is on and draws nothing");
 
-        // The visible triangles are the same in the three modes, so their
+        // The visible triangles are the same in these modes, so their
         // edges are.
         assert_same_picture("cubes and naive", &cubes, &naive);
         assert_same_picture("cubes and culling", &cubes, &culling);
@@ -1278,7 +1320,7 @@ mod tests {
 
     #[test]
     fn the_x_ray_grey_is_not_in_the_picture_without_it() {
-        let [cubes, naive, culling] = shapes_in_the_three_modes(Wireframe::Off);
+        let [cubes, naive, culling] = shapes_in_the_unmerged_modes(Wireframe::Off);
         for (name, image) in [("cubes", &cubes), ("naive", &naive), ("culling", &culling)] {
             assert_eq!(grey_pixels(image), 0, "{name} with the wireframe off");
         }
@@ -1289,7 +1331,7 @@ mod tests {
     #[test]
     fn with_the_x_ray_cubes_and_the_naive_mesh_give_the_same_picture_and_the_culling_mesh_less_grey()
      {
-        let [cubes, naive, culling] = shapes_in_the_three_modes(Wireframe::XRay);
+        let [cubes, naive, culling] = shapes_in_the_unmerged_modes(Wireframe::XRay);
 
         // Cubes and the naive mesh draw every face of every block, so their
         // hidden edges are the same.

@@ -147,6 +147,25 @@ pub struct SceneChunk<'a> {
     pub geometry: ChunkGeometry<'a>,
 }
 
+/// `fov_y` as the matrix takes it: clamped to [`FOV_Y_RANGE`], and
+/// [`FOV_Y_FALLBACK`] for a NaN.
+fn sanitised_fov_y(fov_y: f32) -> f32 {
+    if fov_y.is_nan() {
+        FOV_Y_FALLBACK
+    } else {
+        fov_y.clamp(*FOV_Y_RANGE.start(), *FOV_Y_RANGE.end())
+    }
+}
+
+/// The side of a pixel at distance 1 in front of the camera, in blocks, for a
+/// target `height` pixels high: the height of the view there,
+/// `2 * tan(fov_y / 2)`, shared among the pixels. `fov_y` is sanitised as
+/// [`view_projection`] does it, so that both describe the same view. The
+/// shaders widen faces by a fraction of it (ADR 0040).
+pub(crate) fn pixel_size(fov_y: f32, height: u32) -> f32 {
+    2.0 * (sanitised_fov_y(fov_y) / 2.0).tan() / height as f32
+}
+
 /// The matrix that takes a world-space point to clip space for `camera` and a
 /// target of the given `aspect` (width over height).
 ///
@@ -172,11 +191,7 @@ pub fn view_projection(camera: &SceneCamera, aspect: f32) -> Mat4 {
     } else {
         Vec3::ZERO
     };
-    let fov_y = if camera.fov_y.is_nan() {
-        FOV_Y_FALLBACK
-    } else {
-        camera.fov_y.clamp(*FOV_Y_RANGE.start(), *FOV_Y_RANGE.end())
-    };
+    let fov_y = sanitised_fov_y(camera.fov_y);
     let inverse = rotation.inverse();
     let view = Mat4::from_rotation_translation(inverse, inverse * -position);
     // glam 0.34 keeps its projections in `camera::rh::proj`, by clip-space
@@ -307,6 +322,29 @@ mod tests {
             };
             assert_eq!(view_projection(&broken, 1.0), reference);
         }
+    }
+
+    #[test]
+    fn a_pixel_at_distance_one_is_the_views_height_shared_among_the_rows() {
+        // 90 degrees see a height of 2 at distance 1.
+        let right_angle = std::f32::consts::FRAC_PI_2;
+        assert!((pixel_size(right_angle, 200) - 0.01).abs() < 1e-7);
+        assert!((pixel_size(right_angle, 1) - 2.0).abs() < 1e-6);
+        // 2 * tan(35 degrees) / 1080, by hand.
+        assert!((pixel_size(FOV_Y, 1080) - 0.001_296_68).abs() < 1e-7);
+        // Twice the rows, half the pixel.
+        assert!((pixel_size(FOV_Y, 360) * 2.0 - pixel_size(FOV_Y, 180)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_pixels_size_takes_the_field_of_view_the_matrix_takes() {
+        let narrowest = pixel_size(*FOV_Y_RANGE.start(), 180);
+        let widest = pixel_size(*FOV_Y_RANGE.end(), 180);
+        assert!(narrowest > 0.0 && widest.is_finite());
+        assert_eq!(pixel_size(0.0, 180).to_bits(), narrowest.to_bits());
+        assert_eq!(pixel_size(f32::INFINITY, 180).to_bits(), widest.to_bits());
+        let fallback = pixel_size(FOV_Y_FALLBACK, 180);
+        assert_eq!(pixel_size(f32::NAN, 180).to_bits(), fallback.to_bits());
     }
 
     #[test]

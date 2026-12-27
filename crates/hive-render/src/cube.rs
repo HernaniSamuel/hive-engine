@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 
+use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
 
 use crate::culling::{ChunkCounts, Frustum};
@@ -36,8 +37,33 @@ pub(crate) const TRIANGLES_PER_CUBE: u64 = 12;
 /// the tests never reallocate.
 const INITIAL_CUBES: u64 = 64;
 
-/// The size of the camera uniform: one `mat4x4<f32>`.
-const CAMERA_BYTES: u64 = 64;
+/// The camera uniform of the shaders, group 0: `Camera` in `cube.wgsl`,
+/// `mesh.wgsl` and `lines.wgsl` (which declares only the matrix, its first
+/// field).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub(crate) struct CameraUniform {
+    /// World space to clip space, by columns.
+    view_projection: [f32; 16],
+    /// `x` is the size of a pixel at distance 1
+    /// ([`pixel_size`](crate::scene::pixel_size)); the rest only fill the
+    /// `vec4`.
+    pixel: [f32; 4],
+}
+
+impl CameraUniform {
+    /// The uniform of a frame drawn with `view_projection` on a target where a
+    /// pixel at distance 1 is `pixel_size` blocks.
+    pub(crate) fn new(view_projection: &Mat4, pixel_size: f32) -> Self {
+        Self {
+            view_projection: view_projection.to_cols_array(),
+            pixel: [pixel_size, 0.0, 0.0, 0.0],
+        }
+    }
+}
+
+/// The size of the camera uniform: a `mat4x4<f32>` and a `vec4<f32>`.
+const CAMERA_BYTES: u64 = size_of::<CameraUniform>() as u64;
 
 /// One chunk's cubes on the GPU.
 struct ChunkBuffer {
@@ -353,7 +379,7 @@ impl CubePainter {
         self.wireframe = wireframe;
     }
 
-    /// Uploads the camera's matrix `view_projection` (for every scene, with
+    /// Uploads the camera's uniform `camera` (for every scene, with
     /// or without cubes: the lines of the frame read it too), the loose
     /// `cubes`, and the cubes of the `chunks` whose version changed; frees the
     /// buffers of chunks the scene no longer has; and chooses the chunks to
@@ -364,16 +390,12 @@ impl CubePainter {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        view_projection: &Mat4,
+        camera: &CameraUniform,
         cubes: &[CubeInstance],
         chunks: &[SceneChunk<'_>],
         frustum: Option<&Frustum>,
     ) -> u32 {
-        queue.write_buffer(
-            &self.camera,
-            0,
-            bytemuck::bytes_of(&view_projection.to_cols_array()),
-        );
+        queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(camera));
 
         self.count = 0;
         if !cubes.is_empty() {
@@ -441,6 +463,15 @@ impl CubePainter {
     #[cfg(test)]
     pub(crate) fn chunk_count(&self) -> usize {
         self.chunks.len()
+    }
+
+    /// The bytes of every chunk's buffers, drawn or not.
+    pub(crate) fn buffer_bytes(&self) -> u64 {
+        self.chunks
+            .values()
+            .filter_map(|chunk| chunk.instances.as_ref())
+            .map(GrowBuffer::capacity)
+            .sum()
     }
 
     /// The chunks of cubes [`paint`](Self::paint) draws and leaves out.

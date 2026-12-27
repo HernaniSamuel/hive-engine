@@ -10,6 +10,9 @@
 struct Camera {
     // World space to clip space: reverse-Z, infinite far plane.
     view_projection: mat4x4<f32>,
+    // x: the size of a pixel at distance 1, in blocks, for this target and
+    // field of view (`pixel_size` in `scene.rs`); the rest is unused.
+    pixel: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> camera: Camera;
 
@@ -75,6 +78,14 @@ fn shade(normal: vec3<f32>, color: vec3<f32>) -> vec3<f32> {
     return color * light;
 }
 
+// How far a face's corners are moved outwards, along the two axes of the face,
+// in pixels at the corner's distance (ADR 0040): where rectangles meet in a
+// T-junction, rounding leaves single pixels of sky between them, and this hair
+// of overlap closes them (measured in the ADR; `seam_tests.rs` counts the
+// holes). `mesh.wgsl` has the same constant: cubes and meshes must cover
+// the same pixels.
+const WIDEN: f32 = 1.0 / 32.0;
+
 // The distances from an edge, in pixels, up to which it covers a fragment fully
 // and from which it does not at all (see `edge_coverage`).
 const EDGE_INNER: f32 = 0.5;
@@ -99,7 +110,9 @@ const XRAY_MIN_COVERAGE: f32 = 1.0 / 255.0;
 // not at all past one and a half, a smooth border so that an adapter that
 // rounds a derivative differently shades a pixel a little differently instead
 // of flipping it. An edge shared by two faces is then about 2 px wide and a
-// silhouette about 1 px. `mesh.wgsl` has a copy of this function: the two must
+// silhouette about 1 px. The four sides of the quad were moved `WIDEN` pixels
+// outwards, so their distances are that much longer and the lines stay where
+// they were; the diagonal was not moved. `mesh.wgsl` has a copy of this function: the two must
 // agree so that cubes and meshes draw the same edges.
 //
 // The derivatives are taken first, before any branch on the fragment's data:
@@ -109,8 +122,10 @@ fn edge_coverage(quad: vec2<f32>) -> f32 {
     let width_u = max(fwidthFine(quad.x), MIN_WIDTH);
     let width_v = max(fwidthFine(quad.y), MIN_WIDTH);
     let width_d = max(fwidthFine(diagonal), MIN_WIDTH);
-    let along_u = 1.0 - smoothstep(EDGE_INNER * width_u, EDGE_OUTER * width_u, min(quad.x, 1.0 - quad.x));
-    let along_v = 1.0 - smoothstep(EDGE_INNER * width_v, EDGE_OUTER * width_v, min(quad.y, 1.0 - quad.y));
+    let inner = EDGE_INNER + WIDEN;
+    let outer = EDGE_OUTER + WIDEN;
+    let along_u = 1.0 - smoothstep(inner * width_u, outer * width_u, min(quad.x, 1.0 - quad.x));
+    let along_v = 1.0 - smoothstep(inner * width_v, outer * width_v, min(quad.y, 1.0 - quad.y));
     let across = 1.0 - smoothstep(EDGE_INNER * width_d, EDGE_OUTER * width_d, abs(diagonal));
     return max(max(along_u, along_v), across);
 }
@@ -175,13 +190,21 @@ fn vs_main(@builtin(vertex_index) vertex: u32, instance: Instance) -> VertexOutp
     // The corner as a step from the cube's middle, -1 or +1 along each axis.
     let offset = normal + step_across * across + step_up * up;
     let world = instance.center + 0.5 * instance.size * offset;
+    // The corner is moved outwards by the rule of `mesh.wgsl`: along `across`
+    // and `up`, after its own transform, and not at all behind the camera.
+    let clip = camera.view_projection * vec4<f32>(world, 1.0);
+    let outwards = step_across * across + step_up * up;
+    let wide = outwards * max(clip.w, 0.0) * camera.pixel.x * WIDEN;
+
     var out: VertexOutput;
-    out.position = camera.view_projection * vec4<f32>(world, 1.0);
+    out.position = clip + camera.view_projection * vec4<f32>(wide, 0.0);
     out.normal = normal;
     out.color = instance.color;
     // The corner in the unit cell, so a cube of any size shows its texture
-    // once a face.
-    out.uv = face_uv(face, 0.5 * offset + 0.5);
+    // once a face; the widening in the same units, so texels stay in place.
+    // A cube of size 0 is widened too, to faces 1/16 of a pixel wide whose
+    // `uv` divides by 0: it may color a pixel now and then, which is harmless.
+    out.uv = face_uv(face, 0.5 * offset + 0.5 + wide / instance.size);
     // Faces 0 to 2 are the first three layers, 3 to 5 the other three.
     let layers = array<u32, 6>(
         instance.textures_positive.x,

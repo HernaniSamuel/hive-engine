@@ -264,6 +264,16 @@ impl Chunk {
         self.blocks.uniform()
     }
 
+    /// The bytes the chunk's blocks take on the heap: 0 for a chunk stored as
+    /// one id ([`uniform`](Self::uniform)), 65 536 for an array. The `Chunk`
+    /// itself is not counted.
+    pub fn heap_bytes(&self) -> usize {
+        match self.uniform() {
+            Some(_) => 0,
+            None => VOLUME * size_of::<BlockId>(),
+        }
+    }
+
     /// The version of the last change to this chunk, taken from the world's
     /// counter (ADR 0013): it grows with every change, and no two changes of
     /// one world share a value, so a reader that kept the version it saw knows
@@ -491,6 +501,21 @@ mod tests {
             assert_eq!(found, wanted, "{local:?}");
             assert_eq!(blocks.get(local), wanted, "{local:?}");
         }
+    }
+
+    #[test]
+    fn a_uniform_chunk_takes_no_heap_and_one_with_a_block_changed_an_array() {
+        let mut compact = ChunkBlocks::new();
+        compact.fill(id(1));
+        let mut chunk = Chunk::with_blocks(&compact, 1);
+        assert_eq!(Chunk::new().heap_bytes(), 0);
+        assert_eq!(chunk.heap_bytes(), 0);
+
+        assert!(chunk.set(at(3, 2, 1), id(2)));
+        assert_eq!(chunk.heap_bytes(), 65_536);
+        // Writing it back leaves the array.
+        assert!(chunk.set(at(3, 2, 1), id(1)));
+        assert_eq!(chunk.heap_bytes(), 65_536);
     }
 
     #[test]

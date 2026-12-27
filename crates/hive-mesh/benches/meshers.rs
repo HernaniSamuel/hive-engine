@@ -8,8 +8,8 @@
 //! work and not the first growth of its output. Each chunk lives in a world
 //! of its own, and only `buried` has neighbours.
 //!
-//! The chunks (for a culling mesher `buried` is the best case and `checker` the
-//! worst):
+//! The chunks (for a mesher that culls hidden faces `buried` is the best case
+//! and `checker` the worst):
 //!
 //! - `empty`: no block; the cost of scanning 32 768 air cells.
 //! - `solid`: every block stone; culling leaves the six outer faces.
@@ -32,7 +32,9 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use hive_mesh::{BlockTable, ChunkMesh, ChunkView, CullingMesher, Mesher, NaiveMesher};
+use hive_mesh::{
+    BinaryGreedyMesher, BlockTable, ChunkMesh, ChunkView, CullingMesher, Mesher, NaiveMesher,
+};
 use hive_world::{
     BlockId, BlockProperties, BlockTextures, CHUNK_SIZE, ChunkBlocks, ChunkPos, Face,
     RegistryBuilder, World, WorldPos,
@@ -40,7 +42,11 @@ use hive_world::{
 
 /// Every mesher measured.
 fn meshers() -> Vec<Box<dyn Mesher>> {
-    vec![Box::new(NaiveMesher), Box::new(CullingMesher)]
+    vec![
+        Box::new(NaiveMesher),
+        Box::new(CullingMesher),
+        Box::new(BinaryGreedyMesher),
+    ]
 }
 
 /// The side of a chunk, an `i64` as a [`WorldPos`] coordinate is.

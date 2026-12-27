@@ -40,8 +40,9 @@ pub struct MeshVertex {
 /// `0 1 2  0 2 3` added to the quad's first vertex. So `vertices.len() == 4 *
 /// quad_count()` and the diagonal of every quad runs from its first corner to
 /// its third, as it does on `cube.wgsl`'s instanced cubes. The fill draws
-/// `indices`; M4b's wireframe relies on the pattern. [`ChunkMesh::push_quad`]
-/// keeps it; the fields are public so a renderer can upload the slices as they
+/// `indices`; M4b's wireframe relies on the pattern. A quad is a rectangle of
+/// one or more blocks' faces. [`ChunkMesh::push_quad`] and
+/// [`ChunkMesh::push_rect`] keep the invariant; the fields are public so a renderer can upload the slices as they
 /// are, and it checks the invariant with a `debug_assert!` when it does. A
 /// future mesher of other shapes (block models) changes the invariant and the
 /// wireframe with it.
@@ -84,7 +85,8 @@ impl ChunkMesh {
     /// Adds the quad of `face` of the block at `cell` (its chunk-local
     /// coordinates, each in `0..32`; a larger one only moves the quad out of
     /// the chunk, which the caller must not mean), in `color`, showing
-    /// `texture` (a layer number, or [`NO_TEXTURE`](crate::NO_TEXTURE)).
+    /// `texture` (a layer number, or [`NO_TEXTURE`](crate::NO_TEXTURE)). It is
+    /// [`push_rect`](Self::push_rect) of one block.
     ///
     /// # Panics
     ///
@@ -97,6 +99,45 @@ impl ChunkMesh {
         self.vertices
             .extend(corners.iter().map(|corner| MeshVertex {
                 position: [0, 1, 2].map(|axis| f32::from(cell[axis]) + f32::from(corner[axis])),
+                face: face.index(),
+                color,
+                texture,
+            }));
+        self.indices
+            .extend([0, 1, 2, 0, 2, 3].map(|offset| first + offset));
+    }
+
+    /// Adds one quad over the `face` of several blocks: a rectangle from the
+    /// block at `cell`, `size` blocks along each of x, y and z, 1 along the
+    /// face's own axis. `cell`, `color` and `texture` are as for
+    /// [`push_quad`](Self::push_quad). A size of 0 or one that leaves the chunk
+    /// is the caller's mistake and is not checked.
+    ///
+    /// # Panics
+    ///
+    /// Panics as [`push_quad`](Self::push_quad) does. In a debug build, also
+    /// panics if `size` is not 1 along the face's axis.
+    pub fn push_rect(
+        &mut self,
+        cell: [u8; 3],
+        size: [u8; 3],
+        face: Face,
+        color: [f32; 3],
+        texture: u32,
+    ) {
+        debug_assert_eq!(size[face.axis()], 1, "a rectangle is one block deep");
+        // Apart from `push_quad`, though its body is this one with every size
+        // 1: the culling mesher calls that for every face, and sharing one body
+        // made it measurably slower (`cargo bench -p hive-mesh`, up to 20% on a
+        // full chunk). A test holds the two to the same quad.
+        let first =
+            u32::try_from(self.vertices.len()).expect("a chunk mesh has under 2^32 vertices");
+        let corners = &CORNERS[face.index() as usize];
+        self.vertices
+            .extend(corners.iter().map(|corner| MeshVertex {
+                position: [0, 1, 2].map(|axis| {
+                    f32::from(cell[axis]) + f32::from(corner[axis]) * f32::from(size[axis])
+                }),
                 face: face.index(),
                 color,
                 texture,

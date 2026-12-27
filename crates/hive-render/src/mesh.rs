@@ -51,8 +51,9 @@ const ORIGIN_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![4
 struct MeshBuffer {
     /// The `SceneChunk::version` this mesh was uploaded for.
     version: u64,
-    /// `None` until the chunk has a mesh to draw: an empty mesh has no buffer.
-    /// Kept once made, so a chunk that is remeshed reuses its buffers.
+    /// `None` while the chunk has nothing to draw: an empty mesh has no
+    /// buffer. A chunk that is remeshed reuses its buffers, unless its mesh
+    /// grew past one or fell under half of it.
     gpu: Option<MeshGpu>,
     /// Indices to draw; may be less than the index buffer holds, and is 0 for
     /// a chunk whose mesh is empty.
@@ -250,6 +251,7 @@ impl MeshPainter {
         stored.size = chunk.size;
         stored.index_count = u32::try_from(mesh.indices.len()).unwrap_or(u32::MAX);
         if mesh.is_empty() {
+            stored.gpu = None;
             return;
         }
         let vertex_bytes: &[u8] = bytemuck::cast_slice(&mesh.vertices);
@@ -268,10 +270,19 @@ impl MeshPainter {
                 index_bytes.len() as u64,
             ),
         });
-        gpu.vertices.reserve(device, vertex_bytes.len() as u64);
-        gpu.indices.reserve(device, index_bytes.len() as u64);
+        gpu.vertices.fit(device, vertex_bytes.len() as u64);
+        gpu.indices.fit(device, index_bytes.len() as u64);
         queue.write_buffer(&gpu.vertices.buffer, 0, vertex_bytes);
         queue.write_buffer(&gpu.indices.buffer, 0, index_bytes);
+    }
+
+    /// The bytes of every chunk's buffers, drawn or not.
+    pub(crate) fn buffer_bytes(&self) -> u64 {
+        self.chunks
+            .values()
+            .filter_map(|chunk| chunk.gpu.as_ref())
+            .map(|gpu| gpu.vertices.capacity() + gpu.indices.capacity())
+            .sum()
     }
 
     /// The chunks of meshes [`paint`](Self::paint) draws and leaves out.
@@ -429,7 +440,9 @@ mod tests {
         looking_at, naive_block_mesh, offscreen, origin_camera, pixel_of, read, render_frame,
         set_wireframe, srgb_to_linear,
     };
-    use crate::{CubeInstance, RENDER_CHUNK_UPLOADS, RENDER_TRIANGLES, Scene, Wireframe};
+    use crate::{
+        CubeInstance, RENDER_CHUNK_UPLOADS, RENDER_CHUNKS_KIB, RENDER_TRIANGLES, Scene, Wireframe,
+    };
 
     const WIDTH: u32 = 64;
     const HEIGHT: u32 = 64;
@@ -730,10 +743,10 @@ mod tests {
     }
 
     #[test]
-    fn a_smaller_mesh_at_a_known_origin_reuses_its_buffers() {
+    fn a_mesh_of_half_the_size_or_more_reuses_its_buffers() {
         let mut target = offscreen(WIDTH, HEIGHT);
         let big = block_mesh(&[[0, 0, 0], [2, 0, 0], [4, 0, 0]], grey(0.8));
-        let small = block_mesh(&[[2, 0, 0]], grey(0.8));
+        let small = block_mesh(&[[0, 0, 0], [2, 0, 0]], grey(0.8));
 
         draw_on(&mut target, &[with(ORIGIN, 1, &big)]);
         let buffers = |target: &crate::Offscreen| {
@@ -747,9 +760,61 @@ mod tests {
         // The same two buffers (`Buffer` compares by identity), and the stale
         // end of the old mesh is not drawn.
         assert!(buffers(&target) == before, "the buffers were made again");
-        assert!(!block_is_drawn(&rgba, ORIGIN, [0, 0, 0]));
+        assert!(block_is_drawn(&rgba, ORIGIN, [0, 0, 0]));
         assert!(block_is_drawn(&rgba, ORIGIN, [2, 0, 0]));
         assert!(!block_is_drawn(&rgba, ORIGIN, [4, 0, 0]));
+    }
+
+    /// Renders `chunks` and returns the frame's `render.chunks_kib`.
+    fn chunks_kib(target: &mut crate::Offscreen, chunks: &[SceneChunk<'_>]) -> u64 {
+        let (_, metrics) = render_frame(target, &scene(origin_camera(), &[], chunks));
+        gauge(&metrics, RENDER_CHUNKS_KIB)
+    }
+
+    #[test]
+    fn the_memory_of_the_chunks_buffers_follows_them() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        // 24 vertices of 32 bytes and 36 indices of 4: 912 bytes a block that
+        // touches no other.
+        let cells: Vec<[i64; 3]> = (0..16).map(|i| [i * 2, 0, 0]).collect();
+        let big = block_mesh(&cells, grey(0.8));
+        let small = block_mesh(&[[0, 0, 0]], grey(0.8));
+        let empty = ChunkMesh::new();
+        let elsewhere = [ORIGIN[0], ORIGIN[1] + 32, ORIGIN[2]];
+        let big_kib = (16_u64 * 912).div_ceil(1024);
+        let both_kib = (32_u64 * 912).div_ceil(1024);
+
+        // A chunk out of view counts as much as one drawn.
+        let two = [with(ORIGIN, 1, &big), with(elsewhere, 1, &big)];
+        assert_eq!(chunks_kib(&mut target, &two), both_kib);
+        assert_eq!(chunks_kib(&mut target, &two[..1]), big_kib);
+
+        // Under half of the buffers: new ones, of its size.
+        let shrunk = [with(ORIGIN, 2, &small)];
+        assert_eq!(chunks_kib(&mut target, &shrunk), 1);
+        assert_eq!(chunks_kib(&mut target, &shrunk), 1);
+
+        // Growing again goes to the next power of two, as any buffer that only
+        // grows: 16 KiB of vertices for 12 and 4 KiB of indices for 2.25.
+        assert_eq!(chunks_kib(&mut target, &[with(ORIGIN, 3, &big)]), 20);
+        assert_eq!(chunks_kib(&mut target, &[with(ORIGIN, 4, &empty)]), 0);
+        assert!(target.meshes.chunks[&ORIGIN].gpu.is_none());
+
+        // A chunk of cubes counts too.
+        let cubes = [CubeInstance {
+            center: [-3.5, -0.5, -7.5],
+            size: 1.0,
+            color: [0.5; 3],
+            textures: [NO_TEXTURE; 6],
+        }];
+        let as_cubes = SceneChunk {
+            origin: ORIGIN,
+            size: 32,
+            version: 5,
+            geometry: ChunkGeometry::Cubes(&cubes),
+        };
+        assert_eq!(chunks_kib(&mut target, &[as_cubes]), 1);
+        assert_eq!(chunks_kib(&mut target, &[]), 0);
     }
 
     #[test]
