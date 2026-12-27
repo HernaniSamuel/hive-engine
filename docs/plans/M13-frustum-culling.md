@@ -233,12 +233,27 @@ second one (shadows) keeps a list per view instead.
     and the cube chunk of the triangle gauge's test is at (−16, −16, −32).
 
 ## 3. feat(render): freeze the culled view
-- Status: todo
+- Status: done
 - Changes: `hive-render` (`settings.rs`, `culling.rs`), ARCHITECTURE.md.
 - Tests: `Culler` keeps the last frustum when frozen after `On` and after `Off`,
   takes the first frame's when there is none, and lets go. On the GPU, frozen
   looking at one chunk and then turned to another, the second is not drawn,
   and `Off` draws it.
+- Decisions:
+  - `set_mode` lets go of the kept frustum only when the mode changes from
+    `Frozen` to another. The client applies every render setting when any of
+    them changes, so letting go on each `On` or `Off` would forget the last
+    view on an unrelated change made just before freezing. Freezing again with
+    no frame between takes that next frame's view.
+  - A frame drawn `Off` builds its frustum only to keep it: five planes, not
+    worth a second kind of state holding the matrix.
+  - The frozen frustum is the matrix's, aspect ratio included, so resizing the
+    window while frozen does not change what is drawn.
+  - The GPU test freezes on the frame before, with one chunk ahead and one
+    behind, and turns half a turn: it asserts the gauges and also that the
+    picture is clear frozen and not clear `Off`.
+  - `lib.rs` and the doc of `RenderSettings::frustum_culling`, which said the
+    setting never changes the picture, now except `Frozen`.
 
 ## 4. feat(sandbox): fly the benchmark without culling
 - Status: todo

@@ -73,24 +73,42 @@ impl Frustum {
     }
 }
 
-/// The culling of one target: the setting, and the frustum of each frame.
+/// The culling of one target: the setting, and the frustum of the last frame,
+/// which `Frozen` keeps using.
 #[derive(Debug, Default)]
 pub(crate) struct Culler {
     mode: FrustumCulling,
+    /// The frustum of the last frame drawn `On` or `Off`, or the one frozen
+    /// since.
+    last: Option<Frustum>,
 }
 
 impl Culler {
-    /// Culls the frames after this call as `mode` says.
+    /// Culls the frames after this call as `mode` says. Leaving `Frozen` lets
+    /// go of the frozen view at once: freezing again before a frame is drawn
+    /// does not bring it back.
     pub(crate) fn set_mode(&mut self, mode: FrustumCulling) {
+        // Only on leaving `Frozen`: the same mode is set again whenever any
+        // other render setting changes, which must not forget the last view.
+        if self.mode == FrustumCulling::Frozen && mode != FrustumCulling::Frozen {
+            self.last = None;
+        }
         self.mode = mode;
     }
 
     /// The frustum to cull this frame with, whose matrix is `view_projection`;
-    /// `None` draws everything.
+    /// `None` draws everything. `Frozen` gives the frustum of the last frame
+    /// drawn `On` or `Off`, or, with none, of its own first frame.
     pub(crate) fn frame(&mut self, view_projection: &Mat4) -> Option<Frustum> {
+        let now = || Frustum::new(view_projection);
         match self.mode {
-            FrustumCulling::On => Some(Frustum::new(view_projection)),
-            FrustumCulling::Off => None,
+            FrustumCulling::On => Some(*self.last.insert(now())),
+            FrustumCulling::Off => {
+                // Not culled with, but kept, to be frozen.
+                self.last = Some(now());
+                None
+            }
+            FrustumCulling::Frozen => Some(*self.last.get_or_insert_with(now)),
         }
     }
 }
@@ -318,6 +336,71 @@ mod tests {
         assert!(culler.frame(&matrix).is_some());
     }
 
+    /// Whether the frustum `culler` gives for a frame seen by `camera` sees
+    /// the chunk ahead of the origin camera, and the one behind it.
+    fn sees_ahead_and_behind(culler: &mut Culler, camera: &SceneCamera) -> (bool, bool) {
+        let frustum = culler.frame(&view_projection(camera, 1.0)).unwrap();
+        (
+            frustum.sees_chunk([-4, -4, -20], 8),
+            frustum.sees_chunk([-4, -4, 12], 8),
+        )
+    }
+
+    /// The origin camera turned half a turn: it looks along +Z.
+    fn turned_back() -> SceneCamera {
+        SceneCamera {
+            rotation: Quat::from_rotation_y(std::f32::consts::PI),
+            ..origin_camera()
+        }
+    }
+
+    #[test]
+    fn a_culler_frozen_keeps_the_view_of_the_last_frame_on_or_off() {
+        for before in [FrustumCulling::On, FrustumCulling::Off] {
+            let mut culler = Culler::default();
+            culler.set_mode(before);
+            culler.frame(&view_projection(&turned_back(), 1.0));
+            // The last frame counts, not the first.
+            culler.frame(&view_projection(&origin_camera(), 1.0));
+            // The same mode set again, as when another setting changes.
+            culler.set_mode(before);
+            culler.set_mode(FrustumCulling::Frozen);
+            for _ in 0..2 {
+                assert_eq!(
+                    sees_ahead_and_behind(&mut culler, &turned_back()),
+                    (true, false),
+                    "after {before:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_culler_frozen_from_the_start_keeps_the_view_of_its_first_frame() {
+        let mut culler = Culler::default();
+        culler.set_mode(FrustumCulling::Frozen);
+        for camera in [turned_back(), origin_camera()] {
+            assert_eq!(sees_ahead_and_behind(&mut culler, &camera), (false, true));
+        }
+    }
+
+    #[test]
+    fn a_culler_that_leaves_frozen_lets_go_of_the_view() {
+        for after in [FrustumCulling::On, FrustumCulling::Off] {
+            let mut culler = Culler::default();
+            culler.frame(&view_projection(&origin_camera(), 1.0));
+            culler.set_mode(FrustumCulling::Frozen);
+            // Left and frozen again with no frame between.
+            culler.set_mode(after);
+            culler.set_mode(FrustumCulling::Frozen);
+            assert_eq!(
+                sees_ahead_and_behind(&mut culler, &turned_back()),
+                (false, true),
+                "after {after:?}"
+            );
+        }
+    }
+
     // On the GPU.
 
     /// The side of the pictures: enough that a block a chunk away covers a few
@@ -489,6 +572,33 @@ mod tests {
             geometry: ChunkGeometry::Cubes(&[]),
         });
         assert_a_full_turn_is_the_same(&chunks, Wireframe::Off);
+    }
+
+    #[test]
+    fn a_frozen_view_does_not_draw_a_chunk_turned_to_and_off_does() {
+        let mesh = block_mesh(&[[0, 0, 0]], [0.8, 0.4, 0.2]);
+        let chunk = |z| SceneChunk {
+            origin: [-1, -1, z],
+            size: 2,
+            version: 1,
+            geometry: ChunkGeometry::Mesh(&mesh),
+        };
+        // One ahead of the origin camera, one behind it.
+        let chunks = [chunk(-8), chunk(6)];
+        let mut target = offscreen(SIDE, SIDE);
+        let (_, gauges, _) = draw(&mut target, origin_camera(), &chunks);
+        assert_eq!((gauges.drawn, gauges.culled), (1, 1));
+
+        target.apply_settings(&settings(FrustumCulling::Frozen, Wireframe::Off));
+        let (rgba, gauges, _) = draw(&mut target, turned_back(), &chunks);
+        // The chunk drawn is still the one ahead, now behind the camera.
+        assert_eq!((gauges.drawn, gauges.culled), (1, 1));
+        assert!(rgba.chunks_exact(4).all(|p| p == CLEAR_BYTES));
+
+        target.apply_settings(&settings(FrustumCulling::Off, Wireframe::Off));
+        let (rgba, gauges, _) = draw(&mut target, turned_back(), &chunks);
+        assert_eq!((gauges.drawn, gauges.culled), (2, 0));
+        assert!(rgba.chunks_exact(4).any(|p| p != CLEAR_BYTES));
     }
 
     #[test]

@@ -28,9 +28,10 @@ pub struct RenderSettings {
     /// shows its flat color, as a block without textures always does. On by
     /// default in every build profile.
     pub textures: bool,
-    /// Leave out of the draw the chunks wholly outside the camera's view. It
-    /// does not change the picture, only the work: it is a choice so that the
-    /// two can be compared. On by default in every build profile.
+    /// Leave out of the draw the chunks wholly outside the camera's view. `On`
+    /// and `Off` give the same picture for different work, so that the two can
+    /// be compared; `Frozen` is a debug view that does change it. On by
+    /// default in every build profile.
     pub frustum_culling: FrustumCulling,
 }
 
@@ -47,17 +48,23 @@ pub enum FrustumCulling {
     On,
     /// Every chunk with something to draw is drawn.
     Off,
+    /// Chunks are culled with the view of the last frame before this choice,
+    /// or of its first frame if there was none, wherever the camera goes: what
+    /// the culling leaves out can be looked at from outside. Choosing `On` or
+    /// `Off` lets go of that view.
+    Frozen,
 }
 
 impl FrustumCulling {
     /// The names the panel lists, in the order of [`FrustumCulling::index`].
-    pub(crate) const NAMES: &'static [&'static str] = &["on", "off"];
+    pub(crate) const NAMES: &'static [&'static str] = &["on", "off", "frozen"];
 
     /// The position in [`FrustumCulling::NAMES`].
     pub(crate) const fn index(self) -> usize {
         match self {
             Self::On => 0,
             Self::Off => 1,
+            Self::Frozen => 2,
         }
     }
 
@@ -67,6 +74,7 @@ impl FrustumCulling {
     pub(crate) fn from_index(index: usize) -> Self {
         match index {
             1 => Self::Off,
+            2 => Self::Frozen,
             _ => Self::On,
         }
     }
@@ -227,7 +235,7 @@ mod tests {
             fields.choices,
             [
                 ("wireframe", &["off", "on", "x-ray"][..], 0),
-                ("frustum culling", &["on", "off"][..], 0)
+                ("frustum culling", &["on", "off", "frozen"][..], 0)
             ]
         );
         assert_eq!(fields.others, 0);
@@ -297,12 +305,13 @@ mod tests {
             assert_eq!(FrustumCulling::from_index(index).index(), index, "{name}");
         }
         assert_eq!(FrustumCulling::from_index(1), FrustumCulling::Off);
-        assert_eq!(FrustumCulling::from_index(2), FrustumCulling::On);
+        assert_eq!(FrustumCulling::from_index(2), FrustumCulling::Frozen);
+        assert_eq!(FrustumCulling::from_index(3), FrustumCulling::On);
         assert_eq!(FrustumCulling::from_index(usize::MAX), FrustumCulling::On);
     }
 
     #[test]
-    fn a_visitor_choosing_off_on_the_frustum_culling_field_turns_it_off() {
+    fn a_visitor_choosing_off_or_frozen_sets_the_frustum_culling() {
         struct Pick(&'static str, usize);
         impl SettingsVisitor for Pick {
             fn toggle(&mut self, _: &'static str, _: &mut bool) {}
@@ -319,6 +328,8 @@ mod tests {
         settings.visit(&mut Pick("frustum culling", 1));
         assert_eq!(settings.frustum_culling, FrustumCulling::Off);
         assert_eq!(settings.wireframe, Wireframe::Off);
+        settings.visit(&mut Pick("frustum culling", 2));
+        assert_eq!(settings.frustum_culling, FrustumCulling::Frozen);
         settings.visit(&mut Pick("frustum culling", 0));
         assert_eq!(settings.frustum_culling, FrustumCulling::On);
     }

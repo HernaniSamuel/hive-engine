@@ -42,7 +42,8 @@
 //!   against the fill's depth for what is farther); `textures` shows the block
 //!   textures (on by default); `frustum_culling` (on by default) leaves out of
 //!   the draw the chunks wholly outside the camera's view, without changing
-//!   the picture. `RenderSettings` implements
+//!   the picture, and `Frozen` keeps the view of that moment, to look at what
+//!   it leaves out. `RenderSettings` implements
 //!   [`Settings`](hive_diagnostics::Settings) under the name `render`.
 //!   [`Offscreen::apply_settings`] takes the same struct (`vsync` means
 //!   nothing there).

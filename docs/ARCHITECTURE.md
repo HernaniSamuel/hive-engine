@@ -573,9 +573,12 @@ with a slack of 2^-20 of the terms' absolute sum, so that rounding never leaves
 out something the GPU would show; a box outside the view but outside no single
 plane, near a corner, is drawn. A chunk left out keeps its buffers and is still
 uploaded when it changes, so turning uploads nothing. The draw order does not
-change, so the picture is the same to the byte. Loose cubes, boxes, the
-crosshair and the chunk borders are not culled. The gauges `render.chunks` and
-`render.chunks_culled` count the chunks with something to draw that were drawn
+change, so the picture is the same to the byte. `Frozen`, the third choice, is
+a debug view: it goes on culling with the frustum of the last frame drawn `On`
+or `Off` (of its own first frame if there was none), so flying out of that view
+shows what was left out; choosing `On` or `Off` lets go of it. Loose cubes,
+boxes, the crosshair and the chunk borders are not culled. The gauges
+`render.chunks` and `render.chunks_culled` count the chunks with something to draw that were drawn
 and left out (an empty one is in neither), and `render.triangles` what is
 drawn.
 `hive`'s client feeds it from the world: `ChunkCache` (`client/chunks.rs`) keeps
