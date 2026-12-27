@@ -96,17 +96,64 @@ is not produced. Three uses share them:
   WebAssembly modules, from M12), never native libraries. A shader that reads
   depth can help a cheater, and a modified client ignores any ban, so in phase 4
   the server does not send a client what its player must not know.
-- *An offline recorder*, for finished videos, not for live streaming: it records
-  the session (the starting world and the input of each tick, ADR 0005), not the
-  picture, and renders it later without a window at the highest quality, as
-  slowly as it needs. That takes a fixed clock, waiting for every chunk of a
-  frame, many samples a pixel instead of upscaling, and sound mixed offline in
-  step. A recording names the versions of the engine and the game it was made
-  with.
+- *An offline recorder*, below, which renders at the highest quality.
 
 Nothing builds this yet. Each milestone that touches the render graph, the
 simulation's inputs, saves or the mixer keeps it possible, and its planner
 records how. The first to need a decision writes the ADR.
+
+**Intention: record the game, render it later.** For finished videos, not for
+live streaming: a recording holds what happened in the world, not the picture,
+and the engine renders it afterwards without a window, at the highest quality,
+as slowly as it needs, also on another computer. Someone with a weak machine
+plays on low and publishes on ultra.
+
+- *What it holds:* the starting world, then each tick's changes (blocks,
+  entities, sounds, effects, sky, the player's camera), with snapshots to jump
+  to any moment. Not the input of each tick (ADR 0005): replaying it gives the
+  same world only where it is loaded (ADR 0021), and a client in multiplayer
+  lacks the others' input. It is nearly what a server sends (phase 4), so the
+  two should share a format. Terrain comes from the seed, so a recording names
+  the versions of the engine, the game and its mods.
+- *Cameras in the world:* placed or guided by the player or a mod through the
+  Game API (a drone, a film shot), several with names. New ones can be added to
+  a finished recording, to film the same scene from another angle. One far from
+  the player needs the world loaded around it, and in multiplayer shows only
+  what the server sent; live, the server decides whether it is allowed.
+- *Photo mode:* the game paused, a free camera, one picture at the highest
+  quality. It needs no recording, so it can come first.
+- *Rendering* takes a fixed clock, waiting for every chunk of a frame, many
+  samples a pixel instead of upscaling, sound mixed offline in step, and GPU
+  work cut into short pieces, since the system stops one that runs for seconds.
+  Time does not make up for video memory or features a GPU lacks.
+
+Nothing builds this yet; the recorder comes after entities and the render graph.
+Until then, each milestone that adds something seen or heard keeps it possible
+to record as data, and its planner records how. The first to need a decision
+writes the ADR.
+
+**Intention: projectiles by the thousand.** A machine gun fires real bullets:
+each has a speed, falls and slows down, and each tick casts a ray along the
+stretch it covered, so that no speed carries it through a wall. The engine finds
+what is hit; the game decides what a bullet does. The target is 1,000 in flight
+within 1 ms of a tick: a ray of 8 blocks takes 125 ns (`raycast/miss`), so one
+of 30 m, a tick at 900 m/s, should take about 0.5 µs (an estimate, not
+measured). It needs many rays in one call (ADR 0022), rays that also hit
+entities, shots and their sounds placed at an exact time within a tick (100
+shots a second are 3 a tick), and tracers and sparks from the short-lived
+effects of phase 3. Bullets that break blocks cost far more than their rays,
+since each edit remeshes 1 to 4 chunks (ADR 0023): the planner of mass edits
+weighs many small edits in one tick too.
+
+**Intention: a realistic sky that the game drives.** The engine draws the
+atmosphere, the clouds and the light through them; the game says, while it runs,
+where the sun is, how much cloud there is, of what kind and where, how thick the
+fog is and how the wind blows. These vary from place to place, so that a storm
+is seen coming from afar. The weather itself stays a mod: a coarse simulation on
+a map (pressure, humidity, temperature, wind), run in the tick and deterministic
+(ADR 0004), not one of the air's whole volume, which no real-time budget holds.
+The planners of the sky, the fog and the clouds of phase 3 record how the Game
+API reaches these values, and what the sky is for a world with no top.
 
 ## Phase 0 — Foundation
 
