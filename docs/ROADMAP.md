@@ -32,11 +32,11 @@ how. The first to need a decision writes the ADR.
 
 **Intention: deep mods without patching the engine.** What Minecraft mods do by
 rewriting the game's code, a HIVE module does through the Game API (ADR 0003),
-so the API offers general building blocks, not one feature per mod. Two kinds
-of mod test its design: portals seen and walked through (Immersive Portals) and
-ships made of blocks (Valkyrien Skies). A planner who adds to the API asks
-whether it would serve them. An idea no building block covers needs a new
-operation in the engine.
+so the API offers general building blocks, not one feature per mod. Three kinds
+of mod test its design: portals seen and walked through (Immersive Portals),
+ships made of blocks (Valkyrien Skies) and a universe of planets (the example
+below). A planner who adds to the API asks whether it would serve them. An idea
+no building block covers needs a new operation in the engine.
 
 **Intention: a base game made of mods.** The sandbox grows into a game of our
 own, made to be modified: the template for other games and the showcase of the
@@ -153,7 +153,25 @@ is seen coming from afar. The weather itself stays a mod: a coarse simulation on
 a map (pressure, humidity, temperature, wind), run in the tick and deterministic
 (ADR 0004), not one of the air's whole volume, which no real-time budget holds.
 The planners of the sky, the fog and the clouds of phase 3 record how the Game
-API reaches these values, and what the sky is for a world with no top.
+API reaches these values.
+
+The world has no top, but its air does: the game sets the height the atmosphere
+is measured from and how thick it is, so the sky darkens to black on the way up,
+at 2 km in one game and 100 km in another. It also sets a radius of curvature,
+off by default: the drawing bends down with distance from the camera (by
+distance² / 2 radius) while the blocks and the physics stay flat. Culling, and
+later the rays of the lighting, must allow for the bend.
+
+**Example: a universe made by a mod.** Not a feature of the engine, but a third
+test of the API, beside portals and ships. Each planet is a dimension, with its
+own seed, gravity and air; space is one more, the hub that says where each
+planet is and draws it as a ball. Climbing past a height moves the player from
+the flat world to space, and coming down on a ball picks where on its flat world
+they land, with no loading screen. The mod does the orbits, the gravity and the
+change of dimension. The engine's share is what other intentions already ask
+for: dimensions, structures that move, level of detail, large scales, the sky
+above. A plane does not fit a sphere, so the mod hides the distortion and
+decides what going all the way round means.
 
 ## Phase 0 — Foundation
 
