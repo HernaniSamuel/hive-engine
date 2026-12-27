@@ -210,11 +210,12 @@ comparison.
 
 - [x] **M13 Frustum culling.** Chunks wholly outside the camera's view are not drawn.
   *You see:* the triangles and drawn chunks on the panel fall and rise as the camera turns, with the same picture; culling switched on and off live.
+- [ ] **M14 Binary greedy meshing.** Neighbouring faces that look the same become one rectangle, found 32 blocks at a time with bit operations; a third mesher beside the naive and the culling ones. Its planner records how it leaves room for the light and ambient occlusion of phase 3, which stop faces from merging if a vertex carries them.
+  *You see:* the same picture with far fewer triangles on the panel, and large rectangles in the wireframe; the mesher switched live.
 
 Not numbered yet, in the order suggested today; each gets its number when it is
 chosen:
 
-- Binary greedy meshing
 - Packed vertex format (one `u32` per vertex)
 - Mass edits: a game or mod changes a whole region with one small order through
   the Game API (a shape, what to write, which blocks to spare) instead of a list
