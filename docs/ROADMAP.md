@@ -162,6 +162,17 @@ off by default: the drawing bends down with distance from the camera (by
 distance² / 2 radius) while the blocks and the physics stay flat. Culling, and
 later the rays of the lighting, must allow for the bend.
 
+**Intention: the geography belongs to the game.** A game or mod has biomes and
+landforms of its own, as varied as Minecraft's or nothing like them. The engine
+ships the generator and no biome (ADR 0012). There are two ways in: biomes
+declared as data, which the engine places and blends, enough for most games; and
+stages of generation written in the game's own module, for what data cannot say
+(floating islands, the ground of a planet). Today a game only tunes one kind of
+hills, the same everywhere. Both ways keep the stages and seeds of ADR 0019 and
+the same world on native and web (ADR 0004). Each milestone that touches
+generation, level of detail, saves or the Game API keeps both possible, and its
+planner records how. The first to need a decision writes the ADR.
+
 **Example: a universe made by a mod.** Not a feature of the engine, but a third
 test of the API, beside portals and ships. Each planet is a dimension, with its
 own seed, gravity and air; space is one more, the hub that says where each
@@ -244,6 +255,19 @@ chosen:
   them). Its planner settles which shapes and rules an order has, and what
   becomes of the part that is not loaded, which `set_blocks` refuses today.
   Before level of detail, since distant terrain must show the result too
+- Biomes as data: a game declares a list of biomes, each with its climate
+  (temperature, humidity), the shape of its land and its blocks; the engine
+  chooses the biome of each place and blends the land where two meet. New
+  content more than speed, but its generation time is measured against today's.
+  Before level of detail, which needs the height and the biome of a distant
+  place without generating its chunks. Its planner settles how a mod adds a
+  biome to another's list, and what becomes of a world's edits when an update
+  changes a biome (today they stay with the old terrain, ADR 0031). Plants,
+  ores and caves are later stages: the first structure that crosses the border
+  of a chunk needs a rule of its own (ADR 0019), and caves wait for
+  palette-compressed storage (ADR 0025). *You see:* fly from a desert over
+  plains into mountains, with no seam between them, and a debug map of the
+  biomes
 - Level of detail for distant chunks, to see many times farther than today's 16
   chunks. More than simpler meshes: distant terrain generated coarse from the
   start, edits still seen from afar, no gaps where two levels meet. Probably
@@ -289,6 +313,14 @@ run. It has no number, so that what already says "phase 4" stays right.
 - Mods that talk to each other
 - Turning a mod on or off in an existing world, and what its blocks, state and
   settings become in the save
+- Stages of generation written by games and mods, in WebAssembly, for what
+  biomes as data cannot say. They run in the engine's generation jobs, apart
+  from the game's tick, on desktop and web. Its planner settles how a stage
+  gets and returns a chunk, its time limit, how its output stays the same
+  whatever the order of the chunks, how it answers for distant terrain, the
+  order of the stages of several mods, and how a save names the version of a
+  stage (`GENERATOR_VERSION` covers only the engine's). *You see:* floating
+  islands made by a mod
 - Limits: the calls and time of each mod, a mod that fails or never returns
   (ADR 0034), how long an old ABI version is supported (ADR 0033)
 - Entities: kinds declared by mods (ADR 0012), stored, moved and drawn by the
