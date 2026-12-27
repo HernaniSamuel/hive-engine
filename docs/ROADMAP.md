@@ -276,7 +276,10 @@ chosen:
 
 - Packed vertex format (one `u32` per vertex), and one index buffer shared by
   every chunk, since all are made of quads: a face takes 152 bytes today and
-  would take 16
+  would take 16. Its planner weighs a step further: one record of 8 bytes a
+  face, from which the vertex shader makes the four corners, as
+  [Voxy](https://github.com/MCRcortex/voxy), a mod that shows Minecraft from
+  afar, does
 - Generation and meshing off the frame's thread on the web, in Web Workers
   behind the interface of `hive-jobs` (ADR 0020); today they share it with the
   drawing. It starts with a benchmark that runs in a browser, since today's is
@@ -325,16 +328,25 @@ chosen:
   and watch the water run out
 - Level of detail for distant chunks, to see many times farther than today's 16
   chunks. More than simpler meshes: distant terrain generated coarse from the
-  start, edits still seen from afar, no gaps where two levels meet. Probably
-  more than one milestone
+  start, edits still seen from afar, no gaps where two levels meet. Its planner
+  weighs letting the GPU choose the levels, as
+  [Voxy](https://github.com/MCRcortex/voxy) does: it walks a tree of sections,
+  leaves out the hidden ones, and goes into detail only where a section is large
+  enough on the screen. Probably more than one milestone
 - Palette-compressed chunk storage
 - Occlusion culling: chunks hidden behind a mountain or a wall are not drawn,
   and the others are drawn nearest first (today in the order of their position).
   Little to gain on today's open hills, much in caves and cities, so it is
-  measured in a scene of that kind. Its planner records how it serves views
-  other than the camera's: the sun's shadows, portals, a headset. *You see:* the
-  drawn chunks fall inside a cave, with the same picture; a frozen view, as in
-  M13, shows from outside what was left out
+  measured in a scene of that kind. The first candidate runs on the CPU and so
+  also on the web: each chunk knows which of its faces are joined through its
+  inside, and a search from the camera follows only ways that light could take
+  ([Tommo, 2014](https://tomcc.github.io/2014/08/31/visibility-1.html);
+  [Hitchman, 2025](https://cod.ifies.com/voxel-visibility), who measured 0.5 ms
+  for 8,000 sections of 16³). Testing against the depth buffer on the GPU is the
+  second. Its planner records how it serves views other than the camera's: the
+  sun's shadows, portals, a headset. *You see:* the drawn chunks fall inside a
+  cave, with the same picture; a frozen view, as in M13, shows from outside what
+  was left out
 - Multi-draw indirect rendering: the meshes of all chunks in a few large
   buffers, drawn with few calls, leaving out the faces that look away from the
   camera before the GPU reads them. Its planner researches what browsers
@@ -350,7 +362,12 @@ only, ...) and its quality levels to the panel.
 - Sun shadows
 - Block light and skylight propagation (`hive-lighting`)
 - Sky and atmosphere, fog
-- World as a GPU voxel structure
+- World as a GPU voxel structure. Its planner weighs NAADF ([Ulschmid et al.,
+  2026](https://www.cg.tuwien.ac.at/research/publications/2026/ulschmid-2026-naadf/ulschmid-2026-naadf-paper.pdf)):
+  three layers of cells, each empty one knowing how far a ray can jump. Its
+  authors measured 7 to 10 times the rays of a sparse voxel DAG for about twice
+  the memory, with edits while the game runs. The rays of the shadows and of the
+  global illumination below depend on this choice
 - Ray-traced shadows and AO through voxels
 - Global illumination with temporal accumulation and denoising
 - Temporal anti-aliasing, upscaling
