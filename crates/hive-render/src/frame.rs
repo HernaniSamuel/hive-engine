@@ -4,7 +4,7 @@ use hive_diagnostics::{Metrics, Stopwatch};
 
 use crate::UiFrame;
 use crate::crosshair::CrosshairPainter;
-use crate::cube::CubePainter;
+use crate::cube::{CameraUniform, CubePainter};
 use crate::culling::{ChunkCounts, Culler};
 use crate::depth::DEPTH_CLEAR;
 use crate::device::Gpu;
@@ -15,7 +15,7 @@ use crate::metrics::{
     RENDER_CHUNK_UPLOADS, RENDER_CHUNKS, RENDER_CHUNKS_CULLED, RENDER_CHUNKS_KIB, RENDER_SCENE,
     RENDER_TRIANGLES, RENDER_UI,
 };
-use crate::scene::{Scene, view_projection};
+use crate::scene::{Scene, pixel_size, view_projection};
 use crate::textures::BlockTextureGroup;
 use crate::ui::UiPainter;
 
@@ -152,10 +152,11 @@ fn draw_scene(
     let aspect = target.size.0 as f32 / target.size.1 as f32;
     let matrix = view_projection(&scene.camera, aspect);
     let frustum = culler.frame(&matrix);
+    let camera = CameraUniform::new(&matrix, pixel_size(scene.camera.fov_y, target.size.1));
     let cube_uploads = cubes.prepare(
         &gpu.device,
         &gpu.queue,
-        &matrix,
+        &camera,
         scene.cubes,
         scene.chunks,
         frustum.as_ref(),

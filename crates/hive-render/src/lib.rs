@@ -30,6 +30,12 @@
 //!   shows its color. Where each point of a face falls in its picture is the
 //!   orientation table of `docs/ARCHITECTURE.md`, computed in `cube.wgsl` and
 //!   `mesh.wgsl`.
+//! - Seams (ADR 0040): every face, of a mesh or of a cube, is drawn 1/32 of a
+//!   pixel wider than it is, so that merged rectangles that meet in a
+//!   T-junction leave next to no holes between them near the origin (rare ones
+//!   remain, and they return far out, about 100 km). The camera uniform carries the
+//!   size of a pixel at distance 1 for this; the geometry keeps its positions,
+//!   and textures and wireframe lines stay where they were.
 //! - [`RenderSettings`] and [`Renderer::apply_settings`]: `vsync` picks the
 //!   present mode and reconfigures the surface when it changes;
 //!   `chunk_borders` draws the twelve edges of each scene chunk's box (1 px
@@ -184,6 +190,8 @@ mod metrics;
 mod offscreen;
 mod renderer;
 mod scene;
+#[cfg(test)]
+mod seam_tests;
 mod settings;
 #[cfg(test)]
 mod shader_validation;

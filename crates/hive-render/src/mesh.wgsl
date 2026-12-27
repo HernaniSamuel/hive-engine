@@ -9,6 +9,9 @@
 struct Camera {
     // World space to clip space: reverse-Z, infinite far plane.
     view_projection: mat4x4<f32>,
+    // x: the size of a pixel at distance 1, in blocks, for this target and
+    // field of view (`pixel_size` in `scene.rs`); the rest is unused.
+    pixel: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> camera: Camera;
 
@@ -74,6 +77,14 @@ fn shade(normal: vec3<f32>, color: vec3<f32>) -> vec3<f32> {
     return color * light;
 }
 
+// How far a face's corners are moved outwards, along the two axes of the face,
+// in pixels at the corner's distance (ADR 0040): where rectangles meet in a
+// T-junction, rounding leaves single pixels of sky between them, and this hair
+// of overlap closes them (measured in the ADR; `seam_tests.rs` counts the
+// holes). `cube.wgsl` has the same constant: cubes and meshes must cover
+// the same pixels.
+const WIDEN: f32 = 1.0 / 32.0;
+
 // The distances from an edge, in pixels, up to which it covers a fragment fully
 // and from which it does not at all (see `edge_coverage`).
 const EDGE_INNER: f32 = 0.5;
@@ -98,7 +109,9 @@ const XRAY_MIN_COVERAGE: f32 = 1.0 / 255.0;
 // not at all past one and a half, a smooth border so that an adapter that
 // rounds a derivative differently shades a pixel a little differently instead
 // of flipping it. An edge shared by two faces is then about 2 px wide and a
-// silhouette about 1 px. `cube.wgsl` has a copy of this function: the two must
+// silhouette about 1 px. The four sides of the quad were moved `WIDEN` pixels
+// outwards, so their distances are that much longer and the lines stay where
+// they were; the diagonal was not moved. `cube.wgsl` has a copy of this function: the two must
 // agree so that cubes and meshes draw the same edges.
 //
 // The derivatives are taken first, before any branch on the fragment's data:
@@ -108,8 +121,10 @@ fn edge_coverage(quad: vec2<f32>) -> f32 {
     let width_u = max(fwidthFine(quad.x), MIN_WIDTH);
     let width_v = max(fwidthFine(quad.y), MIN_WIDTH);
     let width_d = max(fwidthFine(diagonal), MIN_WIDTH);
-    let along_u = 1.0 - smoothstep(EDGE_INNER * width_u, EDGE_OUTER * width_u, min(quad.x, 1.0 - quad.x));
-    let along_v = 1.0 - smoothstep(EDGE_INNER * width_v, EDGE_OUTER * width_v, min(quad.y, 1.0 - quad.y));
+    let inner = EDGE_INNER + WIDEN;
+    let outer = EDGE_OUTER + WIDEN;
+    let along_u = 1.0 - smoothstep(inner * width_u, outer * width_u, min(quad.x, 1.0 - quad.x));
+    let along_v = 1.0 - smoothstep(inner * width_v, outer * width_v, min(quad.y, 1.0 - quad.y));
     let across = 1.0 - smoothstep(EDGE_INNER * width_d, EDGE_OUTER * width_d, abs(diagonal));
     return max(max(along_u, along_v), across);
 }
@@ -147,14 +162,6 @@ fn vs_main(vertex: Vertex, @builtin(vertex_index) index: u32) -> VertexOutput {
     let negative = (vertex.face % 2u) == 1u;
     let normal = select(1.0, -1.0, negative) * axis(vertex.face / 2u);
 
-    var out: VertexOutput;
-    out.position = camera.view_projection * vec4<f32>(vertex.origin + vertex.position, 1.0);
-    out.normal = normal;
-    out.color = vertex.color;
-    // The chunk-local position, so a larger quad repeats its texture with no
-    // new vertex data.
-    out.uv = face_uv(vertex.face, vertex.position);
-    out.texture = vertex.texture;
     // The corner of the quad, from the vertex's number. In an indexed draw
     // `vertex_index` is the index read from the buffer plus the draw's base
     // vertex, and `ChunkMesh` makes a quad of 4 consecutive vertices whose
@@ -163,7 +170,37 @@ fn vs_main(vertex: Vertex, @builtin(vertex_index) index: u32) -> VertexOutput {
     // This holds while the draw's base vertex is a multiple of 4 (`mesh.rs`
     // draws with 0).
     let corner = index % 4u;
-    out.quad = vec2<f32>(f32(corner == 1u || corner == 2u), f32(corner == 2u || corner == 3u));
+    let right = corner == 1u || corner == 2u;
+    let top = corner == 2u || corner == 3u;
+
+    // The face's `across` and `up` axes, by the rule of `CORNERS` in
+    // `hive-mesh` (and of `cube.wgsl`): the next two axes, cyclically, for a
+    // positive face, swapped for a negative one.
+    let along = vertex.face / 2u;
+    var across = axis((along + 1u) % 3u);
+    var up = axis((along + 2u) % 3u);
+    if negative {
+        let swap = across;
+        across = up;
+        up = swap;
+    }
+
+    // The corner is moved outwards after its own transform, in clip space, so
+    // that a large world position does not round the movement away. `clip.w`
+    // is the distance in front of the camera; a corner behind it is not moved.
+    let clip = camera.view_projection * vec4<f32>(vertex.origin + vertex.position, 1.0);
+    let outwards = select(-1.0, 1.0, right) * across + select(-1.0, 1.0, top) * up;
+    let wide = outwards * max(clip.w, 0.0) * camera.pixel.x * WIDEN;
+
+    var out: VertexOutput;
+    out.position = clip + camera.view_projection * vec4<f32>(wide, 0.0);
+    out.normal = normal;
+    out.color = vertex.color;
+    // The chunk-local position, so a larger quad repeats its texture with no
+    // new vertex data. It moves with the corner, so texels stay in place.
+    out.uv = face_uv(vertex.face, vertex.position + wide);
+    out.texture = vertex.texture;
+    out.quad = vec2<f32>(f32(right), f32(top));
     return out;
 }
 

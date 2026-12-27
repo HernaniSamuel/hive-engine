@@ -391,7 +391,7 @@ Dependencies: none new.
   air is stored as one block and returns at once.
 
 ## 4. feat(render): widen block faces to close the seams
-- Status: todo
+- Status: done
 - Changes: `mesh.wgsl`, `cube.wgsl`, `cube.rs` (the uniform), `frame.rs`,
   `scene.rs` if the pixel size goes beside `view_projection`; `lib.rs`,
   ARCHITECTURE.md.
@@ -404,6 +404,43 @@ Dependencies: none new.
   `client/screenshot.rs`, and the reference images pass with their tolerances
   untouched, as they did with the prototype: a failure is a bug here. If a
   reference image still fails, stop and show the owner.
+- Decisions:
+  - The uniform is a `CameraUniform` struct in `cube.rs`, which `frame.rs`
+    builds and `CubePainter::prepare` takes in place of the matrix, so that
+    the function gets no eighth argument; `CAMERA_BYTES` is its size.
+  - `pixel_size` is in `scene.rs` beside `view_projection`, and both take the
+    field of view through `sanitised_fov_y`, so that they cannot differ.
+  - `cube.wgsl` divides the widening by `instance.size` for the `uv`, as the
+    Design says, with no guard for a size of 0. Its corners are still moved
+    outwards, so each face is a square 1/16 px wide, not a degenerate one: it
+    may cover a pixel centre now and then, with an infinite or NaN `uv`. That is
+    harmless (from the review).
+  - The hole tests are a module of their own, `seam_tests.rs`, as they are of
+    neither painter. The hills are 6x6 chunks (192 blocks: most of a view is
+    ground, and a debug test meshes them in seconds) of one green block on a
+    magenta clear, heights 4 to 36: value noise on an integer hash, 3/4 of it
+    with a wave of 40 blocks and 1/4 of 9.
+  - The 20 views: a full turn in steps of 18 degrees, from places a golden
+    angle apart on a circle of 40 blocks around the middle, 42 to 63 blocks
+    up, looking down by 14 to 43 degrees. They were written once and not tuned
+    to the count.
+  - Both meshes are drawn by the same shader, the reference unwidened too in
+    the test with the widening at 0, so that silhouettes are compared like
+    with like. Each test also checks that the reference shows both ground and
+    sky, and one that the greedy mesh has under half the triangles.
+  - The far views move the chunks and the camera 9984 blocks along both x and
+    z, the stricter reading of "9984 blocks from the origin".
+  - Measured, holes over the 20 views (RTX 3060 Vulkan / WARP, run once by
+    forcing the fallback adapter):
+
+    | widening | at the origin | 9984 blocks out |
+    |---|---|---|
+    | 1/32 px | 2 / 2 | 0 / 0 |
+    | 0 | 56 / 55 | 72 / 75 |
+
+    The count at the origin is at the limit of 2, not under it. Both pixels
+    (on the RTX 3060) are on a silhouette against the sky, one in each of two
+    views, not inside the ground.
 
 ## 5. feat(hive): choose the mesher in every world
 - Status: todo

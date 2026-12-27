@@ -551,7 +551,18 @@ with back faces culled, lit by one fixed sun with flat per-face normals
 (constants in the shader). Depth is `Depth32Float`, reverse-Z with an infinite
 far plane (ADR 0010): the projection is `view_projection`, the test is
 `Greater`, the near plane is 0.05 m. The depth buffer is the target's size and
-is made again when it changes. After the loose cubes the scene pass draws the
+is made again when it changes. The camera uniform is 80 bytes: the matrix, then
+a `vec4<f32>` whose `x` is the size of a pixel at distance 1,
+`2 * tan(fov_y / 2) / height`, from the field of view the matrix takes.
+`mesh.wgsl` and `cube.wgsl` use it to draw **every face 1/32 of a pixel wider**
+(`WIDEN`, ADR 0040): each corner is moved outwards along the face's `across`
+and `up` axes (in `mesh.wgsl` found from the face and `vertex_index % 4`), in
+clip space after its own transform, by that fraction of a pixel at its
+distance, and not at all behind the camera. Merged faces meet in T-junctions,
+where rounding would otherwise leave single pixels of sky between them; a GPU
+test counts those holes in the greedy mesh against the culling one, near the
+origin and 9984 blocks from it. The meshes keep their whole-number positions.
+`lines.wgsl` reads only the matrix. After the loose cubes the scene pass draws the
 scene's *chunks* (`SceneChunk`: an origin, a size, a version and a
 `ChunkGeometry`, which is either a list of cubes or a `ChunkMesh`). Cubes go
 through the same pipeline: the renderer keeps one instance buffer per origin,
@@ -665,7 +676,8 @@ computes; `mesh.wgsl`: `vertex_index % 4`, which relies on `ChunkMesh`'s quads
 of 4 consecutive vertices and a draw's base vertex staying a multiple of 4), and
 the edge test, copied in both shaders, measures the distance to the four sides
 and the diagonal in pixels with `fwidthFine`, about 1 px for a silhouette and 2
-px for an edge two faces share. It adds no draw and no depth change, so faces
+px for an edge two faces share; the four sides are measured 1/32 of a pixel
+further in, as far as the widening moved them, the diagonal is not. It adds no draw and no depth change, so faces
 keep the depth they have with the wireframe off. With `XRay` the edged fill is
 followed, in the same pass, by a third pipeline per shader (`fs_xray`) that
 draws the same buffers again for the edges of the faces behind others, in grey:
@@ -739,7 +751,8 @@ the top face is seen with -Z up, the bottom one with +Z up):
 
 `mesh.wgsl` uses the chunk-local position, so a quad over several blocks
 repeats its picture with no new vertex data; `cube.wgsl` uses the corner in the
-unit cell. The quad coordinate of the wireframe is separate.
+unit cell. Both add the widening of the corner, so texels stay in place. The
+quad coordinate of the wireframe is separate.
 
 **Look conventions** (ADR 0009). Mouse motion is summed between ticks:
 `TickInput::look` is the sum since the previous tick's input was taken (`x` to
