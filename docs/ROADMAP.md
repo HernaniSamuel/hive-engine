@@ -179,6 +179,18 @@ land is planned first, on a coarse map of a wide region, which the engine makes
 when it is needed, keeps, and lets the stages read for each chunk. The map
 follows from the seed, like everything generated.
 
+**Intention: virtual reality.** One day a game on HIVE is played in a headset.
+The engine's share is what a module cannot reach: the devices, a picture for
+each eye at the headset's own rate, and the pose of the head read as late as
+possible before each frame, since a late picture makes people sick. The game or
+mod decides the rest: what the hands do, how one walks, how a block is picked
+up. Nothing builds this yet, and the work comes after phase 3, desktop first;
+what browsers offer is researched then. Until then no milestone assumes that a
+frame has one camera or ends in the window: those that touch the render graph,
+culling, level of detail, effects that keep earlier frames, the UI or input keep
+several views possible, and their planners record how. The first to need a
+decision writes the ADR.
+
 **Example: a universe made by a mod.** Not a feature of the engine, but a third
 test of the API, beside portals and ships. Each planet is a dimension, with its
 own seed, gravity and air; space is one more, the hub that says where each
@@ -334,12 +346,24 @@ only, ...) and its quality levels to the panel.
 Before multiplayer, since a server and its clients must agree on which mods
 run. It has no number, so that what already says "phase 4" stays right.
 
-- Game UI, first, since the mod manager below is built with it: the engine gives
-  the pieces (text, images, buttons, and clicks and keys that go to the UI
-  instead of the player), on desktop and web, through the Game API; games and
-  mods build their menus, inventories and HUD with them, in their own style. The
-  debug panel stays the engine's (ADR 0006). *You see:* a start menu, a pause
-  menu and a hotbar, all made by the sandbox's own code
+- Gamepads: the controllers of PlayStation, Xbox and the like, on desktop and
+  web. The engine reads the devices, which a sandboxed module cannot (ADR 0003),
+  and turns them into the actions games already declare (ADR 0005), so a button
+  needs nothing new from a game. New are values between pressed and not (sticks
+  and triggers, with a dead zone), a view turned by a stick, which gives a speed
+  where the mouse gives a distance (ADR 0009), vibration asked for by the game,
+  devices that come and go during play, and which device is in use, so that a
+  game shows the right button. A device the engine does not know (a wheel,
+  pedals) arrives as numbered axes and buttons, for a mod to give them a
+  meaning. It depends on nothing below and can come earlier; before the game UI,
+  so that menus work with a gamepad from the start. *You see:* walk, look, break
+  and place with a gamepad, plugged in while the game runs
+- Game UI, before the rest, since the mod manager below is built with it: the
+  engine gives the pieces (text, images, buttons, and clicks and keys that go to
+  the UI instead of the player), on desktop and web, through the Game API; games
+  and mods build their menus, inventories and HUD with them, in their own style.
+  The debug panel stays the engine's (ADR 0006). *You see:* a start menu, a
+  pause menu and a hotbar, all made by the sandbox's own code
 - Several modules at once: a list of mods, their load order and dependencies
 - Conflicts: what adds up, what has one owner, and the same result every time
   when two mods change the same block
@@ -416,6 +440,6 @@ Built on the rules of ADR 0004, followed since M0.
 *You see:* two windows, one on desktop and one in a browser, editing the
 same world, each seeing the other's changes.
 
-Later phases (portals across dimensions, voxel structures that move, tools,
-cancelling the echo of speakers in the microphone, ADR 0029) are added when
-phase 1 is done.
+Later phases (portals across dimensions, voxel structures that move, virtual
+reality, tools, cancelling the echo of speakers in the microphone, ADR 0029) are
+added when phase 1 is done.
