@@ -268,13 +268,22 @@ comparison.
 
 - [x] **M13 Frustum culling.** Chunks wholly outside the camera's view are not drawn.
   *You see:* the triangles and drawn chunks on the panel fall and rise as the camera turns, with the same picture; culling switched on and off live.
-- [ ] **M14 Binary greedy meshing.** Neighbouring faces that look the same become one rectangle, found 32 blocks at a time with bit operations; a third mesher beside the naive and the culling ones. Its planner records how it leaves room for the light and ambient occlusion of phase 3, which stop faces from merging if a vertex carries them.
-  *You see:* the same picture with far fewer triangles on the panel, and large rectangles in the wireframe; the mesher switched live.
+- [ ] **M14 Binary greedy meshing.** Neighbouring faces that look the same become one rectangle, found 32 blocks at a time with bit operations; a third mesher beside the naive and the culling ones. Its planner records how it leaves room for the light and ambient occlusion of phase 3, which stop faces from merging if a vertex carries them. Its first step measures what the rest of this phase is judged by: the time the GPU takes for each pass, where the device can tell, and the memory of the chunks and of their meshes, on the panel and in the benchmark's report; today only the CPU's time is measured.
+  *You see:* the same picture with far fewer triangles on the panel, and large rectangles in the wireframe; the mesher switched live; the GPU's time and the memory beside them.
 
 Not numbered yet, in the order suggested today; each gets its number when it is
 chosen:
 
-- Packed vertex format (one `u32` per vertex)
+- Packed vertex format (one `u32` per vertex), and one index buffer shared by
+  every chunk, since all are made of quads: a face takes 152 bytes today and
+  would take 16
+- Generation and meshing off the frame's thread on the web, in Web Workers
+  behind the interface of `hive-jobs` (ADR 0020); today they share it with the
+  drawing. It starts with a benchmark that runs in a browser, since today's is
+  desktop only. Its planner researches what shared memory asks of the toolchain
+  and of the server that hosts the page, against copying chunks to workers that
+  share nothing. Before biomes, which make generation dearer. *You see:* the
+  recorded flight in a browser with no frame spikes above budget
 - Mass edits: a game or mod changes a whole region with one small order through
   the Game API (a shape, what to write, which blocks to spare) instead of a list
   of blocks, and the engine carries it out: a nuclear bomb as easy to ask for as
@@ -289,18 +298,19 @@ chosen:
   world a sea level and its rivers; the engine chooses the biome of each place
   and blends the land where two meet. It brings the region map of the intention
   above, which holds the climate and the course of the rivers. New content more
-  than speed, but its generation time is measured against today's. Before level
-  of detail, which needs the height and the biome of a distant place without
-  generating its chunks. Its planner settles how a mod adds a biome to another's
-  list, and what becomes of a world's edits when an update changes a biome
-  (today they stay with the old terrain, ADR 0031); for the map, its scale, its
-  cost when the player moves fast, and how a river goes on from one region to
-  the next in a world without end. Plants, ores and caves are later stages: the
-  first structure that crosses the border of a chunk needs a rule of its own
-  (ADR 0019), and caves wait for palette-compressed storage (ADR 0025). Probably
-  more than one milestone. *You see:* fly from a desert over plains into
-  mountains, with no seam between them, follow a river down to the sea, and a
-  debug map of the biomes and rivers
+  than speed, but its generation time is measured against today's. The heights
+  of a column are kept for the chunks above and below it, which today each work
+  out the same noise again. Before level of detail, which needs the height and
+  the biome of a distant place without generating its chunks. Its planner
+  settles how a mod adds a biome to another's list, and what becomes of a
+  world's edits when an update changes a biome (today they stay with the old
+  terrain, ADR 0031); for the map, its scale, its cost when the player moves
+  fast, and how a river goes on from one region to the next in a world without
+  end. Plants, ores and caves are later stages: the first structure that crosses
+  the border of a chunk needs a rule of its own (ADR 0019), and caves wait for
+  palette-compressed storage (ADR 0025). Probably more than one milestone. *You
+  see:* fly from a desert over plains into mountains, with no seam between them,
+  follow a river down to the sea, and a debug map of the biomes and rivers
 - Liquids: a block can be a liquid, which does not stop a body, which a game can
   tell a body is in (to swim, to float, to burn), and which flows when its bank
   is broken. The engine finds and moves what flows, in the tick and the same on
@@ -318,7 +328,17 @@ chosen:
   start, edits still seen from afar, no gaps where two levels meet. Probably
   more than one milestone
 - Palette-compressed chunk storage
-- Multi-draw indirect rendering
+- Occlusion culling: chunks hidden behind a mountain or a wall are not drawn,
+  and the others are drawn nearest first (today in the order of their position).
+  Little to gain on today's open hills, much in caves and cities, so it is
+  measured in a scene of that kind. Its planner records how it serves views
+  other than the camera's: the sun's shadows, portals, a headset. *You see:* the
+  drawn chunks fall inside a cave, with the same picture; a frozen view, as in
+  M13, shows from outside what was left out
+- Multi-draw indirect rendering: the meshes of all chunks in a few large
+  buffers, drawn with few calls, leaving out the faces that look away from the
+  camera before the GPU reads them. Its planner researches what browsers
+  support, and what the web does without it
 
 ## Phase 3 — Graphics (roughly in this order)
 
