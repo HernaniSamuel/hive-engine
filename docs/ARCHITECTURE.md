@@ -241,6 +241,12 @@ stored as one opaque block), give an empty mesh at once; of another opaque
 chunk stored as one block it visits only the borders. The mesh is the one the
 same blocks in an array give.
 
+The binary greedy mesher (M14, ADR 0039) makes the culling mesher's faces and
+merges the neighbouring ones of one plane that look the same (equal color and
+texture on that face) into rectangles, which stay inside their chunk. It finds
+the visible faces 32 blocks at a time, in `u32` rows rearranged for each axis;
+cut into unit faces its mesh is the culling one, which the shared tests check.
+
 The old implementation stays as long as it is useful as a reference in tests.
 
 ## Cross-cutting rules
@@ -997,7 +1003,8 @@ run their tests under Miri.
   uploads them.
 - `hive_mesh::Mesher` (`crates/hive-mesh/src/lib.rs`): turns a `ChunkView`
   (a chunk, its six neighbours and a `BlockTable`) into a `ChunkMesh`;
-  `NaiveMesher` and `CullingMesher` implement it, and the shared test suite
+  `NaiveMesher`, `CullingMesher` and `BinaryGreedyMesher` implement it, and
+  the shared test suite
   is `crates/hive-mesh/tests/meshers.rs`.
 - `hive_worldgen::Generator` (`crates/hive-worldgen/src/generator.rs`): runs
   named `Stage`s over one chunk, each with seeds of its own (ADR 0019).

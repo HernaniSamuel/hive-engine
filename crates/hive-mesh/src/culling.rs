@@ -1,13 +1,13 @@
 //! The face-culling mesher: a face is emitted unless an opaque block hides it.
 
-use hive_world::{BlockId, CHUNK_SIZE, Face, LocalPos};
+use hive_world::{BlockId, CHUNK_SIZE, Chunk, Face, LocalPos};
 
 use crate::Mesher;
 use crate::mesh::ChunkMesh;
 use crate::view::ChunkView;
 
 /// Blocks along one side of a chunk, as an index type.
-const SIDE: usize = CHUNK_SIZE as usize;
+pub(crate) const SIDE: usize = CHUNK_SIZE as usize;
 
 /// The same, as the `u8` a cell coordinate is.
 const SIDE_U8: u8 = CHUNK_SIZE as u8;
@@ -18,7 +18,7 @@ const VOLUME: usize = SIDE * SIDE * SIDE;
 /// The step in the scratch array from a block to the next along each axis, in
 /// the storage order [`hive_world::Chunk::blocks`] documents (`x` fastest, then
 /// `z`, then `y`): index = `x + 32·z + 1024·y`.
-const STRIDE: [usize; 3] = [1, SIDE * SIDE, SIDE];
+pub(crate) const STRIDE: [usize; 3] = [1, SIDE * SIDE, SIDE];
 
 /// Emits the faces of every non-air block that are not hidden by an opaque
 /// block across them. Name `"culling"`.
@@ -70,10 +70,7 @@ impl Mesher for CullingMesher {
                 return;
             }
         }
-        let mut ids: Vec<BlockId> = Vec::with_capacity(VOLUME);
-        ids.extend(view.chunk().blocks().map(|(_, id)| id));
-        // `blocks` gives every position; the loop below indexes by position.
-        debug_assert_eq!(ids.len(), VOLUME);
+        let ids = copy_ids(view.chunk());
 
         let mut index = 0;
         // `u8` coordinates, as `push_quad` and `LocalPos` take them.
@@ -95,6 +92,16 @@ impl Mesher for CullingMesher {
             }
         }
     }
+}
+
+/// The ids of every block of `chunk`, in the order of
+/// [`hive_world::Chunk::blocks`], so that [`STRIDE`] finds a position.
+pub(crate) fn copy_ids(chunk: &Chunk) -> Vec<BlockId> {
+    let mut ids = Vec::with_capacity(VOLUME);
+    ids.extend(chunk.blocks().map(|(_, id)| id));
+    // `blocks` gives every position; the meshers index by position.
+    debug_assert_eq!(ids.len(), VOLUME);
+    ids
 }
 
 /// The mesh of a chunk whose every block is the opaque `id`: the faces on the
@@ -142,8 +149,9 @@ fn hides(view: &ChunkView<'_>, ids: &[BlockId], index: usize, at: [u8; 3], face:
 }
 
 /// Whether the block of the neighbour chunk across `face` that touches the
-/// block at `at` is opaque; a missing chunk is air.
-fn neighbour_hides(view: &ChunkView<'_>, at: [u8; 3], face: Face) -> bool {
+/// block at `at` is opaque; a missing chunk is air. The coordinate of `at`
+/// along the face's axis is not read.
+pub(crate) fn neighbour_hides(view: &ChunkView<'_>, at: [u8; 3], face: Face) -> bool {
     let Some(chunk) = view.neighbour(face) else {
         return false;
     };

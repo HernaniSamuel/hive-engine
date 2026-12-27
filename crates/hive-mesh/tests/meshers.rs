@@ -13,8 +13,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use hive_mesh::{
-    BlockTable, ChunkMesh, ChunkSnapshot, ChunkView, CullingMesher, Face, Mesher, NO_TEXTURE,
-    NaiveMesher,
+    BinaryGreedyMesher, BlockTable, ChunkMesh, ChunkSnapshot, ChunkView, CullingMesher, Face,
+    Mesher, NO_TEXTURE, NaiveMesher,
 };
 use hive_world::{
     BlockId, BlockProperties, BlockTextures, ChunkBlocks, ChunkPos, RegistryBuilder, World,
@@ -25,7 +25,11 @@ const STONE_COLOR: [f32; 3] = [0.25, 0.5, 0.75];
 
 /// Every mesher under test.
 fn meshers() -> Vec<Box<dyn Mesher>> {
-    vec![Box::new(NaiveMesher), Box::new(CullingMesher)]
+    vec![
+        Box::new(NaiveMesher),
+        Box::new(CullingMesher),
+        Box::new(BinaryGreedyMesher),
+    ]
 }
 
 /// A world of three blocks: opaque stone and rock, and non-opaque glass.
@@ -84,9 +88,12 @@ fn chunk_pos(x: i64, y: i64, z: i64) -> ChunkPos {
     ChunkPos::new(x, y, z).unwrap()
 }
 
-/// Meshes the chunk at `pos` with `mesher`.
+/// Meshes the chunk at `pos` with `mesher`, and checks on the way that the
+/// greedy mesh of this chunk is its culling mesh, so that every chunk of the
+/// suite is one of that check's.
 fn mesh_of(mesher: &dyn Mesher, f: &Fixture, pos: ChunkPos) -> ChunkMesh {
     let view = ChunkView::new(&f.world, &f.table, pos).expect("the chunk exists");
+    assert_greedy_is_culling(&view);
     let mut mesh = ChunkMesh::new();
     mesher.mesh(&view, &mut mesh);
     mesh
@@ -533,7 +540,7 @@ fn checkerboard(f: &mut Fixture) {
 }
 
 #[test]
-fn a_checkerboard_has_nothing_to_cull_so_both_meshers_give_196_608_triangles() {
+fn a_checkerboard_has_nothing_to_cull_or_merge_so_every_mesher_gives_196_608_triangles() {
     for mesher in meshers() {
         let mut f = fixture();
         checkerboard(&mut f);
@@ -635,6 +642,7 @@ fn an_id_the_table_lacks_does_not_hide_a_face() {
     let empty = BlockTable::new(&RegistryBuilder::new().build());
     let view = ChunkView::new(&f.world, &empty, chunk_pos(0, 0, 0)).unwrap();
     let mut mesh = ChunkMesh::new();
+    assert_greedy_is_culling(&view);
     CullingMesher.mesh(&view, &mut mesh);
     assert_eq!(mesh.quad_count(), 3 * 6);
     // And it is magenta, like the table says.
@@ -705,9 +713,11 @@ fn each_face_carries_its_own_texture_and_an_untextured_block_none() {
             }
         }
     }
+    assert_greedy_is_culling(&view);
     // A table that does not know the ids gives no texture through a mesher.
     let empty = BlockTable::new(&RegistryBuilder::new().build());
     let view = ChunkView::new(&world, &empty, chunk_pos(0, 0, 0)).unwrap();
+    assert_greedy_is_culling(&view);
     for mesher in meshers() {
         let mut mesh = ChunkMesh::new();
         mesher.mesh(&view, &mut mesh);
@@ -1011,4 +1021,332 @@ fn a_chunk_at_the_edge_of_the_world_is_not_buried() {
     let view = ChunkView::new(&f.world, &f.table, edge).unwrap();
     assert!(!view.is_buried());
     assert_eq!(mesh_of(&CullingMesher, &f, edge).quad_count(), 1024);
+}
+
+/// One block's face of a mesh: the face, the block, the color's bits and the
+/// texture.
+type UnitFace = (u32, [i64; 3], [u32; 3], u32);
+
+/// `mesh` cut into the faces of single blocks, sorted. Checks on the way that
+/// every quad is a rectangle with its corners in the order of a unit one, one
+/// vertex data for the four and the indices of the pattern.
+fn unit_faces(mesh: &ChunkMesh) -> Vec<UnitFace> {
+    assert_eq!(mesh.vertices.len(), 4 * mesh.quad_count());
+    assert_eq!(mesh.indices.len(), 6 * mesh.quad_count());
+    let mut faces = Vec::new();
+    for (q, quad) in mesh.vertices.chunks(4).enumerate() {
+        let first = 4 * q as u32;
+        assert_eq!(
+            mesh.indices[6 * q..6 * q + 6],
+            [0, 1, 2, 0, 2, 3].map(|i| first + i)
+        );
+        let face = Face::ALL[quad[0].face as usize];
+        let low: [f32; 3] =
+            std::array::from_fn(|a| quad.iter().map(|v| v.position[a]).fold(32.0, f32::min));
+        let high: [f32; 3] =
+            std::array::from_fn(|a| quad.iter().map(|v| v.position[a]).fold(0.0, f32::max));
+        for (corner, v) in quad.iter().enumerate() {
+            assert_eq!(
+                (v.face, v.color, v.texture),
+                (quad[0].face, quad[0].color, quad[0].texture)
+            );
+            let unit = expected_corner(face, corner);
+            let expected: [f32; 3] = std::array::from_fn(|a| {
+                if a == face.axis() || unit[a] == 0.0 {
+                    low[a]
+                } else {
+                    high[a]
+                }
+            });
+            assert_eq!(v.position, expected, "{face:?} corner {corner}");
+        }
+        // The blocks under the rectangle: behind its plane along its own axis.
+        let range = |a: usize| {
+            if a == face.axis() {
+                let cell = low[a] as i64 - i64::from(face.is_positive());
+                cell..cell + 1
+            } else {
+                assert!(low[a] < high[a], "a flat quad");
+                low[a] as i64..high[a] as i64
+            }
+        };
+        for x in range(0) {
+            for y in range(1) {
+                for z in range(2) {
+                    faces.push((
+                        quad[0].face,
+                        [x, y, z],
+                        quad[0].color.map(f32::to_bits),
+                        quad[0].texture,
+                    ));
+                }
+            }
+        }
+    }
+    faces.sort_unstable();
+    faces
+}
+
+/// Cut into unit faces, the greedy mesh of `view` is its culling mesh, each
+/// face once.
+fn assert_greedy_is_culling(view: &ChunkView<'_>) {
+    let [mut culled, mut merged] = [ChunkMesh::new(), ChunkMesh::new()];
+    CullingMesher.mesh(view, &mut culled);
+    BinaryGreedyMesher.mesh(view, &mut merged);
+    let expected = unit_faces(&culled);
+    let found = unit_faces(&merged);
+    assert!(
+        found
+            .windows(2)
+            .all(|w| (w[0].0, w[0].1) != (w[1].0, w[1].1)),
+        "greedy drew a face twice"
+    );
+    assert_eq!(found.len(), expected.len());
+    // Not `assert_eq!`: it would print thousands of faces.
+    for (found, expected) in found.iter().zip(&expected) {
+        assert_eq!(found, expected);
+    }
+}
+
+/// Fills the chunk at the origin and its six neighbours with blocks picked by
+/// `pick` from the fixture's three and air.
+fn fill_around(f: &mut Fixture, mut pick: impl FnMut([i64; 3]) -> BlockId) {
+    let neighbours = Face::ALL.map(Face::normal);
+    let mut edits = Vec::new();
+    for [cx, cy, cz] in std::iter::once([0; 3]).chain(neighbours) {
+        let o = chunk_pos(cx.into(), cy.into(), cz.into()).origin();
+        for y in 0..32 {
+            for z in 0..32 {
+                for x in 0..32 {
+                    let at = [o.x + x, o.y + y, o.z + z];
+                    edits.push((WorldPos::new(at[0], at[1], at[2]), pick(at)));
+                }
+            }
+        }
+    }
+    f.world.set_blocks(&edits).unwrap();
+}
+
+#[test]
+fn greedy_is_culling_cut_into_unit_faces_on_noise_and_on_patches() {
+    let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state >> 33
+    };
+    // Noise block by block, which merges little, and in patches of 5 x 3 x 7
+    // blocks, whose rectangles cross each other and the chunk's borders.
+    for patch in [[1, 1, 1], [5, 3, 7]] {
+        let mut f = fixture();
+        let ids = [f.stone, f.rock, f.glass, BlockId::AIR];
+        let mut picked = std::collections::HashMap::new();
+        fill_around(&mut f, |at| {
+            let key: [i64; 3] = std::array::from_fn(|a| at[a].div_euclid(patch[a]));
+            *picked
+                .entry(key)
+                .or_insert_with(|| ids[(next() % 4) as usize])
+        });
+        let mesh = mesh_of(&BinaryGreedyMesher, &f, chunk_pos(0, 0, 0));
+        let culled = mesh_of(&CullingMesher, &f, chunk_pos(0, 0, 0));
+        assert!(mesh.quad_count() < culled.quad_count(), "{patch:?}");
+    }
+}
+
+#[test]
+fn greedy_is_culling_cut_into_unit_faces_on_chunks_of_one_block() {
+    let f = fixture();
+    let origin = chunk_pos(0, 0, 0);
+    // Stored as one block (a chunk written whole from compact blocks), with no
+    // neighbour, with one, and buried.
+    for id in [f.stone, f.glass] {
+        let mut f = fixture();
+        let mut blocks = ChunkBlocks::new();
+        blocks.fill(id);
+        f.world.replace_chunk(origin, &blocks).unwrap();
+        assert_eq!(f.world.chunk(origin).unwrap().uniform(), Some(id));
+        mesh_of(&BinaryGreedyMesher, &f, origin);
+        one_block(&mut f, chunk_pos(1, 0, 0), [0, 7, 9]);
+        mesh_of(&BinaryGreedyMesher, &f, origin);
+        for face in Face::ALL {
+            let [x, y, z] = face.normal();
+            let pos = chunk_pos(x.into(), y.into(), z.into());
+            f.world.replace_chunk(pos, &blocks).unwrap();
+        }
+        mesh_of(&BinaryGreedyMesher, &f, origin);
+    }
+    // The checkerboard: nothing merges.
+    let mut f = f;
+    checkerboard(&mut f);
+    let mesh = mesh_of(&BinaryGreedyMesher, &f, origin);
+    assert_eq!(mesh.quad_count(), 16_384 * 6);
+}
+
+#[test]
+fn greedy_gives_six_rectangles_for_a_full_chunk() {
+    let mut f = fixture();
+    fill(&mut f.world, chunk_pos(0, 0, 0), f.stone);
+    let mesh = mesh_of(&BinaryGreedyMesher, &f, chunk_pos(0, 0, 0));
+    assert_eq!(mesh.quad_count(), 6);
+    for v in &mesh.vertices {
+        assert!(v.position.iter().all(|&c| c == 0.0 || c == 32.0));
+    }
+}
+
+/// A floor of one block's height, of `near` up to x = 10 and of `far` from
+/// there on, in a world of its own.
+fn floor_mesh(f: &mut Fixture, near: BlockId, far: BlockId) -> ChunkMesh {
+    let mut edits = Vec::new();
+    for x in 0..32 {
+        for z in 0..32 {
+            edits.push((WorldPos::new(x, 0, z), if x < 10 { near } else { far }));
+        }
+    }
+    f.world.set_blocks(&edits).unwrap();
+    mesh_of(&BinaryGreedyMesher, f, chunk_pos(0, 0, 0))
+}
+
+/// How many quads of each face, in `Face::ALL` order.
+fn quads_by_face(mesh: &ChunkMesh) -> [usize; 6] {
+    let mut counts = [0; 6];
+    for quad in mesh.vertices.chunks(4) {
+        counts[quad[0].face as usize] += 1;
+    }
+    counts
+}
+
+#[test]
+fn greedy_splits_a_floor_of_two_looks_between_them() {
+    let mut f = fixture();
+    let (stone, rock) = (f.stone, f.rock);
+    let mesh = floor_mesh(&mut f, stone, rock);
+    // The sides along x show both looks, the two ends one each.
+    assert_eq!(quads_by_face(&mesh), [1, 1, 2, 2, 2, 2]);
+    let tops: Vec<_> = mesh
+        .vertices
+        .chunks(4)
+        .filter(|quad| quad[0].face == Face::PosY.index())
+        .map(|quad| {
+            let x = quad.iter().map(|v| v.position[0]);
+            let low = x.clone().fold(32.0, f32::min);
+            (low, x.fold(0.0, f32::max))
+        })
+        .collect();
+    assert!(tops.contains(&(0.0, 10.0)), "{tops:?}");
+    assert!(tops.contains(&(10.0, 32.0)), "{tops:?}");
+}
+
+#[test]
+fn greedy_merges_two_blocks_only_on_the_faces_where_they_look_the_same() {
+    let mut builder = RegistryBuilder::new();
+    let [side, top] = ["game:side", "game:top"].map(|name| builder.register_texture(name).unwrap());
+    let topped = BlockTextures {
+        pos_y: top,
+        ..BlockTextures::all(side)
+    };
+    // `twin` differs from `plain` in id and name alone, `capped` on top too.
+    let [plain, twin, capped] = [
+        ("game:plain", BlockTextures::all(side)),
+        ("game:twin", BlockTextures::all(side)),
+        ("game:capped", topped),
+    ]
+    .map(|(name, textures)| {
+        let properties = BlockProperties {
+            color: STONE_COLOR,
+            opaque: true,
+            textures: Some(textures),
+        };
+        builder.register(name, properties).unwrap()
+    });
+    let registry = builder.build();
+    for (other, quads) in [(twin, [1; 6]), (capped, [1, 1, 2, 1, 1, 1])] {
+        let mut f = fixture();
+        f.world = World::new(registry.clone());
+        f.table = BlockTable::new(&registry);
+        let mesh = floor_mesh(&mut f, plain, other);
+        assert_eq!(quads_by_face(&mesh), quads);
+    }
+}
+
+#[test]
+fn greedy_merges_unknown_ids_with_each_other_and_with_no_known_block() {
+    let magenta = BlockProperties {
+        color: [1.0, 0.0, 1.0],
+        opaque: true,
+        textures: None,
+    };
+    // The table knows the first block of the registry alone, which looks just
+    // as an unknown one is drawn; the world's two others are unknown to it.
+    let mut small = RegistryBuilder::new();
+    small.register("game:magenta", magenta).unwrap();
+    let table = BlockTable::new(&small.build());
+    let mut big = RegistryBuilder::new();
+    let [known, first, second] = ["game:magenta", "game:first", "game:second"]
+        .map(|name| big.register(name, magenta).unwrap());
+    let mut world = World::new(big.build());
+    world
+        .set_blocks(&[
+            (WorldPos::new(1, 1, 1), known),
+            (WorldPos::new(2, 1, 1), first),
+            (WorldPos::new(3, 1, 1), second),
+        ])
+        .unwrap();
+    let view = ChunkView::new(&world, &table, chunk_pos(0, 0, 0)).unwrap();
+    assert_greedy_is_culling(&view);
+    let mut mesh = ChunkMesh::new();
+    BinaryGreedyMesher.mesh(&view, &mut mesh);
+    // Along x, where each of the four sides is one row of three faces: the
+    // known block's face apart, the two unknown ones' as one rectangle.
+    let mut tops: Vec<_> = mesh
+        .vertices
+        .chunks(4)
+        .filter(|quad| quad[0].face == Face::PosY.index())
+        .map(|quad| {
+            let x = quad.iter().map(|v| v.position[0]);
+            (x.clone().fold(32.0, f32::min), x.fold(0.0, f32::max))
+        })
+        .collect();
+    tops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(tops, [(1.0, 2.0), (2.0, 4.0)]);
+}
+
+#[test]
+fn greedy_keeps_the_faces_inside_a_non_opaque_block() {
+    let mut f = fixture();
+    fill(&mut f.world, chunk_pos(0, 0, 0), f.glass);
+    let mesh = mesh_of(&BinaryGreedyMesher, &f, chunk_pos(0, 0, 0));
+    // Every layer of every face shows, each as one rectangle.
+    assert_eq!(quads_by_face(&mesh), [32; 6]);
+}
+
+#[test]
+fn push_quad_is_push_rect_of_one_block() {
+    for face in Face::ALL {
+        let [mut quad, mut rect] = [ChunkMesh::new(), ChunkMesh::new()];
+        for cell in [[0, 0, 0], [3, 5, 7], [31, 31, 31]] {
+            quad.push_quad(cell, face, STONE_COLOR, 9);
+            rect.push_rect(cell, [1; 3], face, STONE_COLOR, 9);
+        }
+        assert_eq!(quad, rect, "{face:?}");
+    }
+}
+
+#[test]
+fn push_rect_keeps_the_corner_order_of_each_face() {
+    for face in Face::ALL {
+        let cell = [3, 5, 7];
+        let mut size = [2, 4, 6];
+        size[face.axis()] = 1;
+        let mut mesh = ChunkMesh::new();
+        mesh.push_rect(cell, size, face, STONE_COLOR, 9);
+        assert_eq!(mesh.indices, [0, 1, 2, 0, 2, 3], "{face:?}");
+        for (corner, v) in mesh.vertices.iter().enumerate() {
+            let unit = expected_corner(face, corner);
+            let expected: [f32; 3] =
+                std::array::from_fn(|a| f32::from(cell[a]) + unit[a] * f32::from(size[a]));
+            assert_eq!(v.position, expected, "{face:?} corner {corner}");
+            assert_eq!((v.face, v.texture), (face.index(), 9));
+        }
+    }
 }

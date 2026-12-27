@@ -319,7 +319,7 @@ Dependencies: none new.
   ```
 
 ## 3. feat(mesh): add the binary greedy mesher
-- Status: todo
+- Status: done
 - Changes: `hive-mesh` (`greedy.rs`, `mesh.rs`, `table.rs`, `culling.rs` if a
   helper is shared, `lib.rs`), `tests/meshers.rs`, `benches/meshers.rs`;
   ARCHITECTURE.md (swappable implementations).
@@ -330,6 +330,65 @@ Dependencies: none new.
   blocks with one look merge, and only on the faces where it is the same; a
   non-opaque block keeps the faces inside; `push_rect` keeps the corner order for
   each face. Benchmark numbers in the commit body.
+- Decisions:
+  - `culling.rs` shares `copy_ids` (the copy of the ids, moved out of its
+    `mesh`), `neighbour_hides`, `SIDE` and `STRIDE` with `greedy.rs`: one copy
+    of the storage order and of the border rule.
+  - `push_quad` keeps its body and `push_rect` has one of its own, the same
+    with the size in it, instead of one calling the other: with one body shared,
+    the culling mesher was up to 20% slower on a full chunk (428 for 361 µs),
+    and `push_rect` calling `push_quad` and moving the corners put the greedy
+    mesher past its target on `checker` (1733 µs). A test holds `push_quad`
+    equal to `push_rect` of one block.
+  - The planes are three locals of 8 KiB (`Planes`: solid and opaque), not one
+    array of 24 KiB, which clippy's `large_stack_arrays` refuses above 16 KiB.
+    The y planes are the rows as built.
+  - `cell(axis, layer, word, bit)` is the one place with the layout of the
+    three axes; the same permutation turns (1, words, bits) into a rectangle's
+    size, and the steps between bits and words in the ids come from it.
+  - The transpose is the recursive swap of quarters (Hacker's Delight 7-3),
+    with bit 0 as column 0, tested against its definition.
+  - The neighbour's border is read block by block, only at the set bits of the
+    last layer's solid blocks; a missing neighbour returns at once. A neighbour
+    stored as one block has no shortcut.
+  - Equal ids are one look without asking the table; other ids are compared by
+    `BlockTable::look`. A rectangle takes the color and texture of its first
+    block.
+  - Looks are `u32`s numbered in the order first seen; every id the table lacks
+    has `u32::MAX`, so unknown ids merge with each other (all are drawn magenta)
+    and with no known block, a magenta one without texture included.
+  - `push_rect` checks only, in a debug build, that the size is 1 along the
+    face's axis; a zero size or one past the chunk is not checked, as
+    `push_quad` does not check its cell.
+  - Tests: `mesh_of`, the suite's helper, also asserts that the greedy mesh cut
+    into unit faces is the culling one, so that every chunk the suite meshes
+    through it is checked, those of the culling rules included; the views the
+    suite builds itself, with a table of their own, call that check too, as a
+    case of unknown ids beside a known magenta block does. The cut checks each
+    quad's corners and indices. Beside the noise block by block, noise in
+    patches of 5×3×7 blocks makes rectangles that cross each other and reach the
+    borders. No shared check had to be narrowed to the other two meshers: all
+    hold for the greedy one on their chunks.
+- Benchmark:
+
+  `cargo bench -p hive-mesh`, development machine, medians in µs, one run of the
+  finished code.
+
+  | chunk | culling | greedy | prototype | target |
+  |---|---|---|---|---|
+  | `terrain` | 264 | 93.2 | 90 | ≤ 130 |
+  | `solid` | 361 | 43.5 | 41 | ≤ 100 |
+  | `noise` | 1009 | 693 | 729 | ≤ 1003 |
+  | `checker` | 997 | 1544 | 1421 | ≤ 1600 |
+  | `empty` | 17.3 | 25.9 | 35 | ≤ 50 |
+  | `buried` | 0.0065 | 0.0073 | 0.007 | ≤ 1 |
+
+  Every target of the greedy mesher is met. The commit before, on the same
+  machine, gave `culling` 260 (`terrain`), 361 (`solid`), 994 (`noise`), 992
+  (`checker`) and 12.8 (`empty`): within 2% but for `empty`, 4.5 µs slower. It
+  stays so whether the copy of the ids is in the mesher or in `copy_ids`; the
+  cause was not established. No target is on that number, and a real chunk of
+  air is stored as one block and returns at once.
 
 ## 4. feat(render): widen block faces to close the seams
 - Status: todo
