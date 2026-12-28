@@ -966,6 +966,7 @@ mod tests {
         BlockId, EditError, Frame, Game, PresentInput, Runner, Setup, SetupError, TerrainDef,
         TickInput, TickRate, World, WorldGenDef, WorldPos, WorldState,
     };
+    use crate::{Fill, Over, Shape};
 
     const SIZE: i64 = CHUNK_SIZE as i64;
 
@@ -1104,6 +1105,60 @@ mod tests {
             let chunks = self.world.inner().chunks();
             chunks.filter(|(_, c)| c.uniform().is_none()).count()
         }
+    }
+
+    #[test]
+    fn an_order_writes_the_loaded_chunks_alone_and_they_keep_it() {
+        let mut f = Fixture::new();
+        let [grass, _, stone] = f.ids;
+        f.load(stone, around(0, 0, 0, 1));
+        // From the centre to far past what is loaded.
+        let (near, far) = (WorldPos::new(5, 5, 5), WorldPos::new(200, 5, 5));
+        f.tick(|world| {
+            world.fill(&Fill {
+                shape: Shape::Box {
+                    from: near,
+                    to: far,
+                },
+                block: grass,
+                over: Over::Any,
+            })
+        })
+        .expect("a box within the limit");
+        assert_eq!(f.world.block(near), grass);
+        assert!(!f.world.is_loaded(far));
+        assert_eq!(f.world.block(far), BlockId::AIR);
+
+        // The chunk leaves and comes back with the order, and the one that was
+        // not loaded comes without it.
+        f.load(stone, around(6, 0, 0, 1));
+        assert!(!f.world.is_loaded(near));
+        assert_eq!(f.world.block(far), stone);
+        f.load(stone, around(0, 0, 0, 1));
+        assert_eq!(f.world.block(near), grass);
+    }
+
+    #[test]
+    fn a_chunk_an_order_did_not_change_is_not_saved() {
+        let mut f = Fixture::new();
+        let [grass, _, stone] = f.ids;
+        f.load(stone, around(0, 0, 0, 1));
+        let order = |over| Fill {
+            shape: Shape::Ball {
+                center: WorldPos::new(5, 5, 5),
+                radius: 2,
+            },
+            block: grass,
+            over,
+        };
+        let version = f.world.inner().version();
+        f.tick(|world| world.fill(&order(Over::Only(vec![grass]))))
+            .expect("declared");
+        assert_eq!(f.world.inner().version(), version);
+        assert!(f.world.streaming().unsaved.is_empty());
+        f.tick(|world| world.fill(&order(Over::Any)))
+            .expect("declared");
+        assert_eq!(f.world.streaming().unsaved.len(), 1);
     }
 
     #[test]

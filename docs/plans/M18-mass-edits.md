@@ -185,13 +185,34 @@ Dependencies: none new (`criterion`, already in the workspace, for a bench in `h
     `xorshift64`, so no dependency.
 
 ## 2. feat(api): give orders from games
-- Status: todo
+- Status: done
 - Changes: `hive-api` (`world.rs`, `wire.rs`, `dispatch.rs`, `remote.rs`, `guest.rs`),
   `convert.rs` and `Host` in `hive`, over the loaded chunks alone, as the docs of `fill` say
   until step 3; ARCHITECTURE.md (contract 6).
 - Tests: the encoding both ways, truncated and wrong bytes; an unknown block and a shape too
   large write nothing; a hosted game and a linked one give the same world; the module of the
   tests that lacks the import still runs.
+- Decisions:
+  - The limit is one public constant of `hive-api`, `MAX_FILL_RADIUS` = 128, and a box side
+    is at most `2 * 128 + 1` = 257: the two limits of the plan are one. Like `MAX_STREAM_RADIUS`,
+    `hive` does not re-export it.
+  - `engine_fill` (`convert.rs`) does all the checks: the block to write, then the list of
+    `over`, then the size. An order wrong in both gives `UnknownBlock`, as the other operations
+    check ids first. Its `over` table has the registry's length.
+  - `Op::Fill` is the last of `Op::ALL`, so the numbers of the others stay. On the wire, `Shape`
+    is tag 0 (box) or 1 (ball), `Over` 0 (any), 1 (only) or 2 (except), and `FillError` 0
+    (unknown block) or 1 (too large); `Fill` is its fields in order.
+  - `WorldState::fill` gives `World::fill` the chunks of the shape that are loaded, and marks
+    edited those it returns: a chunk the order does not change is not saved, unlike a chunk of a
+    `set_blocks` batch, as the plan's "if it changed" says.
+  - "The module of the tests that lacks the import" is read as a module in the text format,
+    which imports what it names alone: the fixture is built from this `hive-api` and so imports
+    `fill`. The test says it by name.
+  - The fixture has a new option `fill` (off by default, so the benchmarks that use it do not
+    change): each tick an order around the block it writes, and two refused, which it counts.
+    The hosted and linked games are compared block by block with it.
+  - The order's tests over a stream are in `streaming.rs`, whose fixture moves the area and
+    loads it; those of the rules and limits are in `world.rs`, without a stream.
 
 ## 3. feat(hive): complete orders where the world is not loaded
 - Status: todo

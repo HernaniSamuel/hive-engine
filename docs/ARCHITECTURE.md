@@ -175,6 +175,14 @@ Each is defined (in code, with docs) by the milestone listed.
    `hive` offers games from M0 on, so that moving games into hot-reloadable
    modules at M12 changes no engine system.
 
+   A game **edits a whole region with one order** (M18, ADR 0045): in `tick`,
+   `World::fill` with a `Fill`, a `Shape` (a box of at most 257 blocks a side or
+   a ball of radius at most `MAX_FILL_RADIUS`, 128), the block to write and
+   `Over` which blocks (any, those listed or all but those); `FillError` for an
+   unknown block or a shape too large, and then nothing is written. Only the
+   loaded chunks are written, for now. It crosses the module boundary as the
+   import `fill`, a new one, so `wire::ABI` stays 1.
+
    A game also **asks for the engine's values** (ADR 0038): in `tick`,
    `World::set_setting` or `set_settings` (a batch, checked whole first) with a
    `Setting` of `hive-api`, which has a name, a range and a default, and
@@ -449,7 +457,8 @@ checks and keeps the declarations (`Declarations`); `hive` builds the registry
 of `hive-world` from them. `hive::World`, of `hive-api`, is the Game API's face
 of the world: `block`, `set_block` and `set_blocks` (a batch, applied in order,
 checked whole first; `EditError` for an unknown block or a position not
-loaded), usable only in `tick`, and a thin type over the trait `Host`.
+loaded) and `fill` (a whole region by an order, contract 6), usable only in
+`tick`, and a thin type over the trait `Host`.
 `hive::WorldState` implements `Host` over `hive-world`; chunks, registry and
 versions stay inside it for engine systems, which `hive` reaches through a
 `pub(crate)` accessor. `Simulation::world()` and `Runner::world()` return it,

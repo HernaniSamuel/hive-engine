@@ -10,8 +10,8 @@ use std::cell::RefCell;
 
 use crate::wire::{Wire, encode_slice};
 use crate::{
-    BlockId, BoxMove, EditError, Host, Moved, Op, PlayError, Ray, RayHit, Setting, SettingError,
-    SoundPlay, StreamArea, StreamError, WorldGenDef, WorldPos,
+    BlockId, BoxMove, EditError, Fill, FillError, Host, Moved, Op, PlayError, Ray, RayHit, Setting,
+    SettingError, SoundPlay, StreamArea, StreamError, WorldGenDef, WorldPos,
 };
 
 /// The engine at the other end of `send`, which takes an operation and its
@@ -57,6 +57,10 @@ impl<F: FnMut(Op, &[u8], &mut Vec<u8>)> Host for Remote<F> {
 
     fn set_blocks(&mut self, edits: &[(WorldPos, BlockId)]) -> Result<(), EditError> {
         self.call(Op::SetBlocks, |out| encode_slice(edits, out))
+    }
+
+    fn fill(&mut self, fill: &Fill) -> Result<(), FillError> {
+        self.call(Op::Fill, |out| fill.encode(out))
     }
 
     fn is_loaded(&self, pos: WorldPos) -> bool {

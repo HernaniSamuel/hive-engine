@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use glam::Vec3;
 use hive_api::{
-    BlockId, BoxMove, EditError, Host, MoveStart, Moved, PlayError, Ray, RayHit, Setting,
-    SettingError, SoundPlay, StreamArea, StreamError, WorldGenDef, WorldPos,
+    BlockId, BoxMove, EditError, Fill, FillError, Host, MoveStart, Moved, PlayError, Ray, RayHit,
+    Setting, SettingError, SoundPlay, StreamArea, StreamError, WorldGenDef, WorldPos,
 };
 use hive_jobs::Jobs;
 use hive_persistence::{Save, SaveFile, TerrainId};
@@ -434,6 +434,27 @@ impl WorldState {
         }
         Ok(())
     }
+
+    /// [`World::fill`](crate::World::fill), over the loaded chunks alone.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`World::fill`](crate::World::fill).
+    pub(crate) fn fill(&mut self, fill: &Fill) -> Result<(), FillError> {
+        let fill = convert::engine_fill(self.inner.registry(), fill)?;
+        let mut chunks = fill.chunks();
+        chunks.retain(|&pos| self.streaming.is_loaded(pos));
+        let changed = self
+            .inner
+            .fill(&fill, &chunks)
+            .map_err(|WorldError::UnknownBlock(id)| {
+                FillError::UnknownBlock(convert::api_block(id))
+            })?;
+        for pos in changed {
+            self.streaming.mark_edited(pos);
+        }
+        Ok(())
+    }
 }
 
 impl Host for WorldState {
@@ -443,6 +464,10 @@ impl Host for WorldState {
 
     fn set_blocks(&mut self, edits: &[(WorldPos, BlockId)]) -> Result<(), EditError> {
         self.set_blocks(edits)
+    }
+
+    fn fill(&mut self, fill: &Fill) -> Result<(), FillError> {
+        self.fill(fill)
     }
 
     fn is_loaded(&self, pos: WorldPos) -> bool {
@@ -478,7 +503,8 @@ impl Host for WorldState {
 mod tests {
     use super::*;
     use crate::convert::{api_block, engine_pos};
-    use crate::{SoundId, TerrainDef, World};
+    use crate::{Over, Shape, SoundId, TerrainDef, World};
+    use hive_api::MAX_FILL_RADIUS;
     use hive_world::{BlockProperties, RegistryBuilder};
 
     fn world() -> (WorldState, BlockId) {
@@ -695,6 +721,102 @@ mod tests {
         assert_eq!(api.block(at), BlockId::AIR);
         assert!(api.is_loaded(WorldPos::new(1_000_000, 0, 0)));
         assert_eq!(state.streaming().center(), None);
+    }
+
+    fn ball(center: WorldPos, radius: u32, block: BlockId, over: Over) -> Fill {
+        Fill {
+            shape: Shape::Ball { center, radius },
+            block,
+            over,
+        }
+    }
+
+    #[test]
+    fn an_order_writes_over_what_it_names_in_the_order_of_the_calls() {
+        let (mut state, stone) = world();
+        let mut api = World::new(&mut state);
+        // On a chunk corner, so the ball is in eight chunks.
+        let center = WorldPos::new(0, 0, 0);
+        let edge = WorldPos::new(-4, 0, 0);
+        api.fill(&ball(center, 4, stone, Over::Any)).unwrap();
+        assert_eq!(api.block(center), stone);
+        assert_eq!(api.block(edge), stone);
+        assert_eq!(api.block(WorldPos::new(5, 0, 0)), BlockId::AIR);
+
+        // Air, over stone alone, leaves the rim.
+        api.fill(&ball(center, 3, BlockId::AIR, Over::Only(vec![stone])))
+            .unwrap();
+        assert_eq!(api.block(center), BlockId::AIR);
+        assert_eq!(api.block(edge), stone);
+
+        // An empty list of blocks to write over takes none.
+        api.fill(&ball(center, 4, stone, Over::Only(Vec::new())))
+            .unwrap();
+        assert_eq!(api.block(center), BlockId::AIR);
+
+        // All but stone: the hole is filled, the rim is as it was.
+        api.fill(&ball(center, 4, stone, Over::Except(vec![stone])))
+            .unwrap();
+        assert_eq!(api.block(center), stone);
+        assert_eq!(api.block(edge), stone);
+    }
+
+    #[test]
+    fn a_refused_order_writes_nothing() {
+        let (mut state, stone) = world();
+        let mut api = World::new(&mut state);
+        let at = WorldPos::new(1, 2, 3);
+        let made_up = BlockId::new(2);
+        let unknown = Err(FillError::UnknownBlock(made_up));
+        assert_eq!(api.fill(&ball(at, 1, made_up, Over::Any)), unknown);
+        for over in [
+            Over::Only(vec![stone, made_up]),
+            Over::Except(vec![made_up]),
+        ] {
+            assert_eq!(api.fill(&ball(at, 1, stone, over)), unknown);
+        }
+        let too_large = Err(FillError::TooLarge);
+        for radius in [MAX_FILL_RADIUS + 1, u32::MAX] {
+            assert_eq!(api.fill(&ball(at, radius, stone, Over::Any)), too_large);
+        }
+        // One block more than a ball of the largest radius is across, on each
+        // axis, and as far as two blocks can be.
+        let longer = [
+            (at, WorldPos::new(at.x + 257, at.y, at.z)),
+            (at, WorldPos::new(at.x, at.y - 257, at.z)),
+            (WorldPos::new(at.x, at.y, at.z + 257), at),
+            (WorldPos::new(i64::MIN, 0, 0), WorldPos::new(i64::MAX, 0, 0)),
+        ];
+        for (from, to) in longer {
+            let order = Fill {
+                shape: Shape::Box { from, to },
+                block: stone,
+                over: Over::Any,
+            };
+            assert_eq!(api.fill(&order), too_large, "{from:?} {to:?}");
+        }
+        assert_eq!(state.inner().version(), 0);
+    }
+
+    #[test]
+    fn the_largest_shapes_are_taken() {
+        let (mut state, stone) = world();
+        let mut api = World::new(&mut state);
+        let center = WorldPos::new(0, 0, 0);
+        api.fill(&ball(center, MAX_FILL_RADIUS, stone, Over::Any))
+            .unwrap();
+        assert_eq!(api.block(WorldPos::new(0, -128, 0)), stone);
+        // 257 blocks on one side, at the end of `i64`, the corners swapped.
+        let from = WorldPos::new(i64::MAX, 1000, 0);
+        let to = WorldPos::new(i64::MAX - 256, 1000, 0);
+        api.fill(&Fill {
+            shape: Shape::Box { from, to },
+            block: stone,
+            over: Over::Any,
+        })
+        .unwrap();
+        assert_eq!(api.block(from), stone);
+        assert_eq!(api.block(to), stone);
     }
 
     #[test]

@@ -457,6 +457,50 @@ fn the_errors() {
 }
 
 #[test]
+fn an_order_and_why_it_is_refused() {
+    let from = pos();
+    let zeros = [0_u8; 24];
+    let boxed = Shape::Box {
+        from,
+        to: WorldPos::new(0, 0, 0),
+    };
+    check(&boxed, &[&[0], POS[0], POS[1], POS[2], &zeros]);
+    let ball = Shape::Ball {
+        center: from,
+        radius: 0x0102_0304,
+    };
+    check(&ball, &[&[1], POS[0], POS[1], POS[2], &[4, 3, 2, 1]]);
+    let listed = vec![BlockId::AIR, BlockId::new(0x0201)];
+    let list: &[u8] = &[2, 0, 0, 0, 0, 0, 1, 2];
+    check(&Over::Any, &[&[0]]);
+    check(&Over::Only(listed.clone()), &[&[1], list]);
+    check(&Over::Except(Vec::new()), &[&[2], &ZERO]);
+    let order = Fill {
+        shape: ball,
+        block: BlockId::new(3),
+        over: Over::Except(listed),
+    };
+    check(
+        &order,
+        &[
+            &[1],
+            POS[0],
+            POS[1],
+            POS[2],
+            &[4, 3, 2, 1],
+            &[3, 0],
+            &[2],
+            list,
+        ],
+    );
+    check(&FillError::UnknownBlock(BlockId::new(5)), &[&[0, 5, 0]]);
+    check(&FillError::TooLarge, &[&[1]]);
+    assert_eq!(Shape::decode(&[2]), Err(WireError::BadTag));
+    assert_eq!(Over::decode(&[3]), Err(WireError::BadTag));
+    assert_eq!(FillError::decode(&[2]), Err(WireError::BadTag));
+}
+
+#[test]
 fn a_number_keeps_its_bits() {
     for bits in [f32::NAN.to_bits() | 1, (-0.0_f32).to_bits(), u32::MAX] {
         let back = f32::decode(&encoded(&f32::from_bits(bits))).unwrap();

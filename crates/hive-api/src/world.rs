@@ -1,7 +1,7 @@
-//! The world as a game sees it: blocks read and written by position, rays
-//! cast and boxes moved through them, terrain streamed around a centre, and
+//! The world as a game sees it: blocks read and written by position, or a
+//! whole region by an order, rays cast and boxes moved through them, terrain streamed around a centre, and
 //! sounds and the engine's settings asked for, in `Game::tick` only (ADR 0013,
-//! 0022, 0025, 0026, 0027, 0038).
+//! 0022, 0025, 0026, 0027, 0038, 0045).
 //!
 //! [`World`] is what a game holds; [`Host`] is what the engine implements
 //! behind it (ADR 0035).
@@ -38,6 +38,84 @@ impl fmt::Display for EditError {
 }
 
 impl std::error::Error for EditError {}
+
+/// The largest [`Shape::Ball`] radius. A side of a [`Shape::Box`] is at most as
+/// long as such a ball is across, 257 blocks, so that no order writes more than
+/// 9 chunks a side (ADR 0045). A larger region is several orders.
+pub const MAX_FILL_RADIUS: u32 = 128;
+
+/// A region of blocks, for [`World::fill`].
+///
+/// Positions past the edge of `i64` do not exist: a ball near it is cut there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// The blocks between two opposite corners, both in it, whichever corner
+    /// comes first on each axis. At most 257 blocks a side.
+    Box {
+        /// One corner.
+        from: WorldPos,
+        /// The corner opposite to it.
+        to: WorldPos,
+    },
+    /// The blocks at `(dx, dy, dz)` from the centre with
+    /// `dx² + dy² + dz² <= r² + r`: `r²` alone would leave single blocks at the
+    /// poles. Radius 0 is one block.
+    Ball {
+        /// The middle block.
+        center: WorldPos,
+        /// The radius `r`, in blocks: at most [`MAX_FILL_RADIUS`].
+        radius: u32,
+    },
+}
+
+/// Over which blocks a [`Fill`] writes. Air is a block like any other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Over {
+    /// Every block.
+    Any,
+    /// Only the blocks listed; none, if the list is empty.
+    Only(Vec<BlockId>),
+    /// All blocks but those listed.
+    Except(Vec<BlockId>),
+}
+
+/// An order to write one block over a region: what [`World::fill`] takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fill {
+    /// The region.
+    pub shape: Shape,
+    /// The block to write.
+    pub block: BlockId,
+    /// Over which blocks.
+    pub over: Over,
+}
+
+/// Why [`World::fill`] refused an order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FillError {
+    /// The block to write, or one of those of [`Over`], is not one this game
+    /// declared.
+    UnknownBlock(BlockId),
+    /// The shape is above the limit of [`MAX_FILL_RADIUS`].
+    TooLarge,
+}
+
+impl fmt::Display for FillError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownBlock(id) => {
+                write!(f, "block id {} is not one the game declared", id.index())
+            }
+            Self::TooLarge => write!(
+                f,
+                "the shape is above a radius of {MAX_FILL_RADIUS} blocks, or {} a side",
+                2 * MAX_FILL_RADIUS + 1
+            ),
+        }
+    }
+}
+
+impl std::error::Error for FillError {}
 
 /// The largest [`StreamArea::radius`], the largest measured (ADR 0025): about
 /// 24 000 chunks within one more.
@@ -92,6 +170,13 @@ pub trait Host {
     /// Those of [`World::set_blocks`].
     fn set_blocks(&mut self, edits: &[(WorldPos, BlockId)]) -> Result<(), EditError>;
 
+    /// [`World::fill`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`World::fill`].
+    fn fill(&mut self, fill: &Fill) -> Result<(), FillError>;
+
     /// [`World::is_loaded`].
     fn is_loaded(&self, pos: WorldPos) -> bool;
 
@@ -133,7 +218,8 @@ pub trait Host {
 /// world itself. It is a thin type over [`Host`], offering only what the Game
 /// API allows (ADR 0003): blocks named by [`WorldPos`] and [`BlockId`], plain
 /// values, writes one at a time or in batches, which is one call per batch
-/// across the module boundary, and [`stream`](Self::stream), which has the
+/// across the module boundary, or a whole region by an order
+/// ([`fill`](Self::fill)), and [`stream`](Self::stream), which has the
 /// engine make the terrain around a centre.
 ///
 /// Reading a position no write has reached gives [`BlockId::AIR`]; the world
@@ -312,6 +398,31 @@ impl<'a> World<'a> {
     pub fn set_blocks(&mut self, edits: &[(WorldPos, BlockId)]) -> Result<(), EditError> {
         self.host.set_blocks(edits)
     }
+
+    /// Writes `fill.block` into the blocks of `fill.shape` that `fill.over`
+    /// takes, in the tick, so that later reads see it (ADR 0045). The calls of
+    /// a tick apply in their order: a crater with a burnt rim is a ball of the
+    /// rim's block, then a smaller one of air. An order is small whatever its
+    /// size, and the engine sees each one as one change.
+    ///
+    /// Only the chunks that are loaded ([`is_loaded`](Self::is_loaded)) are
+    /// written; what the shape reaches beyond them stays as it is. The first
+    /// [`stream`](Self::stream) removes what was ordered before it, as it does
+    /// all else.
+    ///
+    /// Air is a block like any other, to write and in [`Over`]. There is no
+    /// limit on how many orders a tick gives.
+    ///
+    /// # Errors
+    ///
+    /// [`FillError::UnknownBlock`] if the block to write or one listed in
+    /// `fill.over` is not a block this game declared, and
+    /// [`FillError::TooLarge`] for a ball of a radius above
+    /// [`MAX_FILL_RADIUS`] or a box of more than 257 blocks a side; nothing is
+    /// written.
+    pub fn fill(&mut self, fill: &Fill) -> Result<(), FillError> {
+        self.host.fill(fill)
+    }
 }
 
 #[cfg(test)]
@@ -323,6 +434,7 @@ mod tests {
     #[derive(Default)]
     struct Recording {
         writes: Vec<Vec<(WorldPos, BlockId)>>,
+        orders: Vec<Fill>,
         settings: Vec<Vec<(Setting, f32)>>,
     }
 
@@ -334,6 +446,11 @@ mod tests {
         fn set_blocks(&mut self, edits: &[(WorldPos, BlockId)]) -> Result<(), EditError> {
             self.writes.push(edits.to_vec());
             Err(EditError::NotLoaded(edits[0].0))
+        }
+
+        fn fill(&mut self, fill: &Fill) -> Result<(), FillError> {
+            self.orders.push(fill.clone());
+            Err(FillError::TooLarge)
         }
 
         fn is_loaded(&self, pos: WorldPos) -> bool {
@@ -393,6 +510,18 @@ mod tests {
         );
         assert_eq!(host.writes, [vec![(at, BlockId::AIR)]]);
 
+        let mut world = World::new(&mut host);
+        let order = Fill {
+            shape: Shape::Ball {
+                center: at,
+                radius: 2,
+            },
+            block: BlockId::AIR,
+            over: Over::Any,
+        };
+        assert_eq!(world.fill(&order), Err(FillError::TooLarge));
+        assert_eq!(host.orders, [order]);
+
         // One setting is a batch of one, too.
         let mut world = World::new(&mut host);
         let level = Setting::EchoLevel;
@@ -414,6 +543,11 @@ mod tests {
         );
         assert!(StreamError::UnknownBlock(id).to_string().contains('9'));
         assert!(StreamError::RadiusTooLarge.to_string().contains("16"));
+        assert!(FillError::UnknownBlock(id).to_string().contains('9'));
+        assert_eq!(
+            FillError::TooLarge.to_string(),
+            "the shape is above a radius of 128 blocks, or 257 a side"
+        );
         assert_eq!(
             SettingError::NotFinite(Setting::GameVolume).to_string(),
             "the value for game_volume is not finite"

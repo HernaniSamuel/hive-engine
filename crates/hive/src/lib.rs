@@ -198,11 +198,11 @@ pub use clock::FixedClock;
 pub use collector::InputCollector;
 pub use hive_api::{
     ActionDef, ActionId, ActionSet, BlockDef, BlockId, BlockTextures, BoxMove, Button, CHUNK_SIZE,
-    Camera, ChunkPos, Color, Cube, EditError, Frame, Game, Host, LocalPos, Look, Loudness,
-    MoveStart, Moved, Options, ParamChanges, ParamDef, ParamId, PlayError, PresentInput, Ray,
-    RayHit, RestoreError, Setting, SettingError, Setup, SetupError, SoundDef, SoundId, SoundPlay,
-    StreamArea, StreamError, Target, TerrainDef, TextureDef, TextureId, Tick, TickInput, TickRate,
-    World, WorldGenDef, WorldPos, math, sound, texture,
+    Camera, ChunkPos, Color, Cube, EditError, Fill, FillError, Frame, Game, Host, LocalPos, Look,
+    Loudness, MoveStart, Moved, Options, Over, ParamChanges, ParamDef, ParamId, PlayError,
+    PresentInput, Ray, RayHit, RestoreError, Setting, SettingError, Setup, SetupError, Shape,
+    SoundDef, SoundId, SoundPlay, StreamArea, StreamError, Target, TerrainDef, TextureDef,
+    TextureId, Tick, TickInput, TickRate, World, WorldGenDef, WorldPos, math, sound, texture,
 };
 #[cfg(feature = "client")]
 pub use hive_assets::{SoundError, TextureError};
