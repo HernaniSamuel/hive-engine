@@ -345,6 +345,19 @@ impl Pilot {
         matches!(self.mode, Mode::Playing { .. } | Mode::Benchmark { .. })
     }
 
+    /// How many ticks the benchmark's flight had been moving on the latest
+    /// tick, 0 on the last tick it held its start; `None` before that, once
+    /// its flight is over, and outside the benchmark.
+    pub(super) fn benchmarked(&self) -> Option<u64> {
+        let (Mode::Benchmark { ticks }, Some(flight)) = (self.mode, &self.flight) else {
+            return None;
+        };
+        // `ticks` counts the latest one.
+        let moving = ticks.checked_sub(1 + u64::from(HOLD_TICKS))?;
+        let length = flight.ticks() as u64 * u64::from(self.hz);
+        (moving * u64::from(flight.rate.hz()) < length).then_some(moving)
+    }
+
     /// Whether poses are being recorded.
     pub(super) fn recording(&self) -> bool {
         self.mode == Mode::Recording
@@ -620,6 +633,26 @@ mod tests {
         assert!(ticks[hold + 2..].iter().all(|&pose| pose == poses[2]));
         assert!(!pilot.recording());
         assert_eq!(Pilot::new(None).benchmark(), None);
+    }
+
+    #[test]
+    fn the_benchmark_counts_the_ticks_its_flight_has_moved() {
+        // 3 poses at 30 Hz, flown by a game at 60: 6 ticks.
+        let mut pilot = Pilot::new(Some(short()));
+        pilot.set_rate(60);
+        assert_eq!(pilot.benchmarked(), None, "the player flies");
+        pilot.benchmark();
+        assert_eq!(pilot.benchmarked(), None, "no tick has run");
+        let counted: Vec<Option<u64>> = (0..HOLD_TICKS + 8)
+            .map(|_| {
+                pilot.tick(false, false);
+                pilot.benchmarked()
+            })
+            .collect();
+        let hold = HOLD_TICKS as usize;
+        assert!(counted[..hold].iter().all(Option::is_none));
+        let moving: Vec<Option<u64>> = (0..6).map(Some).chain([None, None]).collect();
+        assert_eq!(counted[hold..], moving);
     }
 
     /// The shapes world, which is quick to step, given `flight` and, with

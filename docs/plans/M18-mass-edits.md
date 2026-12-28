@@ -296,7 +296,7 @@ Dependencies: none new (`criterion`, already in the workspace, for a bench in `h
   - `player::cells` became visible to `editing.rs`.
 
 ## 5. feat(sandbox): benchmark a flight with blasts
-- Status: todo
+- Status: done
 - Changes: `--benchmark blasts`, the page's `blasts` and the script's word; an option of the
   game that gives one order, a ball of air of radius 100 over all but air, every 2 s of the
   flight, the first 2 s after it starts moving. Its middle is 64 blocks ahead of the camera on
@@ -306,6 +306,33 @@ Dependencies: none new (`criterion`, already in the workspace, for a bench in `h
 - Tests: the arguments; the longest times and their counts; the blasts fall on the same ticks
   and places in every run; without the word nothing changes. The commit body has the numbers
   before step 6, in the three cases of "Done when" (desktop, page, slowed page).
+- Decisions:
+  - The orders are in a module of the game, `blasts.rs`, apart from B and N: they come from the
+    flight, not from a button. The option is `blasts`, on with the text `on` alone, as the other
+    options ignore a text that names nothing. The launcher writes the word and `on` itself, as
+    the page does with `octaves`: the page does not link the game.
+  - `Pilot::benchmarked` gives the ticks the benchmark's flight has moved, from the tick after
+    the hold, only while the flight lasts. So F in the window gives no order, and the 60 s of
+    the recorded flight have 29 (the 30th would fall at its end). The page's default 10 s have
+    4, the script's word changing nothing else.
+  - An order is given after the tick's edits, so after its `stream`, from the pose of that
+    tick. It has no sound.
+  - On desktop `blasts` stands where `vertical` does (`--benchmark [vertical | blasts]`), an
+    enum `Route` in the place of the flag `vertical`; the report's first line is
+    `flight: blasts`.
+  - The report has the longest times in a new field, `BenchmarkReport::longest` (`LongestTime`:
+    name, time, frames), and a section of its own after the averages, so that the lines of
+    before read as they did. The GPU's times are not in it: none was asked, and they arrive
+    late.
+  - The tests take the orders from `Sandbox::flight_blast`, which `tick` itself asks, over the
+    whole flight without loading the terrain; one more loads it and reads the hole.
+  - Before step 6, on the development machine (RTX 3060, 1920x1080, nothing else running),
+    medians of three runs. `mesh.swap` does not exist yet, so the longest `mesh` stands beside
+    the work: the meshes of a blast are still taken in shares (ADR 0044).
+    Desktop, `--benchmark blasts`: `work maximum` 7.95 ms, longest `mesh` 5.56 ms.
+    Page, `benchmark blasts`: `work maximum` 13.6 ms, longest `mesh` 7.2 ms.
+    Page, `--slowed 4`: `work maximum` 50.2 ms, longest `mesh` 4.6 ms.
+    The longest `sim`, which holds the writing of an order: 5.08, 11.2 and 38.6 ms.
 
 ## 6. perf(hive): show a large edit in one frame
 - Status: todo

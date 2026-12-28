@@ -131,8 +131,10 @@
 //! do nothing; the player flies when it stops. With a [`Recording`], R starts
 //! and stops one, at most 90 s, on a red background. The benchmark flies the
 //! recorded flight once, or one computed in code ([`Flight::vertical`]), down
-//! through the ground and up into the sky. All use the terrain.
+//! through the ground and up into the sky. All use the terrain. With the
+//! option `blasts` the benchmark's flight blows holes as it goes (`blasts.rs`).
 
+mod blasts;
 mod echo;
 mod editing;
 mod flight;
@@ -147,10 +149,11 @@ use std::f32::consts::TAU;
 
 use hive_api::math::{Quat, Vec2, Vec3};
 use hive_api::{
-    ActionId, BlockDef, BlockId, BlockTextures, Button, Camera, Color, Frame, Game, Look, Options,
-    ParamId, PresentInput, RestoreError, Setup, SetupError, TickInput, TickRate, World,
+    ActionId, BlockDef, BlockId, BlockTextures, Button, Camera, Color, Fill, Frame, Game, Look,
+    Options, ParamId, PresentInput, RestoreError, Setup, SetupError, TickInput, TickRate, World,
 };
 
+use blasts::Blasts;
 use echo::Echo;
 use editing::{Editing, SCENE_STEPS, Step};
 pub use flight::{Flight, HOLD_TICKS, Recording};
@@ -448,6 +451,8 @@ const OPENING_OPTION: &str = "opening";
 /// The sliders of the terrain that an option can set, over their defaults.
 const OCTAVES_OPTION: &str = "octaves";
 const VIEW_DISTANCE_OPTION: &str = "view_distance";
+/// `on` makes the benchmark's flight give the orders of `blasts.rs`.
+const BLASTS_OPTION: &str = "blasts";
 
 /// The [`Options`] that make [`create`] give a game of `world` that starts as
 /// `opening` says.
@@ -459,6 +464,10 @@ pub fn options(world: WorldKind, opening: Opening) -> Options {
 
 /// The game `options` ask for. An option that is missing, or has a text that
 /// names nothing, takes its default: the terrain, from its start view.
+///
+/// `blasts`, when `on`, makes the flight of a benchmark, which is that of
+/// `opening=benchmark` or one given to [`Sandbox::benchmarking`], order a ball
+/// of air of radius 100 ahead of the camera every 2 s.
 ///
 /// Besides `world` and `opening`, which [`options`] writes, `octaves` and
 /// `view_distance` take a number, which the terrain starts its slider of that
@@ -483,6 +492,9 @@ pub fn create(options: &Options) -> Sandbox {
         Opening::Benchmark => game.flying_recorded(),
         Opening::Blast => game.blasting(),
     };
+    if options.get(BLASTS_OPTION) == Some("on") {
+        game.blasts = Blasts::On;
+    }
     // After the opening, which may replace the sliders (`mountains`).
     if let Scenery::Terrain(terrain) = &mut game.scenery {
         let number = |name| {
@@ -559,6 +571,8 @@ pub struct Sandbox {
     script: &'static [Step],
     /// Set when a save is restored, until the first tick.
     resumed: bool,
+    /// Whether the benchmark's flight blows holes: the option `blasts`.
+    blasts: Blasts,
 }
 
 impl Sandbox {
@@ -607,6 +621,7 @@ impl Sandbox {
             echo: Echo::new(),
             script: &[],
             resumed: false,
+            blasts: Blasts::Off,
         }
     }
 
@@ -872,6 +887,10 @@ impl Game for Sandbox {
         // After the camera has moved and the terrain has been asked for, since
         // the first request removes what was written before it.
         self.edit(input, world);
+        // After the `stream` too.
+        if let Some(fill) = self.flight_blast() {
+            editing::order(world, &fill);
+        }
         // After the edits, so that a beacon whose block was broken goes on the
         // same tick.
         self.beacon(input, world);
@@ -975,6 +994,16 @@ impl Sandbox {
                 *value = changed;
             }
         }
+    }
+
+    /// The order the benchmark's flight gives on the latest tick, if one is
+    /// due.
+    fn flight_blast(&self) -> Option<Fill> {
+        let moving = self
+            .pilot
+            .benchmarked()
+            .filter(|_| self.blasts == Blasts::On)?;
+        blasts::due(moving, self.tick_hz, self.position, self.yaw)
     }
 
     /// The player's tick: G, then what the mode in force does. Only while no

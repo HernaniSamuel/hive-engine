@@ -386,13 +386,35 @@ impl Scene {
 const BENCHMARK_SIZE: (u32, u32) = (1920, 1080);
 const BENCHMARK_BUDGET: Duration = Duration::from_micros(16_700);
 
-/// The flight of `--benchmark` or, if `vertical`, of `--benchmark vertical`,
-/// and the name its report starts with, so that saved reports are told apart.
-fn benchmark_flight(vertical: bool) -> (&'static str, Flight) {
-    if vertical {
-        ("vertical", Flight::vertical())
-    } else {
-        ("recorded", Flight::embedded())
+/// What `--benchmark` flies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    /// The recorded flight.
+    Recorded,
+    /// The flight computed in code, down through the ground and up.
+    Vertical,
+    /// The recorded flight, with the game's large edits (`blasts`).
+    Blasts,
+}
+
+impl Route {
+    /// Its flight, and the name its report starts with, so that saved reports
+    /// are told apart.
+    fn flight(self) -> (&'static str, Flight) {
+        match self {
+            Self::Recorded => ("recorded", Flight::embedded()),
+            Self::Vertical => ("vertical", Flight::vertical()),
+            Self::Blasts => ("blasts", Flight::embedded()),
+        }
+    }
+
+    /// What its game is made from.
+    fn options(self) -> Options {
+        let options = options(WorldKind::Terrain, Opening::View);
+        match self {
+            Self::Recorded | Self::Vertical => options,
+            Self::Blasts => options.with("blasts", "on"),
+        }
     }
 }
 
@@ -442,10 +464,10 @@ enum Command {
     Run(TickRate, WorldKind, Option<SaveName>),
     /// Render a scene to a file and exit; `hosted`, of the game as a module.
     Screenshot { scene: Scene, hosted: bool },
-    /// Fly a flight, the recorded one or the vertical one, with this culling
-    /// and drawing of chunks, and print how long the frames took.
+    /// Fly a flight, with this culling and drawing of chunks, and print how
+    /// long the frames took.
     Benchmark {
-        vertical: bool,
+        route: Route,
         culling: FrustumCulling,
         drawing: ChunkDrawing,
     },
@@ -456,7 +478,7 @@ enum Command {
 /// Reads the command line: `--tick-rate <hz>`, `--world <name>` and
 /// `--save <name>` or `--no-save` for the window, or one of
 /// `--screenshot <scene> [--hosted]`,
-/// `--benchmark [vertical] [--no-culling] [--mesher culling]` and
+/// `--benchmark [vertical | blasts] [--no-culling] [--mesher culling]` and
 /// `--record <file>` alone.
 fn parse_command(args: impl IntoIterator<Item = String>) -> Result<Command, UsageError> {
     let args: Vec<String> = args.into_iter().collect();
@@ -506,8 +528,8 @@ fn parse_command(args: impl IntoIterator<Item = String>) -> Result<Command, Usag
     }
 }
 
-/// Reads `--benchmark [vertical] [--no-culling] [--mesher culling]`, the words
-/// in that order.
+/// Reads `--benchmark [vertical | blasts] [--no-culling] [--mesher culling]`,
+/// the words in that order.
 fn parse_benchmark(words: &[&str]) -> Result<Command, UsageError> {
     /// Takes `option` off the front of `rest`, and says whether it was there.
     fn take<'a>(rest: &mut &'a [&'a str], option: &[&'a str]) -> bool {
@@ -522,7 +544,13 @@ fn parse_benchmark(words: &[&str]) -> Result<Command, UsageError> {
 
     let mut rest = words;
     let benchmark = take(&mut rest, &["--benchmark"]);
-    let vertical = take(&mut rest, &["vertical"]);
+    let route = if take(&mut rest, &["vertical"]) {
+        Route::Vertical
+    } else if take(&mut rest, &["blasts"]) {
+        Route::Blasts
+    } else {
+        Route::Recorded
+    };
     let culling = if take(&mut rest, &["--no-culling"]) {
         FrustumCulling::Off
     } else {
@@ -535,13 +563,13 @@ fn parse_benchmark(words: &[&str]) -> Result<Command, UsageError> {
     };
     if !benchmark || !rest.is_empty() {
         return Err(UsageError(
-            "--benchmark takes only `vertical`, `--no-culling` and `--mesher culling`, \
-             in that order, and no other argument"
+            "--benchmark takes only `vertical` or `blasts`, `--no-culling` and \
+             `--mesher culling`, in that order, and no other argument"
                 .to_owned(),
         ));
     }
     Ok(Command::Benchmark {
-        vertical,
+        route,
         culling,
         drawing,
     })
@@ -630,13 +658,13 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             play(&options(world, Opening::Window), window(tick_rate, save))?;
         }
         Command::Benchmark {
-            vertical,
+            route,
             culling,
             drawing,
         } => {
-            let (name, flight) = benchmark_flight(vertical);
+            let (name, flight) = route.flight();
             let benchmark = benchmark_of(&flight, culling, drawing);
-            let game = create(&options(WorldKind::Terrain, Opening::View)).benchmarking(flight);
+            let game = create(&route.options()).benchmarking(flight);
             let report = hive::benchmark(game, &benchmark)?;
             let heading = report_heading(name, culling, drawing);
             writeln!(std::io::stdout(), "{heading}\n{report}")?;
@@ -1076,31 +1104,54 @@ pub(crate) mod tests {
     fn the_benchmark_arguments() {
         use ChunkDrawing::{CullingMesh, GreedyMesh};
         use FrustumCulling::{Off, On};
-        for (line, vertical, culling, drawing) in [
-            (&["--benchmark"][..], false, On, GreedyMesh),
-            (&["--benchmark", "vertical"], true, On, GreedyMesh),
-            (&["--benchmark", "--no-culling"], false, Off, GreedyMesh),
+        for (line, route, culling, drawing) in [
+            (&["--benchmark"][..], Route::Recorded, On, GreedyMesh),
+            (
+                &["--benchmark", "vertical"],
+                Route::Vertical,
+                On,
+                GreedyMesh,
+            ),
+            (&["--benchmark", "blasts"], Route::Blasts, On, GreedyMesh),
+            (
+                &[
+                    "--benchmark",
+                    "blasts",
+                    "--no-culling",
+                    "--mesher",
+                    "culling",
+                ],
+                Route::Blasts,
+                Off,
+                CullingMesh,
+            ),
+            (
+                &["--benchmark", "--no-culling"],
+                Route::Recorded,
+                Off,
+                GreedyMesh,
+            ),
             (
                 &["--benchmark", "vertical", "--no-culling"],
-                true,
+                Route::Vertical,
                 Off,
                 GreedyMesh,
             ),
             (
                 &["--benchmark", "--mesher", "culling"],
-                false,
+                Route::Recorded,
                 On,
                 CullingMesh,
             ),
             (
                 &["--benchmark", "vertical", "--mesher", "culling"],
-                true,
+                Route::Vertical,
                 On,
                 CullingMesh,
             ),
             (
                 &["--benchmark", "--no-culling", "--mesher", "culling"],
-                false,
+                Route::Recorded,
                 Off,
                 CullingMesh,
             ),
@@ -1112,7 +1163,7 @@ pub(crate) mod tests {
                     "--mesher",
                     "culling",
                 ],
-                true,
+                Route::Vertical,
                 Off,
                 CullingMesh,
             ),
@@ -1120,7 +1171,7 @@ pub(crate) mod tests {
             assert_eq!(
                 parse_command(args(line)).unwrap(),
                 Command::Benchmark {
-                    vertical,
+                    route,
                     culling,
                     drawing
                 },
@@ -1138,6 +1189,8 @@ pub(crate) mod tests {
             (&["--benchmark", "--record", "a"], "no other argument"),
             (&["--benchmark", "--benchmark"], "no other argument"),
             (&["--benchmark", "sideways"], "no other argument"),
+            (&["--benchmark", "vertical", "blasts"], "no other argument"),
+            (&["--benchmark", "blasts", "vertical"], "no other argument"),
             (
                 &["--benchmark", "vertical", "vertical"],
                 "no other argument",
@@ -1217,8 +1270,12 @@ pub(crate) mod tests {
 
     #[test]
     fn each_benchmark_flies_its_whole_flight_once_in_1080p() {
-        for (vertical, name) in [(false, "recorded"), (true, "vertical")] {
-            let (named, flight) = benchmark_flight(vertical);
+        for (route, name) in [
+            (Route::Recorded, "recorded"),
+            (Route::Vertical, "vertical"),
+            (Route::Blasts, "blasts"),
+        ] {
+            let (named, flight) = route.flight();
             assert_eq!(named, name);
             let greedy = ChunkDrawing::GreedyMesh;
             let benchmark = benchmark_of(&flight, FrustumCulling::On, greedy);
@@ -1244,6 +1301,17 @@ pub(crate) mod tests {
             assert_eq!(benchmark.ticks as usize, flight.ticks());
             assert_eq!(benchmark.budget, Duration::from_micros(16_700));
         }
+    }
+
+    /// `blasts` is the recorded flight with the game's option, and the others
+    /// make the game they made.
+    #[test]
+    fn only_blasts_adds_an_option_to_the_benchmarks_game() {
+        let plain = options(WorldKind::Terrain, Opening::View);
+        assert_eq!(Route::Recorded.options(), plain);
+        assert_eq!(Route::Vertical.options(), plain);
+        assert_eq!(Route::Blasts.options(), plain.with("blasts", "on"));
+        assert_eq!(Route::Blasts.flight().1, Route::Recorded.flight().1);
     }
 
     #[test]

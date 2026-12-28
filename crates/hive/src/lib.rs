@@ -195,9 +195,9 @@ mod world;
 #[cfg(feature = "client")]
 pub use client::{
     Benchmark, BenchmarkReport, ChunkDrawing, Config, FrustumCulling, GameStatus, GpuAverage,
-    Image, ModuleUpdate, RunError, SaveStatus, Screenshot, ScreenshotError, Served, SlowFrame,
-    TimeSpread, Wireframe, benchmark, benchmark_served, page_query, run, run_module, run_served,
-    screenshot,
+    Image, LongestTime, ModuleUpdate, RunError, SaveStatus, Screenshot, ScreenshotError, Served,
+    SlowFrame, TimeSpread, Wireframe, benchmark, benchmark_served, page_query, run, run_module,
+    run_served, screenshot,
 };
 pub use clock::FixedClock;
 pub use collector::InputCollector;

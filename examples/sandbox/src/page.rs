@@ -9,8 +9,9 @@
 //! The address `?benchmark` flies the recorded flight and shows its report in
 //! the page instead of opening the window (`hive::benchmark_served`), over no
 //! save. Only with it are these read: `heavy`, the terrain at its longest view
-//! distance and most octaves, `ticks=<n>`, the ticks flown after the hold, and
-//! `workers=0`, which keeps every job on the page's thread.
+//! distance and most octaves, `blasts`, the flight blowing a ball of radius 100
+//! every 2 s as `--benchmark blasts` does, `ticks=<n>`, the ticks flown after
+//! the hold, and `workers=0`, which keeps every job on the page's thread.
 
 use std::time::Duration;
 
@@ -63,6 +64,9 @@ fn measured(word: impl Fn(&str) -> Option<String>) -> Option<Measured> {
         options = options
             .with("octaves", HEAVY_OCTAVES)
             .with("view_distance", HEAVY_VIEW_DISTANCE);
+    }
+    if word("blasts").is_some() {
+        options = options.with("blasts", "on");
     }
     let benchmark = Benchmark {
         title: "HIVE sandbox benchmark".to_owned(),
@@ -142,6 +146,7 @@ mod tests {
         assert!(measured(address(&[])).is_none());
         // The others are read only with it.
         assert!(measured(address(&[("heavy", ""), ("ticks", "5")])).is_none());
+        assert!(measured(address(&[("blasts", "")])).is_none());
         assert!(measured(address(&[("benchmark", "")])).is_some());
     }
 
@@ -208,6 +213,14 @@ mod tests {
                 .unwrap_or_else(|| panic!("no slider {name}"));
             assert_eq!(param.default.to_bits(), param.max.to_bits(), "{name}");
         }
+    }
+
+    #[test]
+    fn blasts_adds_the_games_option_and_nothing_else() {
+        let as_is = measured_at(&[("benchmark", "")]);
+        let blasts = measured_at(&[("benchmark", ""), ("blasts", "")]);
+        assert_eq!(blasts.benchmark, as_is.benchmark);
+        assert_eq!(blasts.options, as_is.options.with("blasts", "on"));
     }
 
     #[test]

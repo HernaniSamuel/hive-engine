@@ -123,6 +123,10 @@ pub struct BenchmarkReport {
     /// the others overlap, and so are the GPU's times
     /// ([`BenchmarkReport::gpu`]).
     pub timings: Vec<(&'static str, Duration)>,
+    /// How long each of the [`timings`](BenchmarkReport::timings) got, by
+    /// name, in name order: what a mean over all the frames hides of one that
+    /// is rare, such as a large edit's.
+    pub longest: Vec<LongestTime>,
     /// Each gauge set in a counted frame, by name, in name order, averaged as
     /// [`BenchmarkReport::timings`] is.
     pub gauges: Vec<(&'static str, f64)>,
@@ -181,6 +185,18 @@ impl TimeSpread {
     }
 }
 
+/// The longest a counted frame recorded of one timing metric, in a
+/// [`BenchmarkReport`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LongestTime {
+    /// The metric's name.
+    pub name: &'static str,
+    /// The most one counted frame recorded of it.
+    pub time: Duration,
+    /// How many counted frames recorded it.
+    pub frames: usize,
+}
+
 /// The mean of one of the GPU's times in a [`BenchmarkReport`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GpuAverage {
@@ -213,12 +229,22 @@ pub struct SlowFrame {
     pub timings: Vec<(&'static str, Duration)>,
 }
 
+/// What [`Totals`] keeps of one timing.
+#[derive(Debug, Default)]
+struct Timing {
+    sum: Duration,
+    /// The most one frame recorded.
+    longest: Duration,
+    /// How many frames recorded it.
+    frames: usize,
+}
+
 /// The sum of every metric over the frames counted, by name. It is added up as
 /// the frames come, so that a run does not keep every frame's gauges, and the
 /// maps iterate in name order, which the report lists them in.
 #[derive(Debug, Default)]
 struct Totals {
-    timings: BTreeMap<&'static str, Duration>,
+    timings: BTreeMap<&'static str, Timing>,
     gauges: BTreeMap<&'static str, u64>,
     /// The sum of each GPU time and how many frames recorded it.
     gpu: BTreeMap<&'static str, (Duration, u32)>,
@@ -234,8 +260,10 @@ impl Totals {
         gpu: &[(&'static str, Duration)],
     ) {
         for &(name, time) in timings {
-            let sum = self.timings.entry(name).or_default();
-            *sum = sum.saturating_add(time);
+            let timing = self.timings.entry(name).or_default();
+            timing.sum = timing.sum.saturating_add(time);
+            timing.longest = timing.longest.max(time);
+            timing.frames += 1;
         }
         for (name, value) in gauges {
             let sum = self.gauges.entry(name).or_default();
@@ -278,7 +306,16 @@ impl BenchmarkReport {
         let timings = totals
             .timings
             .iter()
-            .map(|(&name, &sum)| (name, sum / frames))
+            .map(|(&name, timing)| (name, timing.sum / frames))
+            .collect();
+        let longest = totals
+            .timings
+            .iter()
+            .map(|(&name, timing)| LongestTime {
+                name,
+                time: timing.longest,
+                frames: timing.frames,
+            })
             .collect();
         let gauges = totals
             .gauges
@@ -307,6 +344,7 @@ impl BenchmarkReport {
             budget,
             over_budget,
             timings,
+            longest,
             gauges,
             gpu,
             slowest,
@@ -369,6 +407,11 @@ impl fmt::Display for BenchmarkReport {
         }
         for (name, value) in &self.gauges {
             writeln!(f, "  {name} {value:.2}")?;
+        }
+        writeln!(f, "longest, and in how many frames:")?;
+        for LongestTime { name, time, frames } in &self.longest {
+            let millis = time.as_secs_f64() * 1e3;
+            writeln!(f, "  {name} {millis:.4} ms in {frames} frames")?;
         }
         if !self.gpu.is_empty() {
             writeln!(f, "average on the GPU:")?;
@@ -1007,6 +1050,27 @@ mod tests {
     }
 
     #[test]
+    fn the_longest_of_each_timing_and_the_frames_that_recorded_it() {
+        let mut totals = Totals::default();
+        for (mesh, render) in [(3, Some(1)), (12, None), (5, Some(2))] {
+            let mut timings = vec![("mesh.swap", ms(mesh))];
+            timings.extend(render.map(|time| ("render", ms(time))));
+            totals.add(&timings, [], &[("gpu.scene", ms(9))]);
+        }
+        let report = BenchmarkReport::new(&frames([4, 4, 4]), &totals, None, ms(16));
+        let longest = |name, time, frames| LongestTime {
+            name,
+            time: ms(time),
+            frames,
+        };
+        // The GPU's times are not among them.
+        assert_eq!(
+            report.longest,
+            [longest("mesh.swap", 12, 3), longest("render", 2, 2)]
+        );
+    }
+
+    #[test]
     fn gpu_times_are_averaged_over_the_frames_that_have_them_and_left_out_of_the_slowest() {
         const SIM: Metric = Metric::new("sim");
         const SCENE: Metric = Metric::new("gpu.scene");
@@ -1123,6 +1187,9 @@ mod tests {
              mesh 4.0000 ms\n  \
              render.scene 0.1060 ms\n  \
              render.chunks 667.33\n\
+             longest, and in how many frames:\n  \
+             mesh 12.0000 ms in 1 frames\n  \
+             render.scene 0.3180 ms in 1 frames\n\
              average on the GPU:\n  \
              gpu.scene 0.1060 ms over 1 frames\n\
              slowest:\n  \

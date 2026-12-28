@@ -32,7 +32,8 @@
 //! the recorded flight once with `hive::benchmark` in a 1920×1080 window and
 //! prints the report: run it in release. `--benchmark vertical` does the same
 //! with the flight computed in code, down through the ground and up into the
-//! sky. `--no-culling`, after either, draws the chunks outside the camera's
+//! sky; `--benchmark blasts` flies the recorded one blowing a ball of air of
+//! radius 100 ahead of the camera every 2 s. `--no-culling`, after any, draws the chunks outside the camera's
 //! view too, and `--mesher culling`, last, meshes the chunks with the culling
 //! mesher instead of the greedy one, both to measure against; the report's
 //! first line then says `, culling off` or `, mesher culling`. All are desktop

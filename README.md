@@ -156,6 +156,7 @@ only, each alone on the command line:
 ```sh
 cargo run --release -p sandbox -- --benchmark             # fly it, print the frame times
 cargo run --release -p sandbox -- --benchmark vertical    # the same, down underground and up
+cargo run --release -p sandbox -- --benchmark blasts      # the recorded one, blowing holes
 cargo run --release -p sandbox -- --benchmark --no-culling  # also drawing what is out of view
 cargo run --release -p sandbox -- --benchmark --mesher culling  # without merging faces
 cargo run -p sandbox -- --record my.flight                # R records a flight of your own
@@ -169,8 +170,11 @@ answers cost between frames; the same as the work on native), how long the
 world took to load (`loaded`, from the first frame drawn until no job was in
 flight, no chunk waited to be unloaded and no change waited to be looked
 at), the average per frame of every metric (what each part took, and counts such as
-`render.triangles`) and the slowest frames. `--no-culling`, also after
-`vertical`, draws every chunk, to compare against; the report's first line then
+`render.triangles`), the longest each timing got and in how many frames it was
+recorded, and the slowest frames. With `blasts`, every 2 s of the flight, the
+first 2 s after it starts moving, the game orders a ball of air of radius 100
+whose middle is 64 blocks ahead of the camera on the level, at y = 64.
+`--no-culling`, also after `vertical` or `blasts`, draws every chunk, to compare against; the report's first line then
 ends in `, culling off`. `--mesher culling`, last of all, meshes each block face
 on its own instead of merging those that look the same, and the first line then
 ends in `, mesher culling`. With `--record`, R starts and stops
@@ -183,8 +187,8 @@ The web build always opens the terrain.
 
 In a browser, the address `?benchmark` flies the first 10 s of the recorded
 flight and shows the report in the page, the same one as `--benchmark`'s. With
-it, `&heavy` takes the view distance and the octaves to their maxima (16 and
-8), and `&ticks=1800` flies the whole flight, in over a minute. The canvas is
+it, `&blasts` blows the holes of `--benchmark blasts`, `&heavy` takes the view
+distance and the octaves to their maxima (16 and 8), and `&ticks=1800` flies the whole flight, in over a minute. The canvas is
 1920×1080 whatever the page's size, and the run uses no save.
 
 `scripts/web-benchmark.mjs` does that without a window, to compare numbers: it
@@ -200,13 +204,14 @@ says how):
 ```sh
 trunk -C examples/sandbox build --release
 node scripts/web-benchmark.mjs benchmark              # as is
+node scripts/web-benchmark.mjs benchmark blasts       # blowing holes
 node scripts/web-benchmark.mjs benchmark --slowed 4   # the page's thread 4 times slower
 node scripts/web-benchmark.mjs benchmark heavy        # view distance 16, 8 octaves
 node scripts/web-benchmark.mjs benchmark heavy --slowed 4
 node scripts/web-benchmark.mjs --picture page.png     # the page after 10 s, without the flight
 ```
 
-The words after the script are those of the address (`benchmark`, `heavy`,
+The words after the script are those of the address (`benchmark`, `blasts`, `heavy`,
 `ticks=<n>`, `workers=0`, which keeps every job on the page's thread).
 `--slowed <n>` is the browser's throttling of the page's thread,
 `--forbid-workers` serves the page with `Content-Security-Policy: worker-src

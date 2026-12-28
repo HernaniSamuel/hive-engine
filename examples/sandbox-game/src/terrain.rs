@@ -12,7 +12,7 @@ use super::{Blocks, Start};
 
 /// The height the noise swings around, in blocks: with the default 56 blocks of
 /// amplitude the ground is between y = 8 and 120.
-const BASE_HEIGHT: f32 = 64.0;
+pub(super) const BASE_HEIGHT: f32 = 64.0;
 
 /// Blocks of dirt under the grass.
 const SOIL_DEPTH: u8 = 3;

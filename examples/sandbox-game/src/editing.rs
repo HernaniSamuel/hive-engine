@@ -438,7 +438,7 @@ fn ball(center: WorldPos, radius: u32, block: BlockId) -> Fill {
 }
 
 /// Gives the engine one order.
-fn order(world: &mut World, fill: &Fill) {
+pub(super) fn order(world: &mut World, fill: &Fill) {
     let ordered = world.fill(fill);
     // Every block named is one `init` declared, and no radius is above the
     // largest of the slider.

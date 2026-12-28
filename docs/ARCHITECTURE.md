@@ -1029,7 +1029,9 @@ native it equals the work), how long the world took to load
 ones included, to that of the first with `jobs.in_flight` and `chunks.waiting`
 zero after one with a job in flight; absent if none had one or the run ended
 loading), the average per frame of every timing and gauge recorded (a frame
-without one counts as zero; `frame` itself is left out) and the five slowest
+without one counts as zero; `frame` itself is left out), the longest each
+timing got and in how many counted frames it was recorded (`LongestTime`, for
+what is rare, as a large edit's times are) and the five slowest
 with their tick and the timing metrics recorded in them. The GPU's times
 (`gpu.*`) are in neither of the two: they arrive some frames late, so
 `BenchmarkReport::gpu` gives the mean of each over the counted frames that
@@ -1045,8 +1047,8 @@ A page is measured with `hive::benchmark_served(served, options, &Benchmark)`
 as above. It returns at once; when the run ends the report goes to the log and
 to a `<pre id="hive-report">`, and failures are shown in the page. A launcher
 reads what to measure from the address with `hive::page_query(name)` (`None` on
-desktop). The sandbox's page does it for `?benchmark` (with `heavy` and
-`ticks=<n>`), and `scripts/web-benchmark.mjs` serves the built page, opens it
+desktop). The sandbox's page does it for `?benchmark` (with `blasts`, `heavy`
+and `ticks=<n>`), and `scripts/web-benchmark.mjs` serves the built page, opens it
 in a Chromium browser without a window and prints the report. It is no gate: it
 needs a GPU, a browser and Node 22.
 
@@ -1252,6 +1254,9 @@ run their tests under Miri.
   one computed there, down through the ground and up into the sky; `--no-culling`
   after either measures the same flight with every chunk drawn, and
   `--mesher culling`, last, with the culling mesher instead of the greedy one.
+  `--benchmark blasts` flies the recorded flight with the game's option
+  `blasts`, under which it orders a ball of air every 2 s (`blasts.rs`, ADR
+  0045): what large edits cost the frames.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): its launcher, the
   program, which plays the game as a module. `main.rs` picks `desktop.rs` or,
   on the web, `page.rs`, which fetches the module beside the page
