@@ -36,8 +36,9 @@
 //!   one id ([`ChunkBlocks::compact`], [`Chunk::uniform`]).
 //! - Blocks as bytes for another copy of the program (ADR 0043):
 //!   [`BlockId::to_bits`], [`ChunkBlocks::encode`], [`Chunk::encode`] and
-//!   [`Chunk::encode_border`], with their `decode`. They are no format: saves
-//!   are `hive-persistence`'s.
+//!   [`Chunk::encode_border`], with their `decode`. An array of blocks goes as
+//!   runs of equal ids, unless it has too many. They are no format: saves are
+//!   `hive-persistence`'s.
 //! - [`World`]: the chunks of a game, made by the first non-air write into
 //!   them, read and written by position (one block or a batch), or replaced a
 //!   whole chunk at a time. One counter

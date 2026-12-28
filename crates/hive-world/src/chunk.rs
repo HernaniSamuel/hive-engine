@@ -18,11 +18,17 @@ const VOLUME: usize = (CHUNK_SIZE as usize).pow(3);
 const BORDER: usize = (CHUNK_SIZE as usize).pow(2);
 
 // The first byte of encoded blocks (ADR 0043) says what follows: one id for
-// the whole chunk, every id in storage order, or a face's index and the ids of
-// that border.
+// the whole chunk, every id in storage order, a face's index and the ids of
+// that border, or a number of runs and then the length and the id of each.
 const TAG_UNIFORM: u8 = 0;
 const TAG_FLAT: u8 = 1;
 const TAG_BORDER: u8 = 2;
+const TAG_RUNS: u8 = 3;
+
+/// The most runs that blocks are encoded as: a run takes 4 bytes, so more than
+/// 8 192 would take more than half of the 64 KiB that every id takes, and 8 000
+/// stays under it. Terrain has far fewer.
+const MAX_RUNS: u16 = 8_000;
 
 /// Where the blocks of the border on `face` lie in storage, in the order they
 /// are encoded in.
@@ -44,6 +50,46 @@ fn encode_ids(count: usize, ids: impl Iterator<Item = BlockId>, out: &mut Vec<u8
     for (bytes, id) in out[start..].chunks_exact_mut(2).zip(ids) {
         bytes.copy_from_slice(&id.to_bits().to_le_bytes());
     }
+}
+
+/// Appends `ids`, an array of a chunk, as the runs of equal ids in it, in
+/// storage order: [`TAG_RUNS`], their number and each one's length and id, all
+/// little-endian `u16`. Says `false`, leaving `out` as it was, for more than
+/// [`MAX_RUNS`].
+fn encode_runs(ids: &[BlockId], out: &mut Vec<u8>) -> bool {
+    let start = out.len();
+    // The number of runs is written over once they are counted.
+    out.extend_from_slice(&[TAG_RUNS, 0, 0]);
+    let mut runs = 0;
+    for run in ids.chunk_by(|a, b| a == b) {
+        if runs == MAX_RUNS {
+            out.truncate(start);
+            return false;
+        }
+        runs += 1;
+        // A run is at most `VOLUME` long, 32 768.
+        out.extend_from_slice(&(run.len() as u16).to_le_bytes());
+        out.extend_from_slice(&run[0].to_bits().to_le_bytes());
+    }
+    out[start + 1..start + 3].copy_from_slice(&runs.to_le_bytes());
+    true
+}
+
+/// The next `u16` of `bytes`, which moves past it.
+fn take_u16(bytes: &mut &[u8]) -> u16 {
+    let two = take(bytes, 2);
+    u16::from_le_bytes([two[0], two[1]])
+}
+
+/// The array that [`encode_runs`] wrote, after its tag; `bytes` moves past it.
+fn decode_runs(bytes: &mut &[u8]) -> Box<[BlockId]> {
+    let mut ids = Vec::with_capacity(VOLUME);
+    for _ in 0..take_u16(bytes) {
+        let len = usize::from(take_u16(bytes));
+        ids.resize(ids.len() + len, BlockId::from_bits(take_u16(bytes)));
+    }
+    assert_eq!(ids.len(), VOLUME, "the runs fill a chunk");
+    ids.into_boxed_slice()
 }
 
 /// The next `len` bytes of `bytes`, which moves past them.
@@ -171,7 +217,9 @@ impl ChunkBlocks {
 
     /// Appends the blocks to `out` as bytes, to send to another copy of the
     /// program (ADR 0043): one id for a chunk stored as one block, which stays
-    /// so, and all 32 768 otherwise. The ids are bare numbers
+    /// so. An array is sent as its runs of equal ids in storage order, which
+    /// takes a fraction of it for terrain, or as all 32 768 ids if it has more
+    /// than 8 000 runs; it stays an array either way. The ids are bare numbers
     /// ([`BlockId::to_bits`]), so the bytes are no format: never store them.
     pub fn encode(&self, out: &mut Vec<u8>) {
         match &self.storage {
@@ -180,8 +228,10 @@ impl ChunkBlocks {
                 encode_ids(1, std::iter::once(*id), out);
             }
             Storage::Flat(ids) => {
-                out.push(TAG_FLAT);
-                encode_ids(VOLUME, ids.iter().copied(), out);
+                if !encode_runs(ids, out) {
+                    out.push(TAG_FLAT);
+                    encode_ids(VOLUME, ids.iter().copied(), out);
+                }
             }
         }
     }
@@ -199,6 +249,7 @@ impl ChunkBlocks {
                 Storage::Uniform(decode_ids(bytes, 1).next().expect("one id was asked for"))
             }
             TAG_FLAT => Storage::Flat(decode_ids(bytes, VOLUME).collect()),
+            TAG_RUNS => Storage::Flat(decode_runs(bytes)),
             TAG_BORDER => {
                 let face = Face::ALL[usize::from(take(bytes, 1)[0])];
                 let mut ids = vec![BlockId::AIR; VOLUME].into_boxed_slice();
@@ -752,6 +803,90 @@ mod tests {
             chunk.encode_border(face, &mut bytes);
             assert_eq!(bytes.len(), 2 + 2 * BORDER, "{face:?}");
         }
+    }
+
+    /// The bytes of `blocks`, checked to come back as they were, in their form.
+    fn sent(blocks: &ChunkBlocks) -> Vec<u8> {
+        let chunk = Chunk::with_blocks(blocks, 1);
+        let back = decoded(|out| chunk.encode(out));
+        assert!(back.content() == blocks);
+        assert_eq!(back.uniform(), blocks.uniform());
+        let mut bytes = Vec::new();
+        blocks.encode(&mut bytes);
+        bytes
+    }
+
+    /// An array of `runs` runs: single blocks of two ids in turn, and then one
+    /// run of a third up to the end.
+    fn of_runs(runs: usize) -> ChunkBlocks {
+        let ids = [id(1), id(2), id(3)];
+        let mut blocks = flat(ids[2]);
+        for i in 0..runs - 1 {
+            blocks.set(LocalPos::from_index(i), ids[i % 2]);
+        }
+        blocks
+    }
+
+    #[test]
+    fn terrain_takes_under_a_quarter_of_the_array() {
+        // Hills of stone under dirt under grass, as the generator makes: the
+        // surface crosses the chunk, so most layers are broken into many runs.
+        let [stone, dirt, grass] = [id(1), id(2), id(3)];
+        let mut blocks = ChunkBlocks::new();
+        for i in 0..VOLUME {
+            let local = LocalPos::from_index(i);
+            let [x, y, z] = [local.x(), local.y(), local.z()].map(f32::from);
+            let height = (16.0 + 6.0 * (x / 7.0).sin() + 5.0 * (z / 9.0).cos()).floor();
+            let block = match height - y {
+                depth if depth <= 0.0 => BlockId::AIR,
+                depth if depth <= 1.0 => grass,
+                depth if depth <= 4.0 => dirt,
+                _ => stone,
+            };
+            blocks.set(local, block);
+        }
+        let bytes = sent(&blocks);
+        assert_eq!(bytes[0], TAG_RUNS);
+        assert!(bytes.len() < 65_536 / 4, "{} bytes", bytes.len());
+
+        // A block changed in the middle of a run splits it in three.
+        let runs = u16::from_le_bytes([bytes[1], bytes[2]]);
+        blocks.set(at(16, 0, 16), dirt);
+        let changed = sent(&blocks);
+        assert_eq!(u16::from_le_bytes([changed[1], changed[2]]), runs + 2);
+        assert_eq!(changed.len(), bytes.len() + 2 * 4);
+    }
+
+    #[test]
+    fn an_array_of_equal_ids_is_one_run_and_stays_an_array() {
+        for one in [BlockId::AIR, id(1)] {
+            let bytes = sent(&flat(one));
+            assert_eq!(bytes.len(), 1 + 2 + 4);
+            assert_eq!(bytes[..5], [TAG_RUNS, 1, 0, 0, 0x80]);
+        }
+    }
+
+    #[test]
+    fn blocks_of_more_than_8_000_runs_are_sent_whole() {
+        let bytes = sent(&of_runs(8_000));
+        assert_eq!(bytes[0], TAG_RUNS);
+        assert_eq!(bytes.len(), 1 + 2 + 4 * 8_000);
+
+        let bytes = sent(&of_runs(8_001));
+        assert_eq!(bytes[0], TAG_FLAT);
+        assert_eq!(bytes.len(), 1 + 2 * VOLUME);
+
+        // A checkerboard: no two blocks in storage order are equal along x.
+        let [one, two] = [id(1), id(2)];
+        let mut board = ChunkBlocks::new();
+        for i in 0..VOLUME {
+            let local = LocalPos::from_index(i);
+            let even = (local.x() + local.y() + local.z()).is_multiple_of(2);
+            board.set(local, if even { one } else { two });
+        }
+        let bytes = sent(&board);
+        assert_eq!(bytes[0], TAG_FLAT);
+        assert_eq!(bytes.len(), 1 + 2 * VOLUME);
     }
 
     #[test]

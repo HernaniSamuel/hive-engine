@@ -321,11 +321,38 @@ Dependencies: none.
     | not slowed, after | 2.7 ms | 3.6 ms | 1.08 s |
 
 ## 5. perf(world): send blocks as runs
-- Status: todo
+- Status: done
 - Changes: `ChunkBlocks::encode` and `decode` in `hive-world`.
 - Tests: terrain, one block changed, a checkerboard (over 8000 runs), exactly 8000 and
   8001 runs, and an array of equal ids come back equal and in the same form; terrain takes
   under a quarter of 64 KiB. The gates `worldgen-wasm` and `mesh-wasm` pass unchanged.
+- Decisions:
+  - The layout is tag 3, the number of runs (`u16`), then each run's length and id (`u16`,
+    `u16`), little-endian as the other encodings. A run is at most 32 768 long, which fits.
+  - `MAX_RUNS` (8000) is the Design's number: 4 bytes a run keeps it under half of the
+    array's bytes.
+  - `encode_runs` writes the runs as it counts them and truncates what it wrote at run
+    8001, so that there is one pass and no scratch buffer for the usual case.
+  - `decode_runs` asserts that the runs add up to a chunk, since a shorter array would break
+    `Storage::Flat`; `decode` already may panic on bytes `encode` did not write.
+  - The terrain of the test is made by hand, hills of three layers: `hive-world` cannot use
+    the generator, which depends on it.
+  - The scan for runs costs the page's thread more than copying the array did: slowed 4
+    times, the mean of `work` rose by some 0.2 ms (2.52 to 2.72), while its 99th percentile
+    stayed within the target and the page's fell. A faster scan (several ids compared at a
+    time) was not tried.
+  - Measured on the development machine (Brave, RTX 3060), medians of three runs, before
+    (step 4's commit) and after, in turns. The heavy page is 0.2 ms above its target:
+    step 6 is left.
+
+    | | work p99 | page p99 | loaded |
+    |---|---|---|---|
+    | before | 9.3 ms | 13.4 ms | 1.29 s |
+    | after | 9.7 ms | 12.1 ms | 1.24 s |
+    | heavy, before | 11.8 ms | 17.9 ms | 3.26 s |
+    | heavy, after | 12.0 ms | 16.7 ms | 3.45 s |
+    | not slowed, before | 2.7 ms | 3.4 ms | 1.08 s |
+    | not slowed, after | 2.5 ms | 3.3 ms | 1.02 s |
 
 ## 6. perf(hive): keep the memory gauges as sums
 - Status: todo

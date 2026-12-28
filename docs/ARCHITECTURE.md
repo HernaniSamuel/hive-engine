@@ -91,7 +91,9 @@ Each is defined (in code, with docs) by the milestone listed.
    compacts, and equality compares blocks, not forms. A chunk, a whole one or
    one border of it, and a block id turn into bytes and back to reach another
    copy of the program (M16, ADR 0043): bare ids, for one running program,
-   never a format. No system reads chunk
+   never a format. An array of blocks goes as its runs of equal ids in storage
+   order (M17), or as every id when it has more than 8 000 runs; a border and a
+   chunk of a single block go as they are. No system reads chunk
    storage directly, so the storage format can change (one id or a flat array →
    palette → octree) freely.
 2. **Jobs** (`hive-jobs`, M7). Heavy work (generation, meshing, light
