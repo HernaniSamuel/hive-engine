@@ -272,7 +272,7 @@ comparison.
   *You see:* the same picture with far fewer triangles on the panel, and large rectangles in the wireframe; the mesher switched live; the GPU's time and the memory beside them.
 - [x] **M15 Packed mesh format.** A face of a chunk mesh takes 8 bytes instead of 152: one record a face, from which the vertex shader makes the four corners, as [Voxy](https://github.com/MCRcortex/voxy), a mod that shows Minecraft from afar, does; and one index buffer shared by every chunk, since all are made of quads. The old format is not kept to compare with: it would double the mesh, the shader and the pipelines (ADR 0042).
   *You see:* the same picture, with the memory of the meshes on the panel about 19 times smaller.
-- [ ] **M16 Web Workers.** On the web, chunks are generated and meshed in Web Workers, by copies of the program that get each job as bytes (ADR 0043), instead of on the frame's thread; measured by a benchmark that runs in the browser. Before biomes, which make generation dearer.
+- [x] **M16 Web Workers.** On the web, chunks are generated and meshed in Web Workers, by copies of the program that get each job as bytes (ADR 0043), instead of on the frame's thread; measured by a benchmark that runs in the browser. Before biomes, which make generation dearer.
   *You see:* the terrain fills in sooner in a browser, and flying costs a frame less, most of all on a slow computer; the workers switched off and on live; the benchmark's report in the page.
 
 Not numbered yet, in the order suggested today; each gets its number when it is
