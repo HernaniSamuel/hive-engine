@@ -182,13 +182,40 @@ Dependencies: none.
     0.63).
 
 ## 2. perf(hive): walk only the chunks that came into reach
-- Status: todo
+- Status: done
 - Changes: the cursor after a move, in `streaming.rs`.
 - Tests: over a seeded list of moves (steps, diagonals, jumps, returns, new radii, a new
   definition, several requests in one tick, with jobs finishing between them) every chunk within `radius + 1` is loaded
   with the right terrain once the stream is finished, and no chunk has two jobs. At radius
   12, one step from a finished walk walks under a third of the offsets; a cursor at 0 stays
   there.
+- Decisions:
+  - `Request::walked` gives the square of `d` (`None` with the cursor at 0) and
+    `Request::resume` the new cursor, a `partition_point` over the offsets, which are sorted
+    by distance. `squared` became a function, shared with `offsets`.
+  - The test `sqrt(offset) + sqrt(move) <= d` is squared twice and done in integers, so
+    there is no rounding, and none of the walking again "in doubt" that the Design allows.
+  - A move of more than `radius + 1` chunks on an axis goes to 0 before anything is
+    squared: a jump may be of 2^59 chunks.
+  - A request that changes only the radius steps back by a move of 0: the cursor goes to
+    the start of the shell it was in, or stays at the end of a smaller ball.
+  - "No chunk has two jobs" is a `debug_assert!` in `accept`, that the result's chunk was
+    in `generating`: the second of two results would find it gone, in any test, while a
+    set cannot show a duplicate by itself.
+  - The test of the moves also checks, after every tick, what the cursor promises (every
+    offset before it is loaded with the terrain or being generated), and finishes the
+    stream every seventh round only, so that moves happen with the walk at every stage.
+    Its radii are 0 to 4, to keep it fast; its random numbers a seeded xorshift, as in
+    `client/chunks/streamed.rs`.
+  - Slowed 4 times, medians of three runs, before (step 1's commit) and after, in turns,
+    on the development machine (Brave, RTX 3060):
+
+    | | work p99 | page p99 | loaded |
+    |---|---|---|---|
+    | before | 12.2 ms | 15.1 ms | 1.27 s |
+    | after | 9.8 ms | 13.4 ms | 1.26 s |
+    | heavy, before | 23.6 ms | 23.6 ms | 3.09 s |
+    | heavy, after | 15.3 ms | 19.0 ms | 3.06 s |
 
 ## 3. perf(hive): unload far chunks in shares
 - Status: todo

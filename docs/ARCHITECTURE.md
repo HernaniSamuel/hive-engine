@@ -528,7 +528,11 @@ count); after it, the chunks beyond `radius + 2` of the centre's, in a straight
 line in all three axes, leave and the nearest missing ones within `radius + 1`
 are submitted to `hive-jobs`, one job a chunk and at most 256 in flight. So
 every chunk within `radius` gets its six neighbours; one past the edge of the
-world counts as loaded. *What* a chunk holds depends only on the request; *when*
+world counts as loaded. The nearest missing are found by a walk over the offsets
+from the centre, nearest first, that goes on from where it stopped; when the
+centre moves, it steps back only past what the move may have brought into reach.
+A new definition, or a result made for an old one and still wanted, starts it
+over. *What* a chunk holds depends only on the request; *when*
 it arrives depends on the machine. `World::is_loaded` says whether a position's
 chunk is there, which says nothing of the chunks above or below it: reading
 elsewhere gives air and writing there is refused. Edits are kept per terrain,

@@ -138,7 +138,8 @@ struct Request {
     /// The chunks within `radius + 1` of the centre's, as offsets from it,
     /// nearest first.
     offsets: Vec<[i32; 3]>,
-    /// The first offset not yet looked at since the walk last started over.
+    /// The first offset the walk has yet to look at. Every chunk before it
+    /// that exists is loaded with `terrain` or being generated.
     cursor: usize,
 }
 
@@ -156,6 +157,44 @@ impl Request {
         let reach = i64::from(self.radius) + i64::from(extra);
         delta.iter().all(|d| d.abs() <= reach)
             && delta.iter().map(|d| d * d).sum::<i64>() <= reach * reach
+    }
+
+    /// The square of a distance from the centre within which every chunk is
+    /// before the cursor; `None` with the cursor at 0, where there may be none.
+    fn walked(&self) -> Option<i64> {
+        if self.cursor == 0 {
+            return None;
+        }
+        Some(match self.offsets.get(self.cursor) {
+            // Squared distances are integers: all below the next one's.
+            Some(&offset) => i64::from(squared(offset)) - 1,
+            // The walk is over, the whole ball of `radius + 1`.
+            None => (i64::from(self.radius) + 1).pow(2),
+        })
+    }
+
+    /// Where the walk goes on from once the centre has moved by `moved` chunks
+    /// on each axis, `offsets` and `radius` being the new ones and `walked` what
+    /// [`walked`](Self::walked) gave before: the first offset not known to have
+    /// been within the old walk. What is within the square root of `walked` less
+    /// the distance moved was within it, and still is before the cursor.
+    fn resume(&self, walked: i64, moved: [i64; 3]) -> usize {
+        let reach = i64::from(self.radius) + 1;
+        // A smaller radius: beyond `radius + 1` chunks may be unloaded.
+        let walked = walked.min(reach * reach);
+        // Farther than the walk can reach. This also keeps the squares small: a
+        // jump may be of 2^59 chunks.
+        if moved.iter().any(|d| d.abs() > reach) {
+            return 0;
+        }
+        let step: i64 = moved.iter().map(|d| d * d).sum();
+        // `sqrt(offset) + sqrt(step) <= sqrt(walked)`, squared twice so that it
+        // is exact in integers.
+        self.offsets.partition_point(|&offset| {
+            let offset = i64::from(squared(offset));
+            let rest = walked - offset - step;
+            rest >= 0 && 4 * offset * step <= rest * rest
+        })
     }
 }
 
@@ -288,11 +327,15 @@ fn offset_from(center: ChunkPos, offset: [i32; 3]) -> Option<ChunkPos> {
     ChunkPos::new(center.x() + x, center.y() + y, center.z() + z)
 }
 
+/// The square of the length of an offset of [`offsets`].
+fn squared([x, y, z]: [i32; 3]) -> i32 {
+    x * x + y * y + z * z
+}
+
 /// The offsets of the chunks within `radius + 1` of a centre, by distance, x, y
 /// and z. `radius` is at most [`MAX_STREAM_RADIUS`].
 fn offsets(radius: u32) -> Vec<[i32; 3]> {
     let reach = radius as i32 + 1;
-    let squared = |[x, y, z]: [i32; 3]| x * x + y * y + z * z;
     let mut offsets: Vec<[i32; 3]> = (-reach..=reach)
         .flat_map(|x| (-reach..=reach).flat_map(move |y| (-reach..=reach).map(move |z| [x, y, z])))
         .filter(|&offset| squared(offset) <= reach * reach)
@@ -408,12 +451,19 @@ impl Streaming {
             self.moved = true;
         }
         if request.center != center || request.radius != area.radius {
+            let walked = request.walked();
+            // Both are chunks, within 2^58 of the origin: cannot overflow.
+            let moved = [
+                center.x() - request.center.x(),
+                center.y() - request.center.y(),
+                center.z() - request.center.z(),
+            ];
             if request.radius != area.radius {
                 request.offsets = offsets(area.radius);
             }
             request.center = center;
             request.radius = area.radius;
-            request.cursor = 0;
+            request.cursor = walked.map_or(0, |walked| request.resume(walked, moved));
             self.moved = true;
         }
         Ok(())
@@ -624,10 +674,11 @@ impl Streaming {
         let pos = generated.pos;
         self.job_time += finished.time;
         self.chunks += 1;
-        self.generating.remove(&pos);
+        let submitted = self.generating.remove(&pos);
+        debug_assert!(submitted, "one job a chunk");
         let stored = self.store(world, save, &generated);
-        // Still wanted (made for an old definition): the walk has passed it, so
-        // it starts over.
+        // Still wanted (made for an old definition): the walk may have passed
+        // it, so it starts over.
         if self.wanted(pos)
             && let Some(request) = &mut self.request
         {
@@ -1509,6 +1560,113 @@ mod tests {
         f.tick(|_| ());
         assert_eq!(f.loaded(), ball([0, 0, 0], 2));
         assert_eq!(f.world.stream(&solid(stone), &around(0, 0, 0, 16)), Ok(()));
+    }
+
+    /// What the walk relies on: every chunk before the cursor is loaded with
+    /// the request's terrain or being generated.
+    fn assert_walked(f: &Fixture) {
+        let streaming = f.world.streaming();
+        let request = streaming.request.as_ref().expect("streaming");
+        for &offset in &request.offsets[..request.cursor] {
+            let pos = offset_from(request.center, offset).expect("in range");
+            let loaded = streaming.loaded.get(&pos);
+            assert!(
+                loaded.is_some_and(|loaded| loaded.terrain == request.terrain)
+                    || streaming.generating.contains(&pos),
+                "{pos:?} around {:?}",
+                request.center
+            );
+        }
+    }
+
+    #[test]
+    fn every_chunk_is_loaded_after_any_moves() {
+        // A xorshift: the same run every time, with no dependency. The shifts
+        // are Marsaglia's 13, 7, 17 and the seed any number but 0.
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = move |below: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % below
+        };
+        let mut f = Fixture::new();
+        let rocks = f.ids;
+        let mut centre = [0_i64; 3];
+        let mut radius = 3;
+        let mut rock = rocks[0];
+        let mut before = Vec::new();
+        for round in 0..300 {
+            // Several requests in one tick, at times.
+            let requests = 1 + random(8) / 6;
+            let mut asked = Vec::new();
+            for _ in 0..requests {
+                match random(12) {
+                    // A step along one axis.
+                    0..=3 => centre[random(3) as usize] += 1 - 2 * random(2) as i64,
+                    // A diagonal.
+                    4..=5 => centre = centre.map(|c| c + random(3) as i64 - 1),
+                    6 => centre = centre.map(|c| c + random(41) as i64 - 20),
+                    // Back to an earlier centre.
+                    7 if !before.is_empty() => {
+                        centre = before[random(before.len() as u64) as usize];
+                    }
+                    8 => radius = random(5) as u32,
+                    9 => rock = rocks[random(3) as usize],
+                    // The same request again.
+                    _ => {}
+                }
+                before.push(centre);
+                let [x, y, z] = centre;
+                asked.push((solid(rock), around(x, y, z, radius)));
+            }
+            f.tick(|world| {
+                for (def, area) in &asked {
+                    world.stream(def, area).expect("valid");
+                }
+            });
+            assert_walked(&f);
+            // Some jobs finish, often not all of them.
+            for _ in 0..random(150) {
+                f.jobs.run_one();
+            }
+            if round % 7 != 0 {
+                continue;
+            }
+            f.world.finish_loading();
+            assert_walked(&f);
+            let streaming = f.world.streaming();
+            assert!(streaming.generating.is_empty());
+            let request = streaming.request.as_ref().expect("streaming");
+            for pos in ball(centre, i64::from(radius) + 1) {
+                let loaded = streaming.loaded.get(&pos).expect("loaded");
+                assert_eq!(loaded.terrain, request.terrain, "{pos:?}");
+                let block = f.world.block(api_pos(pos.origin()));
+                assert_eq!(block, rock, "{pos:?} at round {round}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_walks_only_the_chunks_that_came_into_reach() {
+        let mut f = Fixture::new();
+        let stone = f.ids[2];
+        let def = solid(stone);
+        // Only the request, with no tick to walk it.
+        let left = |f: &mut Fixture, x| {
+            f.world.stream(&def, &around(x, 0, 0, 12)).expect("valid");
+            let request = f.world.streaming().request.as_ref().expect("streaming");
+            (request.cursor, request.offsets.len())
+        };
+        // A cursor at 0 stays there: nothing is known to be walked.
+        assert_eq!(left(&mut f, 0).0, 0);
+        assert_eq!(left(&mut f, 1).0, 0);
+
+        f.world.finish_loading();
+        let request = f.world.streaming().request.as_ref().expect("streaming");
+        assert_eq!(request.cursor, request.offsets.len(), "walked to the end");
+        let (cursor, all) = left(&mut f, 2);
+        assert!(cursor > 0 && (all - cursor) * 3 < all, "{cursor} of {all}");
     }
 
     #[test]
