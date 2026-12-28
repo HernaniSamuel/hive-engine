@@ -18,9 +18,16 @@
 //! carries its drawing, and the result of another is dropped and its chunk
 //! looked at again.
 //! Only the chunks that changed are looked at, and their six neighbours: the
-//! world keeps a log of them, and the cache the number it has read up to, so
-//! any number of ticks a frame is fine. Every chunk is looked at only the first
-//! time, when the log no longer reaches back to that number, and when a reload
+//! world keeps a log of what streaming brought and took away and one of what
+//! the game wrote, and the cache the number it has read of each, so any number
+//! of ticks a frame is fine. A frame reads the writes whole, and, when the
+//! cache has a limit of time (the window's has, ADR 0044), the other log in
+//! shares: what it has not read is looked at in the frames after. A chunk that
+//! left keeps its mesh until then, and a listed one is asked again whether it
+//! is surrounded before it is meshed.
+//!
+//! Every chunk is looked at only the first
+//! time, when a log no longer reaches back to that number, and when a reload
 //! changed the look of a block (ADR 0036): every chunk is then listed again,
 //! nearest first, and keeps its mesh until the new one arrives. A job carries
 //! the number of the registry its table was made from, and the result of an
@@ -59,6 +66,16 @@ pub(super) const UPLOAD_BYTES_PER_FRAME: usize = 3 << 20;
 /// taken counts. Enough to keep the workers busy between frames, and few
 /// enough that what is nearest is not queued behind what was nearest before.
 const MAX_MESHING: usize = 64;
+
+/// The entries of the log of streamed chunks looked at together: a frame reads
+/// at least one such part (ADR 0044's 64 changes), and asks the clock between
+/// two of them.
+const CHANGES_PER_PART: usize = 64;
+
+/// A frame with a limit of time reads this fraction of the unread entries of
+/// the log of streamed chunks, if that is more than one part (ADR 0044): a long
+/// queue, as at the first load or a jump, empties fast.
+const CHANGE_SHARE: u64 = 8;
 
 /// The chunks meshed on the frame's thread in one frame, at most (ADR 0023):
 /// one block puts at most 4 out of date, and at 1 ms for the worst mesh
@@ -115,6 +132,17 @@ struct Meshed {
     mesh: ChunkMesh,
 }
 
+/// The numbers of the world's two logs of changes read up to.
+#[derive(Clone, Copy, Debug)]
+struct Read {
+    /// Of [`WorldState::streamed_log`](crate::WorldState::streamed_log), which
+    /// a frame may read only a share of.
+    streamed: u64,
+    /// Of [`WorldState::written_log`](crate::WorldState::written_log), which
+    /// every frame reads whole.
+    written: u64,
+}
+
 /// What [`ChunkCache`] keeps for a streamed world besides its entries.
 pub(super) struct Streamed {
     group: JobGroup<Meshed>,
@@ -134,10 +162,9 @@ pub(super) struct Streamed {
     /// The chunks whose result was dropped for being of an older table or of
     /// another drawing, to be looked at again.
     outdated: Vec<ChunkPos>,
-    /// The number of the world's changes the entries and `pending` answer to
-    /// ([`WorldState::change_count`](crate::WorldState::change_count)); `None` before
-    /// the first pass.
-    read: Option<u64>,
+    /// How far the entries and `pending` have followed the world's changes;
+    /// `None` before the first pass.
+    read: Option<Read>,
     /// The centre `pending` is sorted around.
     center: Option<ChunkPos>,
     /// How many times every chunk of the world was looked at.
@@ -275,13 +302,13 @@ impl ChunkCache {
         metrics: &mut Metrics,
     ) -> usize {
         let mut taken = Taken::default();
-        self.pass(world, center, budget, &mut taken);
+        self.pass(world, center, budget, self.change_time, &mut taken);
         self.record(world, &taken, metrics);
         taken.built
     }
 
-    /// Passes with no budget until every chunk that can be meshed is up to
-    /// date, waiting for the jobs. Records as
+    /// Passes with no budget and no limit of time until every chunk that can
+    /// be meshed is up to date, waiting for the jobs. Records as
     /// [`update_streamed`](Self::update_streamed), once for all of them.
     pub(super) fn finish_streamed(
         &mut self,
@@ -291,7 +318,7 @@ impl ChunkCache {
     ) -> usize {
         let mut taken = Taken::default();
         loop {
-            self.pass(world, center, usize::MAX, &mut taken);
+            self.pass(world, center, usize::MAX, None, &mut taken);
             // Nothing is left in flight only when nothing is left pending.
             let Some(finished) = self.streamed.group.wait_next() else {
                 break;
@@ -313,7 +340,15 @@ impl ChunkCache {
         }
         let in_flight = world.generating() + self.streamed.in_flight.len();
         metrics.gauge(JOBS_IN_FLIGHT, in_flight as u64);
-        metrics.gauge(CHUNKS_WAITING, world.waiting() as u64);
+        let waiting = self.unread(world) + world.waiting() as u64;
+        metrics.gauge(CHUNKS_WAITING, waiting);
+    }
+
+    /// The entries of the log of streamed chunks not read yet; 0 before the
+    /// first pass.
+    fn unread(&self, world: &crate::WorldState) -> u64 {
+        let end = world.streamed_log().end();
+        self.streamed.read.map_or(0, |read| end - read.streamed)
     }
 
     /// Whether the cache looks for chunks to mesh by itself, as it has from
@@ -327,6 +362,7 @@ impl ChunkCache {
         world: &crate::WorldState,
         center: ChunkPos,
         budget: usize,
+        time: Option<Duration>,
         taken: &mut Taken,
     ) {
         while taken.bytes < budget {
@@ -335,7 +371,7 @@ impl ChunkCache {
             };
             self.accept(world, finished, taken);
         }
-        self.refresh(world, center);
+        self.refresh(world, center, time);
         self.mesh_edits(world, taken);
         self.submit(world);
     }
@@ -398,23 +434,55 @@ impl ChunkCache {
         })
     }
 
-    /// Brings `pending` and the entries up to what changed in the world since
-    /// the last call, and sorts `pending` if that rechecked a chunk or the
-    /// centre moved.
-    fn refresh(&mut self, world: &crate::WorldState, center: ChunkPos) {
-        let read = world.change_count();
-        let changes = self
-            .streamed
-            .read
-            .and_then(|from| world.changes_since(from));
+    /// Brings `pending` and the entries up to what changed in the world, and
+    /// sorts `pending` if that rechecked a chunk or the centre moved.
+    ///
+    /// The game's writes and the outdated results are looked at whole. What
+    /// streaming changed is too with no `time`; with one, only until a
+    /// [`CHANGE_SHARE`] of what was unread has been looked at and `time` has
+    /// passed since the call began, and the rest waits for the next call (ADR
+    /// 0044). Until then a chunk that left keeps its entry, and `pending` may
+    /// hold one that is not surrounded any more.
+    fn refresh(&mut self, world: &crate::WorldState, center: ChunkPos, time: Option<Duration>) {
+        let clock = time.map(|limit| (Stopwatch::start(), limit));
+        let (streamed_log, written_log) = (world.streamed_log(), world.written_log());
+        let ends = Read {
+            streamed: streamed_log.end(),
+            written: written_log.end(),
+        };
+        let unread = self.streamed.read.and_then(|read| {
+            let streamed = streamed_log.since(read.streamed)?;
+            Some((read, streamed, written_log.since(read.written)?))
+        });
         let outdated = std::mem::take(&mut self.streamed.outdated);
-        let rechecked = match changes {
+        let (rechecked, read) = match unread {
             // Which looks at the outdated ones too.
             None => {
                 self.scan(world);
-                true
+                (true, ends)
             }
-            Some(changes) => self.recheck(world, changes.chain(outdated)),
+            Some((read, mut streamed, written)) => {
+                let mut rechecked = self.recheck(world, written.chain(outdated));
+                let share = (ends.streamed - read.streamed) / CHANGE_SHARE;
+                let mut next = read.streamed;
+                while next < ends.streamed {
+                    let part = (ends.streamed - next).min(CHANGES_PER_PART as u64);
+                    rechecked |= self.recheck(world, streamed.by_ref().take(part as usize));
+                    next += part;
+                    if next - read.streamed >= share
+                        && clock
+                            .as_ref()
+                            .is_some_and(|(clock, limit)| clock.elapsed() >= *limit)
+                    {
+                        break;
+                    }
+                }
+                let read = Read {
+                    streamed: next,
+                    ..ends
+                };
+                (rechecked, read)
+            }
         };
         self.streamed.read = Some(read);
         if rechecked || self.streamed.center != Some(center) {
@@ -523,7 +591,14 @@ impl ChunkCache {
         let mut meshed = 0;
         let mut pending = std::mem::take(&mut self.streamed.pending);
         pending.retain(|&(pos, written)| {
-            if !written || meshed == EDIT_MESHES_PER_FRAME || !self.mesh_edit(world, pos) {
+            if !written || meshed == EDIT_MESHES_PER_FRAME {
+                return true;
+            }
+            // Asked again, as in `submit`.
+            if !surrounded(world, pos) {
+                return false;
+            }
+            if !self.mesh_edit(world, pos) {
                 return true;
             }
             meshed += 1;
@@ -582,6 +657,13 @@ impl ChunkCache {
                 || self.streamed.in_flight.contains(&pos)
             {
                 return true;
+            }
+            // Asked again: a neighbour may have left since the chunk was
+            // listed, with its entry not read yet, and the mesh would show
+            // the faces between them for good. The neighbour's return lists
+            // the chunk again.
+            if !surrounded(world, pos) {
+                return false;
             }
             let table = Arc::clone(&self.table);
             let Some(snapshot) = ChunkSnapshot::new(world.inner(), table, pos) else {
@@ -758,13 +840,26 @@ mod tests {
                 .update_streamed(&self.world, center, budget, &mut metrics)
         }
 
+        /// The entries of the log of streamed chunks not read yet.
+        fn unread(&self) -> u64 {
+            self.cache.unread(&self.world)
+        }
+
+        /// How far the world's two logs go.
+        fn log_ends(&self) -> [u64; 2] {
+            [
+                self.world.streamed_log().end(),
+                self.world.written_log().end(),
+            ]
+        }
+
         /// Runs frames, meshing all that is submitted, until nothing is left,
         /// and says how many meshes came in.
         fn mesh_all(&mut self) -> usize {
             let mut built = 0;
             loop {
                 built += self.update_within(usize::MAX);
-                if self.cache.streamed.in_flight.is_empty() {
+                if self.cache.streamed.in_flight.is_empty() && self.unread() == 0 {
                     assert!(self.cache.streamed.pending.is_empty());
                     return built;
                 }
@@ -1677,10 +1772,10 @@ mod tests {
             });
             (versions(f), pending)
         };
-        f.cache.refresh(&f.world, center);
+        f.cache.refresh(&f.world, center, None);
         let rechecked = held(f);
         f.cache.streamed.read = None;
-        f.cache.refresh(&f.world, center);
+        f.cache.refresh(&f.world, center, None);
         [rechecked, held(f)]
     }
 
@@ -1878,11 +1973,11 @@ mod tests {
         assert_ne!(before, expected);
 
         // Another centre, and nothing in the world changed.
-        let changes = f.world.change_count();
+        let ends = f.log_ends();
         let mut metrics = Metrics::new();
         f.cache
             .update_streamed(&f.world, chunk(2, 0, 0), usize::MAX, &mut metrics);
-        assert_eq!(f.world.change_count(), changes);
+        assert_eq!(f.log_ends(), ends);
         assert_eq!(listed(&f), expected);
     }
 
@@ -1941,5 +2036,291 @@ mod tests {
         f.update_within(usize::MAX);
         assert_eq!(f.version_of(centre), version);
         assert!(f.mesh_of(centre).is_empty());
+    }
+
+    /// Has every frame from here on read the least share of what streamed: no
+    /// time is left after it.
+    fn read_in_shares(f: &mut Fixture) {
+        f.cache.limit_change_time(Duration::ZERO);
+    }
+
+    /// Loads `def` far away and back around the origin, so that the log holds
+    /// the unloading and the arrival of everything twice.
+    fn there_and_back(f: &mut Fixture, def: &WorldGenDef, radius: u32) {
+        f.load(def, around(50, 0, 0, radius));
+        f.load(def, around(0, 0, 0, radius));
+    }
+
+    #[test]
+    fn a_frame_with_no_time_reads_the_least_share_or_an_eighth_of_a_long_queue() {
+        let mut f = Fixture::new();
+        let def = solid(f.rocks[0]);
+        f.load(&def, around(0, 0, 0, 2));
+        f.mesh_all();
+        read_in_shares(&mut f);
+
+        // A queue of a few parts: one part, though an eighth of it is less.
+        f.load(&def, around(3, 0, 0, 2));
+        let unread = f.unread();
+        assert!(unread > 64 && unread < 8 * 64, "{unread}");
+        f.update();
+        assert_eq!(f.unread(), unread - 64);
+        f.mesh_all();
+
+        // A long one: an eighth, in whole parts.
+        for _ in 0..3 {
+            there_and_back(&mut f, &def, 4);
+        }
+        let unread = f.unread();
+        assert!(unread / 8 > 2 * 64, "{unread}");
+        f.update();
+        assert_eq!(unread - f.unread(), (unread / 8).div_ceil(64) * 64);
+
+        // With no limit a frame reads all.
+        f.cache.change_time = None;
+        f.update();
+        assert_eq!(f.unread(), 0);
+    }
+
+    #[test]
+    fn a_frame_records_the_unread_changes_as_chunks_waiting() {
+        let mut f = Fixture::new();
+        let ground = ground(f.rocks[0]);
+        f.load(&ground, around(0, 0, 0, 4));
+        f.mesh_all();
+        read_in_shares(&mut f);
+        // Some ticks after a jump: more has left than a frame reads, and more
+        // waits to.
+        for _ in 0..3 {
+            f.tick(&ground, around(100, 0, 0, 4));
+        }
+        let leaving = f.world.waiting() as u64;
+        assert!(leaving > 0 && f.unread() > 64);
+        let mut metrics = Metrics::new();
+        f.cache
+            .update(&f.world, ChunkSettings::default(), &mut metrics);
+        metrics.end_frame(Instant::now());
+        let recorded = metrics
+            .gauges()
+            .find(|&(metric, _)| metric == CHUNKS_WAITING)
+            .map(|(_, stats)| stats.last);
+        assert_eq!(recorded, Some(leaving + f.unread()));
+        assert!(f.unread() > 0);
+    }
+
+    #[test]
+    fn an_edit_made_while_thousands_of_changes_wait_shows_in_the_next_frame() {
+        let mut f = Fixture::new();
+        let rock = f.rocks[0];
+        let def = ground(rock);
+        f.load(&def, around(0, 0, 0, 4));
+        f.mesh_all();
+        read_in_shares(&mut f);
+        for _ in 0..2 {
+            there_and_back(&mut f, &def, 4);
+        }
+        assert!(f.unread() > 2000);
+
+        // On the border with the chunk at x = 1, on the ground's surface.
+        edit(&mut f, 31, 15, 5, BlockId::AIR);
+        let (built, edited) = edit_frame(&mut f);
+        assert!(edited && built >= 2, "{built}");
+        assert!(f.unread() > 1000, "the rest still waits");
+        for pos in [chunk(0, 0, 0), chunk(1, 0, 0)] {
+            assert_eq!(f.mesh_of(pos), &f.mesh_in_place(pos), "{pos:?}");
+        }
+    }
+
+    #[test]
+    fn a_chunk_keeps_its_mesh_until_its_unloading_is_read() {
+        let mut f = Fixture::new();
+        let def = ground(f.rocks[0]);
+        f.load(&def, around(0, 0, 0, 6));
+        f.mesh_all();
+        // After a jump the unloadings are logged nearest the old centre first,
+        // so one far from it is read after the first share.
+        let far = chunk(6, 0, 0);
+        let version = f.version_of(far);
+        assert!(version.is_some());
+        read_in_shares(&mut f);
+        f.load(&def, around(100, 0, 0, 6));
+        f.update();
+        assert!(f.world.inner().chunk(far).is_none());
+        assert!(f.unread() > 0);
+        assert_eq!(f.version_of(far), version, "not read yet");
+        assert!(
+            f.cache
+                .scene_chunks()
+                .iter()
+                .any(|c| c.origin == [6 * 32, 0, 0])
+        );
+        f.mesh_all();
+        assert!(f.version_of(far).is_none());
+        assert!(f.cached().iter().all(|pos| pos.x() > 90));
+    }
+
+    #[test]
+    fn a_listed_chunk_that_lost_a_neighbour_unread_is_not_meshed_until_it_returns() {
+        let mut f = Fixture::new();
+        let rock = f.rocks[0];
+        let def = ground(rock);
+        f.load(&def, around(0, 0, 0, 2));
+        // The jobs are full, so that the chunk is listed and not submitted.
+        let far = chunk(-2, 0, 0);
+        let full: BTreeSet<ChunkPos> = (0..MAX_MESHING as i64)
+            .map(|i| chunk(100 + i, 0, 0))
+            .collect();
+        // Once for a job and once for the frame.
+        for written in [false, true] {
+            f.cache.streamed.in_flight = full.clone();
+            f.cache.streamed.look_at_everything();
+            f.update();
+            f.load(&def, around(2, 0, 0, 2));
+            assert!(f.world.inner().chunk(far).is_some());
+            assert!(!surrounded(&f.world, far), "its neighbour left");
+            if written {
+                edit(&mut f, -59, 15, 5, BlockId::AIR);
+            }
+            let entry = f
+                .cache
+                .streamed
+                .pending
+                .iter_mut()
+                .find(|p| p.0 == far)
+                .expect("listed, the log not read");
+            entry.1 = written;
+            f.cache.streamed.in_flight.clear();
+            if written {
+                f.cache.mesh_edits(&f.world, &mut Taken::default());
+            } else {
+                f.cache.submit(&f.world);
+            }
+            assert!(f.version_of(far).is_none(), "written: {written}");
+            assert!(!f.cache.streamed.in_flight.contains(&far));
+            assert!(f.cache.streamed.pending.iter().all(|p| p.0 != far));
+
+            f.mesh_jobs.run_pending(Duration::MAX);
+            while f.mesh_jobs.run_one() {}
+            f.load(&def, around(0, 0, 0, 2));
+            f.mesh_all();
+            assert_eq!(f.mesh_of(far), &f.mesh_in_place(far), "written: {written}");
+            // Gone, to be listed anew.
+            f.cache.entries.clear();
+        }
+    }
+
+    #[test]
+    fn reading_in_shares_ends_with_the_meshes_of_reading_at_once() {
+        let mut at_once = Fixture::new();
+        let mut in_shares = Fixture::new();
+        read_in_shares(&mut in_shares);
+        // A xorshift: the same run every time, with no dependency.
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut random = move |below: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % below
+        };
+        let mut x = 0;
+        let mut behind = 0;
+        for _ in 0..60 {
+            x = (x + random(5) as i64 - 2).clamp(-4, 4);
+            let jobs = random(60);
+            let write = random(2) == 0;
+            let at = [x * 32 + random(32) as i64, random(32) as i64, 3];
+            for f in [&mut at_once, &mut in_shares] {
+                let def = hills(f.rocks[0]);
+                f.tick(&def, around(x, 0, 0, 2));
+                for _ in 0..jobs {
+                    f.world_jobs.run_one();
+                }
+                if write {
+                    // Refused where nothing is loaded.
+                    let _ = f
+                        .world
+                        .set_block(WorldPos::new(at[0], at[1], at[2]), BlockId::AIR);
+                }
+                f.update();
+                for _ in 0..jobs / 2 {
+                    f.mesh_jobs.run_one();
+                }
+            }
+            behind += u64::from(in_shares.unread() > 0);
+        }
+        assert!(behind > 0);
+        for f in [&mut at_once, &mut in_shares] {
+            f.world.finish_loading();
+            f.mesh_all();
+        }
+        let surrounded_of = |f: &Fixture| {
+            let mut chunks = f.held(ball_around([x, 0, 0], 3));
+            chunks.retain(|&pos| surrounded(&f.world, pos));
+            chunks
+        };
+        let chunks = surrounded_of(&at_once);
+        assert!(!chunks.is_empty());
+        assert_eq!(surrounded_of(&in_shares), chunks);
+        for pos in chunks {
+            assert_eq!(in_shares.mesh_of(pos), at_once.mesh_of(pos), "{pos:?}");
+        }
+        let world = in_shares.world.inner();
+        assert!(
+            in_shares
+                .cached()
+                .iter()
+                .all(|&pos| world.chunk(pos).is_some())
+        );
+    }
+
+    #[test]
+    fn a_jump_at_view_distance_16_looks_at_no_chunk_twice_over() {
+        let mut f = Fixture::new();
+        // Buried: no mesh job, only the reading.
+        let def = solid(f.rocks[0]);
+        f.load(&def, around(0, 0, 0, 16));
+        f.update();
+        assert_eq!(f.cache.streamed.scans, 1);
+        read_in_shares(&mut f);
+        // The slowest reader there is, a frame with no time a tick.
+        let area = around(100, 0, 0, 16);
+        let mut ticks = 0;
+        loop {
+            f.tick(&def, area);
+            f.world_jobs.run_pending(Duration::MAX);
+            while f.world_jobs.run_one() {}
+            f.update();
+            ticks += 1;
+            assert!(ticks < 1000);
+            if f.world.waiting() == 0 && f.world.generating() == 0 && f.unread() == 0 {
+                break;
+            }
+        }
+        assert_eq!(f.cache.streamed.scans, 1);
+        assert!(f.cached().iter().all(|pos| pos.x() > 80));
+        assert!(!f.cached().is_empty());
+    }
+
+    #[test]
+    fn a_log_of_streamed_chunks_that_was_overrun_leads_to_one_look_at_everything() {
+        let mut f = Fixture::new();
+        // All air, which is quick to make and is no chunk of the world, but
+        // one edited chunk: its entries are logged all the same.
+        let air = terrain(f.rocks[0], -1000.0, 0.0);
+        f.load(&air, around(0, 0, 0, 16));
+        let rock = f.rocks[0];
+        edit(&mut f, 5, 5, 5, rock);
+        f.update();
+        read_in_shares(&mut f);
+        let scans = f.cache.streamed.scans;
+        let start = f.world.streamed_log().end();
+        f.load(&air, around(100, 0, 0, 16));
+        assert!(f.world.streamed_log().since(start).is_none(), "overrun");
+        f.update();
+        assert_eq!(f.cache.streamed.scans, scans + 1);
+        assert_eq!(f.unread(), 0);
+        f.update();
+        assert_eq!(f.cache.streamed.scans, scans + 1);
+        assert_fresh(&f);
     }
 }

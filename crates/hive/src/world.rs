@@ -21,7 +21,7 @@ use hive_worldgen::GENERATOR_VERSION;
 use crate::convert;
 use crate::settings::SettingRequests;
 use crate::sound::SoundRequests;
-use crate::streaming::{ChunkStatus, Slice, Streaming};
+use crate::streaming::{ChangeLog, ChunkStatus, Slice, Streaming};
 
 /// A box [`World::move_box`] moved in the latest tick, for the debug view of
 /// collision boxes (ADR 0026).
@@ -280,20 +280,20 @@ impl WorldState {
         self.streaming.arrived(pos)
     }
 
-    /// The number the next change to the stream's chunks will take, as
-    /// [`Streaming::change_count`].
+    /// The chunks the stream brought or took away, as
+    /// [`Streaming::streamed_log`].
     // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub(crate) fn change_count(&self) -> u64 {
-        self.streaming.change_count()
+    pub(crate) fn streamed_log(&self) -> &ChangeLog {
+        self.streaming.streamed_log()
     }
 
-    /// The chunks that arrived, left or were written from change `from` on, as
-    /// [`Streaming::changes_since`].
+    /// The chunks of the stream the game wrote to, as
+    /// [`Streaming::written_log`].
     // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub(crate) fn changes_since(&self, from: u64) -> Option<impl Iterator<Item = ChunkPos>> {
-        self.streaming.changes_since(from)
+    pub(crate) fn written_log(&self) -> &ChangeLog {
+        self.streaming.written_log()
     }
 
     /// The loaded chunks that wait to leave.

@@ -694,14 +694,23 @@ at again; an edit meshed in the frame uses the current one. Its chunks are
 meshed by jobs of the simulation's pool (except those a game's write put out of
 date, below), from a `ChunkSnapshot`, once they and their six neighbours are
 loaded (one past the world's edge counts as loaded).
-The stream keeps a log of the chunks that arrived, left or were written by the
-game (one entry a chunk for a batch), the last 8192, each numbered; the cache
-keeps the number it has read up to, so nobody clears the log and any number of
-ticks a frame loses nothing. A frame rechecks each changed chunk and its six
-neighbours: it drops the entries of those the world no longer holds, and lists,
-nearest first, those that are surrounded and out of date. The cache looks at
-every chunk only the first time and when the log no longer reaches back that far
-(the first `stream` resets it, having emptied the world). A buried chunk
+The stream keeps two logs of chunks, each numbered: one of those that arrived
+or left, the last 32 768 (more than are loaded at view distance 16, so a jump
+does not overrun a reader that falls behind), and one of those the game wrote
+(one entry a chunk for a batch), the last 8192. The cache keeps the number it
+has read of each, so nobody clears them and any number of ticks a frame loses
+nothing. A frame reads the writes and the outdated results whole, and the other
+log in parts of 64 entries: in the window (the cache has a limit of time of
+1 ms; a test or a screenshot has none and reads everything, with no clock),
+until it has read an eighth of what was unread and 1 ms has passed (ADR 0044),
+so a chunk that left keeps its mesh until its entry is read. It rechecks each
+changed chunk and its six neighbours: it drops the entries of those the world
+no longer holds, and lists, nearest first, those that are surrounded and out of
+date. A listed chunk is asked again whether it is surrounded before it is
+meshed, by a job or in the frame, since a neighbour may have left unread; its
+return lists the chunk again. The cache looks at every chunk only the first
+time and when a log no longer reaches back that far (the first `stream` resets
+both, having emptied the world). A buried chunk
 (`ChunkView::is_buried`) gets its empty mesh during the recheck: it takes no job
 and does not count in `mesh.chunks`. The renderer is given no empty mesh of a
 streamed world, so such a chunk has no border lines either. At most 64 jobs are
@@ -723,7 +732,8 @@ the jobs of those taken ran and `mesh.edits` the time the frame spent meshing,
 in the frames that did. In both ways `chunks` is
 the time the cache's update took, and in the streamed one the gauge
 `jobs.in_flight` counts the generation and meshing jobs not yet taken and
-`chunks.waiting` the chunks that wait to be unloaded. The
+`chunks.waiting` the chunks that wait to be unloaded plus the entries of the
+log of arrived and left chunks the cache has not read. The
 window then runs `Runner::run_jobs` for 4 ms, the timing `jobs`, which does
 something only without threads. The web workers' answers arrive between
 frames; what receiving them took is the timing `jobs.messages` of the next

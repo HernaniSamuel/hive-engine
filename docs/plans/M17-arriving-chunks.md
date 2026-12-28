@@ -273,7 +273,7 @@ Dependencies: none.
     | not slowed, after | 2.5 ms | 3.2 ms | 1.02 s |
 
 ## 4. perf(hive): look at streamed changes in shares
-- Status: todo
+- Status: done
 - Changes: the two logs (`streaming.rs`, `world.rs`), the reader
   (`client/chunks/streamed.rs`), `chunks.waiting` with the unread entries;
   ARCHITECTURE.md.
@@ -285,6 +285,40 @@ Dependencies: none.
   once; a jump at radius 16 looks at no chunk twice over (`scans` stays 1); a log that was
   overrun leads to one look at everything. The tests there are, those of partly loaded
   pictures included, set no limit and stay as they are.
+- Decisions:
+  - `ChangeLog` keeps its length as a field (`STREAMED_LOG_LENGTH`, `WRITTEN_LOG_LENGTH`) and is
+    `pub(crate)`: `WorldState::streamed_log` and `written_log` replace `change_count` and
+    `changes_since`, which two logs would have made four methods. `since` gives a
+    `VecDeque::range`, so that reading in parts does not walk what was read.
+  - `CHANGES_PER_PART` (64) is both the part and ADR 0044's least share, since a frame always
+    reads one part; `CHANGE_SHARE` is the eighth, of what is unread as the frame starts. The
+    share is rounded up to whole parts.
+  - The 1 ms is `CHANGE_TIME_PER_FRAME` in `client/chunks.rs`, set by the window's
+    `limit_change_time`. It is counted from the start of `refresh`, the writes and outdated
+    results included, so they shorten what is left for streaming, never the least share.
+  - `refresh` takes the limit as an argument, so that `finish_streamed` reads everything from a
+    cache that has one too.
+  - With no limit the log is still read in parts: one path, at the price of a `retain` over
+    `pending` for each part of a scan-free finish.
+  - `mesh_edits` asks `surrounded` only of the chunks it would mesh, and `submit` only of those it
+    would give a job: a long `pending` costs no lookups for the rest.
+  - `chunks.waiting` adds the unread entries to the queue's length; the writes are never unread
+    after a pass. `mesh_all` of the tests now also waits for nothing unread.
+  - The test of the lost neighbour calls `submit` and `mesh_edits` alone, the only way to hold
+    the neighbour's entry unread for certain. The test of the overrun uses terrain of air, the
+    quickest to load twice at radius 16; its chunks are logged all the same.
+  - Measured on the development machine (Brave, RTX 3060), medians of three runs, before
+    (step 3's commit) and after, in turns. The heavy page is not at its target yet: steps 5
+    and 6 are left.
+
+    | | work p99 | page p99 | loaded |
+    |---|---|---|---|
+    | before | 10.5 ms | 14.0 ms | 1.28 s |
+    | after | 9.4 ms | 12.8 ms | 1.31 s |
+    | heavy, before | 13.4 ms | 19.9 ms | 3.02 s |
+    | heavy, after | 11.7 ms | 18.3 ms | 3.31 s |
+    | not slowed, before | 2.6 ms | 3.3 ms | 1.02 s |
+    | not slowed, after | 2.7 ms | 3.6 ms | 1.08 s |
 
 ## 5. perf(world): send blocks as runs
 - Status: todo

@@ -52,25 +52,42 @@ const LEAVING_PER_TICK: usize = 64;
 /// and one that grows cannot outrun its share for ever.
 const LEAVING_SHARE: usize = 8;
 
-/// The entries the log of changed chunks keeps, the newest: a
-/// reader further behind looks at every chunk. A step of the centre at radius
-/// 16 unloads about 1100 chunks, so a reader that keeps up never gets there.
-const LOG_LENGTH: usize = 8192;
+/// The entries the log of streamed chunks keeps, the newest: a reader further
+/// behind looks at every chunk. More than the 24 400 chunks loaded at view
+/// distance 16, so that a jump, which makes all of them leave and as many
+/// arrive over some ticks, does not overrun a reader that takes its share each
+/// frame (ADR 0044). At most 0.8 MB, allocated as the log grows.
+const STREAMED_LOG_LENGTH: usize = 32_768;
 
-/// The chunks that arrived, left or were written, in order, each entry
-/// numbered from the start of the log: what lets the client's meshes look at
-/// what changed only. Nothing clears it; each reader keeps the number it has
-/// read up to.
-#[derive(Default)]
-struct ChangeLog {
+/// The entries the log of written chunks keeps, the newest: the reader takes
+/// all of them every frame, so only one that stops for long gets there.
+const WRITTEN_LOG_LENGTH: usize = 8192;
+
+/// Chunks that changed, in order, each entry numbered from the start of the
+/// log: what lets the client's meshes look at what changed only. Nothing
+/// clears it; each reader keeps the number it has read up to. The stream has
+/// two, one of what it brought and took away and one of the game's writes, so
+/// that the second can be read whole while the first is read in shares (ADR
+/// 0044).
+pub(crate) struct ChangeLog {
     entries: VecDeque<ChunkPos>,
     /// The number of the first of `entries`.
     first: u64,
+    /// The entries kept, at most.
+    length: usize,
 }
 
 impl ChangeLog {
+    fn new(length: usize) -> Self {
+        Self {
+            entries: VecDeque::new(),
+            first: 0,
+            length,
+        }
+    }
+
     fn push(&mut self, pos: ChunkPos) {
-        if self.entries.len() == LOG_LENGTH {
+        if self.entries.len() == self.length {
             self.entries.pop_front();
             self.first += 1;
         }
@@ -84,15 +101,21 @@ impl ChangeLog {
         self.entries.clear();
     }
 
-    /// The number the next entry will take.
-    fn end(&self) -> u64 {
+    /// The number the next entry will take: a reader that is up to date passes
+    /// it to [`since`](Self::since).
+    pub(crate) fn end(&self) -> u64 {
         self.first + self.entries.len() as u64
     }
 
-    /// The entries from number `from` on, or `None` if some were dropped.
-    fn since(&self, from: u64) -> Option<impl Iterator<Item = ChunkPos>> {
+    /// The entries from number `from` on, oldest first, one chunk possibly
+    /// more than once; `None` if some were dropped, or the log was reset.
+    // Only the client (feature `client`) reads it outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn since(&self, from: u64) -> Option<impl Iterator<Item = ChunkPos>> {
         let skip = usize::try_from(from.checked_sub(self.first)?).ok()?;
-        Some(self.entries.iter().skip(skip).copied())
+        // A range, so that a long log read in parts is not walked from its start.
+        let entries = self.entries.range(skip.min(self.entries.len())..);
+        Some(entries.copied())
     }
 }
 
@@ -413,9 +436,10 @@ pub(crate) struct Streaming {
     /// The centre, the radius and the revision that `leaving` was last
     /// collected for.
     collected: Option<(ChunkPos, u32, u64)>,
-    /// The chunks that entered or left `loaded`, were stored again or were
-    /// written by the game.
-    log: ChangeLog,
+    /// The chunks that entered or left `loaded` or were stored again.
+    streamed: ChangeLog,
+    /// The chunks the game wrote to, one entry a chunk for a batch.
+    written: ChangeLog,
     /// The chunks generated or decoded since the world was made, stored or
     /// not.
     chunks: u64,
@@ -436,7 +460,8 @@ impl Streaming {
             leaving: VecDeque::new(),
             queued: BTreeSet::new(),
             collected: None,
-            log: ChangeLog::default(),
+            streamed: ChangeLog::new(STREAMED_LOG_LENGTH),
+            written: ChangeLog::new(WRITTEN_LOG_LENGTH),
             chunks: 0,
             job_time: Duration::ZERO,
         }
@@ -489,7 +514,8 @@ impl Streaming {
                 cursor: 0,
             });
             // The world was just emptied, with no entry to say so.
-            self.log.reset();
+            self.streamed.reset();
+            self.written.reset();
             return Ok(());
         };
         if request.def != def {
@@ -546,22 +572,20 @@ impl Streaming {
         self.request.as_ref().map(|request| request.center)
     }
 
-    /// The number the next change in the log will take: a reader that is up to
-    /// date passes it to [`changes_since`](Self::changes_since).
+    /// The chunks that arrived or left, the newest last. Empty without a
+    /// request; the first one resets it.
     // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub(crate) fn change_count(&self) -> u64 {
-        self.log.end()
+    pub(crate) fn streamed_log(&self) -> &ChangeLog {
+        &self.streamed
     }
 
-    /// The chunks that arrived, left or were written from change number `from`
-    /// on, oldest first, one possibly more than once; `None` if the log no
-    /// longer holds them all, or was reset by the first request. Empty without
-    /// a request.
+    /// The chunks the game wrote to, the newest last, as
+    /// [`streamed_log`](Self::streamed_log).
     // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub(crate) fn changes_since(&self, from: u64) -> Option<impl Iterator<Item = ChunkPos>> {
-        self.log.since(from)
+    pub(crate) fn written_log(&self) -> &ChangeLog {
+        &self.written
     }
 
     /// The chunks with a job whose result has not been taken.
@@ -612,7 +636,7 @@ impl Streaming {
         } else if let Some(loaded) = self.loaded.get_mut(&pos) {
             loaded.edited = true;
             self.unsaved.insert(pos);
-            self.log.push(pos);
+            self.written.push(pos);
         }
     }
 
@@ -779,7 +803,7 @@ impl Streaming {
         };
         self.loaded.insert(pos, loaded);
         // Stored again with equal blocks too: the version it arrived at moved.
-        self.log.push(pos);
+        self.streamed.push(pos);
         true
     }
 
@@ -857,7 +881,7 @@ impl Streaming {
                 continue;
             };
             left += 1;
-            self.log.push(pos);
+            self.streamed.push(pos);
             self.keep(world, save, pos, loaded.terrain);
             world.remove_chunk(pos);
         }
@@ -2189,29 +2213,37 @@ mod tests {
         }
     }
 
-    /// The log's entries from `from` on.
-    fn changes(f: &Fixture, from: u64) -> Option<Vec<ChunkPos>> {
-        f.world.changes_since(from).map(Iterator::collect)
+    /// The entries of `log` from `from` on.
+    fn changes(log: &ChangeLog, from: u64) -> Option<Vec<ChunkPos>> {
+        log.since(from).map(Iterator::collect)
+    }
+
+    /// Where the logs of what streamed and what was written end.
+    fn ends(f: &Fixture) -> [u64; 2] {
+        [f.world.streamed_log().end(), f.world.written_log().end()]
     }
 
     #[test]
-    fn the_log_says_which_chunks_arrived_left_and_were_written() {
+    fn the_logs_say_which_chunks_arrived_left_and_were_written() {
         let mut f = Fixture::new();
         let [grass, _, stone] = f.ids;
         let area = around(0, 0, 0, 1);
-        let start = f.world.change_count();
+        let [streamed, written] = ends(&f);
         f.stream(stone, area);
-        assert_eq!(changes(&f, start), None, "the first request resets it");
-        let asked = f.world.change_count();
-        assert_eq!(changes(&f, asked), Some(Vec::new()));
+        let reset = "the first request resets both";
+        assert_eq!(changes(f.world.streamed_log(), streamed), None, "{reset}");
+        assert_eq!(changes(f.world.written_log(), written), None, "{reset}");
+        let [streamed, written] = ends(&f);
+        assert_eq!(changes(f.world.streamed_log(), streamed), Some(Vec::new()));
 
         f.world.finish_loading();
-        let mut arrived = changes(&f, asked).expect("kept");
+        let mut arrived = changes(f.world.streamed_log(), streamed).expect("kept");
         arrived.sort_unstable();
         assert_eq!(arrived, ball([0, 0, 0], 2));
+        assert_eq!(changes(f.world.written_log(), written), Some(Vec::new()));
 
         // A batch is one entry a chunk, however its blocks are ordered.
-        let written = f.world.change_count();
+        let [streamed, written] = ends(&f);
         let mut batch: Vec<(WorldPos, BlockId)> = (0..10_000)
             .map(|i: i64| {
                 let (x, y, z) = (i % SIZE, i / (SIZE * SIZE), i / SIZE % SIZE);
@@ -2219,39 +2251,58 @@ mod tests {
             })
             .collect();
         f.world.set_blocks(&batch).expect("loaded");
-        assert_eq!(changes(&f, written), Some(vec![chunk(0, 0, 0)]));
+        let one = Some(vec![chunk(0, 0, 0)]);
+        assert_eq!(changes(f.world.written_log(), written), one);
         batch.truncate(2);
         batch.insert(1, (block_of(1, 0, 0), grass));
-        let written = f.world.change_count();
+        let [_, written] = ends(&f);
         f.world.set_blocks(&batch).expect("loaded");
         let both = vec![chunk(0, 0, 0), chunk(1, 0, 0)];
-        assert_eq!(changes(&f, written), Some(both));
+        assert_eq!(changes(f.world.written_log(), written), Some(both));
+        // A write is in the log of writes alone.
+        assert_eq!(changes(f.world.streamed_log(), streamed), Some(Vec::new()));
 
-        let left = f.world.change_count();
+        let [streamed, written] = ends(&f);
         f.load(stone, around(100, 0, 0, 1));
-        let entries = changes(&f, left).expect("kept");
+        let entries = changes(f.world.streamed_log(), streamed).expect("kept");
         for pos in ball([0, 0, 0], 2).into_iter().chain(ball([100, 0, 0], 2)) {
             assert!(entries.contains(&pos), "{pos:?}");
         }
+        assert_eq!(changes(f.world.written_log(), written), Some(Vec::new()));
     }
 
     #[test]
-    fn the_log_keeps_its_last_8192_entries() {
+    fn the_log_of_writes_keeps_its_last_8192_entries() {
         let mut f = Fixture::new();
         let stone = f.ids[2];
         f.load(stone, around(0, 0, 0, 0));
-        let start = f.world.change_count();
-        for i in 0..LOG_LENGTH {
+        let [_, start] = ends(&f);
+        for i in 0..WRITTEN_LOG_LENGTH {
             let id = [BlockId::AIR, stone][i % 2];
             f.world.set_block(block_of(0, 0, 0), id).expect("loaded");
         }
-        assert_eq!(changes(&f, start).expect("all kept").len(), LOG_LENGTH);
+        let written = |f: &Fixture, from| changes(f.world.written_log(), from);
+        assert_eq!(written(&f, start).expect("all kept").len(), 8192);
         f.world
             .set_block(block_of(0, 0, 0), BlockId::AIR)
             .expect("loaded");
-        assert_eq!(changes(&f, start), None);
-        assert_eq!(changes(&f, start + 1).expect("kept").len(), LOG_LENGTH);
-        assert_eq!(changes(&f, f.world.change_count()), Some(Vec::new()));
+        assert_eq!(written(&f, start), None);
+        assert_eq!(written(&f, start + 1).expect("kept").len(), 8192);
+        let end = f.world.written_log().end();
+        assert_eq!(written(&f, end), Some(Vec::new()));
+        assert_eq!(written(&f, end + 1), Some(Vec::new()), "no panic");
+    }
+
+    #[test]
+    fn the_log_of_streamed_chunks_keeps_its_last_32768_entries() {
+        let mut log = ChangeLog::new(STREAMED_LOG_LENGTH);
+        for i in 0..=32_768 {
+            log.push(chunk(i, 0, 0));
+        }
+        assert_eq!(changes(&log, 0), None);
+        let kept = changes(&log, 1).expect("kept");
+        assert_eq!(kept.len(), 32_768);
+        assert_eq!(kept[0], chunk(1, 0, 0));
     }
 
     /// Streams hills around a point that moves one chunk a tick.

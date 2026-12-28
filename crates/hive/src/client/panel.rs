@@ -45,8 +45,10 @@ pub(super) const WORLDGEN: Metric = Metric::new("worldgen");
 /// A timing: bringing the chunks' geometry up to the world, on this thread.
 pub(super) const CHUNKS: Metric = Metric::new("chunks");
 
-/// A gauge: the loaded chunks of a streamed world that wait to be unloaded
-/// (ADR 0044). Zero with no job in flight means that nothing is left to do.
+/// A gauge: what streaming has left to do in a streamed world besides its
+/// jobs (ADR 0044): the loaded chunks that wait to be unloaded, plus the
+/// entries of the log of streamed chunks the meshes have not looked at. Zero
+/// with no job in flight means that nothing is left to do.
 pub(super) const CHUNKS_WAITING: Metric = Metric::new("chunks.waiting");
 
 /// A gauge: the KiB, rounded up, of the blocks of the world's chunks on the

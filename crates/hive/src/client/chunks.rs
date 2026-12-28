@@ -19,6 +19,7 @@ mod streamed;
 use std::collections::BTreeMap;
 use std::mem;
 use std::sync::Arc;
+use std::time::Duration;
 
 use hive_diagnostics::{Metrics, Stopwatch};
 use hive_jobs::Jobs;
@@ -30,6 +31,10 @@ use self::streamed::Streamed;
 use super::drawing::{ChunkDrawing, ChunkSettings, is_large};
 use super::panel::{CHUNKS, MEMORY_BLOCKS_KIB, MEMORY_MESHES_KIB};
 use crate::CHUNK_SIZE;
+
+/// How long a frame of the window goes on looking at what streaming changed,
+/// once it has looked at its share (ADR 0044's 1 ms).
+pub(super) const CHANGE_TIME_PER_FRAME: Duration = Duration::from_millis(1);
 
 /// The versions a chunk was built from: its own, and for each of its six
 /// neighbours, in the order of [`Face::ALL`], that of the border which touches
@@ -158,6 +163,10 @@ pub(super) struct ChunkCache {
     last_version: u64,
     /// What is being meshed by jobs, for a world that streams.
     streamed: Streamed,
+    /// How long [`update`](Self::update) goes on looking at what streaming
+    /// changed once it has read its share; `None`, the default, reads all of
+    /// it and no clock, so that a picture does not depend on the machine.
+    change_time: Option<Duration>,
     /// The bytes of the world's blocks, and the world's version when they
     /// were summed; `None` before the first sum.
     block_bytes: Option<(u64, usize)>,
@@ -174,8 +183,16 @@ impl ChunkCache {
             look: 0,
             last_version: 0,
             streamed: Streamed::new(jobs),
+            change_time: None,
             block_bytes: None,
         }
+    }
+
+    /// Has [`update`](Self::update) spread what streaming changes over frames:
+    /// each reads a share of it, and goes on until `time` has passed (ADR
+    /// 0044). For a window, which has a next frame.
+    pub(super) fn limit_change_time(&mut self, time: Duration) {
+        self.change_time = Some(time);
     }
 
     /// Makes the table again if `world`'s registry was replaced since it was
