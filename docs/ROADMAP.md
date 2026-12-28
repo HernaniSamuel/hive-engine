@@ -272,17 +272,17 @@ comparison.
   *You see:* the same picture with far fewer triangles on the panel, and large rectangles in the wireframe; the mesher switched live; the GPU's time and the memory beside them.
 - [x] **M15 Packed mesh format.** A face of a chunk mesh takes 8 bytes instead of 152: one record a face, from which the vertex shader makes the four corners, as [Voxy](https://github.com/MCRcortex/voxy), a mod that shows Minecraft from afar, does; and one index buffer shared by every chunk, since all are made of quads. The old format is not kept to compare with: it would double the mesh, the shader and the pipelines (ADR 0042).
   *You see:* the same picture, with the memory of the meshes on the panel about 19 times smaller.
+- [ ] **M16 Web Workers.** On the web, chunks are generated and meshed in Web Workers, by copies of the program that get each job as bytes (ADR 0043), instead of on the frame's thread; measured by a benchmark that runs in the browser. Before biomes, which make generation dearer.
+  *You see:* the terrain fills in sooner in a browser, and flying costs a frame less, most of all on a slow computer; the workers switched off and on live; the benchmark's report in the page.
 
 Not numbered yet, in the order suggested today; each gets its number when it is
 chosen:
 
-- Generation and meshing off the frame's thread on the web, in Web Workers
-  behind the interface of `hive-jobs` (ADR 0020); today they share it with the
-  drawing. It starts with a benchmark that runs in a browser, since today's is
-  desktop only. Its planner researches what shared memory asks of the toolchain
-  and of the server that hosts the page, against copying chunks to workers that
-  share nothing. Before biomes, which make generation dearer. *You see:* the
-  recorded flight in a browser with no frame spikes above budget
+- Chunks that arrive cost the frame less: storing them and listing those to mesh
+  is done on the frame's thread, all at once when the camera enters another
+  chunk. In a browser slowed 4 times it holds the slowest frames, about 15 ms at
+  the 99th percentile, with M16's workers or without (its plan's prototype).
+  *You see:* the recorded flight in a slowed browser with no such bars
 - Mass edits: a game or mod changes a whole region with one small order through
   the Game API (a shape, what to write, which blocks to spare) instead of a list
   of blocks, and the engine carries it out: a nuclear bomb as easy to ask for as
