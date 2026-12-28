@@ -74,6 +74,7 @@ mod debug;
 mod devices;
 mod drawing;
 mod history;
+mod jobs;
 mod map;
 mod modules;
 mod panel;

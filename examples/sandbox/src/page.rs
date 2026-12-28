@@ -9,7 +9,8 @@
 //! The address `?benchmark` flies the recorded flight and shows its report in
 //! the page instead of opening the window (`hive::benchmark_served`), over no
 //! save. Only with it are these read: `heavy`, the terrain at its longest view
-//! distance and most octaves, and `ticks=<n>`, the ticks flown after the hold.
+//! distance and most octaves, `ticks=<n>`, the ticks flown after the hold, and
+//! `workers=0`, which keeps every job on the page's thread.
 
 use std::time::Duration;
 
@@ -50,7 +51,7 @@ struct Measured {
 
 /// The measured run that the words of the address ask for, which `word` reads;
 /// `None` without `benchmark`. A `ticks` that is not a whole number above zero
-/// is the default.
+/// is the default, and only `workers=0` turns the web workers off.
 fn measured(word: impl Fn(&str) -> Option<String>) -> Option<Measured> {
     word("benchmark")?;
     let ticks = word("ticks")
@@ -72,6 +73,7 @@ fn measured(word: impl Fn(&str) -> Option<String>) -> Option<Measured> {
         budget: BENCHMARK_BUDGET,
         frustum_culling: FrustumCulling::On,
         chunk_drawing: ChunkDrawing::default(),
+        workers: word("workers").as_deref() != Some("0"),
     };
     Some(Measured { options, benchmark })
 }
@@ -154,6 +156,19 @@ mod tests {
         assert_eq!(ticks("1800"), 1800);
         for wrong in ["", "0", "-4", "ten", "1.5"] {
             assert_eq!(ticks(wrong), 300, "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn only_workers_of_zero_keeps_the_jobs_on_the_page() {
+        let workers = |words: &[(&str, &str)]| measured_at(words).benchmark.workers;
+        assert!(workers(&[("benchmark", "")]));
+        assert!(!workers(&[("benchmark", ""), ("workers", "0")]));
+        for other in ["", "1", "4", "off"] {
+            assert!(
+                workers(&[("benchmark", ""), ("workers", other)]),
+                "{other:?}"
+            );
         }
     }
 

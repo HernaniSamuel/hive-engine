@@ -19,8 +19,8 @@ use super::history::FrameHistory;
 use super::map::{self, ChunkMap};
 use super::modules::GameStatus;
 use super::panel::{
-    self, FRAME, FRAME_WORK, JOBS_MESSAGES, PanelData, ReloadFailure, SIM_TICKS, SavePanel, UI,
-    WORLDGEN, WORLDGEN_CHUNKS,
+    self, FRAME, FRAME_WORK, JOBS_MESSAGES, JOBS_THREADS, PanelData, ReloadFailure, SIM_TICKS,
+    SavePanel, UI, WORLDGEN, WORLDGEN_CHUNKS,
 };
 use crate::{ParamId, Program, Runner, TickRate};
 
@@ -76,6 +76,12 @@ pub(super) fn record_worldgen_time(metrics: &mut Metrics, before: Duration, tota
     if !taken.is_zero() {
         metrics.record(WORLDGEN, taken);
     }
+}
+
+/// Sets the gauge `jobs.threads` for the open frame: the threads, or on the web
+/// the workers, that take jobs now (`Jobs::threads`).
+pub(super) fn record_job_threads(metrics: &mut Metrics, threads: usize) {
+    metrics.gauge(JOBS_THREADS, threads as u64);
 }
 
 /// Records `jobs.messages` for the open frame: the time taken by the workers'
@@ -661,6 +667,19 @@ mod tests {
         metrics.end_frame(Instant::now());
         let timing = metrics.timing(JOBS_MESSAGES).expect("recorded");
         assert_eq!((timing.frames, timing.max), (1, Duration::from_millis(2)));
+    }
+
+    #[test]
+    fn the_threads_are_a_gauge_of_every_frame_zero_included() {
+        let mut metrics = Metrics::new();
+        for threads in [4, 0] {
+            record_job_threads(&mut metrics, threads);
+            metrics.end_frame(Instant::now());
+            let gauge = metrics
+                .last_frame_gauges()
+                .find(|&(metric, _)| metric == JOBS_THREADS);
+            assert_eq!(gauge.map(|(_, value)| value), Some(threads as u64));
+        }
     }
 
     #[test]

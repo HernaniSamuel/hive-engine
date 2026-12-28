@@ -100,6 +100,11 @@ so that flying out of that view shows that nothing was drawn behind or beside
 it. The metrics `render.chunks` and `render.chunks_culled` count the chunks
 drawn and left out.
 
+In a browser, chunks are generated and meshed in Web Workers. The panel's
+`jobs` group, shown only there, has `web workers`, which moves that work back to
+the page's thread and on again while you play, and the line `jobs.threads` says
+how many threads or workers take jobs.
+
 The game saves itself, every 5 s (the `interval (s)` of the panel's `save`
 group, 1 to 60), when the window is minimized or the tab hidden, and when it
 closes; the line under the slider says when it last did, or in red why it could
@@ -192,7 +197,7 @@ node scripts/web-benchmark.mjs --picture page.png     # the page after 10 s, wit
 ```
 
 The words after the script are those of the address (`benchmark`, `heavy`,
-`ticks=<n>`, `workers=0`, which does nothing until the web has workers).
+`ticks=<n>`, `workers=0`, which keeps every job on the page's thread).
 `--slowed <n>` is the browser's throttling of the page's thread,
 `--forbid-workers` serves the page with `Content-Security-Policy: worker-src
 'none'`, and `--picture <file>` takes the page as it is 10 s after it opens,

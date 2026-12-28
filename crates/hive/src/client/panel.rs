@@ -58,6 +58,10 @@ pub(super) const MEMORY_MESHES_KIB: Metric = Metric::new("memory.meshes_kib");
 /// workers.
 pub(super) const JOBS: Metric = Metric::new("jobs");
 
+/// A gauge: the worker threads of the pool, on the web the workers taking jobs
+/// (`Jobs::threads`).
+pub(super) const JOBS_THREADS: Metric = Metric::new("jobs.threads");
+
 /// A timing: what receiving the web workers' answers cost this thread between
 /// the frame before and this one, in the frames that had any
 /// (`Jobs::take_message_time`). It is in no other timing, `frame.work`

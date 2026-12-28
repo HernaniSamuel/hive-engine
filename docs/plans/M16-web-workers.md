@@ -382,10 +382,38 @@ Dependencies: none new to the workspace. `hive-jobs` takes `js-sys`, `wasm-bindg
     4.58 / 3.01 s. Work p99: 6.4 to 2.4, 14.6 to 11.5, 8.7 to 4.6 and 22.7 to 22.4 ms.
 
 ## 6. feat(hive): show and switch the web's workers
-- Status: todo
+- Status: done
 - Changes: `hive` (`app.rs`, `panel.rs`, `debug.rs`, `benchmark.rs`), `sandbox` (`page.rs`:
   `workers=0`), README; ARCHITECTURE.md.
 - Tests: the group is there on the web only; the toggle reaches the pool; `App::measure` takes
   `Benchmark::workers`.
 - Benchmark: the table of "Done when", in the commit body, with the memory of a page with and
   without workers as the browser's task manager gives it.
+- Decisions:
+  - `JobSettings` has a module of its own, `client/jobs.rs`, as each group lives beside what it
+    changes and `hive-jobs` does not know the panel. "On the web only" is `JobSettings::group(web)`,
+    so that desktop tests both answers. The group goes after `audio`, before `save`.
+  - It is not under `Tuning` nor in `settle`: it holds no `Setting`.
+  - "The toggle reaches the pool" is tested through `JobSettings::apply`, which takes what tells
+    the pool: `Jobs::set_workers` does nothing on native and has no getter, and the step does
+    not change `hive-jobs`. The one line that passes it the pool is seen in a browser only.
+  - `apply` runs every frame, after the panel and before the frame's jobs (`App::run_jobs`, a
+    method of its own because `redraw` was at clippy's line limit), so a click acts in its frame.
+  - `jobs.threads` is set at the start of every frame, on both platforms, also when 0: a
+    report's average of 0 is then the proof that no worker took a job. A screenshot sets it too
+    (the panel shows the desktop's threads, 8 on the development machine), with no group `jobs`.
+    After a click on the switch the gauge follows in the next frame.
+  - `BenchmarkRun` holds a `JobSettings`, not a `bool` (clippy allows three in a struct).
+  - Any `workers` but `0` leaves the workers on. Desktop's benchmark says `true`, which does
+    nothing there.
+  - With `workers=0` or the switch off the workers are still made by the first portable job, and
+    stay idle with their memory, as `set_workers` of step 5 says. A page's memory without
+    workers is therefore to be taken with `--forbid-workers` or its policy, not with `workers=0`.
+  - The table of "Done when", headless Brave, development machine, medians of three runs each
+    taken in turns, `workers=0` to 4 workers, work p95 / page mean / loaded: as is 4.1 / 0.79 /
+    1.10 to 0.9 / 0.64 / 1.02 s; slowed 9.5 / 3.52 / 4.02 to 4.2 / 2.83 / 1.28 s; heavy 5.8 /
+    1.38 / 2.72 to 2.2 / 1.09 / 2.47 s; heavy and slowed 12.8 / 7.59 / 9.10 to 9.7 / 4.65 /
+    3.20 s. Every target is met. Work p99: 6.4 to 2.6, 14.9 to 11.9, 8.6 to 4.5 and 23.0 to
+    23.7 ms. `workers=0` is within 7 % of step 2's figures (in step 5's decisions).
+  - `--forbid-workers`: `jobs.threads` 0, `loaded` 1.15 s. Desktop flight: mean 0.44 ms, 99th
+    percentile 0.73 ms.

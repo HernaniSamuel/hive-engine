@@ -27,7 +27,7 @@ use super::audio::Audio;
 use super::bodies::{PhysicsSettings, outline_boxes};
 use super::chunks::ChunkCache;
 use super::debug::{
-    DebugPanel, Failed, FrameTimer, PanelFrame, Shown, record_chunks_generated,
+    DebugPanel, Failed, FrameTimer, PanelFrame, Shown, record_chunks_generated, record_job_threads,
     record_worldgen_time,
 };
 use super::drawing::{ChunkDrawing, ChunkSettings};
@@ -330,6 +330,7 @@ pub fn screenshot<P: Program>(game: P, spec: &Screenshot) -> Result<Image, Scree
     tuning.follow(runner.world());
     for render in 0..renders {
         timer.begin(&mut metrics, Instant::now());
+        record_job_threads(&mut metrics, runner.jobs().threads());
         let stopwatch = Stopwatch::start();
         runner.present(&mut frame);
         metrics.record(PRESENT, stopwatch.elapsed());
@@ -456,6 +457,7 @@ fn run_ticks<P: Program>(
 ) {
     for _ in 0..spec.ticks {
         timer.begin(metrics, Instant::now());
+        record_job_threads(metrics, runner.jobs().threads());
         let generated = runner.world().chunks_generated();
         let job_time = runner.world().job_time();
         let stopwatch = Stopwatch::start();

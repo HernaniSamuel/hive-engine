@@ -24,6 +24,7 @@ use hive_platform::window::show_report;
 use hive_render::{FrustumCulling, RenderSettings};
 
 use super::drawing::ChunkSettings;
+use super::jobs::JobSettings;
 use super::panel::{FRAME, FRAME_WORK, JOBS_IN_FLIGHT};
 use super::{ChunkDrawing, Config, Mode, RunError, fatal, start};
 use crate::{Game, Tick, TickRate};
@@ -62,6 +63,10 @@ pub struct Benchmark {
     /// one with another. A large or streamed world draws `cubes` and `naive`
     /// as `greedy`, as the panel's choice does.
     pub chunk_drawing: ChunkDrawing,
+    /// Whether the web's workers take jobs (ADR 0043): what a page run with
+    /// `false` measures against one with `true`. Nothing on native, whose
+    /// threads always run.
+    pub workers: bool,
 }
 
 /// The frame times of a [`benchmark`], counted after its skipped ticks, and
@@ -364,6 +369,8 @@ pub(super) struct BenchmarkRun {
     budget: Duration,
     frustum_culling: FrustumCulling,
     chunk_drawing: ChunkDrawing,
+    /// Whether the workers take jobs, as the app is to hold it.
+    job_settings: JobSettings,
     /// Where the last frame started and the ticks run when it was drawn.
     previous: Option<(Instant, Tick)>,
     frames: Vec<SlowFrame>,
@@ -391,6 +398,9 @@ impl BenchmarkRun {
             budget: benchmark.budget,
             frustum_culling: benchmark.frustum_culling,
             chunk_drawing: benchmark.chunk_drawing,
+            job_settings: JobSettings {
+                web_workers: benchmark.workers,
+            },
             previous: None,
             frames: Vec::new(),
             totals: Totals::default(),
@@ -412,6 +422,11 @@ impl BenchmarkRun {
     pub(super) fn set_render_settings(&self, settings: &mut RenderSettings) {
         settings.vsync = false;
         settings.frustum_culling = self.frustum_culling;
+    }
+
+    /// The settings of jobs the run is measured with: the benchmark's workers.
+    pub(super) fn job_settings(&self) -> JobSettings {
+        self.job_settings
     }
 
     /// The settings of the chunks the run is measured with: the benchmark's
@@ -599,6 +614,7 @@ mod tests {
             budget: ms(10),
             frustum_culling: FrustumCulling::On,
             chunk_drawing: ChunkDrawing::default(),
+            workers: true,
         }
     }
 
@@ -631,6 +647,17 @@ mod tests {
                 ..spec(0, 1)
             });
             assert_eq!(run.chunk_settings(), ChunkSettings::drawing(drawing));
+        }
+    }
+
+    #[test]
+    fn a_run_has_the_workers_as_asked() {
+        for workers in [false, true] {
+            let run = BenchmarkRun::new(&Benchmark {
+                workers,
+                ..spec(0, 1)
+            });
+            assert_eq!(run.job_settings().web_workers, workers);
         }
     }
 

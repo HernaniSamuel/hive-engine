@@ -113,7 +113,8 @@ Each is defined (in code, with docs) by the milestone listed.
    (the logical processors less 2, between 1 and 4); `run_pending` sends them
    up to 16 jobs each, in one buffer a message, and runs on the page's thread
    what none will take: closures, or every job while no worker is ready or
-   after `set_workers(false)`. `finish` runs on the page. `Jobs::threads` is
+   after `set_workers(false)`, which the panel's `web workers` switch and the
+   benchmark's `workers=0` call. `finish` runs on the page. `Jobs::threads` is
    the workers taking jobs, and `take_message_time` what receiving their
    answers cost the page's thread. Workers are never required: one that cannot
    start or fails is dropped and its jobs return to the queue, `wait_next`
@@ -928,7 +929,10 @@ A changed parameter reaches the game through
 (`client/history.rs`, `FrameHistory`), a bar each, with the frame budget as a
 line: the budget of the metric `frame`, 16.7 ms by default, in the settings
 group `frame` (`FrameSettings`). A bar more than 1 ms over it is red, since
-vsync at 60 Hz varies around the budget itself. The panel scrolls when it is
+vsync at 60 Hz varies around the budget itself. On the web alone there is the
+settings group `jobs` (`client/jobs.rs`, `JobSettings`), whose toggle
+`web workers` is applied with `Jobs::set_workers` before the frame's jobs are
+run; it is no `Setting` of the Game API. The panel scrolls when it is
 taller than the window. For a streamed world a second window, in the top-right
 corner and shown and hidden with the panel, maps the chunks within `radius + 2`
 of the centre on two planes through it, one above the other: seen from above (x
@@ -939,7 +943,8 @@ with a dot on those that hold edits and an outline on the centre's. The panel
 reads it while it runs, so its cost counts in `ui`. The loop
 records its own metrics (`frame`,
 `frame.work`, `sim`, `sim.ticks`, `worldgen.chunks`, `worldgen`, `chunks`,
-`jobs`, `jobs.in_flight`, `jobs.messages`, `present`, `ui`, `render`, `save`)
+`jobs`, `jobs.in_flight`, `jobs.threads`, `jobs.messages`, `present`, `ui`,
+`render`, `save`)
 with `hive_diagnostics::Metrics`, and a screenshot records its ticks the same
 way.
 
@@ -948,7 +953,8 @@ only; `client/benchmark.rs`) is the window loop of `run` with vsync, hot reload
 and the panel off and no keyboard or mouse input to the game, with the frustum
 culling of `Benchmark::frustum_culling` (`Off` gives the run to measure the
 culling against) and the chunks drawn as `Benchmark::chunk_drawing`
-(`CullingMesh` gives the run to measure the greedy mesher against), in a window
+(`CullingMesh` gives the run to measure the greedy mesher against) and the web's
+workers on or off as `Benchmark::workers` (nothing on native), in a window
 without decorations of `size` physical pixels. It closes by itself after
 `skip_ticks + ticks` ticks and returns a `BenchmarkReport` of the frames drawn
 after the skipped ticks (a frame's time is the gap to the next redraw): mean,

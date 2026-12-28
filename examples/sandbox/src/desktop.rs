@@ -408,6 +408,7 @@ pub(crate) fn benchmark_of(
         budget: BENCHMARK_BUDGET,
         frustum_culling: culling,
         chunk_drawing: drawing,
+        workers: true,
     }
 }
 

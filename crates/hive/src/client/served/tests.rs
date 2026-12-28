@@ -220,6 +220,7 @@ fn benchmark_served_is_for_pages_only() {
         budget: Duration::from_millis(16),
         frustum_culling: crate::FrustumCulling::On,
         chunk_drawing: crate::ChunkDrawing::default(),
+        workers: true,
     };
     let result = benchmark_served(served, Options::new(), &benchmark);
     assert!(matches!(result, Err(RunError::Unsupported)), "{result:?}");
