@@ -102,8 +102,8 @@ drawn and left out.
 
 In a browser, chunks are generated and meshed in Web Workers. The panel's
 `jobs` group, shown only there, has `web workers`, which moves that work back to
-the page's thread and on again while you play, and the line `jobs.threads` says
-how many threads or workers take jobs.
+the page's thread and on again while you play. On every platform, the panel's
+line `jobs.threads` says how many threads or workers take jobs.
 
 The game saves itself, every 5 s (the `interval (s)` of the panel's `save`
 group, 1 to 60), when the window is minimized or the tab hidden, and when it
@@ -185,7 +185,11 @@ it, `&heavy` takes the view distance and the octaves to their maxima (16 and
 serves the page that `trunk build` made, opens it in an installed Chromium
 browser (Brave, Chrome or Edge, or the program that `BROWSER` names) with a
 profile of its own, at 1920×1080 and a scale of 1, and prints the report. It
-needs a GPU and Node 22. From the repository root:
+needs a GPU and Node 22. It tells the page the machine's own number of
+processors, which Brave otherwise makes up for each profile: a player's Brave
+may therefore start fewer workers, which `jobs.threads` shows. From the
+repository root, with Trunk installed (the paragraph on the web build, below,
+says how):
 
 ```sh
 trunk -C examples/sandbox build --release

@@ -1,8 +1,9 @@
 // Measures the sandbox's web page in a browser. It serves the page that
 // `trunk -C examples/sandbox build --release` made, opens it in an installed
 // Chromium browser (`BROWSER`, or the usual places) without a window and with a
-// profile of its own, which it deletes, at 1920x1080 and a scale of 1, and
-// prints the report the page writes (`hive::benchmark_served`).
+// profile of its own, which it deletes, at 1920x1080 and a scale of 1, with the
+// machine's number of processors, and prints the report the page writes
+// (`hive::benchmark_served`).
 //
 //   node scripts/web-benchmark.mjs [benchmark] [heavy] [ticks=<n>] [workers=0]
 //       [--slowed <n>] [--forbid-workers] [--picture <file>]
@@ -241,6 +242,12 @@ async function measure(browser, url, request) {
     height: HEIGHT,
     deviceScaleFactor: 1,
     mobile: false,
+  });
+  // Brave tells each new profile a number of processors of its own making,
+  // against tracking, and the page starts its workers by it: a run would now
+  // and then have 2 or 3 of them.
+  await send("Emulation.setHardwareConcurrencyOverride", {
+    hardwareConcurrency: os.availableParallelism(),
   });
   if (request.slowed > 1) {
     await send("Emulation.setCPUThrottlingRate", { rate: request.slowed });

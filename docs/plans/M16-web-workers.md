@@ -417,3 +417,10 @@ Dependencies: none new to the workspace. `hive-jobs` takes `js-sys`, `wasm-bindg
     23.7 ms. `workers=0` is within 7 % of step 2's figures (in step 5's decisions).
   - `--forbid-workers`: `jobs.threads` 0, `loaded` 1.15 s. Desktop flight: mean 0.44 ms, 99th
     percentile 0.73 ms.
+  - A page's memory was measured as its process's private bytes, as Windows tells them, not read
+    from the browser's task manager as the step says: a script reads the first. Medians of three
+    runs, 8.5 s after the start, without workers (`--forbid-workers`) and with them: 127 and
+    241 MB as is, 159 and 346 MB heavy.
+  - Brave tells each new profile a number of processors of its own making, against tracking: 4
+    to 16 in 24 profiles of the development machine, which has 16. So some of the measured runs
+    had 2 or 3 workers, not 4; a run's report says so in `jobs.threads`.
