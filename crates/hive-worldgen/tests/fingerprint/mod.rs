@@ -150,8 +150,9 @@ pub(crate) const CASES: &[Case] = {
 };
 
 impl Case {
-    /// The case's chunk, and the id its settings give the surface and rock.
-    pub(crate) fn generate(&self) -> (ChunkBlocks, BlockId, BlockId) {
+    /// What the case generates: the definition and the chunk's position, and
+    /// the id its settings give the surface and rock.
+    pub(crate) fn request(&self) -> (WorldGenDef, ChunkPos, BlockId, BlockId) {
         // The ids are 1, 2 and 3: a registry gives them in declaration order.
         let mut builder = RegistryBuilder::new();
         let [surface, soil, rock] = ["test:grass", "test:dirt", "test:stone"].map(|name| {
@@ -163,7 +164,7 @@ impl Case {
             builder.register(name, properties).expect("a new name")
         });
         let settings = &self.settings;
-        let generator = Generator::new(&WorldGenDef {
+        let def = WorldGenDef {
             seed: self.seed,
             terrain: TerrainDef {
                 base_height: settings.base_height,
@@ -176,11 +177,17 @@ impl Case {
                 soil,
                 rock,
             },
-        });
+        };
         let [x, y, z] = self.chunk;
         let pos = ChunkPos::new(x, y, z).expect("a case's chunk is in range");
+        (def, pos, surface, rock)
+    }
+
+    /// The case's chunk, and the id its settings give the surface and rock.
+    pub(crate) fn generate(&self) -> (ChunkBlocks, BlockId, BlockId) {
+        let (def, pos, surface, rock) = self.request();
         let mut blocks = ChunkBlocks::new();
-        generator.generate(pos, &mut blocks);
+        Generator::new(&def).generate(pos, &mut blocks);
         (blocks, surface, rock)
     }
 }

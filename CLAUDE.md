@@ -44,12 +44,14 @@ with `-D warnings`, the `headless` gate (`hive` without its `client` feature
 builds and pulls in neither winit nor wgpu: ADR 0004), the tests, the
 `worldgen-wasm` gate (`hive-worldgen`'s determinism cases, built for
 `wasm32-unknown-unknown` in release, give the same chunk hashes as on native:
-ADR 0019), and rustdoc with `-D warnings`. From M1 on the tests need a GPU or a
+ADR 0019), the `mesh-wasm` gate (`hive-mesh`'s meshers, run from bytes in Node
+in a module whose every import throws, give the meshes they give in place: ADR
+0043), and rustdoc with `-D warnings`. From M1 on the tests need a GPU or a
 software adapter (WARP on Windows, lavapipe on Linux); on a machine with
-neither, `cargo test` fails by design. `cargo test` and `worldgen-wasm` need
-Node, 18 or later, on `PATH`. Run commands in
-the foreground: a hook refuses background commands and `Monitor`, and another
-holds the implementer until the gate passes (`.claude/settings.json`).
+neither, `cargo test` fails by design. `cargo test`, `worldgen-wasm` and
+`mesh-wasm` need Node, 18 or later, on `PATH`. Run commands in the foreground: a
+hook refuses background commands and `Monitor`, and another holds the
+implementer until the gate passes (`.claude/settings.json`).
 
 ## Seeing the result
 

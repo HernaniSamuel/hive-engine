@@ -104,9 +104,38 @@ fn chunk_pos(x: i64, y: i64, z: i64) -> ChunkPos {
 fn mesh_of(mesher: &dyn Mesher, f: &Fixture, pos: ChunkPos) -> ChunkMesh {
     let view = ChunkView::new(&f.world, &f.table, pos).expect("the chunk exists");
     assert_greedy_is_culling(&view);
+    assert_survives_bytes(&f.world, &f.table, pos);
     let mut mesh = ChunkMesh::new();
     mesher.mesh(&view, &mut mesh);
     mesh
+}
+
+/// Checks that the chunk at `pos`, sent as bytes to whoever meshes it and the
+/// mesh sent back, gives the mesh that meshing it in place gives (ADR 0043).
+/// Both meshers of a streamed world, so that every chunk of the suite is one of
+/// this check's.
+fn assert_survives_bytes(world: &World, table: &BlockTable, pos: ChunkPos) {
+    let snapshot = ChunkSnapshot::new(world, Arc::new(table.clone()), pos).unwrap();
+    let mut bytes = Vec::new();
+    snapshot.encode(&mut bytes);
+    let mut rest = bytes.as_slice();
+    let decoded = ChunkSnapshot::decode(&mut rest);
+    assert!(rest.is_empty(), "bytes left over");
+    assert_eq!(
+        decoded.view().is_buried(),
+        snapshot.view().is_buried(),
+        "{pos:?}"
+    );
+    for mesher in [&CullingMesher as &dyn Mesher, &BinaryGreedyMesher] {
+        let [mut in_place, mut sent] = [ChunkMesh::new(), ChunkMesh::new()];
+        mesher.mesh(&snapshot.view(), &mut in_place);
+        mesher.mesh(&decoded.view(), &mut sent);
+        let mut bytes = Vec::new();
+        sent.encode(&mut bytes);
+        let back = ChunkMesh::decode(&mut bytes.as_slice());
+        // Not `assert_eq!`: it would print thousands of quads.
+        assert!(back == in_place, "{} at {pos:?}", mesher.name());
+    }
 }
 
 /// Fills the whole chunk at `pos` with `id`.
@@ -643,6 +672,7 @@ fn an_id_the_table_lacks_does_not_hide_a_face() {
     let view = ChunkView::new(&f.world, &empty, chunk_pos(0, 0, 0)).unwrap();
     let mut mesh = ChunkMesh::new();
     assert_greedy_is_culling(&view);
+    assert_survives_bytes(&f.world, &empty, chunk_pos(0, 0, 0));
     CullingMesher.mesh(&view, &mut mesh);
     assert_eq!(mesh.quad_count(), 3 * 6);
     // And it is magenta, like the table says.
@@ -715,10 +745,12 @@ fn each_face_carries_its_own_texture_and_an_untextured_block_none() {
         }
     }
     assert_greedy_is_culling(&view);
+    assert_survives_bytes(&world, &table, chunk_pos(0, 0, 0));
     // A table that does not know the ids gives no texture through a mesher.
     let empty = BlockTable::new(&RegistryBuilder::new().build());
     let view = ChunkView::new(&world, &empty, chunk_pos(0, 0, 0)).unwrap();
     assert_greedy_is_culling(&view);
+    assert_survives_bytes(&world, &empty, chunk_pos(0, 0, 0));
     for mesher in meshers() {
         let mut mesh = ChunkMesh::new();
         mesher.mesh(&view, &mut mesh);
@@ -1298,6 +1330,7 @@ fn greedy_merges_colors_that_round_alike() {
     let table = BlockTable::new(world.registry());
     let view = ChunkView::new(&world, &table, chunk_pos(0, 0, 0)).unwrap();
     assert_greedy_is_culling(&view);
+    assert_survives_bytes(&world, &table, chunk_pos(0, 0, 0));
     let mut mesh = ChunkMesh::new();
     BinaryGreedyMesher.mesh(&view, &mut mesh);
     assert_eq!(top_spans(&mesh), [(1.0, 3.0), (3.0, 4.0)]);
@@ -1350,6 +1383,7 @@ fn greedy_merges_an_unknown_id_with_plain_magenta_and_nothing_else() {
     world.set_blocks(&edits).unwrap();
     let view = ChunkView::new(&world, &table, chunk_pos(0, 0, 0)).unwrap();
     assert_greedy_is_culling(&view);
+    assert_survives_bytes(&world, &table, chunk_pos(0, 0, 0));
     let mut mesh = ChunkMesh::new();
     BinaryGreedyMesher.mesh(&view, &mut mesh);
     // Along x: the two other known blocks apart, then the two unknown ones and

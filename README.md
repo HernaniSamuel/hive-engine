@@ -14,9 +14,10 @@ own voice, on desktop and in the browser. See
 Windows, lavapipe on Linux); without one the tests fail by design.
 
 `cargo test` and the quality gate also need [Node](https://nodejs.org) 18 or
-later on `PATH`: tests run what hosts game modules in a browser, and the
+later on `PATH`: tests run what hosts game modules in a browser, the
 `worldgen-wasm` gate runs the world generator compiled to WebAssembly and
-compares its chunks with native's.
+compares its chunks with native's, and `mesh-wasm` runs the meshers there on a
+chunk sent as bytes, as a Web Worker gets it.
 
 On Linux, building needs the ALSA headers and `pkg-config`, for the sound
 output (`sudo apt install libasound2-dev pkg-config` on Debian and Ubuntu).

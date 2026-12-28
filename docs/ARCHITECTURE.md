@@ -88,7 +88,10 @@ Each is defined (in code, with docs) by the milestone listed.
    single block is stored as that one id (M8b): `Chunk::uniform` tells which,
    and `ChunkBlocks::compact` makes blocks written one by one take that form, as
    generation does; a write by position of another block expands it and never
-   compacts, and equality compares blocks, not forms. No system reads chunk
+   compacts, and equality compares blocks, not forms. A chunk, a whole one or
+   one border of it, and a block id turn into bytes and back to reach another
+   copy of the program (M16, ADR 0043): bare ids, for one running program,
+   never a format. No system reads chunk
    storage directly, so the storage format can change (one id or a flat array →
    palette → octree) freely.
 2. **Jobs** (`hive-jobs`, M7). Heavy work (generation, meshing, light
@@ -102,7 +105,13 @@ Each is defined (in code, with docs) by the milestone listed.
    in another copy of the program (ADR 0043). A group takes it with
    `submit_portable` and a `finish`, which adds to the output what need not
    travel. No such copy exists yet: it runs as a closure does, `finish` after
-   it, and no byte is made.
+   it, and no byte is made. `hive`'s generation and meshing are such jobs
+   (`GenerateChunk` in `streaming.rs`, `MeshChunk` in
+   `client/chunks/streamed.rs`); the encodings lie with the data they read
+   (`hive-world`, `WorldGenDef` in `hive-worldgen`, `ChunkSnapshot` and
+   `ChunkMesh` in `hive-mesh`), and the gate `mesh-wasm` meshes from bytes in
+   WebAssembly with every import throwing. Decoding a saved edit stays a
+   closure.
 3. **Render graph** (`hive-render`, phase 3; a fixed pass list until then).
    Every visual feature is a pass that declares what it reads and writes. A
    feature can be turned off, replaced or measured on its own.
@@ -1068,7 +1077,9 @@ run their tests under Miri.
   (a chunk, its six neighbours and a `BlockTable`) into a `ChunkMesh`;
   `NaiveMesher`, `CullingMesher` and `BinaryGreedyMesher` implement it, and
   the shared test suite
-  is `crates/hive-mesh/tests/meshers.rs`.
+  is `crates/hive-mesh/tests/meshers.rs`. The gate `mesh-wasm`
+  (`scripts/wasm-mesh-cases.mjs`, `examples/mesh_cases.rs`) runs them from
+  bytes in WebAssembly.
 - `hive_worldgen::Generator` (`crates/hive-worldgen/src/generator.rs`): runs
   named `Stage`s over one chunk, each with seeds of its own (ADR 0019).
   `Generator::new` takes a `WorldGenDef` (ADR 0025) and runs the terrain stage

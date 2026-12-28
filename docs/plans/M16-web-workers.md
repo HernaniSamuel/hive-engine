@@ -271,7 +271,7 @@ Dependencies: none new to the workspace. `hive-jobs` takes `js-sys`, `wasm-bindg
     With the first one, every item of #22 is done.
 
 ## 4. feat(hive): make generation and meshing portable
-- Status: todo
+- Status: done
 - Changes: `hive-world`, `hive-worldgen`, `hive-mesh` (and an example, `mesh_cases`), `hive`
   (`streaming.rs`, `streamed.rs`), `check.sh` (the gate, and `clippy-wasm` names the example)
   and a script beside `wasm-fingerprint.mjs`, CLAUDE.md (the gate); ARCHITECTURE.md (contract
@@ -284,6 +284,40 @@ Dependencies: none new to the workspace. `hive-jobs` takes `js-sys`, `wasm-bindg
   import throws, and compares with running them in place. Generation is covered already:
   `worldgen-wasm` loads a module that has no import at all.
 - Benchmark: the desktop's flight, one run before and after.
+- Decisions:
+  - Every `decode` of the data crates takes `&mut &[u8]` and moves it past what it read, so
+    that one encoding sits inside another; `ChunkMesh` has its record count first for the same
+    reason. Bytes that are too short or wrong panic, as `PortableJob::decode` allows.
+  - `ChunkBlocks` is encoded as a tag byte and then: one id (stored as one block), all 32 768
+    in storage order (an array, even of equal ids, so the form survives), or a face's index
+    and its 1024 ids. `Chunk::decode` reads all three, through `ChunkBlocks::decode`.
+  - A decoded `Chunk` has version 0 and border versions 0 whatever it holds: no mesher reads
+    them, and no world takes a `Chunk`, so it cannot enter one.
+  - `ChunkSnapshot` is the chunk, then per face a byte "there is a neighbour" and the border
+    of the face's opposite, then the table. The table is the block count and, per block, a
+    byte "opaque" and the two words of its six looks; the colors are derived again, as
+    `BlockTable::new` derives them.
+  - `MeshChunk` sends its drawing as one byte, `ChunkDrawing::index`.
+  - `GenerateChunk::run` shares the request's `Generator`; `decode` makes one a job (a box of
+    one stage: nothing next to the 32 768 blocks). A saved edit stays a closure, and both
+    paths build `Generated` with one closure.
+  - `BlockId::from_bits` is public, so the invariant "only a registry makes a `BlockId`" now
+    says only a registry gives a new one. A forged id is refused by `World`'s writes.
+  - The determinism cases are compiled into `hive`'s tests by `#[path]`, as the wasm example
+    does; `Case::request` was split out of `Case::generate`. No hash changed.
+  - The cases of `tests/meshers.rs` go through bytes in a helper beside the greedy check
+    (`assert_survives_bytes`), for the culling and greedy meshers, the two of a streamed
+    world.
+  - `mesh_cases` has chunks of its own: five arrangements (mixed, one block, missing and
+    buried) times the two meshers. The script fails on an import that is no function, on no
+    case and when every mesh is empty. `check.sh` shares one shell function between
+    `worldgen-wasm` and `mesh-wasm`.
+  - README's line on what Node is for names the new gate.
+  - Desktop flight, RTX 3060, runs taken in turns of the commit before and this one: mean 0.44
+    and 0.44 ms, 99th percentile 0.76 and 0.76 ms, work 95th 0.50 and 0.49 ms, loaded 1.19 and
+    1.19 s. A first run before the change, taken alone, gave 0.43, 0.60, 0.44 and 1.18, and
+    two more after it gave 99th percentiles of 0.76 and 0.74: the machine's state moves the
+    percentiles that much.
 
 ## 5. feat(jobs): run portable jobs in web workers
 - Status: todo

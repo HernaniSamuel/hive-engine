@@ -35,7 +35,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hive_diagnostics::{Metrics, Stopwatch};
-use hive_jobs::{Finished, JobGroup, Jobs};
+use hive_jobs::{Finished, JobGroup, Jobs, PortableJob};
 use hive_mesh::{
     BinaryGreedyMesher, ChunkMesh, ChunkSnapshot, ChunkView, MESH, MESH_CHUNKS, MeshQuad, Mesher,
 };
@@ -64,6 +64,44 @@ const MAX_MESHING: usize = 64;
 /// one block puts at most 4 out of date, and at 1 ms for the worst mesh
 /// measured, 8 bound the frame at about 8 ms.
 const EDIT_MESHES_PER_FRAME: usize = 8;
+
+/// The job that meshes one chunk, portable (ADR 0043).
+struct MeshChunk {
+    snapshot: ChunkSnapshot,
+    drawing: ChunkDrawing,
+}
+
+impl PortableJob for MeshChunk {
+    type Output = ChunkMesh;
+
+    fn run(&self) -> ChunkMesh {
+        let mut mesh = ChunkMesh::new();
+        mesher(self.drawing).mesh(&self.snapshot.view(), &mut mesh);
+        mesh
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        // One of four.
+        out.push(self.drawing.index() as u8);
+        self.snapshot.encode(out);
+    }
+
+    fn decode(bytes: &[u8]) -> Self {
+        let (&drawing, mut bytes) = bytes.split_first().expect("bytes that `encode` wrote");
+        Self {
+            drawing: ChunkDrawing::from_index(usize::from(drawing)),
+            snapshot: ChunkSnapshot::decode(&mut bytes),
+        }
+    }
+
+    fn encode_output(mesh: &ChunkMesh, out: &mut Vec<u8>) {
+        mesh.encode(out);
+    }
+
+    fn decode_output(mut bytes: &[u8]) -> ChunkMesh {
+        ChunkMesh::decode(&mut bytes)
+    }
+}
 
 /// What a job makes: the mesh of one chunk.
 struct Meshed {
@@ -554,17 +592,16 @@ impl ChunkCache {
                 self.streamed.in_flight.insert(pos);
                 let registry_number = self.registry_number;
                 let drawing = self.streamed.drawing;
-                self.streamed.group.submit(move || {
-                    let mut mesh = ChunkMesh::new();
-                    mesher(drawing).mesh(&snapshot.view(), &mut mesh);
-                    Meshed {
+                let job = MeshChunk { snapshot, drawing };
+                self.streamed
+                    .group
+                    .submit_portable(job, move |mesh| Meshed {
                         pos,
                         seen,
                         registry_number,
                         drawing,
                         mesh,
-                    }
-                });
+                    });
             }
             false
         });
@@ -833,6 +870,43 @@ mod tests {
         for pos in f.drawn() {
             assert_eq!(f.mesh_of(pos), &f.mesh_in_place(pos), "{pos:?}");
         }
+    }
+
+    #[test]
+    fn a_meshing_job_from_its_bytes_gives_what_running_it_gives() {
+        let mut f = Fixture::new();
+        let rock = f.rocks[0];
+        f.load(&hills(rock), around(0, 0, 0, 2));
+        let world = f.world.inner();
+        let table = Arc::new(BlockTable::new(world.registry()));
+        // Chunks stored as one block, mixed ones, and ones with a neighbour
+        // missing, all of which the loaded ball has.
+        let (mut uniform, mut mixed, mut missing, mut quads) = (0, 0, 0, 0);
+        for (pos, chunk) in world.chunks() {
+            match chunk.uniform() {
+                Some(_) => uniform += 1,
+                None => mixed += 1,
+            }
+            for drawing in [ChunkDrawing::CullingMesh, ChunkDrawing::GreedyMesh] {
+                let snapshot = ChunkSnapshot::new(world, Arc::clone(&table), pos).expect("loaded");
+                let view = snapshot.view();
+                missing += usize::from(Face::ALL.iter().any(|&f| view.neighbour(f).is_none()));
+                let job = MeshChunk { snapshot, drawing };
+                let mut bytes = Vec::new();
+                job.encode(&mut bytes);
+                let sent = MeshChunk::decode(&bytes);
+                assert_eq!(sent.drawing, drawing);
+
+                let mesh = sent.run();
+                bytes.clear();
+                MeshChunk::encode_output(&mesh, &mut bytes);
+                let back = MeshChunk::decode_output(&bytes);
+                // Not `assert_eq!`: it would print thousands of quads.
+                assert!(back == job.run(), "{drawing:?} at {pos:?}");
+                quads += back.quad_count();
+            }
+        }
+        assert!(uniform > 0 && mixed > 0 && missing > 0 && quads > 0);
     }
 
     #[test]

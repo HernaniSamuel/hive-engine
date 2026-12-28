@@ -7,6 +7,7 @@ use hive_world::Face;
 
 use crate::face::CORNERS;
 use crate::look::FaceLook;
+use crate::take;
 
 /// The bits of one coordinate, and of one size less 1: 0 to 31.
 const FIVE_BITS: u32 = 0x1F;
@@ -156,6 +157,43 @@ impl ChunkMesh {
         self.quads.clear();
     }
 
+    /// Appends the mesh to `out` as bytes, to send from another copy of the
+    /// program (ADR 0043): the number of records and the two words of each.
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        // A chunk has 32 768 blocks of 6 faces.
+        out.extend_from_slice(&(self.quads.len() as u32).to_le_bytes());
+        let start = out.len();
+        out.resize(start + size_of::<MeshQuad>() * self.quads.len(), 0);
+        let records = out[start..].chunks_exact_mut(size_of::<MeshQuad>());
+        for (bytes, quad) in records.zip(&self.quads) {
+            let [first, second] = quad.0.map(u32::to_le_bytes);
+            bytes[..4].copy_from_slice(&first);
+            bytes[4..].copy_from_slice(&second);
+        }
+    }
+
+    /// The mesh that [`encode`](Self::encode) wrote at the start of `bytes`;
+    /// `bytes` moves past it.
+    ///
+    /// # Panics
+    ///
+    /// May panic on bytes that `encode` did not write. Records made of other
+    /// bytes may also panic later, where their face is read.
+    pub fn decode(bytes: &mut &[u8]) -> Self {
+        let len = u32::from_le_bytes(take(bytes)) as usize;
+        let (records, rest) = bytes.split_at(len * size_of::<MeshQuad>());
+        *bytes = rest;
+        let quads = records
+            .chunks_exact(size_of::<MeshQuad>())
+            .map(|mut record| {
+                MeshQuad(std::array::from_fn(|_| {
+                    u32::from_le_bytes(take(&mut record))
+                }))
+            })
+            .collect();
+        Self { quads }
+    }
+
     /// Whether the mesh draws nothing.
     pub fn is_empty(&self) -> bool {
         self.quads.is_empty()
@@ -287,6 +325,26 @@ mod tests {
             mesh.quads[0].corners(),
             [[2, 2, 3], [2, 3, 3], [2, 3, 4], [2, 2, 4]]
         );
+    }
+
+    #[test]
+    fn a_mesh_survives_its_bytes() {
+        let mut mesh = ChunkMesh::new();
+        mesh.push_rect(
+            [3, 5, 7],
+            [9, 17, 1],
+            Face::PosZ,
+            FaceLook::new([1.0, 0.0, 1.0], 0xABC),
+        );
+        mesh.push_quad([31; 3], Face::NegX, FaceLook::new([0.5; 3], NO_TEXTURE));
+        for mesh in [mesh, ChunkMesh::new()] {
+            let mut bytes = vec![0xAA];
+            mesh.encode(&mut bytes);
+            bytes.push(0xBB);
+            let mut rest = &bytes[1..];
+            assert_eq!(ChunkMesh::decode(&mut rest), mesh);
+            assert_eq!(rest, [0xBB]);
+        }
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use hive_world::{BlockId, BlockRegistry, Face};
 
 use crate::look::FaceLook;
+use crate::take;
 
 /// The layer number of a face that shows no texture: a block without textures,
 /// or an id the table does not know. It is past every layer of a texture array,
@@ -81,6 +82,43 @@ impl BlockTable {
         let len = self.len();
         newer.opaque.get(..len) == Some(&self.opaque[..])
             && newer.looks.get(..len) == Some(&self.looks[..])
+    }
+
+    /// Appends the table to `out`: the number of blocks and, for each, whether
+    /// it is opaque and the words of its six looks.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
+        // A registry holds at most 65 536 blocks.
+        out.extend_from_slice(&(self.len() as u32).to_le_bytes());
+        for (&opaque, looks) in self.opaque.iter().zip(&self.looks) {
+            out.push(u8::from(opaque));
+            for word in looks.iter().flat_map(|look| look.words()) {
+                out.extend_from_slice(&word.to_le_bytes());
+            }
+        }
+    }
+
+    /// The table that [`encode`](Self::encode) wrote at the start of `bytes`;
+    /// `bytes` moves past it. The colors are decoded from the looks again, as
+    /// [`new`](Self::new) does.
+    pub(crate) fn decode(bytes: &mut &[u8]) -> Self {
+        let len = u32::from_le_bytes(take(bytes)) as usize;
+        let mut opaque = Vec::with_capacity(len);
+        let mut colors = Vec::with_capacity(len);
+        let mut looks = Vec::with_capacity(len);
+        for _ in 0..len {
+            opaque.push(take::<1>(bytes) != [0]);
+            let faces: [FaceLook; 6] = std::array::from_fn(|_| {
+                let words = std::array::from_fn(|_| u32::from_le_bytes(take(bytes)));
+                FaceLook::from_words(words)
+            });
+            colors.push(faces[0].color());
+            looks.push(faces);
+        }
+        Self {
+            opaque,
+            colors,
+            looks,
+        }
     }
 
     /// How many blocks the table holds, `hive:air` included.
