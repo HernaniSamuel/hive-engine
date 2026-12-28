@@ -993,19 +993,18 @@ median, 95th and 99th percentile and maximum (`TimeSpread`; a frame without it
 counts as zero), the page's time (`BenchmarkReport::page`, the same figures of
 each frame's `frame.work` plus `jobs.messages`: what the thread that draws
 spent, since a web page also receives the workers' answers between frames; on
-native it equals the work), how long the world took to load (`BenchmarkReport::loaded`:
-from the start of the first frame drawn, skipped ones included, to that of the
-first with `jobs.in_flight` and `chunks.waiting` zero after one with a job in
-flight; absent if none
-had one or the run ended loading), the average per
-frame of every timing and gauge recorded (a frame without one counts as zero;
-`frame` itself is left out) and the five slowest with their tick and the timing
-metrics recorded in them. The GPU's times (`gpu.*`) are in neither of the two:
-they arrive some frames late, so `BenchmarkReport::gpu` gives the mean of each
-over the counted frames that recorded it (`GpuAverage`). Its `Display` is the
-report as text. A window that does not
-have the size when the skipped ticks end is `RunError::WindowSize`; one closed
-before the end, or hidden or resized while frames are measured, is
+native it equals the work), how long the world took to load
+(`BenchmarkReport::loaded`: from the start of the first frame drawn, skipped
+ones included, to that of the first with `jobs.in_flight` and `chunks.waiting`
+zero after one with a job in flight; absent if none had one or the run ended
+loading), the average per frame of every timing and gauge recorded (a frame
+without one counts as zero; `frame` itself is left out) and the five slowest
+with their tick and the timing metrics recorded in them. The GPU's times
+(`gpu.*`) are in neither of the two: they arrive some frames late, so
+`BenchmarkReport::gpu` gives the mean of each over the counted frames that
+recorded it (`GpuAverage`). Its `Display` is the report as text. A window that
+does not have the size when the skipped ticks end is `RunError::WindowSize`; one
+closed before the end, or hidden or resized while frames are measured, is
 `RunError::Interrupted`; on the web the call is `RunError::Unsupported`.
 
 A page is measured with `hive::benchmark_served(served, options, &Benchmark)`

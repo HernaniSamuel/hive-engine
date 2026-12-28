@@ -293,7 +293,12 @@ impl ChunkCache {
     /// the results taken in the call ran, not this call's; only if any),
     /// `mesh.edits` (the time the call took to mesh edited chunks; only if
     /// any), `jobs.in_flight` (generating and meshing), `chunks.waiting` (the
-    /// chunks that wait to be unloaded) and the two `memory.*` gauges.
+    /// chunks that wait to be unloaded plus the entries of the streamed log not
+    /// read yet) and the two `memory.*` gauges.
+    ///
+    /// With a time limit set, a call reads only a share of the streamed log,
+    /// at least a [`CHANGE_SHARE`] of what was unread and more while the time
+    /// lasts; the rest waits for the next call.
     pub(super) fn update_streamed(
         &mut self,
         world: &crate::WorldState,
