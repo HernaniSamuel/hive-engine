@@ -1,10 +1,11 @@
 //! What the sandbox sounds like (ADR 0027): its footsteps and landings, the
-//! blocks it breaks and places, and the beacon.
+//! blocks it breaks and places, the blast of a crater, and the beacon.
 //!
 //! The game only says which sound, where, how loud and at what pitch, in
 //! `tick`, with `World::play_sound`; the engine makes it heard from the camera.
-//! The files are written by `scripts/make-sounds.mjs`: for each block two steps
-//! and the sound of its breaking.
+//! The files are written by `scripts/make-sounds.mjs`: for each of stone, dirt,
+//! brick and grass two steps and the sound of its breaking, and the blast. The
+//! scorched block of a crater has the sounds of dirt.
 
 use hive_api::math::{I64Vec3, Vec2, Vec3};
 use hive_api::{
@@ -32,6 +33,11 @@ const PITCH_SPREAD: f32 = 0.1;
 /// (the plan's).
 const PLACE_PITCH: f32 = 1.4;
 
+/// How far from the camera a blast is played at most, towards it, in metres
+/// (the M18 plan's): the engine lets nothing past 48 m be heard, and a crater
+/// can be blown much farther.
+const BLAST_HEARD: f32 = 30.0;
+
 /// The sounds of one block.
 #[derive(Clone, Copy, Debug)]
 struct Material {
@@ -42,13 +48,14 @@ struct Material {
     broken: SoundId,
 }
 
-/// The sounds of the game's four blocks.
+/// The sounds of the game's five blocks.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Materials([Material; 4]);
+pub(super) struct Materials([Material; 5]);
 
 impl Materials {
     /// Declares the twelve sounds, in the order stone, dirt, brick, grass, each
-    /// with its two steps and then its breaking.
+    /// with its two steps and then its breaking. The scorched block shares
+    /// those of dirt.
     ///
     /// # Errors
     ///
@@ -61,23 +68,25 @@ impl Materials {
                 broken: setup.sound(&broken)?,
             })
         };
+        let stone = material(
+            blocks.stone,
+            [
+                hive_api::sound!("sandbox:stone_step1", "assets/sounds/stone_step1.wav"),
+                hive_api::sound!("sandbox:stone_step2", "assets/sounds/stone_step2.wav"),
+                hive_api::sound!("sandbox:stone_break", "assets/sounds/stone_break.wav"),
+            ],
+        )?;
+        let dirt = material(
+            blocks.dirt,
+            [
+                hive_api::sound!("sandbox:dirt_step1", "assets/sounds/dirt_step1.wav"),
+                hive_api::sound!("sandbox:dirt_step2", "assets/sounds/dirt_step2.wav"),
+                hive_api::sound!("sandbox:dirt_break", "assets/sounds/dirt_break.wav"),
+            ],
+        )?;
         Ok(Self([
-            material(
-                blocks.stone,
-                [
-                    hive_api::sound!("sandbox:stone_step1", "assets/sounds/stone_step1.wav"),
-                    hive_api::sound!("sandbox:stone_step2", "assets/sounds/stone_step2.wav"),
-                    hive_api::sound!("sandbox:stone_break", "assets/sounds/stone_break.wav"),
-                ],
-            )?,
-            material(
-                blocks.dirt,
-                [
-                    hive_api::sound!("sandbox:dirt_step1", "assets/sounds/dirt_step1.wav"),
-                    hive_api::sound!("sandbox:dirt_step2", "assets/sounds/dirt_step2.wav"),
-                    hive_api::sound!("sandbox:dirt_break", "assets/sounds/dirt_break.wav"),
-                ],
-            )?,
+            stone,
+            dirt,
             material(
                 blocks.brick,
                 [
@@ -94,6 +103,10 @@ impl Materials {
                     hive_api::sound!("sandbox:grass_break", "assets/sounds/grass_break.wav"),
                 ],
             )?,
+            Material {
+                block: blocks.scorched,
+                ..dirt
+            },
         ]))
     }
 
@@ -245,6 +258,25 @@ impl Sounds {
     }
 }
 
+/// Declares the sound of a blast.
+///
+/// # Errors
+///
+/// Those of [`Setup::sound`].
+pub(super) fn declare_blast(setup: &mut Setup) -> Result<SoundId, SetupError> {
+    setup.sound(&hive_api::sound!(
+        "sandbox:blast",
+        "assets/sounds/blast.wav"
+    ))
+}
+
+/// The blast `sound` of a crater around `cell`, heard from `eye`: from the
+/// crater, or from [`BLAST_HEARD`] towards it if that is farther.
+pub(super) fn blast(sound: SoundId, eye: Vec3, cell: WorldPos, world: &mut World) {
+    let towards = (centre(cell) - eye).clamp_length_max(BLAST_HEARD);
+    play(world, sound, eye + towards, 1.0, 1.0);
+}
+
 /// The middle of a cell.
 fn centre(cell: WorldPos) -> Vec3 {
     I64Vec3::from(cell).as_vec3() + Vec3::splat(0.5)
@@ -327,6 +359,8 @@ mod tests {
             .flat_map(|block| {
                 ["step1", "step2", "break"].map(|kind| format!("sandbox:{block}_{kind}"))
             })
+            // After those of the blocks, the blast's.
+            .chain(["sandbox:blast".to_owned()])
             .collect();
         assert_eq!(found, want);
         for sound in sounds {

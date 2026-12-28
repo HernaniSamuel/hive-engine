@@ -55,7 +55,11 @@ A crosshair marks the middle of the picture, and the block under it, up to 8 m
 away, has a black outline. The left button breaks it and the right one places a
 block against it; holding repeats 5 times a second. Keys 1 to 4 choose stone,
 dirt, brick or grass, the middle button copies the targeted block, and a small
-cube in the lower right shows the choice. Edits are kept with the terrain
+cube in the lower right shows the choice. B blows a crater with a burnt rim
+around the block you look at, as far as the terrain is loaded, with a sound, and
+N fills a ball of the chosen block there, unless it would reach you; the slider
+`sandbox:blast` sets the radius of both, from 2 to 128 blocks. A large one goes
+on into terrain that had not loaded yet. Edits are kept with the terrain
 they were made on: moving a slider of the terrain shows the new hills without
 them, and moving it back brings them again.
 

@@ -94,7 +94,12 @@
 //! it, on the press and then 5 times a second while held; keys 1 to 4 choose
 //! stone, dirt, brick or grass, and the middle button copies the targeted
 //! block. No block is placed in the body while walking, nor in the cell the
-//! camera is in while flying. A shout breaks the targeted block too, once (ADR
+//! camera is in while flying. B blows a crater with a burnt rim around the
+//! block looked at, as far as the terrain is loaded, with a sound, and N fills
+//! a ball of the chosen block there, unless it would reach the player; the
+//! slider `sandbox:blast` sets the radius of both, from 2 to 128 blocks. Each
+//! is an order or two of `World::fill` (ADR 0045), so the engine completes it
+//! where the terrain is not loaded. A shout breaks the targeted block too, once (ADR
 //! 0029): the player's voice, if the engine's setting `microphone` is on,
 //! reaching `sandbox:shout` percent, and again only after 0.2 s under half of
 //! it. While a flight plays there is no editing,
@@ -245,7 +250,7 @@ struct Params {
 }
 
 /// The blocks the game declares in `init`, in this order, so their ids are 1 to
-/// 4 (0 is `hive:air`), in every world.
+/// 5 (0 is `hive:air`), in every world.
 #[derive(Clone, Copy, Debug)]
 struct Blocks {
     /// The terrain's rock; the shapes' floor where `x + z` is even.
@@ -256,6 +261,9 @@ struct Blocks {
     brick: BlockId,
     /// The terrain's surface; the shapes' sphere.
     grass: BlockId,
+    /// The burnt rim of a crater. It has no texture, and was declared after the
+    /// others so that their ids stayed.
+    scorched: BlockId,
 }
 
 /// The colors of the blocks, in sRGB: what they show with textures off, and
@@ -266,6 +274,9 @@ const STONE_COLOR: (f32, f32, f32) = (0.55, 0.55, 0.58);
 const DIRT_COLOR: (f32, f32, f32) = (0.40, 0.26, 0.15);
 const BRICK_COLOR: (f32, f32, f32) = (0.70, 0.18, 0.18);
 const GRASS_COLOR: (f32, f32, f32) = (0.25, 0.65, 0.20);
+/// A dark brown, nearly black, so that the rim of a crater stands out from the
+/// soil.
+const SCORCHED_COLOR: (f32, f32, f32) = (0.12, 0.09, 0.08);
 
 impl Blocks {
     /// The flat color of `block`, linear; black for a block the game did not
@@ -276,6 +287,7 @@ impl Blocks {
             (self.dirt, DIRT_COLOR),
             (self.brick, BRICK_COLOR),
             (self.grass, GRASS_COLOR),
+            (self.scorched, SCORCHED_COLOR),
         ]
         .into_iter()
         .find(|&(id, _)| id == block)
@@ -396,16 +408,20 @@ pub enum Opening {
     /// As a benchmark runs it: at the start of the recorded flight, which it
     /// then flies by itself. Only in the terrain.
     Benchmark,
+    /// As the scene `blast`: the first tick orders a crater and a ball of
+    /// brick. Only in the terrain.
+    Blast,
 }
 
 impl Opening {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::View,
         Self::Window,
         Self::Editing,
         Self::Mountains,
         Self::Collision,
         Self::Benchmark,
+        Self::Blast,
     ];
 
     /// Its name in [`Options`].
@@ -417,6 +433,7 @@ impl Opening {
             Self::Mountains => "mountains",
             Self::Collision => "collision",
             Self::Benchmark => "benchmark",
+            Self::Blast => "blast",
         }
     }
 
@@ -464,6 +481,7 @@ pub fn create(options: &Options) -> Sandbox {
         Opening::Mountains => game.overlooking_mountains(),
         Opening::Collision => game.colliding(),
         Opening::Benchmark => game.flying_recorded(),
+        Opening::Blast => game.blasting(),
     };
     // After the opening, which may replace the sliders (`mountains`).
     if let Scenery::Terrain(terrain) = &mut game.scenery {
@@ -624,6 +642,15 @@ impl Sandbox {
         self
     }
 
+    /// The game as the scene `blast` runs it: its first tick orders a crater
+    /// and a ball on the hills ahead. Without a terrain it is unchanged.
+    fn blasting(mut self) -> Self {
+        if let Scenery::Terrain(terrain) = &mut self.scenery {
+            terrain.blast = true;
+        }
+        self
+    }
+
     /// The game as the scene `collision` runs it: flying, seeing from
     /// `COLLISION_EYE` a body that walks into the stairs.
     fn colliding(mut self) -> Self {
@@ -744,23 +771,33 @@ impl Game for Sandbox {
             "sandbox:grass_side",
             "assets/textures/grass_side.png"
         ))?;
-        let mut block = |name: &str, (r, g, b): (f32, f32, f32), textures: BlockTextures| {
-            setup.block(&BlockDef {
-                name: name.to_owned(),
-                color: Color::from_srgb(r, g, b),
-                opaque: true,
-                textures: Some(textures),
-            })
-        };
+        let mut block =
+            |name: &str, (r, g, b): (f32, f32, f32), textures: Option<BlockTextures>| {
+                setup.block(&BlockDef {
+                    name: name.to_owned(),
+                    color: Color::from_srgb(r, g, b),
+                    opaque: true,
+                    textures,
+                })
+            };
         let blocks = Blocks {
-            stone: block("sandbox:stone", STONE_COLOR, BlockTextures::all(stone))?,
-            dirt: block("sandbox:dirt", DIRT_COLOR, BlockTextures::all(dirt))?,
-            brick: block("sandbox:brick", BRICK_COLOR, BlockTextures::all(brick))?,
+            stone: block(
+                "sandbox:stone",
+                STONE_COLOR,
+                Some(BlockTextures::all(stone)),
+            )?,
+            dirt: block("sandbox:dirt", DIRT_COLOR, Some(BlockTextures::all(dirt)))?,
+            brick: block(
+                "sandbox:brick",
+                BRICK_COLOR,
+                Some(BlockTextures::all(brick)),
+            )?,
             grass: block(
                 "sandbox:grass",
                 GRASS_COLOR,
-                BlockTextures::column(grass_top, grass_side, dirt),
+                Some(BlockTextures::column(grass_top, grass_side, dirt)),
             )?,
+            scorched: block("sandbox:scorched", SCORCHED_COLOR, None)?,
         };
         self.blocks = Some(blocks);
         let materials = Materials::declare(setup, blocks)?;
@@ -1045,6 +1082,13 @@ impl Sandbox {
             let forward = orientation(self.yaw, self.pitch) * Vec3::NEG_Z;
             step.apply(editing, forward, world);
         } else if !self.pilot.flying() {
+            // After this tick's `stream`, which would remove an order given
+            // before it on the first tick.
+            if let Scenery::Terrain(terrain) = &mut self.scenery
+                && std::mem::take(&mut terrain.blast)
+            {
+                editing.scene_blast(self.position, world);
+            }
             let forward = orientation(self.yaw, self.pitch) * Vec3::NEG_Z;
             // Walking, the body is kept clear; flying, the camera's cell.
             let body = self
@@ -1274,7 +1318,7 @@ mod tests {
     fn the_game_declares_its_parameters_with_their_ranges_and_defaults() {
         let r = runner(30);
         let params = r.simulation().params();
-        assert_eq!(params.len(), 8);
+        assert_eq!(params.len(), 9);
         for (def, name, range, default) in [
             (&params[0], "sandbox:saturation", (0.0, 1.0), 0.6),
             (&params[1], "sandbox:value", (0.0, 1.0), 0.8),
@@ -1284,6 +1328,7 @@ mod tests {
             (&params[5], "sandbox:jump_height", (0.0, 10.0), 1.25),
             (&params[6], "sandbox:gravity", (1.0, 100.0), 32.0),
             (&params[7], "sandbox:shout", (1.0, 100.0), 20.0),
+            (&params[8], "sandbox:blast", (2.0, 128.0), 16.0),
         ] {
             assert_eq!(def.name, name);
             assert_eq!((def.min, def.max, def.default), (range.0, range.1, default));
@@ -1452,6 +1497,28 @@ mod tests {
         }
     }
 
+    /// The scene `blast` orders a crater and a ball of brick on its first
+    /// tick, before any of the terrain has loaded, and the terrain loads with
+    /// them.
+    #[test]
+    fn the_blast_scene_orders_a_crater_and_a_ball_before_the_terrain_loads() {
+        let options = options(WorldKind::Terrain, Opening::Blast);
+        let mut r = Runner::new(create(&options), TickRate::DEFAULT).unwrap();
+        r.step();
+        let blocks = r.simulation().game().blocks.unwrap();
+        let at = hive::WorldPos::new;
+        // The bottom of the crater of radius 40 around (-30, 70, 20): 38 of
+        // air, then 2 of rim. The middle of the ball.
+        let hole = at(-30, 32, 20);
+        let rim = at(-30, 31, 20);
+        let ball = at(34, 72, 30);
+        assert!(!r.simulation().world().is_loaded(rim));
+        r.finish_loading();
+        assert_eq!(r.world().block(hole), BlockId::AIR);
+        assert_eq!(r.world().block(rim), blocks.scorched);
+        assert_eq!(r.world().block(ball), blocks.brick);
+    }
+
     /// The body of the collision opening ends on the fourth step, against the
     /// fifth: its side on the plane x = 10.
     #[test]
@@ -1507,14 +1574,21 @@ mod tests {
         }
     }
 
-    /// The blocks `init` declares have the ids 1 to 4 (0 is `hive:air`), in the
-    /// order stone, dirt, brick, grass.
+    /// The blocks `init` declares have the ids 1 to 5 (0 is `hive:air`), in the
+    /// order stone, dirt, brick, grass, scorched.
     #[test]
-    fn the_game_declares_four_blocks() {
+    fn the_game_declares_five_blocks() {
         let r = runner(30);
         let blocks = r.simulation().game().blocks.unwrap();
-        let ids = [blocks.stone, blocks.dirt, blocks.brick, blocks.grass].map(BlockId::index);
-        assert_eq!(ids, [1, 2, 3, 4]);
+        let ids = [
+            blocks.stone,
+            blocks.dirt,
+            blocks.brick,
+            blocks.grass,
+            blocks.scorched,
+        ]
+        .map(BlockId::index);
+        assert_eq!(ids, [1, 2, 3, 4, 5]);
     }
 
     // Flying. `fly` runs one tick with `buttons` held and `look` moved.

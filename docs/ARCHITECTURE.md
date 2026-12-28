@@ -1218,7 +1218,7 @@ run their tests under Miri.
   `cargo bench` times it.
 - `examples/sandbox-game` (`examples/sandbox-game/src/lib.rs`): the smallest
   game, and the model for the next ones, made from the launcher's `Options` by
-  `create`; it declares four blocks and their five textures
+  `create`; it declares five blocks and the five textures of four of them
   (`examples/sandbox-game/assets/textures/`) and has three worlds. The
   default, `terrain.rs`, asks the engine to stream hills around the camera,
   shaped by five sliders (`--screenshot terrain`, and `mountains` with tall
@@ -1229,10 +1229,13 @@ run their tests under Miri.
   joined by a corridor, `rooms.rs` (`--screenshot rooms`).
   `editing.rs` breaks and places blocks in every world:
   the buttons and their repeat, the shout that breaks (`TickInput::voice`), the chosen block, the outline, crosshair and
-  cube a frame gets, and the fixed edits of `--screenshot editing`.
+  cube a frame gets, and the fixed edits of `--screenshot editing`; its B and
+  N give the large edits, a crater and a ball as orders of `World::fill`
+  (`--screenshot blast`, the terrain with both ordered before it loaded).
   `sounds.rs` declares its sounds (`assets/sounds/`, written by
   `scripts/make-sounds.mjs`) and asks for them: the steps and landings of the
-  walking player, the blocks broken and placed, and the beacon of T.
+  walking player, the blocks broken and placed, the blast of B, and the beacon
+  of T.
   `echo.rs` casts six rays from the camera on every tick and asks for the echo
   by the material they hit (`World::set_settings`, ADR 0038).
   `player.rs` walks and jumps the player's body with `World::move_box`

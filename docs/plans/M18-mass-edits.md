@@ -257,7 +257,7 @@ Dependencies: none new (`criterion`, already in the workspace, for a bench in `h
     was renamed.
 
 ## 4. feat(sandbox): blow craters and fill balls
-- Status: todo
+- Status: done
 - Changes: `sandbox-game` (`editing.rs`, `sounds.rs`, `lib.rs`, `saving.rs` if the new block
   needs it), `blast.wav`, the scene and opening `blast`: from the view of `terrain`, a crater of
   radius 40 on the hills ahead and a ball of brick of radius 12 beside it, both ordered on the
@@ -265,6 +265,35 @@ Dependencies: none new (`criterion`, already in the workspace, for a bench in `h
   places by looking, and writes them under Decisions); README and CLAUDE.md's list of scenes.
 - Tests: B and N change what they say at every radius; N spares the player; neither acts while
   a flight plays; an old save opens with the new block declared.
+- Decisions:
+  - `sandbox:blast` starts at 16 (the plan gives the range alone): a crater 33 blocks across,
+    large for a first press and far from the slowest one. It is rounded to whole blocks.
+  - The actions are `sandbox:blow` (B) and `sandbox:ball` (N), so that neither has the name of
+    the slider. Both act on the press alone, not repeated while held.
+  - B and N aim with a ray of 1024 blocks, the longest the engine casts, which ends where the
+    world is not loaded. Both put the middle of their ball on the targeted block, not before it.
+  - N writes over any block (`Over::Any`), as the air of a crater does. B alone sounds: the
+    plan's "with a sound" is said of B.
+  - "The ball would reach the player" is: it holds a cell the body overlaps while walking, else
+    the camera's cell, the same two cases as placing a block; a body left behind while flying
+    does not count. The test is the nearest cell of that box, by the engine's `r² + r`.
+  - The scorched block is a dirt to the ears: it shares dirt's steps and breaking (no new
+    files) and counts as soft for the echo, or a walk in a crater would be silent.
+  - It is saved by name as the chosen block (`saving.rs`), since the middle button can copy it
+    and no key chooses it; the version of the bytes stays 1.
+  - Its color is sRGB (0.12, 0.09, 0.08), a brown nearly black, chosen by eye.
+  - `blast.wav` is 0.7 s, the longest that stays under 64 KB at 44.1 kHz (ADR 0017): a 55 Hz
+    thud, a low rumble and 14 grains of rubble. The other files are written byte for byte as
+    before. The sound is declared by `Editing`, after the sounds of the blocks.
+  - The scene's places: the crater of radius 40 around (-30, 70, 20) and the ball of radius 12
+    around (34, 72, 30), chosen by looking at the picture. The scene is the opening `blast`,
+    a flag of `TerrainWorld`
+    taken by the first tick of `edit`, after the `stream`; its crater also asks for
+    the sound, which a screenshot does not play.
+  - The radii are tested through the functions that build the orders, `crater` and `ball`, given
+    by a small game over lines of blocks at every radius of the slider; B and N themselves, the
+    slider, the reach and the sound through the sandbox at a few radii.
+  - `player::cells` became visible to `editing.rs`.
 
 ## 5. feat(sandbox): benchmark a flight with blasts
 - Status: todo
