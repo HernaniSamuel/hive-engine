@@ -285,6 +285,56 @@ mod pointer_lock {
     }
 }
 
+/// The value of `name` in the query of the page's address, the part after `?`:
+/// empty for a word with no `=`, the first one if it is there twice, `None` if
+/// it is not there. Always `None` on desktop, which has no address.
+///
+/// The value is given as the address has it: nothing is percent-decoded, so it
+/// is for words and numbers.
+pub fn page_query(name: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let query = web_sys::window()?.location().search().ok()?;
+        query_value(&query, name)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = name;
+        None
+    }
+}
+
+/// [`page_query`] over the text of a query, with or without its `?`.
+///
+/// Built on desktop only for its tests.
+#[cfg(any(target_arch = "wasm32", test))]
+fn query_value(query: &str, name: &str) -> Option<String> {
+    query
+        .strip_prefix('?')
+        .unwrap_or(query)
+        .split('&')
+        .filter(|part| !part.is_empty())
+        .map(|part| part.split_once('=').unwrap_or((part, "")))
+        .find(|&(word, _)| word == name)
+        .map(|(_, value)| value.to_owned())
+}
+
+/// Shows the report of a measured run in the page, in a `<pre id="hive-report">`
+/// over the canvas, where a person reads it and a script finds it. Nothing on
+/// desktop, where a report is returned to whoever asked for the run.
+pub fn show_report(report: &str) {
+    #[cfg(target_arch = "wasm32")]
+    add_to_page(
+        "pre",
+        "hive-report",
+        report,
+        "position:fixed;top:0;left:0;max-height:100%;overflow:auto;margin:0;\
+         padding:1em;z-index:1;background:#000c;color:#fff",
+    );
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = report;
+}
+
 /// Tells the user that the program cannot go on.
 ///
 /// Always logs `message` as an error. On the web it also writes it into the
@@ -299,25 +349,35 @@ pub fn show_fatal_error(message: &str) {
 
 #[cfg(target_arch = "wasm32")]
 fn show_in_page(message: &str) {
+    add_to_page(
+        "p",
+        "hive-error",
+        message,
+        "position:fixed;top:0;left:0;right:0;margin:0;padding:1em;z-index:1;\
+         background:#300;color:#fff;font-family:sans-serif",
+    );
+}
+
+/// Appends to the page's body an element `tag` with `id`, `text` and `style`.
+/// A page that cannot take it keeps what it has: the text is in the log too.
+///
+/// The style is inline: the page's own CSS (a canvas that fills it) must not
+/// hide the text, and the crate must not require a stylesheet.
+#[cfg(target_arch = "wasm32")]
+fn add_to_page(tag: &str, id: &str, text: &str, style: &str) {
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
         return;
     };
     let Some(body) = document.body() else {
         return;
     };
-    let Ok(paragraph) = document.create_element("p") else {
+    let Ok(element) = document.create_element(tag) else {
         return;
     };
-    paragraph.set_id("hive-error");
-    paragraph.set_text_content(Some(message));
-    // Inline style: the page's own CSS (a canvas that fills it) must not hide
-    // the message, and the crate must not require a stylesheet.
-    let _ = paragraph.set_attribute(
-        "style",
-        "position:fixed;top:0;left:0;right:0;margin:0;padding:1em;z-index:1;\
-         background:#300;color:#fff;font-family:sans-serif",
-    );
-    let _ = body.append_child(&paragraph);
+    element.set_id(id);
+    element.set_text_content(Some(text));
+    let _ = element.set_attribute("style", style);
+    let _ = body.append_child(&element);
 }
 
 #[cfg(test)]
@@ -340,6 +400,30 @@ mod tests {
         alt: true,
         ..NONE
     };
+
+    #[test]
+    fn a_word_of_the_query_is_found_with_its_value() {
+        let query = "?benchmark&ticks=1800&heavy=&ticks=5&name=abc";
+        let value = |name| query_value(query, name);
+        assert_eq!(value("benchmark").as_deref(), Some(""));
+        assert_eq!(value("heavy").as_deref(), Some(""));
+        assert_eq!(value("ticks").as_deref(), Some("1800"));
+        assert_eq!(value("name").as_deref(), Some("abc"));
+        // Without its `?` too.
+        assert_eq!(query_value("ticks=2", "ticks").as_deref(), Some("2"));
+    }
+
+    #[test]
+    fn a_word_that_is_not_there_has_no_value() {
+        for query in ["", "?", "?&&", "?benchmarks&a=benchmark", "?=benchmark"] {
+            assert_eq!(query_value(query, "benchmark"), None, "{query}");
+        }
+    }
+
+    #[test]
+    fn desktop_has_no_address() {
+        assert_eq!(page_query("benchmark"), None);
+    }
 
     #[test]
     fn the_developer_tools_and_reload_keys_are_the_browsers() {

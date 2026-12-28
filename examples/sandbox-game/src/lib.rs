@@ -4,10 +4,12 @@
 //! # Entry points
 //!
 //! [`create`] makes the game from its [`Options`] (which [`options`] writes):
-//! the world ([`WorldKind`]) and how it starts ([`Opening`]). [`Sandbox`] is
-//! the [`Game`]; [`Sandbox::benchmarking`] and [`Sandbox::recording_into`] give
-//! it a [`Flight`] to fly or a [`Recording`] to fill, which are not text and so
-//! are for a game linked into its launcher. With the feature `module`, the crate
+//! the world ([`WorldKind`]) and how it starts ([`Opening`]), and, by name,
+//! where the terrain's sliders `octaves` and `view_distance` start.
+//! [`Sandbox`] is the [`Game`]; [`Sandbox::benchmarking`] and
+//! [`Sandbox::recording_into`] give it a [`Flight`] to fly or a [`Recording`]
+//! to fill, which are not text and so are for a game linked into its launcher;
+//! [`Opening::Benchmark`] is the text that flies the recorded flight. With the feature `module`, the crate
 //! built for `wasm32-unknown-unknown` is the same game as a module the engine
 //! hosts, made by the same [`create`].
 //!
@@ -391,15 +393,19 @@ pub enum Opening {
     /// As the scene `collision`: flying, seeing a body that walks into the
     /// stairs of the shapes.
     Collision,
+    /// As a benchmark runs it: at the start of the recorded flight, which it
+    /// then flies by itself. Only in the terrain.
+    Benchmark,
 }
 
 impl Opening {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::View,
         Self::Window,
         Self::Editing,
         Self::Mountains,
         Self::Collision,
+        Self::Benchmark,
     ];
 
     /// Its name in [`Options`].
@@ -410,6 +416,7 @@ impl Opening {
             Self::Editing => "editing",
             Self::Mountains => "mountains",
             Self::Collision => "collision",
+            Self::Benchmark => "benchmark",
         }
     }
 
@@ -421,6 +428,9 @@ impl Opening {
 /// The names of the options [`create`] reads.
 const WORLD_OPTION: &str = "world";
 const OPENING_OPTION: &str = "opening";
+/// The sliders of the terrain that an option can set, over their defaults.
+const OCTAVES_OPTION: &str = "octaves";
+const VIEW_DISTANCE_OPTION: &str = "view_distance";
 
 /// The [`Options`] that make [`create`] give a game of `world` that starts as
 /// `opening` says.
@@ -432,6 +442,11 @@ pub fn options(world: WorldKind, opening: Opening) -> Options {
 
 /// The game `options` ask for. An option that is missing, or has a text that
 /// names nothing, takes its default: the terrain, from its start view.
+///
+/// Besides `world` and `opening`, which [`options`] writes, `octaves` and
+/// `view_distance` take a number, which the terrain starts its slider of that
+/// name at; a number outside the slider's range is brought into it. A text that
+/// is no number is ignored, and so are both outside the terrain.
 pub fn create(options: &Options) -> Sandbox {
     let world = options
         .get(WORLD_OPTION)
@@ -442,13 +457,25 @@ pub fn create(options: &Options) -> Sandbox {
         .and_then(Opening::from_name)
         .unwrap_or_default();
     let game = Sandbox::new(world);
-    match opening {
+    let mut game = match opening {
         Opening::View => game,
         Opening::Window => Sandbox::in_window(world),
         Opening::Editing => game.scripted(),
         Opening::Mountains => game.overlooking_mountains(),
         Opening::Collision => game.colliding(),
+        Opening::Benchmark => game.flying_recorded(),
+    };
+    // After the opening, which may replace the sliders (`mountains`).
+    if let Scenery::Terrain(terrain) = &mut game.scenery {
+        let number = |name| {
+            options
+                .get(name)
+                .and_then(|text| text.parse::<f32>().ok())
+                .filter(|value| value.is_finite())
+        };
+        terrain.start_at(number(OCTAVES_OPTION), number(VIEW_DISTANCE_OPTION));
     }
+    game
 }
 
 #[cfg(feature = "module")]
@@ -639,6 +666,15 @@ impl Sandbox {
             self.previous_position = start.position;
         }
         self
+    }
+
+    /// The game as `opening=benchmark` runs it: the terrain flies the recorded
+    /// flight ([`Sandbox::benchmarking`]); a world without one is unchanged.
+    fn flying_recorded(self) -> Self {
+        match self.scenery {
+            Scenery::Terrain(_) => self.benchmarking(Flight::embedded()),
+            Scenery::Shapes { .. } | Scenery::Rooms { .. } => self,
+        }
     }
 
     /// Puts the camera where a flight has it.
@@ -1362,6 +1398,19 @@ mod tests {
                 let mountains = opening == Opening::Mountains && world == WorldKind::Terrain;
                 assert_eq!(game.position == MOUNTAINS.position, mountains);
             }
+        }
+    }
+
+    /// Only the terrain has a flight for the benchmark's opening to fly; it
+    /// starts where the flight does.
+    #[test]
+    fn the_benchmark_opening_flies_the_recorded_flight_in_the_terrain() {
+        let start = Flight::embedded().first();
+        for world in WorldKind::ALL {
+            let game = create(&options(world, Opening::Benchmark));
+            let flown = world == WorldKind::Terrain;
+            assert_eq!(game.position == start.position, flown, "{world:?}");
+            assert_eq!(game.pilot.flying(), flown, "{world:?}");
         }
     }
 

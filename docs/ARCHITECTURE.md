@@ -32,7 +32,7 @@ A crate is created by the milestone that first needs it, not before.
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | skeleton |
 | 2 Systems | `hive-audio` | mixing sounds placed around a listener, muffled behind blocks, with reverb from the surroundings | skeleton |
 | 2 Systems | `hive-persistence` | the versioned save format: edited chunks, parameters and the game's state as files, and back | skeleton |
-| 3 Presentation | `hive-platform` | window, events, sound output, microphone, time, logging, file access and watching, a page's fetch and reload, the storage of saves, native/web differences | skeleton |
+| 3 Presentation | `hive-platform` | window, events, sound output, microphone, time, logging, file access and watching, a page's fetch and reload, its address and report, the storage of saves, native/web differences | skeleton |
 | 3 Presentation | `hive-render` | wgpu device, surface, render graph, passes, materials | skeleton |
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
 | 5 Games | `examples/sandbox-game` | the test game, written against `hive-api` | skeleton |
@@ -931,6 +931,18 @@ have the size when the skipped ticks end is `RunError::WindowSize`; one closed
 before the end, or hidden or resized while frames are measured, is
 `RunError::Interrupted`; on the web the call is `RunError::Unsupported`.
 
+A page is measured with `hive::benchmark_served(served, options, &Benchmark)`
+(web only; `client/served.rs`). It fetches the module of `served` as
+`run_served` does, without following the build file, and plays it with the same
+`BenchmarkRun`. `size` is asked of the canvas, whatever the page's, and checked
+as above. It returns at once; when the run ends the report goes to the log and
+to a `<pre id="hive-report">`, and failures are shown in the page. A launcher
+reads what to measure from the address with `hive::page_query(name)` (`None` on
+desktop). The sandbox's page does it for `?benchmark` (with `heavy` and
+`ticks=<n>`), and `scripts/web-benchmark.mjs` serves the built page, opens it
+in a Chromium browser without a window and prints the report. It is no gate: it
+needs a GPU, a browser and Node 22.
+
 **Hot reload** (desktop, debug builds by default). The engine's shaders are
 embedded in the binary with `include_str!`, so a build needs no file at run time
 and the web has the same sources. `hive_render::SHADER_FILES` also lists each
@@ -1130,7 +1142,7 @@ run their tests under Miri.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): its launcher, the
   program, which plays the game as a module. `main.rs` picks `desktop.rs` or,
   on the web, `page.rs`, which fetches the module beside the page
-  (`hive::run_served`); `build-module.mjs`, tested by `hook_tests.rs`, writes
+  (`hive::run_served`, or `hive::benchmark_served` at `?benchmark`); `build-module.mjs`, tested by `hook_tests.rs`, writes
   it and its build file under Trunk. On desktop `rebuild.rs` builds the module
   and watches the game's files, and `desktop.rs` reads the command line,
   renders the screenshot scenes

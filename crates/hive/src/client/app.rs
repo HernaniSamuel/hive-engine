@@ -582,6 +582,7 @@ impl<P: Program> App<P> {
         match result {
             Ok(false) => true,
             Ok(true) => {
+                run.borrow().publish();
                 event_loop.exit();
                 false
             }

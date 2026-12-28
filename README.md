@@ -169,6 +169,35 @@ and `--benchmark` fly, copy it over
 
 The web build always opens the terrain.
 
+In a browser, the address `?benchmark` flies the first 10 s of the recorded
+flight and shows the report in the page, the same one as `--benchmark`'s. With
+it, `&heavy` takes the view distance and the octaves to their maxima (16 and
+8), and `&ticks=1800` flies the whole flight, in over a minute. The canvas is
+1920×1080 whatever the page's size, and the run uses no save.
+
+`scripts/web-benchmark.mjs` does that without a window, to compare numbers: it
+serves the page that `trunk build` made, opens it in an installed Chromium
+browser (Brave, Chrome or Edge, or the program that `BROWSER` names) with a
+profile of its own, at 1920×1080 and a scale of 1, and prints the report. It
+needs a GPU and Node 22. From the repository root:
+
+```sh
+trunk -C examples/sandbox build --release
+node scripts/web-benchmark.mjs benchmark              # as is
+node scripts/web-benchmark.mjs benchmark --slowed 4   # the page's thread 4 times slower
+node scripts/web-benchmark.mjs benchmark heavy        # view distance 16, 8 octaves
+node scripts/web-benchmark.mjs benchmark heavy --slowed 4
+node scripts/web-benchmark.mjs --picture page.png     # the page after 10 s, without the flight
+```
+
+The words after the script are those of the address (`benchmark`, `heavy`,
+`ticks=<n>`, `workers=0`, which does nothing until the web has workers).
+`--slowed <n>` is the browser's throttling of the page's thread,
+`--forbid-workers` serves the page with `Content-Security-Policy: worker-src
+'none'`, and `--picture <file>` takes the page as it is 10 s after it opens,
+with `benchmark` or without. It fails with the page's error, and ends the
+browser after 45 s more than the ticks take.
+
 Web, in a browser with WebGPU (a current Chrome or Edge; Firefox and Safari
 when WebGPU is on). Install [Trunk](https://trunkrs.dev) once, then serve from
 the repository root:

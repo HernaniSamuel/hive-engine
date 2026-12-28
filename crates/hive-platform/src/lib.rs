@@ -26,7 +26,8 @@
 //!   loop, a way to run an async function to completion, a way to show a
 //!   fatal error to the user, and `pointer_lock_lost`, which tells the web's
 //!   pointer lock events (winit reports none) to a caller that captures the
-//!   mouse.
+//!   mouse; and, for a page, [`window::page_query`], a word of its address, and
+//!   [`window::show_report`], a measured run's report in the page.
 //! - [`watch`]: a polling [`watch::FileWatcher`] that reports which files of a
 //!   list changed, and [`watch::read_to_string`] and [`watch::read_bytes`], for
 //!   the hot reload of shaders and textures. On the web there are no files: it

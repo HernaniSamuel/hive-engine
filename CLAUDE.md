@@ -85,6 +85,11 @@ uses them does not apply.
   Agents use it whenever a step changes what is drawn, and open the image
   to look at it; they check `terrain` and `editing` with `--hosted` too.
   Screenshots go to `target/screenshots/`: never committed.
+- **The page (M16).** `node scripts/web-benchmark.mjs benchmark` (README)
+  runs the built web page in an installed Chromium browser without a window
+  and prints its report; `--picture <file>` saves a picture of the page. It
+  needs `trunk -C examples/sandbox build --release` first, a GPU and Node 22.
+  No gate runs it.
 - **Shader validation (M2).** `cargo test` parses and validates every WGSL
   file with naga, so a shader error fails the gate, not the window.
 - **Reference images (M2).** A scene is rendered and compared, within a

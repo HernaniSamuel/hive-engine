@@ -20,6 +20,7 @@ use std::time::Duration;
 use hive_diagnostics::Metrics;
 use hive_platform::IS_WEB;
 use hive_platform::time::Instant;
+use hive_platform::window::show_report;
 use hive_render::{FrustumCulling, RenderSettings};
 
 use super::drawing::ChunkSettings;
@@ -35,15 +36,16 @@ const SLOWEST: usize = 5;
 /// earlier frame than the one it is recorded in (ADR 0041).
 const GPU_PREFIX: &str = "gpu.";
 
-/// What [`benchmark`] runs and what it measures against.
+/// What [`benchmark`] and [`benchmark_served`](super::benchmark_served) run and
+/// what they measure against.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Benchmark {
-    /// The window title.
+    /// The window title, which a page does not show.
     pub title: String,
     /// The simulation's ticks per second, as in [`Config`].
     pub tick_rate: TickRate,
-    /// The window's size in physical pixels, width then height. The run fails
-    /// if the window does not get it.
+    /// The size of the window, or of the canvas of a page, in physical pixels,
+    /// width then height. The run fails if it does not get it.
     pub size: (u32, u32),
     /// Ticks run before frames count: time for the window to settle and the
     /// world around the start to load.
@@ -517,6 +519,17 @@ impl BenchmarkRun {
         Ok(())
     }
 
+    /// In a page, where the run returns to nobody, writes the report of a run
+    /// that is over to the log and into the page. Nothing on desktop, where
+    /// [`benchmark`] returns it.
+    pub(super) fn publish(&self) {
+        if IS_WEB && let Some(report) = self.report() {
+            let text = report.to_string();
+            log::info!("{text}");
+            show_report(&text);
+        }
+    }
+
     /// The report, once the run is over.
     pub(super) fn report(&self) -> Option<BenchmarkReport> {
         self.finished
@@ -524,8 +537,19 @@ impl BenchmarkRun {
     }
 }
 
+/// How a measured run is played: without hot reload and without a save.
+pub(super) fn config(benchmark: &Benchmark) -> Config {
+    Config {
+        title: benchmark.title.clone(),
+        tick_rate: benchmark.tick_rate,
+        hot_reload: false,
+        save: None,
+    }
+}
+
 /// Runs `game` in a window as [`run`](super::run) does, measures every frame
-/// and closes the window by itself. Desktop only.
+/// and closes the window by itself. Desktop only; a page is measured with
+/// [`benchmark_served`](super::benchmark_served).
 ///
 /// The window has no decorations, sits at the top left of the screen and has
 /// `benchmark.size` physical pixels. Vsync, hot reload and the debug panel are
@@ -547,13 +571,7 @@ pub fn benchmark<G: Game>(game: G, benchmark: &Benchmark) -> Result<BenchmarkRep
         return Err(fatal(RunError::Unsupported));
     }
     let run = Rc::new(RefCell::new(BenchmarkRun::new(benchmark)));
-    let config = Config {
-        title: benchmark.title.clone(),
-        tick_rate: benchmark.tick_rate,
-        hot_reload: false,
-        save: None,
-    };
-    start(game, config, Mode::Benchmark(Rc::clone(&run)))?;
+    start(game, config(benchmark), Mode::Benchmark(Rc::clone(&run)))?;
     // Bound first, to end the borrow before `run` is dropped.
     let report = run.borrow().report();
     report.ok_or_else(|| fatal(RunError::Interrupted))

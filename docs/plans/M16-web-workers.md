@@ -204,7 +204,7 @@ Dependencies: none new to the workspace. `hive-jobs` takes `js-sys`, `wasm-bindg
     absent, as the GPU's section is with no times.
 
 ## 2. feat(hive): run the benchmark in a browser
-- Status: todo
+- Status: done
 - Changes: `hive` (`benchmark.rs`, `served.rs`, `client.rs`), `hive-platform` (the query, the
   report in the page), `sandbox-game` (options), `sandbox` (`page.rs`),
   `scripts/web-benchmark.mjs`, README and CLAUDE.md (the script); ARCHITECTURE.md. The script
@@ -218,6 +218,37 @@ Dependencies: none new to the workspace. `hive-jobs` takes `js-sys`, `wasm-bindg
   against the game's; the options reach the terrain; a size change while measuring
   interrupts. By hand: the script's four cases.
 - Benchmark: the four cases, in the commit body: the baseline.
+- Decisions:
+  - `page_query` and `show_report` are in `hive-platform`'s `window.rs`, beside
+    `show_fatal_error`, whose way of adding an element they share; the parsing (`query_value`)
+    is pure, so desktop tests it. Nothing is percent-decoded: the words are words and numbers.
+    `hive::page_query` is a function of its own over it, for its docs.
+  - The report reaches the page from the app's last measured frame (`BenchmarkRun::publish`,
+    web only, since `benchmark` is refused there): the log, and `<pre id="hive-report">` over
+    the canvas. `benchmark_served` lives in `served.rs`, and shares with `run_served` the fetch
+    and making of the game (`fetch_game`).
+  - The canvas needed no change: winit's `with_inner_size` sets its size inline, which wins
+    over `index.html`'s CSS (seen in the script's picture and in runs that did not fail with
+    `WindowSize`). "A size change while measuring interrupts" is the existing
+    `a_window_hidden_or_resized_while_measuring_interrupts`: the page takes the same path.
+  - `opening=benchmark` is a sixth `Opening`, the recorded flight in the terrain and nothing in
+    other worlds, as `mountains`. `octaves` and `view_distance` apply to any terrain opening,
+    after it: a number is clamped to the slider's range (a default outside it is refused by
+    `Setup::param`), and a text that is no finite number is ignored, as other wrong options.
+    `workers=0` is read in step 6, with `Benchmark::workers`.
+  - The page writes out the canvas size and the budget of desktop's `--benchmark` besides the
+    flight's rate and hold; a test compares the whole `Benchmark` with `benchmark_of`, now
+    `pub(crate)`. A `ticks` that is not a whole number above zero is the default 300.
+  - The script takes only the words the page knows, so that a mistyped one does not measure
+    something else; `benchmark` is one of them, and without it `--picture` is needed. It reads
+    the built page from `examples/sandbox/dist`, on `127.0.0.1` at a free port, and finds Brave
+    first, the browser of "Done when". The page fails the run with `#hive-error` or an uncaught
+    exception (a trap), with what it logged as errors; not with a logged error alone, which the
+    engine also uses for what it survives. The browser is closed by the protocol, and its
+    process tree killed if that takes 5 s.
+  - Headless Brave paces frames at 10 ms on the development machine, not at the screen's rate:
+    a run of 300 ticks counts about 1000 frames. The figures "Done when" compares are of work
+    and loading.
 
 ## 3. feat(jobs): take jobs that can be sent as bytes
 - Status: todo

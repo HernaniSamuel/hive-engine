@@ -99,6 +99,17 @@ impl TerrainWorld {
         }
     }
 
+    /// Makes the values given the sliders' defaults, each brought into its
+    /// slider's range, before [`declare`](Self::declare) declares them.
+    pub(super) fn start_at(&mut self, octaves: Option<f32>, view_distance: Option<f32>) {
+        if let Some(value) = octaves {
+            self.octaves = value.clamp(OCTAVES.0, OCTAVES.1);
+        }
+        if let Some(value) = view_distance {
+            self.view_distance = value.clamp(VIEW_DISTANCE.0, VIEW_DISTANCE.1);
+        }
+    }
+
     /// Declares the six sliders, each with the value the world holds as its
     /// default, which the first tick hands back.
     ///
@@ -188,7 +199,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::tests::{camera_of, fly};
-    use crate::{Sandbox, Scenery, WorldKind};
+    use crate::{Opening, Sandbox, Scenery, WorldKind};
 
     fn runner() -> Runner<Sandbox> {
         Runner::new(Sandbox::new(WorldKind::Terrain), TickRate::DEFAULT).unwrap()
@@ -253,6 +264,52 @@ pub(crate) mod tests {
         r.input_param(id_of(&r, name), value);
         load(&mut r);
         centre_heights(&r)
+    }
+
+    /// A terrain's game after one tick, made with `options` on top of
+    /// `opening`'s.
+    fn created(opening: Opening, options: &[(&str, &str)]) -> Runner<Sandbox> {
+        let options = options.iter().fold(
+            crate::options(WorldKind::Terrain, opening),
+            |options, &(name, text)| options.with(name, text),
+        );
+        let mut r = Runner::new(crate::create(&options), TickRate::DEFAULT).unwrap();
+        r.step();
+        r
+    }
+
+    /// The octaves generated and the radius streamed.
+    fn octaves_and_radius(r: &Runner<Sandbox>) -> (u8, u32) {
+        let terrain = terrain_of(r);
+        let area = terrain.area(START.position);
+        (def_of(r).terrain.octaves, area.radius)
+    }
+
+    #[test]
+    fn the_options_set_the_sliders_the_terrain_starts_at() {
+        let defaults = (OCTAVES.2 as u8, VIEW_DISTANCE.2 as u32);
+        for opening in [Opening::View, Opening::Benchmark, Opening::Mountains] {
+            assert_eq!(octaves_and_radius(&created(opening, &[])), defaults);
+            let r = created(opening, &[("octaves", "8"), ("view_distance", "16")]);
+            assert_eq!(octaves_and_radius(&r), (8, 16), "{opening:?}");
+        }
+        // One leaves the other at its default.
+        let r = created(Opening::View, &[("view_distance", "6")]);
+        assert_eq!(octaves_and_radius(&r), (OCTAVES.2 as u8, 6));
+    }
+
+    #[test]
+    fn a_slider_option_is_kept_in_range_and_ignored_if_it_is_no_number() {
+        let r = created(Opening::View, &[("octaves", "99"), ("view_distance", "-3")]);
+        assert_eq!(octaves_and_radius(&r), (8, 4));
+        for text in ["", "many", "NaN", "inf"] {
+            let r = created(Opening::View, &[("octaves", text), ("view_distance", text)]);
+            assert_eq!(
+                octaves_and_radius(&r),
+                (OCTAVES.2 as u8, VIEW_DISTANCE.2 as u32),
+                "{text}"
+            );
+        }
     }
 
     #[test]
