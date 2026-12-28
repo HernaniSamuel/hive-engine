@@ -22,6 +22,10 @@
 //! - [`GENERATOR_VERSION`]: the version of the engine's stages' output, which
 //!   a save keeps with the terrain its edits were made on.
 //!
+//! - [`WorldGenDef::encode`] and [`WorldGenDef::decode`] send a definition to
+//!   another copy of the program, where the same chunks are generated from it
+//!   (ADR 0043).
+//!
 //! # What it deliberately does not do
 //!
 //! - It holds no world and decides which chunks to make for nobody: the caller

@@ -204,3 +204,24 @@ fn run_served_is_for_pages_only() {
     let result = run_served(served, Options::new(), Config::default());
     assert!(matches!(result, Err(RunError::Unsupported)), "{result:?}");
 }
+
+#[test]
+fn benchmark_served_is_for_pages_only() {
+    let served = Served {
+        module: "game.wasm".to_owned(),
+        build: "game.build".to_owned(),
+    };
+    let benchmark = Benchmark {
+        title: "test".to_owned(),
+        tick_rate: crate::TickRate::DEFAULT,
+        size: (1920, 1080),
+        skip_ticks: 0,
+        ticks: 1,
+        budget: Duration::from_millis(16),
+        frustum_culling: crate::FrustumCulling::On,
+        chunk_drawing: crate::ChunkDrawing::default(),
+        workers: true,
+    };
+    let result = benchmark_served(served, Options::new(), &benchmark);
+    assert!(matches!(result, Err(RunError::Unsupported)), "{result:?}");
+}

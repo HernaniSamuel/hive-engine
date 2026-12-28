@@ -1,6 +1,7 @@
-//! `hive-jobs`, the engine's background work: a small pool that runs closures
-//! on worker threads on native, and a slice at a time on the frame's thread on
-//! the web (ADR 0020).
+//! `hive-jobs`, the engine's background work: a small pool that runs jobs on
+//! worker threads on native (ADR 0020), and on the web in Web Workers those
+//! that are data, and the rest a slice at a time on the frame's thread (ADR
+//! 0043).
 //!
 //! This crate implements contract 2 of `docs/ARCHITECTURE.md` (jobs). It is
 //! layer 0, so it depends on no HIVE crate.
@@ -9,12 +10,20 @@
 //!
 //! - [`Jobs`]: a cloneable handle to one first-in, first-out queue.
 //!   [`Jobs::new`] has worker threads on native, started by the first job, and
-//!   is *inline* on the web or if no thread can start; [`Jobs::inline`] is
-//!   inline everywhere, so a test decides when each job runs. Inline jobs run
-//!   in [`Jobs::run_one`] and [`Jobs::run_pending`].
+//!   is *inline* if no thread can start; on the web it has Web Workers, made
+//!   by the first portable job. [`Jobs::inline`] is inline everywhere, so a
+//!   test decides when each job runs. Inline jobs run in [`Jobs::run_one`] and
+//!   [`Jobs::run_pending`].
 //! - [`JobGroup`]: each system has its own. It submits closures that return a
 //!   `T` and hands each result back, with the time its job took
 //!   ([`Finished`]).
+//! - [`PortableJob`]: a job that is data, which turns itself and its output
+//!   into bytes and back, so that it can run in another copy of the program
+//!   (ADR 0043). A group takes it with [`JobGroup::submit_portable`]. Only on
+//!   the web is there such a copy: elsewhere it runs as a closure does, and no
+//!   byte is made. [`Jobs::set_workers`] moves the web's work back to the
+//!   frame's thread, and [`Jobs::take_message_time`] tells what the messages
+//!   cost that thread.
 //!
 //! # What it deliberately does not do
 //!
@@ -35,12 +44,25 @@
 //! - Every submitted job gives its group exactly one result, a value or a
 //!   panic, while a handle to the pool lives. A panic is caught where the job
 //!   runs and resumed in [`JobGroup::try_next`] or [`JobGroup::wait_next`]; the
-//!   pool goes on working.
+//!   pool goes on working. A web build cannot unwind: a job that panics on the
+//!   page's thread ends the program, and one that panics in a worker does so
+//!   when its result is taken.
+//! - Workers are never required: until one is ready, and where none starts,
+//!   portable jobs run on the frame's thread. The page keeps each job it sent
+//!   until it is answered. A worker that fails is dropped, and its jobs return
+//!   to the queue.
 //! - Dropping the last [`Jobs`] or [`JobGroup`] of a pool drops its queued
-//!   jobs, lets the running ones finish and joins the threads.
+//!   jobs, lets the running ones finish and joins the threads; on the web it
+//!   terminates the workers.
+//! - The one `unsafe` operation turns the number a page sends a worker back
+//!   into a job's code (`web.rs`).
 
 mod group;
 mod pool;
+mod portable;
+#[cfg(target_arch = "wasm32")]
+mod web;
 
 pub use group::{Finished, JobGroup};
 pub use pool::Jobs;
+pub use portable::PortableJob;

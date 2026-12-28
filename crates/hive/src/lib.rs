@@ -124,7 +124,8 @@
 //!   and the ones beyond those by the jobs (ADR 0023). Both decode the game's
 //!   textures right after `init` and fail with the name of one that cannot be
 //!   used ([`TextureError`]). [`benchmark`](benchmark()) (desktop only) is
-//!   `run` measured: it closes by itself and returns the frame times in a
+//!   `run` measured: it closes by itself and returns the frame times, the
+//!   frames' work and the world's loading time in a
 //!   [`BenchmarkReport`]. [`run_module`] is `run` for a [`ModuleGame`]: it
 //!   takes the [`ModuleUpdate`]s of whoever builds the module and swaps it
 //!   between two ticks with its textures and sounds (ADR 0036), saying what
@@ -132,6 +133,9 @@
 //!   runs a hosted game too. [`run_served`] (web only) is `run_module` for a
 //!   page: it fetches the module from the addresses of a [`Served`], and
 //!   follows the build file beside it, which announces new builds (ADR 0037).
+//!   [`benchmark_served`] (web only) is `benchmark` for such a page: it fetches
+//!   the module, plays it measured and writes the report in the page;
+//!   [`page_query`] reads the words of the page's address that ask for it.
 //!
 //! # What it deliberately does not do
 //!
@@ -185,7 +189,8 @@ mod world;
 pub use client::{
     Benchmark, BenchmarkReport, ChunkDrawing, Config, FrustumCulling, GameStatus, GpuAverage,
     Image, ModuleUpdate, RunError, SaveStatus, Screenshot, ScreenshotError, Served, SlowFrame,
-    Wireframe, benchmark, run, run_module, run_served, screenshot,
+    TimeSpread, Wireframe, benchmark, benchmark_served, page_query, run, run_module, run_served,
+    screenshot,
 };
 pub use clock::FixedClock;
 pub use collector::InputCollector;

@@ -24,6 +24,8 @@
 //! fetches the module beside it and follows its build file (`page.rs`). Both
 //! are written by `build-module.mjs`, a hook of Trunk's (`Trunk.toml`), so that
 //! under `trunk serve` the open page takes each new build as the window does.
+//! The address `?benchmark` measures the page instead (`page.rs`), and
+//! `scripts/web-benchmark.mjs` runs it in a browser.
 //!
 //! `--record <file>` lets R start and stop a recording of a camera flight, at
 //! most 90 s; the file is written when the window closes. `--benchmark` flies

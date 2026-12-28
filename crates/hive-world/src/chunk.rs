@@ -14,6 +14,52 @@ use crate::registry::BlockId;
 /// Blocks in a chunk.
 const VOLUME: usize = (CHUNK_SIZE as usize).pow(3);
 
+/// Blocks in the border of a chunk on one face.
+const BORDER: usize = (CHUNK_SIZE as usize).pow(2);
+
+// The first byte of encoded blocks (ADR 0043) says what follows: one id for
+// the whole chunk, every id in storage order, or a face's index and the ids of
+// that border.
+const TAG_UNIFORM: u8 = 0;
+const TAG_FLAT: u8 = 1;
+const TAG_BORDER: u8 = 2;
+
+/// Where the blocks of the border on `face` lie in storage, in the order they
+/// are encoded in.
+fn border_indices(face: Face) -> impl Iterator<Item = usize> {
+    let side = CHUNK_SIZE as usize;
+    // The index is x + 32·z + 1024·y.
+    let strides = [1, side * side, side];
+    let axis = face.axis();
+    let layer = if face.is_positive() { side - 1 } else { 0 };
+    let [across, up] = [strides[(axis + 1) % 3], strides[(axis + 2) % 3]];
+    let base = layer * strides[axis];
+    (0..side).flat_map(move |i| (0..side).map(move |j| base + i * across + j * up))
+}
+
+/// Appends the `count` ids of `ids`, each as two little-endian bytes.
+fn encode_ids(count: usize, ids: impl Iterator<Item = BlockId>, out: &mut Vec<u8>) {
+    let start = out.len();
+    out.resize(start + 2 * count, 0);
+    for (bytes, id) in out[start..].chunks_exact_mut(2).zip(ids) {
+        bytes.copy_from_slice(&id.to_bits().to_le_bytes());
+    }
+}
+
+/// The next `len` bytes of `bytes`, which moves past them.
+fn take<'a>(bytes: &mut &'a [u8], len: usize) -> &'a [u8] {
+    let (head, rest) = bytes.split_at(len);
+    *bytes = rest;
+    head
+}
+
+/// The next `count` ids of `bytes`, which moves past them.
+fn decode_ids<'a>(bytes: &mut &'a [u8], count: usize) -> impl Iterator<Item = BlockId> + 'a {
+    take(bytes, 2 * count)
+        .chunks_exact(2)
+        .map(|b| BlockId::from_bits(u16::from_le_bytes([b[0], b[1]])))
+}
+
 /// The blocks of one chunk, a cube of [`CHUNK_SIZE`]³, on their own: no
 /// position and no version.
 ///
@@ -121,6 +167,49 @@ impl ChunkBlocks {
             .chain(std::iter::repeat_n(one, ones))
             .enumerate()
             .map(|(i, id)| (LocalPos::from_index(i), id))
+    }
+
+    /// Appends the blocks to `out` as bytes, to send to another copy of the
+    /// program (ADR 0043): one id for a chunk stored as one block, which stays
+    /// so, and all 32 768 otherwise. The ids are bare numbers
+    /// ([`BlockId::to_bits`]), so the bytes are no format: never store them.
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        match &self.storage {
+            Storage::Uniform(id) => {
+                out.push(TAG_UNIFORM);
+                encode_ids(1, std::iter::once(*id), out);
+            }
+            Storage::Flat(ids) => {
+                out.push(TAG_FLAT);
+                encode_ids(VOLUME, ids.iter().copied(), out);
+            }
+        }
+    }
+
+    /// The blocks that [`encode`](Self::encode) wrote at the start of `bytes`,
+    /// in the form they had; `bytes` moves past them. Those of a
+    /// [`Chunk::encode_border`] are air outside that border.
+    ///
+    /// # Panics
+    ///
+    /// May panic on bytes that neither wrote.
+    pub fn decode(bytes: &mut &[u8]) -> Self {
+        let storage = match take(bytes, 1)[0] {
+            TAG_UNIFORM => {
+                Storage::Uniform(decode_ids(bytes, 1).next().expect("one id was asked for"))
+            }
+            TAG_FLAT => Storage::Flat(decode_ids(bytes, VOLUME).collect()),
+            TAG_BORDER => {
+                let face = Face::ALL[usize::from(take(bytes, 1)[0])];
+                let mut ids = vec![BlockId::AIR; VOLUME].into_boxed_slice();
+                for (index, id) in border_indices(face).zip(decode_ids(bytes, BORDER)) {
+                    ids[index] = id;
+                }
+                Storage::Flat(ids)
+            }
+            tag => panic!("no encoding of blocks starts with {tag}"),
+        };
+        Self { storage }
     }
 
     /// The id of every block, if the blocks are stored as one: `None` for an
@@ -292,6 +381,48 @@ impl Chunk {
     /// changed or not.
     pub fn border_version(&self, face: Face) -> u64 {
         self.borders[face.index() as usize]
+    }
+
+    /// Appends the chunk's blocks to `out` as
+    /// [`ChunkBlocks::encode`] does, to send to another copy of the program
+    /// (ADR 0043). The versions are not sent.
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        self.blocks.encode(out);
+    }
+
+    /// Appends the border on `face` to `out`: the 32 × 32 blocks touching that
+    /// face, or one id for a chunk stored as one block. It is all of a chunk
+    /// that the mesh of its neighbour there reads
+    /// ([`border_version`](Self::border_version)). The chunk decoded from it
+    /// is air outside the border, except one stored as one block, which stays
+    /// so.
+    pub fn encode_border(&self, face: Face, out: &mut Vec<u8>) {
+        match &self.blocks.storage {
+            Storage::Uniform(_) => self.blocks.encode(out),
+            Storage::Flat(ids) => {
+                out.push(TAG_BORDER);
+                out.push(face.index() as u8);
+                encode_ids(BORDER, border_indices(face).map(|index| ids[index]), out);
+            }
+        }
+    }
+
+    /// The chunk that [`encode`](Self::encode) or
+    /// [`encode_border`](Self::encode_border) wrote at the start of `bytes`;
+    /// `bytes` moves past it.
+    ///
+    /// It belongs to no world, and is for code that reads blocks, such as a
+    /// mesher: its versions are all 0, whatever it holds.
+    ///
+    /// # Panics
+    ///
+    /// May panic on bytes that neither wrote.
+    pub fn decode(bytes: &mut &[u8]) -> Self {
+        Self {
+            blocks: ChunkBlocks::decode(bytes),
+            version: 0,
+            borders: [0; 6],
+        }
     }
 
     /// Writes `id` at `local` and says whether the block changed. The versions
@@ -549,6 +680,77 @@ mod tests {
                 assert_eq!(target.uniform(), source.uniform());
                 assert!(target == source);
             }
+        }
+    }
+
+    /// What `encode` wrote, decoded, after bytes that must be left alone.
+    fn decoded(encode: impl FnOnce(&mut Vec<u8>)) -> Chunk {
+        let mut bytes = vec![0xAA];
+        encode(&mut bytes);
+        bytes.push(0xBB);
+        let mut rest = &bytes[1..];
+        let chunk = Chunk::decode(&mut rest);
+        assert_eq!(rest, [0xBB], "decoding reads its own bytes and no more");
+        chunk
+    }
+
+    /// Blocks that differ from place to place, so that a wrong order shows.
+    fn patterned() -> Chunk {
+        let ids = [BlockId::AIR, id(1), id(2), id(3), id(4)];
+        let mut chunk = Chunk::new();
+        for i in 0..VOLUME {
+            chunk.set(
+                LocalPos::from_index(i),
+                ids[(i + i / 32 * 3 + i / 1024) % 5],
+            );
+        }
+        chunk
+    }
+
+    #[test]
+    fn a_chunk_survives_its_bytes_in_both_forms() {
+        let mixed = patterned();
+        let back = decoded(|out| mixed.encode(out));
+        assert!(back.content() == mixed.content());
+        assert_eq!(back.uniform(), None);
+
+        // One block stays one block, and an array of equal ids an array.
+        for blocks in [ChunkBlocks::new(), flat(id(1))] {
+            let chunk = Chunk::with_blocks(&blocks, 3);
+            let back = decoded(|out| chunk.encode(out));
+            assert_eq!(back.uniform(), chunk.uniform());
+            assert!(back.content() == &blocks);
+            assert_eq!(back.version(), 0);
+        }
+        let mut compact = ChunkBlocks::new();
+        compact.fill(id(2));
+        let chunk = Chunk::with_blocks(&compact, 3);
+        for face in Face::ALL {
+            let back = decoded(|out| chunk.encode_border(face, out));
+            assert_eq!(back.uniform(), Some(id(2)), "{face:?}");
+        }
+        assert_eq!(decoded(|out| chunk.encode(out)).uniform(), Some(id(2)));
+    }
+
+    #[test]
+    fn a_border_survives_its_bytes_and_brings_no_other_layer() {
+        let chunk = patterned();
+        for face in Face::ALL {
+            let back = decoded(|out| chunk.encode_border(face, out));
+            let layer = if face.is_positive() { 31 } else { 0 };
+            for (local, found) in back.blocks() {
+                let at = [local.x(), local.y(), local.z()];
+                let wanted = if at[face.axis()] == layer {
+                    chunk.get(local)
+                } else {
+                    BlockId::AIR
+                };
+                assert_eq!(found, wanted, "{face:?} at {local:?}");
+            }
+            // Only the layer travels, with the tag and the face.
+            let mut bytes = Vec::new();
+            chunk.encode_border(face, &mut bytes);
+            assert_eq!(bytes.len(), 2 + 2 * BORDER, "{face:?}");
         }
     }
 

@@ -5,9 +5,16 @@
 //! what differs is in [`BenchmarkRun`], which holds no window and no clock of
 //! its own, so that tests give it frame times and sizes.
 //!
+//! A page is measured the same way, by
+//! [`benchmark_served`](super::benchmark_served), which [`served`](super::served)
+//! implements with the same [`BenchmarkRun`]. Nothing takes its result there,
+//! so `BenchmarkRun::publish` writes the report to the log and into the page.
+//!
 //! A frame's time is the gap from the start of its redraw to the start of the
 //! next one, which is what the metric `frame` measures: the frame's work and
-//! the time the loop took to come back.
+//! the time the loop took to come back. Its work (`frame.work`) is only the
+//! first of the two, which is what tells frames apart where the screen sets
+//! their pace, as in a browser.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -18,10 +25,12 @@ use std::time::Duration;
 use hive_diagnostics::Metrics;
 use hive_platform::IS_WEB;
 use hive_platform::time::Instant;
+use hive_platform::window::show_report;
 use hive_render::{FrustumCulling, RenderSettings};
 
 use super::drawing::ChunkSettings;
-use super::panel::FRAME;
+use super::jobs::JobSettings;
+use super::panel::{FRAME, FRAME_WORK, JOBS_IN_FLIGHT};
 use super::{ChunkDrawing, Config, Mode, RunError, fatal, start};
 use crate::{Game, Tick, TickRate};
 
@@ -33,15 +42,16 @@ const SLOWEST: usize = 5;
 /// earlier frame than the one it is recorded in (ADR 0041).
 const GPU_PREFIX: &str = "gpu.";
 
-/// What [`benchmark`] runs and what it measures against.
+/// What [`benchmark`] and [`benchmark_served`](super::benchmark_served) run and
+/// what they measure against.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Benchmark {
-    /// The window title.
+    /// The window title, which a page does not show.
     pub title: String,
     /// The simulation's ticks per second, as in [`Config`].
     pub tick_rate: TickRate,
-    /// The window's size in physical pixels, width then height. The run fails
-    /// if the window does not get it.
+    /// The size of the window, or of the canvas of a page, in physical pixels,
+    /// width then height. The run fails if it does not get it.
     pub size: (u32, u32),
     /// Ticks run before frames count: time for the window to settle and the
     /// world around the start to load.
@@ -58,9 +68,14 @@ pub struct Benchmark {
     /// one with another. A large or streamed world draws `cubes` and `naive`
     /// as `greedy`, as the panel's choice does.
     pub chunk_drawing: ChunkDrawing,
+    /// Whether the web's workers take jobs (ADR 0043): what a page run with
+    /// `false` measures against one with `true`. Nothing on native, whose
+    /// threads always run.
+    pub workers: bool,
 }
 
-/// The frame times of a [`benchmark`], counted after its skipped ticks.
+/// The frame times of a [`benchmark`], counted after its skipped ticks, and
+/// how long the world took to load, counted from the first frame.
 ///
 /// Its `Display` is the report as text, one figure per line. With no frame
 /// counted every time is zero and there are no averages.
@@ -76,6 +91,16 @@ pub struct BenchmarkReport {
     pub percentile_99: Duration,
     /// The longest frame time.
     pub max: Duration,
+    /// The work of the counted frames (the metric `frame.work`: what the loop
+    /// did, without the wait for the next frame). A frame without it counts as
+    /// zero.
+    pub work: TimeSpread,
+    /// The time from the start of the first frame drawn, skipped ones
+    /// included, to the start of the first frame with no job in flight
+    /// (`jobs.in_flight` of zero) after a frame that had some. `None` if no
+    /// frame had a job in flight, or if the run ended with the world still
+    /// loading.
+    pub loaded: Option<Duration>,
     /// The budget the frames were held against.
     pub budget: Duration,
     /// Frames that took longer than the budget.
@@ -98,6 +123,51 @@ pub struct BenchmarkReport {
     pub gpu: Vec<GpuAverage>,
     /// The slowest frames, at most five, slowest first.
     pub slowest: Vec<SlowFrame>,
+}
+
+/// How one time was spread over the counted frames of a [`BenchmarkReport`].
+///
+/// The percentiles are by nearest rank: the value at position
+/// `ceil(p% of the count)` of the sorted times, so each is a time that
+/// happened. With no frame counted every time is zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TimeSpread {
+    /// The mean, truncated to the nanosecond.
+    pub mean: Duration,
+    /// The middle time: half of the frames took at most this.
+    pub median: Duration,
+    /// The 95th percentile: 95% of the frames took at most this.
+    pub percentile_95: Duration,
+    /// The 99th percentile: 99% of the frames took at most this.
+    pub percentile_99: Duration,
+    /// The longest time.
+    pub max: Duration,
+}
+
+impl TimeSpread {
+    /// The spread of `times`, given in any order.
+    fn of(times: impl IntoIterator<Item = Duration>) -> Self {
+        let mut sorted: Vec<Duration> = times.into_iter().collect();
+        sorted.sort_unstable();
+        let count = sorted.len();
+        let percentile = |percent: usize| {
+            // Ranks count from 1.
+            let rank = (count * percent).div_ceil(100);
+            rank.checked_sub(1)
+                .map_or(Duration::ZERO, |index| sorted[index])
+        };
+        let total: u128 = sorted.iter().map(Duration::as_nanos).sum();
+        let mean = total.checked_div(count as u128).unwrap_or(0);
+        Self {
+            // A mean of `Duration`s is no longer than the longest, which
+            // fits 64 bits of nanoseconds for any run that ends.
+            mean: Duration::from_nanos(mean as u64),
+            median: percentile(50),
+            percentile_95: percentile(95),
+            percentile_99: percentile(99),
+            max: sorted.last().copied().unwrap_or(Duration::ZERO),
+        }
+    }
 }
 
 /// The mean of one of the GPU's times in a [`BenchmarkReport`].
@@ -170,28 +240,27 @@ impl Totals {
 
 impl BenchmarkReport {
     /// The statistics of `frames`, given in the order they were drawn, with
-    /// the averages of `totals`, their metrics' sums.
-    ///
-    /// The percentiles are by nearest rank: the value at position
-    /// `ceil(p% of the count)` of the sorted times, so each is a frame that
-    /// happened.
-    fn new(frames: &[SlowFrame], totals: &Totals, budget: Duration) -> Self {
+    /// the averages of `totals`, their metrics' sums, and the run's loading
+    /// time.
+    fn new(
+        frames: &[SlowFrame],
+        totals: &Totals,
+        loaded: Option<Duration>,
+        budget: Duration,
+    ) -> Self {
+        let time = TimeSpread::of(frames.iter().map(|f| f.time));
+        let work = TimeSpread::of(frames.iter().map(|f| {
+            let work = f
+                .timings
+                .iter()
+                .find(|&&(name, _)| name == FRAME_WORK.name());
+            work.map_or(Duration::ZERO, |&(_, time)| time)
+        }));
+        let count = frames.len();
+        let over_budget = frames.iter().filter(|f| f.time > budget).count();
         let mut slowest = frames.to_vec();
         // Stable: of two equal times the earlier frame is listed first.
         slowest.sort_by_key(|frame| std::cmp::Reverse(frame.time));
-        let count = slowest.len();
-        // `slowest` runs from the longest down, so ascending rank `r` (from 1)
-        // is at `count - r`.
-        let percentile = |percent: usize| {
-            let rank = (count * percent).div_ceil(100);
-            slowest.get(count - rank).map_or(Duration::ZERO, |f| f.time)
-        };
-        let median = percentile(50);
-        let percentile_99 = percentile(99);
-        let total: u128 = slowest.iter().map(|f| f.time.as_nanos()).sum();
-        let mean = total.checked_div(count as u128).unwrap_or(0);
-        let max = slowest.first().map_or(Duration::ZERO, |f| f.time);
-        let over_budget = slowest.iter().filter(|f| f.time > budget).count();
         slowest.truncate(SLOWEST);
         // A total comes from a counted frame, so `count` is not zero where
         // these divide by it. A run of 2^32 frames does not end.
@@ -218,12 +287,12 @@ impl BenchmarkReport {
             .collect();
         Self {
             frames: count,
-            // A mean of `Duration`s is no longer than the longest, which
-            // fits 64 bits of nanoseconds for any run that ends.
-            mean: Duration::from_nanos(mean as u64),
-            median,
-            percentile_99,
-            max,
+            mean: time.mean,
+            median: time.median,
+            percentile_99: time.percentile_99,
+            max: time.max,
+            work,
+            loaded,
             budget,
             over_budget,
             timings,
@@ -251,6 +320,23 @@ impl fmt::Display for BenchmarkReport {
         writeln!(f, "99th percentile: {}", Millis(self.percentile_99))?;
         writeln!(f, "maximum: {}", Millis(self.max))?;
         writeln!(f, "over {}: {}", Millis(self.budget), self.over_budget)?;
+        writeln!(f, "work mean: {}", Millis(self.work.mean))?;
+        writeln!(f, "work median: {}", Millis(self.work.median))?;
+        writeln!(
+            f,
+            "work 95th percentile: {}",
+            Millis(self.work.percentile_95)
+        )?;
+        writeln!(
+            f,
+            "work 99th percentile: {}",
+            Millis(self.work.percentile_99)
+        )?;
+        writeln!(f, "work maximum: {}", Millis(self.work.max))?;
+        if let Some(loaded) = self.loaded {
+            // In seconds: a world takes that long to load, not a frame.
+            writeln!(f, "loaded: {:.2} s", loaded.as_secs_f64())?;
+        }
         writeln!(f, "average per frame:")?;
         for (name, time) in &self.timings {
             // Four decimals: a part of a frame can be a few microseconds.
@@ -288,11 +374,19 @@ pub(super) struct BenchmarkRun {
     budget: Duration,
     frustum_culling: FrustumCulling,
     chunk_drawing: ChunkDrawing,
+    /// Whether the workers take jobs, as the app is to hold it.
+    job_settings: JobSettings,
     /// Where the last frame started and the ticks run when it was drawn.
     previous: Option<(Instant, Tick)>,
     frames: Vec<SlowFrame>,
     /// The metrics of `frames`, added up.
     totals: Totals,
+    /// Where the first frame started.
+    first: Option<Instant>,
+    /// Some frame so far had a job in flight.
+    had_jobs: bool,
+    /// [`BenchmarkReport::loaded`], once it is known.
+    loaded: Option<Duration>,
     /// The skipped ticks are over and the window had the size asked for: from
     /// here on a change of the window spoils the run.
     measuring: bool,
@@ -309,9 +403,15 @@ impl BenchmarkRun {
             budget: benchmark.budget,
             frustum_culling: benchmark.frustum_culling,
             chunk_drawing: benchmark.chunk_drawing,
+            job_settings: JobSettings {
+                web_workers: benchmark.workers,
+            },
             previous: None,
             frames: Vec::new(),
             totals: Totals::default(),
+            first: None,
+            had_jobs: false,
+            loaded: None,
             measuring: false,
             finished: false,
         }
@@ -329,6 +429,11 @@ impl BenchmarkRun {
         settings.frustum_culling = self.frustum_culling;
     }
 
+    /// The settings of jobs the run is measured with: the benchmark's workers.
+    pub(super) fn job_settings(&self) -> JobSettings {
+        self.job_settings
+    }
+
     /// The settings of the chunks the run is measured with: the benchmark's
     /// drawing, rebuilding only what changed.
     pub(super) fn chunk_settings(&self) -> ChunkSettings {
@@ -341,7 +446,8 @@ impl BenchmarkRun {
     ///
     /// This is when the frame before it ends, so its time is counted now,
     /// if it was drawn after more than the skipped ticks. `metrics` must have
-    /// that frame as the last one closed.
+    /// that frame as the last one closed. Its `jobs.in_flight` also tells
+    /// whether the world has loaded, skipped or not.
     ///
     /// # Errors
     ///
@@ -357,7 +463,12 @@ impl BenchmarkRun {
         if self.finished {
             return Ok(true);
         }
-        if let Some((started, ran)) = self.previous.replace((now, tick))
+        let first = *self.first.get_or_insert(now);
+        let previous = self.previous.replace((now, tick));
+        if let Some((started, _)) = previous {
+            self.watch_loading(started.saturating_duration_since(first), metrics);
+        }
+        if let Some((started, ran)) = previous
             && ran.0 > self.skip_ticks
         {
             // Without `frame`, which is recorded in the frame after the one it
@@ -395,6 +506,25 @@ impl BenchmarkRun {
         Ok(false)
     }
 
+    /// Takes the jobs in flight of the last frame closed, which started `since`
+    /// the first one, to find when the world had loaded.
+    fn watch_loading(&mut self, since: Duration, metrics: &Metrics) {
+        if self.loaded.is_some() {
+            return;
+        }
+        // A frame that drew no streamed world has no such gauge, and says
+        // nothing either way.
+        let in_flight = metrics
+            .last_frame_gauges()
+            .find(|&(metric, _)| metric == JOBS_IN_FLIGHT)
+            .map(|(_, jobs)| jobs);
+        match in_flight {
+            Some(0) if self.had_jobs => self.loaded = Some(since),
+            Some(jobs) => self.had_jobs |= jobs > 0,
+            None => {}
+        }
+    }
+
     /// Takes the state of the window after something happened to it: its size
     /// and whether it is hidden.
     ///
@@ -409,15 +539,37 @@ impl BenchmarkRun {
         Ok(())
     }
 
+    /// In a page, where the run returns to nobody, writes the report of a run
+    /// that is over to the log and into the page. Nothing on desktop, where
+    /// [`benchmark`] returns it.
+    pub(super) fn publish(&self) {
+        if IS_WEB && let Some(report) = self.report() {
+            let text = report.to_string();
+            log::info!("{text}");
+            show_report(&text);
+        }
+    }
+
     /// The report, once the run is over.
     pub(super) fn report(&self) -> Option<BenchmarkReport> {
         self.finished
-            .then(|| BenchmarkReport::new(&self.frames, &self.totals, self.budget))
+            .then(|| BenchmarkReport::new(&self.frames, &self.totals, self.loaded, self.budget))
+    }
+}
+
+/// How a measured run is played: without hot reload and without a save.
+pub(super) fn config(benchmark: &Benchmark) -> Config {
+    Config {
+        title: benchmark.title.clone(),
+        tick_rate: benchmark.tick_rate,
+        hot_reload: false,
+        save: None,
     }
 }
 
 /// Runs `game` in a window as [`run`](super::run) does, measures every frame
-/// and closes the window by itself. Desktop only.
+/// and closes the window by itself. Desktop only; a page is measured with
+/// [`benchmark_served`](super::benchmark_served).
 ///
 /// The window has no decorations, sits at the top left of the screen and has
 /// `benchmark.size` physical pixels. Vsync, hot reload and the debug panel are
@@ -439,13 +591,7 @@ pub fn benchmark<G: Game>(game: G, benchmark: &Benchmark) -> Result<BenchmarkRep
         return Err(fatal(RunError::Unsupported));
     }
     let run = Rc::new(RefCell::new(BenchmarkRun::new(benchmark)));
-    let config = Config {
-        title: benchmark.title.clone(),
-        tick_rate: benchmark.tick_rate,
-        hot_reload: false,
-        save: None,
-    };
-    start(game, config, Mode::Benchmark(Rc::clone(&run)))?;
+    start(game, config(benchmark), Mode::Benchmark(Rc::clone(&run)))?;
     // Bound first, to end the borrow before `run` is dropped.
     let report = run.borrow().report();
     report.ok_or_else(|| fatal(RunError::Interrupted))
@@ -473,6 +619,7 @@ mod tests {
             budget: ms(10),
             frustum_culling: FrustumCulling::On,
             chunk_drawing: ChunkDrawing::default(),
+            workers: true,
         }
     }
 
@@ -508,6 +655,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_run_has_the_workers_as_asked() {
+        for workers in [false, true] {
+            let run = BenchmarkRun::new(&Benchmark {
+                workers,
+                ..spec(0, 1)
+            });
+            assert_eq!(run.job_settings().web_workers, workers);
+        }
+    }
+
     fn frames(times: impl IntoIterator<Item = u64>) -> Vec<SlowFrame> {
         times
             .into_iter()
@@ -524,7 +682,7 @@ mod tests {
     fn the_statistics_of_known_frame_times() {
         // 1 to 200 ms, out of order: 7 and 200 have no common factor.
         let times = (0..200).map(|i| i * 7 % 200 + 1);
-        let report = BenchmarkReport::new(&frames(times), &Totals::default(), ms(197));
+        let report = BenchmarkReport::new(&frames(times), &Totals::default(), None, ms(197));
         assert_eq!(report.frames, 200);
         assert_eq!(report.mean, Duration::from_micros(100_500));
         assert_eq!(report.median, ms(100));
@@ -541,7 +699,7 @@ mod tests {
 
     #[test]
     fn few_frames_and_none() {
-        let one = BenchmarkReport::new(&frames([4]), &Totals::default(), ms(10));
+        let one = BenchmarkReport::new(&frames([4]), &Totals::default(), None, ms(10));
         assert_eq!(
             (one.median, one.percentile_99, one.max),
             (ms(4), ms(4), ms(4))
@@ -549,17 +707,119 @@ mod tests {
         assert_eq!(one.slowest.len(), 1);
 
         // An even count: the median is the lower of the two middle times.
-        let two = BenchmarkReport::new(&frames([8, 2]), &Totals::default(), ms(10));
+        let two = BenchmarkReport::new(&frames([8, 2]), &Totals::default(), None, ms(10));
         assert_eq!((two.median, two.percentile_99), (ms(2), ms(8)));
 
-        let none = BenchmarkReport::new(&[], &Totals::default(), ms(10));
+        let none = BenchmarkReport::new(&[], &Totals::default(), None, ms(10));
         assert_eq!(none.frames, 0);
         assert_eq!(
             (none.mean, none.median, none.percentile_99, none.max),
             (ms(0), ms(0), ms(0), ms(0))
         );
         assert!(none.slowest.is_empty());
+        assert_eq!(none.work, TimeSpread::default());
         assert!(none.timings.is_empty() && none.gauges.is_empty() && none.gpu.is_empty());
+    }
+
+    #[test]
+    fn the_work_of_known_frames() {
+        // Work of 1 to 200 ms, out of order, in frames that all took as long:
+        // the spread is of the work, not of the frames' times.
+        let mut counted = frames([300; 200]);
+        for (i, frame) in (0..).zip(&mut counted) {
+            frame.timings = vec![("mesh", ms(900)), ("frame.work", ms(i * 7 % 200 + 1))];
+        }
+        let report = BenchmarkReport::new(&counted, &Totals::default(), None, ms(400));
+        assert_eq!(
+            report.work,
+            TimeSpread {
+                mean: Duration::from_micros(100_500),
+                median: ms(100),
+                percentile_95: ms(190),
+                percentile_99: ms(198),
+                max: ms(200),
+            }
+        );
+        assert_eq!((report.median, report.max), (ms(300), ms(300)));
+    }
+
+    #[test]
+    fn a_frame_without_work_counts_as_zero() {
+        let mut counted = frames([10, 10, 10, 10]);
+        counted[1].timings = vec![("frame.work", ms(8))];
+        counted[2].timings = vec![("mesh", ms(9))];
+        counted[3].timings = vec![("frame.work", ms(4))];
+        let report = BenchmarkReport::new(&counted, &Totals::default(), None, ms(10));
+        assert_eq!(
+            report.work,
+            TimeSpread {
+                mean: ms(3),
+                median: ms(0),
+                percentile_95: ms(8),
+                percentile_99: ms(8),
+                max: ms(8),
+            }
+        );
+    }
+
+    /// Gives `run` a frame every 10 ms, each with the next of `jobs` as its
+    /// `jobs.in_flight` (`None` for a frame that records none), and one more
+    /// to close the last.
+    fn load(run: &mut BenchmarkRun, jobs: &[Option<u64>]) {
+        let mut metrics = Metrics::new();
+        let mut now = Instant::now();
+        for (tick, &jobs) in (1..).zip(jobs) {
+            run.frame(now, Tick(tick), SIZE, &metrics).unwrap();
+            if let Some(jobs) = jobs {
+                metrics.gauge(JOBS_IN_FLIGHT, jobs);
+            }
+            now += ms(10);
+            metrics.end_frame(now);
+        }
+        let next = Tick(jobs.len() as u64 + 1);
+        run.frame(now, next, SIZE, &metrics).unwrap();
+    }
+
+    #[test]
+    fn the_world_has_loaded_at_the_first_frame_with_no_job_after_one_had_some() {
+        // The first three frames are skipped ones: the time counts from the
+        // first frame drawn all the same. The jobs that come after the world
+        // loaded change nothing.
+        let mut run = BenchmarkRun::new(&spec(3, 5));
+        let jobs = [
+            None,
+            Some(0),
+            Some(7),
+            None,
+            Some(2),
+            Some(0),
+            Some(3),
+            Some(0),
+        ];
+        load(&mut run, &jobs);
+        let report = run.report().expect("the run is over");
+        // The sixth frame started 50 ms after the first.
+        assert_eq!(report.loaded, Some(ms(50)));
+    }
+
+    #[test]
+    fn a_world_that_loads_within_the_skipped_ticks_has_its_loading_time() {
+        // As the sandbox's benchmark does: it holds still, skipped, while the
+        // world loads.
+        let mut run = BenchmarkRun::new(&spec(3, 2));
+        load(&mut run, &[Some(7), Some(0), None, None, None]);
+        let report = run.report().expect("the run is over");
+        assert_eq!(report.loaded, Some(ms(10)));
+    }
+
+    #[test]
+    fn a_world_with_no_job_in_flight_or_still_loading_has_no_loading_time() {
+        for jobs in [[None; 4], [Some(0); 4], [Some(0), Some(5), Some(5), None]] {
+            let mut run = BenchmarkRun::new(&spec(0, 4));
+            load(&mut run, &jobs);
+            let report = run.report().expect("the run is over");
+            assert_eq!(report.loaded, None, "{jobs:?}");
+        }
     }
 
     #[test]
@@ -766,7 +1026,8 @@ mod tests {
             &[("gpu.scene", Duration::from_micros(106))],
         );
         totals.add(&[("mesh", ms(12))], [("render.chunks", 2)], &[]);
-        let report = BenchmarkReport::new(&frames, &totals, budget);
+        let loaded = Some(Duration::from_millis(4530));
+        let report = BenchmarkReport::new(&frames, &totals, loaded, budget);
         assert_eq!(
             report.to_string(),
             "frames: 3\n\
@@ -775,6 +1036,12 @@ mod tests {
              99th percentile: 20.00 ms\n\
              maximum: 20.00 ms\n\
              over 16.70 ms: 1\n\
+             work mean: 6.33 ms\n\
+             work median: 0.00 ms\n\
+             work 95th percentile: 19.00 ms\n\
+             work 99th percentile: 19.00 ms\n\
+             work maximum: 19.00 ms\n\
+             loaded: 4.53 s\n\
              average per frame:\n  \
              mesh 4.0000 ms\n  \
              render.scene 0.1060 ms\n  \
@@ -786,5 +1053,9 @@ mod tests {
              5.00 ms at tick 3\n  \
              4.00 ms at tick 1"
         );
+
+        // A run whose world never loaded has no line for it.
+        let unloaded = BenchmarkReport::new(&frames, &totals, None, budget);
+        assert!(!unloaded.to_string().contains("loaded"));
     }
 }

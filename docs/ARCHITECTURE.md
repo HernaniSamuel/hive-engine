@@ -22,7 +22,7 @@ A crate is created by the milestone that first needs it, not before.
 | Layer | Crate | Owns | Status |
 |---|---|---|---|
 | 0 Foundation | `hive-diagnostics` | metric names, the stopwatch, per-frame statistics, settings types | skeleton |
-| 0 Foundation | `hive-jobs` | background work on threads (native) or time-sliced (web) | skeleton |
+| 0 Foundation | `hive-jobs` | background work on threads (native), in Web Workers and time slices (web) | skeleton |
 | 0 Foundation | `hive-module` | compiling and running WebAssembly modules that exchange bytes with the engine, with wasmtime on native and the browser's own engine on the web | skeleton |
 | 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | skeleton |
 | 1 Data | `hive-assets` | decoding textures, their mip levels and texture arrays, and sounds; block models later | skeleton |
@@ -32,7 +32,7 @@ A crate is created by the milestone that first needs it, not before.
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | skeleton |
 | 2 Systems | `hive-audio` | mixing sounds placed around a listener, muffled behind blocks, with reverb from the surroundings | skeleton |
 | 2 Systems | `hive-persistence` | the versioned save format: edited chunks, parameters and the game's state as files, and back | skeleton |
-| 3 Presentation | `hive-platform` | window, events, sound output, microphone, time, logging, file access and watching, a page's fetch and reload, the storage of saves, native/web differences | skeleton |
+| 3 Presentation | `hive-platform` | window, events, sound output, microphone, time, logging, file access and watching, a page's fetch and reload, its address and report, the storage of saves, native/web differences | skeleton |
 | 3 Presentation | `hive-render` | wgpu device, surface, render graph, passes, materials | skeleton |
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
 | 5 Games | `examples/sandbox-game` | the test game, written against `hive-api` | skeleton |
@@ -88,16 +88,45 @@ Each is defined (in code, with docs) by the milestone listed.
    single block is stored as that one id (M8b): `Chunk::uniform` tells which,
    and `ChunkBlocks::compact` makes blocks written one by one take that form, as
    generation does; a write by position of another block expands it and never
-   compacts, and equality compares blocks, not forms. No system reads chunk
+   compacts, and equality compares blocks, not forms. A chunk, a whole one or
+   one border of it, and a block id turn into bytes and back to reach another
+   copy of the program (M16, ADR 0043): bare ids, for one running program,
+   never a format. No system reads chunk
    storage directly, so the storage format can change (one id or a flat array →
    palette → octree) freely.
 2. **Jobs** (`hive-jobs`, M7). Heavy work (generation, meshing, light
    propagation) is submitted as jobs. Systems never spawn threads, so the same
-   code runs on native (thread pool) and web (time-sliced). `Jobs` is a
+   code runs on native (thread pool) and web (Web Workers and time slices).
+   `Jobs` is a
    cloneable handle to a first-in, first-out queue; each system submits through
    a `JobGroup<T>` of its own and takes each result with the time its job took.
    There are no priorities and no cancelling, and a job is pure and short,
-   about 1 ms at most (ADR 0020).
+   about 1 ms at most (ADR 0020). A job may also be data, a `PortableJob`,
+   which turns itself and its output into bytes and back so that it can run
+   in another copy of the program (ADR 0043). A group takes it with
+   `submit_portable` and a `finish`, which adds to the output what need not
+   travel. On native, and in a pool of `Jobs::inline`, it runs as a closure
+   does, `finish` after it, and no byte is made. In a pool of `Jobs::new` on
+   the web it runs in a Web Worker: a second instance of the page's own
+   program, with imports that throw, started by a script embedded in
+   `hive-jobs` (`web.rs`, `worker.js`). The first such job makes the workers
+   (the logical processors less 2, between 1 and 4); `run_pending` sends them
+   up to 16 jobs each, in one buffer a message, and runs on the page's thread
+   what none will take: closures, or every job while no worker is ready or
+   after `set_workers(false)`, which the panel's `web workers` switch and the
+   benchmark's `workers=0` call. `finish` runs on the page. `Jobs::threads` is
+   the workers taking jobs, and `take_message_time` what receiving their
+   answers cost the page's thread. Workers are never required: one that cannot
+   start or fails is dropped and its jobs return to the queue, `wait_next`
+   runs here what they hold, and a job that panics in one panics the page,
+   with its message, when its result is taken. `hive`'s generation and
+   meshing are such jobs
+   (`GenerateChunk` in `streaming.rs`, `MeshChunk` in
+   `client/chunks/streamed.rs`); the encodings lie with the data they read
+   (`hive-world`, `WorldGenDef` in `hive-worldgen`, `ChunkSnapshot` and
+   `ChunkMesh` in `hive-mesh`), and the gate `mesh-wasm` meshes from bytes in
+   WebAssembly with every import throwing. Decoding a saved edit stays a
+   closure.
 3. **Render graph** (`hive-render`, phase 3; a fixed pass list until then).
    Every visual feature is a pass that declares what it reads and writes. A
    feature can be turned off, replaced or measured on its own.
@@ -292,6 +321,13 @@ desktop's, with the command line and cargo, or the page's. The other is for test
 only: the example that plays the sandbox's module in Node (`play_module` of
 `sandbox-game`) is empty on native, and its `wasm-bindgen` is a `wasm32` dev
 dependency.
+
+On the web `hive-jobs` runs jobs that are data in Web Workers (contract 2),
+which need no shared memory and no header from the server. Code such a job runs
+must not call the browser (no clock, no log, no `web-sys`). What only the
+browser runs of `hive-jobs` is tested in Node: `tests/web.rs` builds
+`examples/job_cases.rs` and dresses Node's worker threads as the browser's
+`Worker`, so that the real `worker.js` runs.
 
 ### Saves
 
@@ -506,7 +542,8 @@ replaced; a write to one of them belongs to the old terrain, and asking for that
 definition again brings its edits back. A request is refused, leaving the previous
 one, when it names an unknown block or its radius is above 16 (`StreamError`). A
 world that never calls `stream` is loaded everywhere. `Runner::run_jobs` runs
-the jobs where there are no threads (the window calls it each frame) and
+the jobs where there are no threads (the window calls it each frame), on the
+web after sending the workers those that can leave, and
 `Runner::finish_loading` waits for all of them (screenshots, tests). The client
 shows the gauge `worldgen.chunks`, the chunks of the results taken in the frame,
 once there are any, and the timing `worldgen`, the time their jobs ran (not time
@@ -675,7 +712,9 @@ in the frames that did. In both ways `chunks` is
 the time the cache's update took, and in the streamed one the gauge
 `jobs.in_flight` counts the generation and meshing jobs not yet taken. The
 window then runs `Runner::run_jobs` for 4 ms, the timing `jobs`, which does
-something only without threads.
+something only without threads. The web workers' answers arrive between
+frames; what receiving them took is the timing `jobs.messages` of the next
+frame, in those that had any, and in no other timing.
 The version it hands the renderer is its own counter's, taken at each build, so
 an origin never gets one twice. It records `mesh.chunks` (the chunks built in
 the frame, every frame) and `mesh` (the time of a frame that built any), in the
@@ -890,7 +929,10 @@ A changed parameter reaches the game through
 (`client/history.rs`, `FrameHistory`), a bar each, with the frame budget as a
 line: the budget of the metric `frame`, 16.7 ms by default, in the settings
 group `frame` (`FrameSettings`). A bar more than 1 ms over it is red, since
-vsync at 60 Hz varies around the budget itself. The panel scrolls when it is
+vsync at 60 Hz varies around the budget itself. On the web alone there is the
+settings group `jobs` (`client/jobs.rs`, `JobSettings`), whose toggle
+`web workers` is applied with `Jobs::set_workers` before the frame's jobs are
+run; it is no `Setting` of the Game API. The panel scrolls when it is
 taller than the window. For a streamed world a second window, in the top-right
 corner and shown and hidden with the panel, maps the chunks within `radius + 2`
 of the centre on two planes through it, one above the other: seen from above (x
@@ -901,7 +943,8 @@ with a dot on those that hold edits and an outline on the centre's. The panel
 reads it while it runs, so its cost counts in `ui`. The loop
 records its own metrics (`frame`,
 `frame.work`, `sim`, `sim.ticks`, `worldgen.chunks`, `worldgen`, `chunks`,
-`jobs`, `jobs.in_flight`, `present`, `ui`, `render`, `save`)
+`jobs`, `jobs.in_flight`, `jobs.threads`, `jobs.messages`, `present`, `ui`,
+`render`, `save`)
 with `hive_diagnostics::Metrics`, and a screenshot records its ticks the same
 way.
 
@@ -910,11 +953,18 @@ only; `client/benchmark.rs`) is the window loop of `run` with vsync, hot reload
 and the panel off and no keyboard or mouse input to the game, with the frustum
 culling of `Benchmark::frustum_culling` (`Off` gives the run to measure the
 culling against) and the chunks drawn as `Benchmark::chunk_drawing`
-(`CullingMesh` gives the run to measure the greedy mesher against), in a window
+(`CullingMesh` gives the run to measure the greedy mesher against) and the web's
+workers on or off as `Benchmark::workers` (nothing on native), in a window
 without decorations of `size` physical pixels. It closes by itself after
 `skip_ticks + ticks` ticks and returns a `BenchmarkReport` of the frames drawn
 after the skipped ticks (a frame's time is the gap to the next redraw): mean,
-median, 99th percentile, maximum, the frames over `budget`, the average per
+median, 99th percentile, maximum, the frames over `budget`, the frames' work
+(`frame.work`: what the loop did, without the wait for the next frame) as mean,
+median, 95th and 99th percentile and maximum (`TimeSpread`; a frame without it
+counts as zero), how long the world took to load (`BenchmarkReport::loaded`:
+from the start of the first frame drawn, skipped ones included, to that of the
+first with `jobs.in_flight` zero after one with a job in flight; absent if none
+had one or the run ended loading), the average per
 frame of every timing and gauge recorded (a frame without one counts as zero;
 `frame` itself is left out) and the five slowest with their tick and the timing
 metrics recorded in them. The GPU's times (`gpu.*`) are in neither of the two:
@@ -924,6 +974,18 @@ report as text. A window that does not
 have the size when the skipped ticks end is `RunError::WindowSize`; one closed
 before the end, or hidden or resized while frames are measured, is
 `RunError::Interrupted`; on the web the call is `RunError::Unsupported`.
+
+A page is measured with `hive::benchmark_served(served, options, &Benchmark)`
+(web only; `client/served.rs`). It fetches the module of `served` as
+`run_served` does, without following the build file, and plays it with the same
+`BenchmarkRun`. `size` is asked of the canvas, whatever the page's, and checked
+as above. It returns at once; when the run ends the report goes to the log and
+to a `<pre id="hive-report">`, and failures are shown in the page. A launcher
+reads what to measure from the address with `hive::page_query(name)` (`None` on
+desktop). The sandbox's page does it for `?benchmark` (with `heavy` and
+`ticks=<n>`), and `scripts/web-benchmark.mjs` serves the built page, opens it
+in a Chromium browser without a window and prints the report. It is no gate: it
+needs a GPU, a browser and Node 22.
 
 **Hot reload** (desktop, debug builds by default). The engine's shaders are
 embedded in the binary with `include_str!`, so a build needs no file at run time
@@ -1023,7 +1085,8 @@ run their tests under Miri.
   crate reports its time per frame (contract 5).
 - `hive_jobs::Jobs` (`crates/hive-jobs/src/pool.rs`): the pool that runs
   background work, and its `JobGroup` (`group.rs`), through which a system
-  submits jobs and takes their results (contract 2).
+  submits jobs and takes their results (contract 2). `web.rs` beside them,
+  with `worker.js`, is the web's workers (ADR 0043).
 - `hive_persistence::Save` (`crates/hive-persistence/src/save.rs`): a world's
   edits in memory and the files it writes and opens; the format is in the
   crate's docs, and `cargo bench -p hive-persistence` times it.
@@ -1045,7 +1108,9 @@ run their tests under Miri.
   (a chunk, its six neighbours and a `BlockTable`) into a `ChunkMesh`;
   `NaiveMesher`, `CullingMesher` and `BinaryGreedyMesher` implement it, and
   the shared test suite
-  is `crates/hive-mesh/tests/meshers.rs`.
+  is `crates/hive-mesh/tests/meshers.rs`. The gate `mesh-wasm`
+  (`scripts/wasm-mesh-cases.mjs`, `examples/mesh_cases.rs`) runs them from
+  bytes in WebAssembly.
 - `hive_worldgen::Generator` (`crates/hive-worldgen/src/generator.rs`): runs
   named `Stage`s over one chunk, each with seeds of its own (ADR 0019).
   `Generator::new` takes a `WorldGenDef` (ADR 0025) and runs the terrain stage
@@ -1124,7 +1189,7 @@ run their tests under Miri.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): its launcher, the
   program, which plays the game as a module. `main.rs` picks `desktop.rs` or,
   on the web, `page.rs`, which fetches the module beside the page
-  (`hive::run_served`); `build-module.mjs`, tested by `hook_tests.rs`, writes
+  (`hive::run_served`, or `hive::benchmark_served` at `?benchmark`); `build-module.mjs`, tested by `hook_tests.rs`, writes
   it and its build file under Trunk. On desktop `rebuild.rs` builds the module
   and watches the game's files, and `desktop.rs` reads the command line,
   renders the screenshot scenes

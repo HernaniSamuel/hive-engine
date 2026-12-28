@@ -59,10 +59,12 @@ use super::capture::{CursorCapture, Grab, hidden_from_egui};
 use super::chunks::ChunkCache;
 use super::debug::{
     DebugPanel, Failed, FrameTimer, PanelFrame, Shown, is_toggle_key, key_to_egui, key_to_game,
-    mouse_to_game, record_chunks_generated, record_worldgen_time,
+    mouse_to_game, record_chunks_generated, record_job_threads, record_message_time,
+    record_worldgen_time,
 };
 use super::drawing::ChunkSettings;
 use super::history::FrameSettings;
+use super::jobs::JobSettings;
 use super::modules::Hosting;
 use super::panel::{JOBS, PRESENT, RENDER, ReloadFailures, SAVE, SIM, SavePanel};
 use super::saving::Saving;
@@ -289,6 +291,8 @@ pub(super) struct App<P: Program> {
     chunk_settings: ChunkSettings,
     /// Whether collision boxes are drawn, which the panel edits.
     physics_settings: PhysicsSettings,
+    /// Whether the web's workers take jobs, which the panel edits on the web.
+    job_settings: JobSettings,
     /// The boxes outlined in the frame, kept for their allocation.
     boxes: Vec<SceneBox>,
     /// The frame budget, which the panel edits and its graph is held against.
@@ -361,6 +365,7 @@ impl<P: Program> App<P> {
             render_settings: RenderSettings::default(),
             chunk_settings: ChunkSettings::default(),
             physics_settings: PhysicsSettings::default(),
+            job_settings: JobSettings::default(),
             boxes: Vec::new(),
             frame_settings: FrameSettings::default(),
             audio: Audio::new(assets.sounds),
@@ -383,10 +388,12 @@ impl<P: Program> App<P> {
     }
 
     /// Makes this run a benchmark, before the loop starts: vsync and the panel
-    /// off, the benchmark's culling and drawing of chunks, and no sound output.
+    /// off, the benchmark's culling, drawing of chunks and web workers, and no
+    /// sound output.
     pub(super) fn measure(&mut self, run: Rc<RefCell<BenchmarkRun>>) {
         run.borrow().set_render_settings(&mut self.render_settings);
         self.chunk_settings = run.borrow().chunk_settings();
+        self.job_settings = run.borrow().job_settings();
         self.panel.set_visible(false);
         self.audio.disable();
         self.benchmark = Some(run);
@@ -527,6 +534,15 @@ impl<P: Program> App<P> {
         }
     }
 
+    /// Opens the metrics' frame that starts at `now`.
+    fn begin_frame(&mut self, now: Instant) {
+        self.timer.begin(&mut self.metrics, now);
+        // The workers' messages arrive between frames, so their time is that
+        // of the frame after them.
+        record_message_time(&mut self.metrics, self.runner.jobs().take_message_time());
+        record_job_threads(&mut self.metrics, self.runner.jobs().threads());
+    }
+
     /// Runs the ticks that `elapsed` owes, measures them and returns how
     /// many there were.
     fn tick(&mut self, elapsed: Duration) -> u32 {
@@ -552,7 +568,7 @@ impl<P: Program> App<P> {
         let before = self.render_settings;
         self.tuning.follow(self.runner.world());
         // Every group the panel shows, so that a setting placed later in any
-        // of them needs nothing here.
+        // of them needs nothing here. But `jobs`, which holds no `Setting`.
         self.tuning.settle(&mut [
             &mut self.render_settings,
             &mut self.chunk_settings,
@@ -582,6 +598,7 @@ impl<P: Program> App<P> {
         match result {
             Ok(false) => true,
             Ok(true) => {
+                run.borrow().publish();
                 event_loop.exit();
                 false
             }
@@ -609,7 +626,7 @@ impl<P: Program> App<P> {
             now.saturating_duration_since(self.last_frame)
         };
         self.last_frame = now;
-        self.timer.begin(&mut self.metrics, now);
+        self.begin_frame(now);
         // Before the frame is drawn, so a saved file shows in this one. The
         // cost (reading it, then building the pipeline or decoding and
         // uploading the textures) lands in this frame's time, which can
@@ -698,11 +715,7 @@ impl<P: Program> App<P> {
                 }
             }
         }
-        // After the drawing, so that the frame's own work comes first. Only a
-        // pool without threads, the web's, does anything here.
-        let stopwatch = Stopwatch::start();
-        self.runner.run_jobs(JOBS_BUDGET);
-        self.metrics.record(JOBS, stopwatch.elapsed());
+        self.run_jobs();
         // Closes the metrics' frame, so the window of the last second moves
         // on. The gap to the next redraw is a frame time only if this one was
         // shown: a hidden loop wakes every `HIDDEN_FRAME_INTERVAL`.
@@ -723,6 +736,19 @@ impl<P: Program> App<P> {
             self.next_hidden_frame = None;
             self.request_redraw();
         }
+    }
+
+    /// Runs what jobs the frame is left to run, and measures it.
+    fn run_jobs(&mut self) {
+        // After the panel, so that the switch acts in the frame it is clicked.
+        self.job_settings
+            .apply(|on| self.runner.jobs().set_workers(on));
+        // After the drawing, so that the frame's own work comes first. Only a
+        // pool without threads, the web's, does anything here: it sends jobs
+        // to its workers and runs those they do not take.
+        let stopwatch = Stopwatch::start();
+        self.runner.run_jobs(JOBS_BUDGET);
+        self.metrics.record(JOBS, stopwatch.elapsed());
     }
 
     /// Fills `boxes` with what the frame outlines ([`outline_boxes`]).
@@ -760,7 +786,11 @@ impl<P: Program> App<P> {
             self.tuning.over(&mut self.physics_settings),
             self.tuning.over(&mut self.audio_settings),
         ];
-        let mut settings = layered.each_mut().map(|group| group as &mut dyn Settings);
+        let mut settings: Vec<&mut dyn Settings> = layered
+            .iter_mut()
+            .map(|group| group as &mut dyn Settings)
+            .collect();
+        settings.extend(self.job_settings.group(IS_WEB));
         let save = self
             .saving
             .as_mut()
@@ -1245,6 +1275,7 @@ mod tests {
             budget: Duration::from_millis(10),
             frustum_culling: FrustumCulling::Off,
             chunk_drawing: ChunkDrawing::CullingMesh,
+            workers: false,
         });
 
         app.measure(Rc::new(RefCell::new(run)));
@@ -1253,6 +1284,7 @@ mod tests {
         assert_eq!(app.chunk_settings, wanted);
         assert_eq!(app.render_settings.frustum_culling, FrustumCulling::Off);
         assert!(!app.render_settings.vsync);
+        assert!(!app.job_settings.web_workers);
     }
 
     #[test]

@@ -44,12 +44,17 @@ headless() {
 # a game module alone compiles: an example is not among the targets clippy takes
 # by default, so the fixture that exports it is named, and so is the feature that
 # makes the sandbox's game a module, and the examples that run in Node: the
-# cases of `hive-module` and the engine playing the sandbox's module.
+# meshers from bytes, the cases of `hive-jobs` and of `hive-module` and the
+# engine playing the sandbox's module.
 clippy_wasm() {
     cargo clippy --workspace --target wasm32-unknown-unknown -- -D warnings || return $?
     cargo clippy -p hive-api --example module_fixture --target wasm32-unknown-unknown \
         -- -D warnings || return $?
     cargo clippy -p sandbox-game --features module --target wasm32-unknown-unknown \
+        -- -D warnings || return $?
+    cargo clippy -p hive-mesh --example mesh_cases --target wasm32-unknown-unknown \
+        -- -D warnings || return $?
+    cargo clippy -p hive-jobs --example job_cases --target wasm32-unknown-unknown \
         -- -D warnings || return $?
     cargo clippy -p hive-module --example wasm_cases --target wasm32-unknown-unknown \
         -- -D warnings || return $?
@@ -57,23 +62,34 @@ clippy_wasm() {
         -- -D warnings
 }
 
-# ADR 0019: the same seed gives the same chunks in WebAssembly as on native.
-# The cases of `hive-worldgen`'s determinism test, built in release as the web
-# build is, run in Node, whose engine (V8) is Chrome's.
-worldgen_wasm() {
+# Builds the `cdylib` example $3 of the package $2 for WebAssembly, in release
+# as the web build is, and runs the Node script $4 on it, for the gate $1.
+wasm_example() {
     if ! command -v node >/dev/null 2>&1; then
-        echo "error: the worldgen-wasm gate needs Node 18 or later on PATH"
+        echo "error: the $1 gate needs Node 18 or later on PATH"
         return 1
     fi
-    cargo build --release --target wasm32-unknown-unknown -p hive-worldgen \
-        --example wasm_fingerprint || return $?
+    cargo build --release --target wasm32-unknown-unknown -p "$2" \
+        --example "$3" || return $?
     # Cargo says where it built: the environment and its config files can both
     # move the target directory, and a guess could check an old module.
     metadata=$(cargo metadata --format-version 1 --no-deps) || return $?
     target=$(printf '%s\n' "$metadata" | node -p \
         'JSON.parse(require("fs").readFileSync(0, "utf8")).target_directory') || return $?
-    node scripts/wasm-fingerprint.mjs \
-        "$target/wasm32-unknown-unknown/release/examples/wasm_fingerprint.wasm"
+    node "$4" "$target/wasm32-unknown-unknown/release/examples/$3.wasm"
+}
+
+# ADR 0019: the same seed gives the same chunks in WebAssembly as on native.
+# The cases of `hive-worldgen`'s determinism test, run in Node, whose engine
+# (V8) is Chrome's. The module imports nothing.
+worldgen_wasm() {
+    wasm_example worldgen-wasm hive-worldgen wasm_fingerprint scripts/wasm-fingerprint.mjs
+}
+
+# ADR 0043: the meshers run from bytes in Node, in a module whose every import
+# throws, and give the meshes they give in place.
+mesh_wasm() {
+    wasm_example mesh-wasm hive-mesh mesh_cases scripts/wasm-mesh-cases.mjs
 }
 
 # The documentation is built while the tests run, but only once they are built:
@@ -100,6 +116,7 @@ gates() {
     $1 clippy-wasm clippy_wasm
     $1 headless headless
     $1 worldgen-wasm worldgen_wasm
+    $1 mesh-wasm mesh_wasm
     $1 test-build node scripts/run-tests.mjs build
     start_doc
     $1 test node scripts/run-tests.mjs run

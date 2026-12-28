@@ -9,10 +9,15 @@
 //! <why the last build failed, any number of lines; nothing if it did not>
 //! ```
 //!
+//! [`benchmark_served`] fetches the module the same way and plays it measured,
+//! with no build file.
+//!
 //! What a text of that file asks for is decided by `Follower`, which touches no
 //! browser, so the tests drive it natively. The loop that fetches and waits is
 //! `follow`.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
@@ -21,7 +26,8 @@ use hive_platform::fetch;
 use hive_platform::time::Instant;
 use hive_platform::window::spawn;
 
-use super::{Config, ModuleUpdate, RunError, fatal, run_module};
+use super::benchmark::{self, BenchmarkRun};
+use super::{Benchmark, Config, Mode, ModuleUpdate, RunError, fatal, run_module, start};
 use crate::{GameFault, Module, ModuleError, ModuleGame, Options};
 
 /// The first line of a build file (ADR 0037). Another number is another
@@ -74,6 +80,54 @@ pub fn run_served(served: Served, options: Options, config: Config) -> Result<()
     Ok(())
 }
 
+/// [`benchmark`](super::benchmark()) for a page: fetches the module of
+/// `served`, makes the game from `options` and plays it as
+/// [`benchmark`](super::benchmark()) plays a game, in a canvas of
+/// `benchmark.size` physical pixels, whatever the page's size. Only
+/// [`Served::module`] is read: the build file is not followed.
+///
+/// It returns at once, since the page cannot wait. When the run ends, the
+/// report goes to the log and into the page, in a `<pre id="hive-report">`;
+/// every failure is shown in the page, as [`run`](super::run)'s are.
+///
+/// # Errors
+///
+/// [`RunError::Unsupported`] on desktop. Shown in the page: [`RunError::Fetch`]
+/// if the module is not there, those of [`run_module`] for a first module, and
+/// those of [`benchmark`](super::benchmark()).
+pub fn benchmark_served(
+    served: Served,
+    options: Options,
+    benchmark: &Benchmark,
+) -> Result<(), RunError> {
+    hive_platform::init_logging();
+    if !IS_WEB {
+        return Err(fatal(RunError::Unsupported));
+    }
+    let run = Rc::new(RefCell::new(BenchmarkRun::new(benchmark)));
+    let config = benchmark::config(benchmark);
+    spawn(async move {
+        match fetch_game(&served.module, options).await {
+            // It shows its own failures, and writes the report itself.
+            Ok(game) => drop(start(game, config, Mode::Benchmark(run))),
+            Err(error) => drop(fatal(error)),
+        }
+    });
+    Ok(())
+}
+
+/// The game of the module at `url`, made from `options`.
+async fn fetch_game(url: &str, options: Options) -> Result<ModuleGame, RunError> {
+    let started = Instant::now();
+    let fetched = fetch::bytes(url).await;
+    let module = first(
+        url,
+        fetched.map_err(|error| error.to_string()),
+        started.elapsed(),
+    )?;
+    ModuleGame::new(&module, options).map_err(|error| RunError::Module(GameFault::Module(error)))
+}
+
 /// The page's side of [`run_served`].
 async fn serve(served: Served, options: Options, config: Config) {
     let (send, updates) = mpsc::channel();
@@ -83,18 +137,7 @@ async fn serve(served: Served, options: Options, config: Config) {
     follower.look(read(&served.build).await.as_deref());
     spawn(follow(follower, served.clone()));
 
-    let started = Instant::now();
-    let fetched = fetch::bytes(&served.module).await;
-    let game = first(
-        &served.module,
-        fetched.map_err(|error| error.to_string()),
-        started.elapsed(),
-    )
-    .and_then(|module| {
-        ModuleGame::new(&module, options)
-            .map_err(|error| RunError::Module(GameFault::Module(error)))
-    });
-    match game {
+    match fetch_game(&served.module, options).await {
         // It shows its own failures.
         Ok(game) => drop(run_module(game, updates, config)),
         // `updates` is dropped on return, which the follower finds out.

@@ -34,6 +34,10 @@
 //! - [`ChunkBlocks`]: the blocks of a chunk without a version, which other
 //!   crates may write and reuse. A chunk of a single block is stored as that
 //!   one id ([`ChunkBlocks::compact`], [`Chunk::uniform`]).
+//! - Blocks as bytes for another copy of the program (ADR 0043):
+//!   [`BlockId::to_bits`], [`ChunkBlocks::encode`], [`Chunk::encode`] and
+//!   [`Chunk::encode_border`], with their `decode`. They are no format: saves
+//!   are `hive-persistence`'s.
 //! - [`World`]: the chunks of a game, made by the first non-air write into
 //!   them, read and written by position (one block or a batch), or replaced a
 //!   whole chunk at a time. One counter
@@ -73,8 +77,9 @@
 //! - A write with an id the world's registry did not give is refused, and a
 //!   batch or a whole chunk containing one writes nothing. Restoring a chunk
 //!   that holds one panics.
-//! - Only a registry makes a [`BlockId`] or a [`TextureId`]; ids follow
-//!   declaration order, and a [`BlockRegistry`] never changes. A [`World`] can
+//! - Only a registry gives a new [`BlockId`] or a [`TextureId`];
+//!   [`BlockId::from_bits`] restores one that was sent within the program. Ids
+//!   follow declaration order, and a [`BlockRegistry`] never changes. A [`World`] can
 //!   be given another one that keeps every id and name it had and may add
 //!   some ([`World::replace_registry`], ADR 0036).
 

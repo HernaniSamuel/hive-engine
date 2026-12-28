@@ -28,6 +28,76 @@ impl WorldGenDef {
             ..self
         }
     }
+
+    /// Appends the definition to `out` as bytes, to send to another copy of
+    /// the program (ADR 0043). The blocks are bare numbers
+    /// ([`BlockId::to_bits`]), so the bytes are no format: never store them.
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        // Taken apart whole, so that a new setting does not compile until it
+        // is encoded.
+        let Self {
+            seed,
+            terrain:
+                TerrainDef {
+                    base_height,
+                    amplitude,
+                    wavelength,
+                    octaves,
+                    roughness,
+                    soil_depth,
+                    surface,
+                    soil,
+                    rock,
+                },
+        } = *self;
+        out.extend_from_slice(&seed.to_le_bytes());
+        for number in [base_height, amplitude, wavelength, roughness] {
+            out.extend_from_slice(&number.to_le_bytes());
+        }
+        out.extend_from_slice(&[octaves, soil_depth]);
+        for block in [surface, soil, rock] {
+            out.extend_from_slice(&block.to_bits().to_le_bytes());
+        }
+    }
+
+    /// The definition that [`encode`](Self::encode) wrote at the start of
+    /// `bytes`, bit for bit; `bytes` moves past it.
+    ///
+    /// # Panics
+    ///
+    /// May panic on bytes that `encode` did not write.
+    pub fn decode(bytes: &mut &[u8]) -> Self {
+        // The fields are read in the order `encode` writes them.
+        let seed = u64::from_le_bytes(take(bytes));
+        let [base_height, amplitude, wavelength, roughness] =
+            std::array::from_fn(|_| f32::from_le_bytes(take(bytes)));
+        let [octaves, soil_depth] = take(bytes);
+        let [surface, soil, rock] =
+            std::array::from_fn(|_| BlockId::from_bits(u16::from_le_bytes(take(bytes))));
+        Self {
+            seed,
+            terrain: TerrainDef {
+                base_height,
+                amplitude,
+                wavelength,
+                octaves,
+                roughness,
+                soil_depth,
+                surface,
+                soil,
+                rock,
+            },
+        }
+    }
+}
+
+/// The next `N` bytes of `bytes`, which moves past them.
+fn take<const N: usize>(bytes: &mut &[u8]) -> [u8; N] {
+    let (&head, rest) = bytes
+        .split_first_chunk()
+        .expect("bytes that `encode` wrote");
+    *bytes = rest;
+    head
 }
 
 /// Generates chunks by running an ordered list of [`Stage`]s over each one.
@@ -156,6 +226,35 @@ mod tests {
             writes,
             log: Arc::clone(log),
         })
+    }
+
+    #[test]
+    fn a_definition_survives_its_bytes() {
+        let [surface, soil] = two_blocks();
+        // No setting equal to another, so that two swapped ones show; numbers
+        // that are not integers, and ones out of range, which `encode` keeps.
+        let def = WorldGenDef {
+            seed: 0x0123_4567_89ab_cdef,
+            terrain: TerrainDef {
+                base_height: -10.5,
+                amplitude: 5000.25,
+                wavelength: 97.3,
+                octaves: 9,
+                roughness: -0.0,
+                soil_depth: 33,
+                surface,
+                soil,
+                rock: BlockId::AIR,
+            },
+        };
+        let mut bytes = Vec::new();
+        def.encode(&mut bytes);
+        bytes.push(0xBB);
+        let mut rest = bytes.as_slice();
+        let back = WorldGenDef::decode(&mut rest);
+        assert_eq!(rest, [0xBB]);
+        assert_eq!(back, def);
+        assert_eq!(back.terrain.roughness.to_bits(), (-0.0_f32).to_bits());
     }
 
     #[test]

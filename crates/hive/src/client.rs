@@ -62,6 +62,9 @@
 //!
 //! [`benchmark`](benchmark()) is the same loop with frames measured and the
 //! window closed by itself ([`benchmark`](mod@benchmark), desktop only).
+//! [`benchmark_served`] is its counterpart for a page: the module fetched as
+//! [`run_served`] fetches it, played measured, and the report written into the
+//! page.
 
 mod app;
 mod audio;
@@ -74,6 +77,7 @@ mod debug;
 mod devices;
 mod drawing;
 mod history;
+mod jobs;
 mod map;
 mod modules;
 mod panel;
@@ -99,13 +103,13 @@ use hive_platform::window::winit::event_loop::{ControlFlow, EventLoop};
 use hive_platform::window::{block_on, run_event_loop, show_fatal_error, spawn};
 use hive_render::{RenderError, Renderer};
 
-pub use benchmark::{Benchmark, BenchmarkReport, GpuAverage, SlowFrame, benchmark};
+pub use benchmark::{Benchmark, BenchmarkReport, GpuAverage, SlowFrame, TimeSpread, benchmark};
 pub use drawing::ChunkDrawing;
 pub use hive_render::{FrustumCulling, Wireframe};
 pub use modules::{GameStatus, ModuleUpdate};
 pub use saving::SaveStatus;
 pub use screenshot::{Image, Screenshot, ScreenshotError, screenshot};
-pub use served::{Served, run_served};
+pub use served::{Served, benchmark_served, run_served};
 
 use crate::{Game, GameFault, ModuleGame, Program, Runner, SetupError, TickRate};
 use modules::{Hosting, Modules};
@@ -177,10 +181,12 @@ pub enum RunError {
     Window(Box<dyn Error + Send + Sync>),
     /// The GPU could not be set up, or was lost.
     Render(RenderError),
-    /// What was asked for does not exist on this platform: a benchmark on the
-    /// web, or [`run_served`] on desktop.
+    /// What was asked for does not exist on this platform:
+    /// [`benchmark`](benchmark()) on the web, or [`run_served`] or
+    /// [`benchmark_served`] on desktop.
     Unsupported,
-    /// The page of [`run_served`] did not get its game's module.
+    /// The page of [`run_served`] or [`benchmark_served`] did not get its
+    /// game's module.
     Fetch {
         /// The address asked for.
         url: String,
@@ -279,6 +285,16 @@ enum UserEvent {
 /// How the app sends itself a [`UserEvent`]: through the window loop's proxy.
 /// A function, so that a test can make an app without a loop.
 type SendEvent = Rc<dyn Fn(UserEvent)>;
+
+/// The value of `name` in the query of the page's address, the part after `?`:
+/// empty for a word with no `=`, `None` if it is not there, and always `None`
+/// on desktop. For a launcher that lets the address say what a page does, such
+/// as [`benchmark_served`].
+///
+/// The value is given as the address has it: nothing is percent-decoded.
+pub fn page_query(name: &str) -> Option<String> {
+    hive_platform::window::page_query(name)
+}
 
 /// Runs `game` in a window until it is closed.
 ///

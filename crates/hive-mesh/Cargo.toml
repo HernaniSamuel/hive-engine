@@ -24,3 +24,9 @@ criterion.workspace = true
 [[bench]]
 name = "meshers"
 harness = false
+
+# Both meshers run from bytes, for WebAssembly: the gate `mesh-wasm` builds it
+# and runs it in Node (ADR 0043).
+[[example]]
+name = "mesh_cases"
+crate-type = ["cdylib"]

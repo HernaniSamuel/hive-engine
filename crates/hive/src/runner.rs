@@ -248,7 +248,9 @@ impl<P: Program> Runner<P> {
 
     /// Runs background jobs on this thread until `budget` is spent. Only for a
     /// pool without worker threads, as on the web; with threads it does
-    /// nothing, as the workers run the jobs.
+    /// nothing, as the workers run the jobs. On the web it also sends the Web
+    /// Workers the jobs that can leave this thread, and runs the rest
+    /// ([`Jobs::run_pending`]).
     pub fn run_jobs(&mut self, budget: Duration) {
         self.simulation.run_jobs(budget);
     }

@@ -14,9 +14,10 @@ own voice, on desktop and in the browser. See
 Windows, lavapipe on Linux); without one the tests fail by design.
 
 `cargo test` and the quality gate also need [Node](https://nodejs.org) 18 or
-later on `PATH`: tests run what hosts game modules in a browser, and the
+later on `PATH`: tests run what hosts game modules in a browser, the
 `worldgen-wasm` gate runs the world generator compiled to WebAssembly and
-compares its chunks with native's.
+compares its chunks with native's, and `mesh-wasm` runs the meshers there on a
+chunk sent as bytes, as a Web Worker gets it.
 
 On Linux, building needs the ALSA headers and `pkg-config`, for the sound
 output (`sudo apt install libasound2-dev pkg-config` on Debian and Ubuntu).
@@ -99,6 +100,11 @@ so that flying out of that view shows that nothing was drawn behind or beside
 it. The metrics `render.chunks` and `render.chunks_culled` count the chunks
 drawn and left out.
 
+In a browser, chunks are generated and meshed in Web Workers. The panel's
+`jobs` group, shown only there, has `web workers`, which moves that work back to
+the page's thread and on again while you play. On every platform, the panel's
+line `jobs.threads` says how many threads or workers take jobs.
+
 The game saves itself, every 5 s (the `interval (s)` of the panel's `save`
 group, 1 to 60), when the window is minimized or the tab hidden, and when it
 closes; the line under the slider says when it last did, or in red why it could
@@ -153,6 +159,9 @@ cargo run -p sandbox -- --record my.flight                # R records a flight o
 
 `--benchmark` needs a screen of at least 1920×1080 and closes by itself after
 about a minute; do not touch its window. Its report has the frame times, the
+frames' work (`frame.work`: a frame's time without the wait for the next one),
+how long the world took to load (`loaded`, from the first frame drawn until no
+job was in flight), the
 average per frame of every metric (what each part took, and counts such as
 `render.triangles`) and the slowest frames. `--no-culling`, also after
 `vertical`, draws every chunk, to compare against; the report's first line then
@@ -165,6 +174,39 @@ and `--benchmark` fly, copy it over
 `examples/sandbox-game/assets/flights/default.flight` and rebuild.
 
 The web build always opens the terrain.
+
+In a browser, the address `?benchmark` flies the first 10 s of the recorded
+flight and shows the report in the page, the same one as `--benchmark`'s. With
+it, `&heavy` takes the view distance and the octaves to their maxima (16 and
+8), and `&ticks=1800` flies the whole flight, in over a minute. The canvas is
+1920×1080 whatever the page's size, and the run uses no save.
+
+`scripts/web-benchmark.mjs` does that without a window, to compare numbers: it
+serves the page that `trunk build` made, opens it in an installed Chromium
+browser (Brave, Chrome or Edge, or the program that `BROWSER` names) with a
+profile of its own, at 1920×1080 and a scale of 1, and prints the report. It
+needs a GPU and Node 22. It tells the page the machine's own number of
+processors, which Brave otherwise makes up for each profile: a player's Brave
+may therefore start fewer workers, which `jobs.threads` shows. From the
+repository root, with Trunk installed (the paragraph on the web build, below,
+says how):
+
+```sh
+trunk -C examples/sandbox build --release
+node scripts/web-benchmark.mjs benchmark              # as is
+node scripts/web-benchmark.mjs benchmark --slowed 4   # the page's thread 4 times slower
+node scripts/web-benchmark.mjs benchmark heavy        # view distance 16, 8 octaves
+node scripts/web-benchmark.mjs benchmark heavy --slowed 4
+node scripts/web-benchmark.mjs --picture page.png     # the page after 10 s, without the flight
+```
+
+The words after the script are those of the address (`benchmark`, `heavy`,
+`ticks=<n>`, `workers=0`, which keeps every job on the page's thread).
+`--slowed <n>` is the browser's throttling of the page's thread,
+`--forbid-workers` serves the page with `Content-Security-Policy: worker-src
+'none'`, and `--picture <file>` takes the page as it is 10 s after it opens,
+with `benchmark` or without. It fails with the page's error, and ends the
+browser after 45 s more than the ticks take.
 
 Web, in a browser with WebGPU (a current Chrome or Edge; Firefox and Safari
 when WebGPU is on). Install [Trunk](https://trunkrs.dev) once, then serve from

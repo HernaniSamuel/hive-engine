@@ -6,6 +6,7 @@ use std::sync::Arc;
 use hive_world::{Chunk, ChunkPos, Face, World};
 
 use crate::table::BlockTable;
+use crate::take;
 
 /// A chunk, the chunks that share a face with it and the [`BlockTable`]: all a
 /// [`Mesher`](crate::Mesher) reads (ADR 0014).
@@ -101,6 +102,44 @@ impl ChunkSnapshot {
             neighbours,
             table,
         })
+    }
+
+    /// Appends to `out` what a mesher may read of the snapshot, to mesh it in
+    /// another copy of the program (ADR 0043): the chunk, the border of each
+    /// neighbour that touches it, and the table. The bytes are no format:
+    /// never store them.
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        self.chunk.encode(out);
+        for (face, neighbour) in Face::ALL.into_iter().zip(&self.neighbours) {
+            // Whether there is one, then its blocks.
+            out.push(u8::from(neighbour.is_some()));
+            if let Some(neighbour) = neighbour {
+                neighbour.encode_border(face.opposite(), out);
+            }
+        }
+        self.table.encode(out);
+    }
+
+    /// The snapshot that [`encode`](Self::encode) wrote at the start of
+    /// `bytes`; `bytes` moves past it. Every mesher makes of it the mesh it
+    /// makes of the one encoded: the chunk and each neighbour keep whether
+    /// they are stored as one block ([`ChunkView::is_buried`]), and the
+    /// neighbours hold only the layer a mesher reads. The chunks' versions are
+    /// 0.
+    ///
+    /// # Panics
+    ///
+    /// May panic on bytes that `encode` did not write.
+    pub fn decode(bytes: &mut &[u8]) -> Self {
+        let chunk = Arc::new(Chunk::decode(bytes));
+        let neighbours = std::array::from_fn(|_| {
+            (take::<1>(bytes) != [0]).then(|| Arc::new(Chunk::decode(bytes)))
+        });
+        Self {
+            chunk,
+            neighbours,
+            table: Arc::new(BlockTable::decode(bytes)),
+        }
     }
 
     /// The view a [`Mesher`](crate::Mesher) reads.

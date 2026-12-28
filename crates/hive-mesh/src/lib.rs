@@ -45,6 +45,11 @@
 //! - [`MESH`] and [`MESH_CHUNKS`]: the names of the metrics the caller
 //!   records.
 //!
+//! - [`ChunkSnapshot::encode`] and [`ChunkMesh::encode`], with their
+//!   `decode`: what a mesher reads and what it makes, as bytes, so that it can
+//!   run in another copy of the program (ADR 0043). The example `mesh_cases`
+//!   checks that in WebAssembly.
+//!
 //! # What it deliberately does not do
 //!
 //! - It draws nothing and knows no GPU: [`MeshQuad`] is plain data.
@@ -93,6 +98,19 @@ pub use view::{ChunkSnapshot, ChunkView};
 /// Defined in `hive-world`, which versions a chunk's borders by it (ADR 0023),
 /// and re-exported here for the users of meshes.
 pub use hive_world::Face;
+
+/// The next `N` bytes of `bytes`, which moves past them, for the decoders.
+///
+/// # Panics
+///
+/// Panics if fewer than `N` are left.
+fn take<const N: usize>(bytes: &mut &[u8]) -> [u8; N] {
+    let (&head, rest) = bytes
+        .split_first_chunk()
+        .expect("bytes that `encode` wrote");
+    *bytes = rest;
+    head
+}
 
 /// Turns one chunk into a mesh (ADR 0014).
 ///

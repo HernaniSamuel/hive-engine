@@ -5,14 +5,78 @@
 //! The game is not linked into the web program, so what `sandbox_game::options`
 //! and the desktop's command line say by default is written out here, on
 //! purpose; a test compares the two.
+//!
+//! The address `?benchmark` flies the recorded flight and shows its report in
+//! the page instead of opening the window (`hive::benchmark_served`), over no
+//! save. Only with it are these read: `heavy`, the terrain at its longest view
+//! distance and most octaves, `ticks=<n>`, the ticks flown after the hold, and
+//! `workers=0`, which keeps every job on the page's thread.
 
-use hive::{Config, Options, RunError, SaveName, Served, TickRate};
+use std::time::Duration;
+
+use hive::{
+    Benchmark, ChunkDrawing, Config, FrustumCulling, Options, RunError, SaveName, Served, TickRate,
+};
 
 /// The module's file beside the page, as `build-module.mjs` writes it.
 const MODULE: &str = "sandbox_game.wasm";
 
 /// The build file beside it, which a published site does not have.
 const BUILD_FILE: &str = "sandbox_game.build";
+
+/// The canvas of a measured page and the longest a frame may take, those of
+/// desktop's `--benchmark`.
+const BENCHMARK_SIZE: (u32, u32) = (1920, 1080);
+const BENCHMARK_BUDGET: Duration = Duration::from_micros(16_700);
+
+/// The tick rate of the recorded flight and the ticks the game holds its start
+/// before it flies (`sandbox_game::HOLD_TICKS`), which the page, without the
+/// game linked, cannot ask for.
+const FLIGHT_HZ: u32 = 30;
+const HOLD_TICKS: u32 = 150;
+
+/// The ticks flown unless `ticks=<n>` says otherwise: 10 s, so that a run takes
+/// about 20 s. The whole flight is 1800.
+const DEFAULT_TICKS: u32 = 300;
+
+/// The sliders of `heavy`: their maxima.
+const HEAVY_OCTAVES: &str = "8";
+const HEAVY_VIEW_DISTANCE: &str = "16";
+
+/// What the address asked to be measured.
+struct Measured {
+    options: Options,
+    benchmark: Benchmark,
+}
+
+/// The measured run that the words of the address ask for, which `word` reads;
+/// `None` without `benchmark`. A `ticks` that is not a whole number above zero
+/// is the default, and only `workers=0` turns the web workers off.
+fn measured(word: impl Fn(&str) -> Option<String>) -> Option<Measured> {
+    word("benchmark")?;
+    let ticks = word("ticks")
+        .and_then(|ticks| ticks.parse().ok())
+        .filter(|&ticks| ticks > 0)
+        .unwrap_or(DEFAULT_TICKS);
+    let mut options = options().with("opening", "benchmark");
+    if word("heavy").is_some() {
+        options = options
+            .with("octaves", HEAVY_OCTAVES)
+            .with("view_distance", HEAVY_VIEW_DISTANCE);
+    }
+    let benchmark = Benchmark {
+        title: "HIVE sandbox benchmark".to_owned(),
+        tick_rate: TickRate::new(FLIGHT_HZ).expect("`FLIGHT_HZ` is a valid tick rate"),
+        size: BENCHMARK_SIZE,
+        skip_ticks: HOLD_TICKS,
+        ticks,
+        budget: BENCHMARK_BUDGET,
+        frustum_culling: FrustumCulling::On,
+        chunk_drawing: ChunkDrawing::default(),
+        workers: word("workers").as_deref() != Some("0"),
+    };
+    Some(Measured { options, benchmark })
+}
 
 /// The terrain, as the window opens it.
 fn options() -> Options {
@@ -32,25 +96,119 @@ fn config() -> Config {
     }
 }
 
-/// Plays the game in the page.
+/// Plays the game in the page, or measures it if the address asks.
 ///
 /// # Errors
 ///
-/// Those of [`hive::run_served`]; later failures are shown in the page.
+/// Those of [`hive::run_served`] and [`hive::benchmark_served`]; later
+/// failures are shown in the page.
 pub(crate) fn run() -> Result<(), RunError> {
     let served = Served {
         module: MODULE.to_owned(),
         build: BUILD_FILE.to_owned(),
     };
-    hive::run_served(served, options(), config())
+    match measured(hive::page_query) {
+        Some(Measured { options, benchmark }) => {
+            hive::benchmark_served(served, options, &benchmark)
+        }
+        None => hive::run_served(served, options(), config()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use sandbox_game::{Opening, WorldKind};
+    use hive::Runner;
+    use sandbox_game::{Flight, Opening, WorldKind};
 
     use super::*;
-    use crate::desktop::{parse_window, window};
+    use crate::desktop::{benchmark_of, parse_window, window};
+
+    /// The address whose query has these words, each with its value.
+    fn address<'a>(words: &'a [(&str, &str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        |name| {
+            words
+                .iter()
+                .find(|&&(word, _)| word == name)
+                .map(|&(_, value)| value.to_owned())
+        }
+    }
+
+    fn measured_at(words: &[(&str, &str)]) -> Measured {
+        measured(address(words)).expect("the address asks for a benchmark")
+    }
+
+    #[test]
+    fn only_the_word_benchmark_asks_for_a_measured_run() {
+        assert!(measured(address(&[])).is_none());
+        // The others are read only with it.
+        assert!(measured(address(&[("heavy", ""), ("ticks", "5")])).is_none());
+        assert!(measured(address(&[("benchmark", "")])).is_some());
+    }
+
+    #[test]
+    fn the_ticks_are_the_number_given_or_the_default() {
+        let ticks = |value| {
+            measured_at(&[("benchmark", ""), ("ticks", value)])
+                .benchmark
+                .ticks
+        };
+        assert_eq!(measured_at(&[("benchmark", "")]).benchmark.ticks, 300);
+        assert_eq!(ticks("1800"), 1800);
+        for wrong in ["", "0", "-4", "ten", "1.5"] {
+            assert_eq!(ticks(wrong), 300, "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn only_workers_of_zero_keeps_the_jobs_on_the_page() {
+        let workers = |words: &[(&str, &str)]| measured_at(words).benchmark.workers;
+        assert!(workers(&[("benchmark", "")]));
+        assert!(!workers(&[("benchmark", ""), ("workers", "0")]));
+        for other in ["", "1", "4", "off"] {
+            assert!(
+                workers(&[("benchmark", ""), ("workers", other)]),
+                "{other:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_pages_benchmark_is_the_desktops_with_fewer_ticks() {
+        let flight = Flight::embedded();
+        let desktop = benchmark_of(&flight, FrustumCulling::On, ChunkDrawing::default());
+        let page = measured_at(&[("benchmark", "")]).benchmark;
+        assert_eq!(page.tick_rate, flight.rate());
+        assert_eq!(HOLD_TICKS, sandbox_game::HOLD_TICKS);
+        assert_eq!(
+            page,
+            Benchmark {
+                ticks: DEFAULT_TICKS,
+                ..desktop.clone()
+            }
+        );
+        assert!(DEFAULT_TICKS < desktop.ticks);
+    }
+
+    #[test]
+    fn a_measured_page_opens_the_benchmark_and_heavy_takes_the_sliders_to_their_maxima() {
+        let as_is = measured_at(&[("benchmark", "")]).options;
+        assert_eq!(
+            as_is,
+            sandbox_game::options(WorldKind::Terrain, Opening::Benchmark)
+        );
+        let heavy = measured_at(&[("benchmark", ""), ("heavy", "")]).options;
+        let game = sandbox_game::create(&heavy);
+        let runner = Runner::new(game, TickRate::DEFAULT).unwrap();
+        for name in ["sandbox:octaves", "sandbox:view_distance"] {
+            let param = runner
+                .simulation()
+                .params()
+                .iter()
+                .find(|param| param.name == name)
+                .unwrap_or_else(|| panic!("no slider {name}"));
+            assert_eq!(param.default.to_bits(), param.max.to_bits(), "{name}");
+        }
+    }
 
     #[test]
     fn the_page_opens_what_the_desktop_opens_on_the_terrain() {

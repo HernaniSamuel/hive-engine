@@ -393,7 +393,11 @@ fn benchmark_flight(vertical: bool) -> (&'static str, Flight) {
 /// What `--benchmark` runs: its flight once, at its own tick rate, after the
 /// ticks the game holds its start, with `culling` (`Off` with `--no-culling`)
 /// and the chunks drawn as `drawing` (`CullingMesh` with `--mesher culling`).
-fn benchmark_of(flight: &Flight, culling: FrustumCulling, drawing: ChunkDrawing) -> Benchmark {
+pub(crate) fn benchmark_of(
+    flight: &Flight,
+    culling: FrustumCulling,
+    drawing: ChunkDrawing,
+) -> Benchmark {
     Benchmark {
         title: "HIVE sandbox benchmark".to_owned(),
         tick_rate: flight.rate(),
@@ -404,6 +408,7 @@ fn benchmark_of(flight: &Flight, culling: FrustumCulling, drawing: ChunkDrawing)
         budget: BENCHMARK_BUDGET,
         frustum_culling: culling,
         chunk_drawing: drawing,
+        workers: true,
     }
 }
 

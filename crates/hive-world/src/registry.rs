@@ -25,9 +25,10 @@ const MAX_BLOCKS: usize = u16::MAX as usize + 1;
 ///
 /// Ids follow the order of declaration, so two runs of a changed game can give
 /// a block different ids: an id is never written to disk or sent without the
-/// name table that explains it (ADR 0004). Only a registry makes ids, so one
-/// always names a block of the registry that gave it; the id of another
-/// registry may name nothing here, or another block.
+/// name table that explains it (ADR 0004). Only a registry gives new ids, so
+/// one names a block of the registry that gave it; the id of another registry
+/// may name nothing here, or another block. [`BlockId::to_bits`] and
+/// [`BlockId::from_bits`] carry an id to a copy of the program and back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BlockId(u16);
 
@@ -38,6 +39,19 @@ impl BlockId {
     /// The id as an index, for tables a game or a system keeps per block.
     pub const fn index(self) -> usize {
         self.0 as usize
+    }
+
+    /// The id as a number, to send to another copy of the program (ADR 0043).
+    /// It is not for disk or the network: see [`BlockId`].
+    pub const fn to_bits(self) -> u16 {
+        self.0
+    }
+
+    /// The id that [`to_bits`](Self::to_bits) gave. Only for the bits of an id
+    /// of the same registry, inside one running program: any other number is
+    /// an id that may name nothing, which a [`World`](crate::World) refuses.
+    pub const fn from_bits(bits: u16) -> Self {
+        Self(bits)
     }
 }
 

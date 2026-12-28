@@ -18,12 +18,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hive_api::{MAX_STREAM_RADIUS, StreamArea, StreamError};
-use hive_jobs::{Finished, JobGroup, Jobs};
+use hive_jobs::{Finished, JobGroup, Jobs, PortableJob};
 use hive_persistence::{Save, Setting, TerrainId, TerrainRecord};
 use hive_world::{BlockId, BlockRegistry, ChunkBlocks, ChunkPos};
 use hive_worldgen::{GENERATOR_VERSION, Generator, TerrainDef, WorldGenDef};
 
 use crate::convert;
+
+// The cases whose chunks are pinned (ADR 0019): a generation job sent as bytes
+// must give them too.
+#[cfg(test)]
+#[path = "../../hive-worldgen/tests/fingerprint/mod.rs"]
+mod fingerprint;
 
 /// The mixed chunks a tick takes into the world, at most: about 21 µs each to
 /// store (the M8b plan's prototype), so 1.3 ms. A chunk of a single block,
@@ -164,6 +170,57 @@ struct Loaded {
     /// The world's version once this chunk was stored, a saved edit included: a
     /// later version of it was written by the game (ADR 0023).
     arrived: u64,
+}
+
+/// The job that generates one chunk, portable (ADR 0043). A saved edit is
+/// decoded by a closure instead, since that needs the names of the blocks.
+struct GenerateChunk {
+    def: WorldGenDef,
+    pos: ChunkPos,
+    /// The generator of `def`. The jobs of one request share it; a decoded
+    /// job makes its own.
+    generator: Arc<Generator>,
+}
+
+impl PortableJob for GenerateChunk {
+    type Output = ChunkBlocks;
+
+    fn run(&self) -> ChunkBlocks {
+        let mut blocks = ChunkBlocks::new();
+        self.generator.generate(self.pos, &mut blocks);
+        blocks
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.def.encode(out);
+        for coordinate in [self.pos.x(), self.pos.y(), self.pos.z()] {
+            out.extend_from_slice(&coordinate.to_le_bytes());
+        }
+    }
+
+    fn decode(mut bytes: &[u8]) -> Self {
+        let def = WorldGenDef::decode(&mut bytes);
+        let [x, y, z] = std::array::from_fn(|_| {
+            let (&coordinate, rest) = bytes
+                .split_first_chunk()
+                .expect("bytes that `encode` wrote");
+            bytes = rest;
+            i64::from_le_bytes(coordinate)
+        });
+        Self {
+            def,
+            pos: ChunkPos::new(x, y, z).expect("the position of a chunk"),
+            generator: Arc::new(Generator::new(&def)),
+        }
+    }
+
+    fn encode_output(blocks: &ChunkBlocks, out: &mut Vec<u8>) {
+        blocks.encode(out);
+    }
+
+    fn decode_output(mut bytes: &[u8]) -> ChunkBlocks {
+        ChunkBlocks::decode(&mut bytes)
+    }
 }
 
 /// What a job makes: the blocks of one chunk.
@@ -668,30 +725,31 @@ impl Streaming {
             let Some(request) = &self.request else {
                 return;
             };
-            let generator = Arc::clone(&request.generator);
             let revision = request.revision;
             let terrain = request.terrain;
-            // Not stale by the time it arrives: see `store`.
-            let edit = save.chunk(terrain, pos);
-            let registry = Arc::clone(&self.registry);
+            // What the job's blocks become, whichever job makes them.
+            let generated = move |edited, blocks| Generated {
+                pos,
+                revision,
+                terrain,
+                edited,
+                blocks,
+            };
             self.generating.insert(pos);
-            self.group.submit(move || {
-                let edited = edit.is_some();
-                let blocks = if let Some(edit) = edit {
-                    edit.decode(&registry)
-                } else {
-                    let mut blocks = ChunkBlocks::new();
-                    generator.generate(pos, &mut blocks);
-                    blocks
-                };
-                Generated {
+            // Not stale by the time it arrives: see `store`.
+            if let Some(edit) = save.chunk(terrain, pos) {
+                let registry = Arc::clone(&self.registry);
+                self.group
+                    .submit(move || generated(true, edit.decode(&registry)));
+            } else {
+                let job = GenerateChunk {
+                    def: request.def,
                     pos,
-                    revision,
-                    terrain,
-                    edited,
-                    blocks,
-                }
-            });
+                    generator: Arc::clone(&request.generator),
+                };
+                self.group
+                    .submit_portable(job, move |blocks| generated(false, blocks));
+            }
         }
     }
 }
@@ -714,6 +772,8 @@ impl fmt::Debug for Streaming {
 #[cfg(test)]
 mod tests {
     use hive_world::{BlockProperties, CHUNK_SIZE, Chunk, RegistryBuilder};
+
+    use super::fingerprint::{CASES, hash};
 
     use super::*;
     use crate::convert::{api_block, api_pos};
@@ -1728,5 +1788,32 @@ mod tests {
         runner.step();
         // Without a stream everywhere is loaded, as on the first tick.
         assert_eq!(runner.simulation().game().loaded, [true, false, true]);
+    }
+
+    #[test]
+    fn a_generation_job_from_its_bytes_gives_what_running_it_gives() {
+        for case in CASES {
+            let (def, pos, ..) = case.request();
+            let job = GenerateChunk {
+                def,
+                pos,
+                generator: Arc::new(Generator::new(&def)),
+            };
+            let mut bytes = Vec::new();
+            job.encode(&mut bytes);
+            let sent = GenerateChunk::decode(&bytes);
+            assert_eq!((sent.def, sent.pos), (def, pos), "{}", case.name);
+
+            let blocks = sent.run();
+            assert_eq!(hash(&blocks), case.expected, "{}", case.name);
+            bytes.clear();
+            GenerateChunk::encode_output(&blocks, &mut bytes);
+            let back = GenerateChunk::decode_output(&bytes);
+            assert!(back == job.run(), "{}", case.name);
+            let (in_place, ..) = case.generate();
+            assert!(back == in_place, "{}", case.name);
+            // A chunk of one block stays stored as one.
+            assert_eq!(format!("{back:?}"), format!("{blocks:?}"), "{}", case.name);
+        }
     }
 }

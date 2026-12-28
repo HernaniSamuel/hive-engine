@@ -44,12 +44,14 @@ with `-D warnings`, the `headless` gate (`hive` without its `client` feature
 builds and pulls in neither winit nor wgpu: ADR 0004), the tests, the
 `worldgen-wasm` gate (`hive-worldgen`'s determinism cases, built for
 `wasm32-unknown-unknown` in release, give the same chunk hashes as on native:
-ADR 0019), and rustdoc with `-D warnings`. From M1 on the tests need a GPU or a
+ADR 0019), the `mesh-wasm` gate (`hive-mesh`'s meshers, run from bytes in Node
+in a module whose every import throws, give the meshes they give in place: ADR
+0043), and rustdoc with `-D warnings`. From M1 on the tests need a GPU or a
 software adapter (WARP on Windows, lavapipe on Linux); on a machine with
-neither, `cargo test` fails by design. `cargo test` and `worldgen-wasm` need
-Node, 18 or later, on `PATH`. Run commands in
-the foreground: a hook refuses background commands and `Monitor`, and another
-holds the implementer until the gate passes (`.claude/settings.json`).
+neither, `cargo test` fails by design. `cargo test`, `worldgen-wasm` and
+`mesh-wasm` need Node, 18 or later, on `PATH`. Run commands in the foreground: a
+hook refuses background commands and `Monitor`, and another holds the
+implementer until the gate passes (`.claude/settings.json`).
 
 ## Seeing the result
 
@@ -85,6 +87,11 @@ uses them does not apply.
   Agents use it whenever a step changes what is drawn, and open the image
   to look at it; they check `terrain` and `editing` with `--hosted` too.
   Screenshots go to `target/screenshots/`: never committed.
+- **The page (M16).** `node scripts/web-benchmark.mjs benchmark` (README)
+  runs the built web page in an installed Chromium browser without a window
+  and prints its report; `--picture <file>` saves a picture of the page. It
+  needs `trunk -C examples/sandbox build --release` first, a GPU and Node 22.
+  No gate runs it.
 - **Shader validation (M2).** `cargo test` parses and validates every WGSL
   file with naga, so a shader error fails the gate, not the window.
 - **Reference images (M2).** A scene is rendered and compared, within a

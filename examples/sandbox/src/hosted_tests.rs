@@ -114,6 +114,7 @@ fn in_node(export: &str, release: bool) -> String {
         name: "play_module",
         export,
         release,
+        prelude: None,
         files: &[&module],
     };
     // Where `CARGO_TARGET_TMPDIR` points, which unit tests are not told.
