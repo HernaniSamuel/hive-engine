@@ -76,14 +76,34 @@ worldgen_wasm() {
         "$target/wasm32-unknown-unknown/release/examples/wasm_fingerprint.wasm"
 }
 
+# The documentation is built while the tests run, but only once they are built:
+# both builds take cargo's lock on the target directory. Its output waits in a
+# file for the `doc` gate, which comes after.
+start_doc() {
+    mkdir -p "$dir" || exit 1
+    env "RUSTDOCFLAGS=-D warnings" cargo doc --workspace --no-deps >"$dir/doc.out" 2>&1 &
+    doc=$!
+    # A gate that fails first must not leave cargo running behind it.
+    trap wait EXIT
+}
+
+finish_doc() {
+    wait "$doc"
+    code=$?
+    cat "$dir/doc.out"
+    return "$code"
+}
+
 gates() {
     $1 fmt cargo fmt --all --check
     $1 clippy cargo clippy --workspace --all-targets -- -D warnings
     $1 clippy-wasm clippy_wasm
     $1 headless headless
-    $1 test cargo test --workspace
     $1 worldgen-wasm worldgen_wasm
-    $1 doc env "RUSTDOCFLAGS=-D warnings" cargo doc --workspace --no-deps
+    $1 test-build node scripts/run-tests.mjs build
+    start_doc
+    $1 test node scripts/run-tests.mjs run
+    $1 doc finish_doc
 }
 
 # Until M0 the workspace has no crates, and cargo refuses to run on it.
