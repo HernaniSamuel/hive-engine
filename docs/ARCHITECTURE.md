@@ -84,14 +84,18 @@ Each is defined (in code, with docs) by the milestone listed.
    (`World::share_chunk`, M7): what was given never changes, since a write to a
    shared chunk goes to a new one. A whole chunk can be taken out
    (`remove_chunk`), a change with a version of its own,
-   and `World::version` tells whether anything changed at all. A chunk of a
+   and `World::version` tells whether anything changed at all. The bytes of all
+   the chunks' block arrays are a sum kept as they change (`World::heap_bytes`,
+   M17). A chunk of a
    single block is stored as that one id (M8b): `Chunk::uniform` tells which,
    and `ChunkBlocks::compact` makes blocks written one by one take that form, as
    generation does; a write by position of another block expands it and never
    compacts, and equality compares blocks, not forms. A chunk, a whole one or
    one border of it, and a block id turn into bytes and back to reach another
    copy of the program (M16, ADR 0043): bare ids, for one running program,
-   never a format. No system reads chunk
+   never a format. An array of blocks goes as its runs of equal ids in storage
+   order (M17), or as every id when it has more than 8 000 runs; a border and a
+   chunk of a single block go as they are. No system reads chunk
    storage directly, so the storage format can change (one id or a flat array →
    palette → octree) freely.
 2. **Jobs** (`hive-jobs`, M7). Heavy work (generation, meshing, light
@@ -524,11 +528,22 @@ only records the request (`streaming.rs`), and `Simulation::step` does the rest
 around `Game::tick`: before it, the chunks whose jobs are done come into the
 world (`World::replace_chunk`), until 64 of them are stored as an array of
 blocks (a single-block one, air included, costs almost nothing and does not
-count); after it, the chunks beyond `radius + 2` of the centre's, in a straight
-line in all three axes, leave and the nearest missing ones within `radius + 1`
+count); after it, a share of the chunks beyond `radius + 2` of the centre's, in a
+straight line in all three axes, leaves and the nearest missing ones within `radius + 1`
 are submitted to `hive-jobs`, one job a chunk and at most 256 in flight. So
 every chunk within `radius` gets its six neighbours; one past the edge of the
-world counts as loaded. *What* a chunk holds depends only on the request; *when*
+world counts as loaded. The nearest missing are found by a walk over the offsets
+from the centre, nearest first, that goes on from where it stopped. The chunks
+that are too far, the stale ones beyond `radius + 1` included, wait in a
+first-in, first-out queue, filled when the request changes (after a move alone,
+from the chunks the move may have put out of reach; after a new radius or
+definition, from all the loaded ones), and a tick unloads 64 of them, or an
+eighth of the queue if that is more (ADR 0044). One that waits is loaded like
+any other, can be read, written and saved, and stays if the centre comes back
+before its turn. In the walk, when the
+centre moves, it steps back only past what the move may have brought into reach.
+A new definition, or a result made for an old one and still wanted, starts it
+over. *What* a chunk holds depends only on the request; *when*
 it arrives depends on the machine. `World::is_loaded` says whether a position's
 chunk is there, which says nothing of the chunks above or below it: reading
 elsewhere gives air and writing there is refused. Edits are kept per terrain,
@@ -544,7 +559,8 @@ one, when it names an unknown block or its radius is above 16 (`StreamError`). A
 world that never calls `stream` is loaded everywhere. `Runner::run_jobs` runs
 the jobs where there are no threads (the window calls it each frame), on the
 web after sending the workers those that can leave, and
-`Runner::finish_loading` waits for all of them (screenshots, tests). The client
+`Runner::finish_loading` waits for all of them and unloads all that waits
+(screenshots, tests). The client
 shows the gauge `worldgen.chunks`, the chunks of the results taken in the frame,
 once there are any, and the timing `worldgen`, the time their jobs ran (not time
 of the frame); a chunk decoded from a saved edit counts in both.
@@ -682,14 +698,23 @@ at again; an edit meshed in the frame uses the current one. Its chunks are
 meshed by jobs of the simulation's pool (except those a game's write put out of
 date, below), from a `ChunkSnapshot`, once they and their six neighbours are
 loaded (one past the world's edge counts as loaded).
-The stream keeps a log of the chunks that arrived, left or were written by the
-game (one entry a chunk for a batch), the last 8192, each numbered; the cache
-keeps the number it has read up to, so nobody clears the log and any number of
-ticks a frame loses nothing. A frame rechecks each changed chunk and its six
-neighbours: it drops the entries of those the world no longer holds, and lists,
-nearest first, those that are surrounded and out of date. The cache looks at
-every chunk only the first time and when the log no longer reaches back that far
-(the first `stream` resets it, having emptied the world). A buried chunk
+The stream keeps two logs of chunks, each numbered: one of those that arrived
+or left, the last 32 768 (more than are loaded at view distance 16, so a jump
+does not overrun a reader that falls behind), and one of those the game wrote
+(one entry a chunk for a batch), the last 8192. The cache keeps the number it
+has read of each, so nobody clears them and any number of ticks a frame loses
+nothing. A frame reads the writes and the outdated results whole, and the other
+log in parts of 64 entries: in the window (the cache has a limit of time of
+1 ms; a test or a screenshot has none and reads everything, with no clock),
+until it has read an eighth of what was unread and 1 ms has passed (ADR 0044),
+so a chunk that left keeps its mesh until its entry is read. It rechecks each
+changed chunk and its six neighbours: it drops the entries of those the world
+no longer holds, and lists, nearest first, those that are surrounded and out of
+date. A listed chunk is asked again whether it is surrounded before it is
+meshed, by a job or in the frame, since a neighbour may have left unread; its
+return lists the chunk again. The cache looks at every chunk only the first
+time and when a log no longer reaches back that far (the first `stream` resets
+both, having emptied the world). A buried chunk
 (`ChunkView::is_buried`) gets its empty mesh during the recheck: it takes no job
 and does not count in `mesh.chunks`. The renderer is given no empty mesh of a
 streamed world, so such a chunk has no border lines either. At most 64 jobs are
@@ -710,7 +735,9 @@ In this way `mesh.chunks` is the meshes that came in the frame, `mesh` the time
 the jobs of those taken ran and `mesh.edits` the time the frame spent meshing,
 in the frames that did. In both ways `chunks` is
 the time the cache's update took, and in the streamed one the gauge
-`jobs.in_flight` counts the generation and meshing jobs not yet taken. The
+`jobs.in_flight` counts the generation and meshing jobs not yet taken and
+`chunks.waiting` the chunks that wait to be unloaded plus the entries of the
+log of arrived and left chunks the cache has not read. The
 window then runs `Runner::run_jobs` for 4 ms, the timing `jobs`, which does
 something only without threads. The web workers' answers arrive between
 frames; what receiving them took is the timing `jobs.messages` of the next
@@ -721,9 +748,11 @@ the frame, every frame) and `mesh` (the time of a frame that built any), in the
 window and in screenshots alike. It also sets two gauges of memory, counting
 what the engine asked for and not what the allocator rounds it to:
 `memory.blocks_kib`, the block arrays of the world's chunks
-(`Chunk::heap_bytes`: none for a chunk stored as one block; summed again only
-when the world's version changed; the edits kept for chunks that left are not in
-it), and `memory.meshes_kib`, the capacity of the geometry it holds on the CPU.
+(`Chunk::heap_bytes`: none for a chunk stored as one block; the edits kept for
+chunks that left are not in it), and `memory.meshes_kib`, the capacity of the
+geometry it holds on the CPU. Both are sums kept as things change
+(`World::heap_bytes` in `hive-world`, and the cache's own over its entries), so
+that a frame reads them without walking the chunks.
 The mode and `remesh every frame` are the
 panel's `chunks` settings group (`ChunkSettings`, next to `render`); the group
 is the app's, not the renderer's, since what a mesher does is not the
@@ -943,7 +972,7 @@ with a dot on those that hold edits and an outline on the centre's. The panel
 reads it while it runs, so its cost counts in `ui`. The loop
 records its own metrics (`frame`,
 `frame.work`, `sim`, `sim.ticks`, `worldgen.chunks`, `worldgen`, `chunks`,
-`jobs`, `jobs.in_flight`, `jobs.threads`, `jobs.messages`, `present`, `ui`,
+`jobs`, `jobs.in_flight`, `chunks.waiting`, `jobs.threads`, `jobs.messages`, `present`, `ui`,
 `render`, `save`)
 with `hive_diagnostics::Metrics`, and a screenshot records its ticks the same
 way.
@@ -961,18 +990,21 @@ after the skipped ticks (a frame's time is the gap to the next redraw): mean,
 median, 99th percentile, maximum, the frames over `budget`, the frames' work
 (`frame.work`: what the loop did, without the wait for the next frame) as mean,
 median, 95th and 99th percentile and maximum (`TimeSpread`; a frame without it
-counts as zero), how long the world took to load (`BenchmarkReport::loaded`:
-from the start of the first frame drawn, skipped ones included, to that of the
-first with `jobs.in_flight` zero after one with a job in flight; absent if none
-had one or the run ended loading), the average per
-frame of every timing and gauge recorded (a frame without one counts as zero;
-`frame` itself is left out) and the five slowest with their tick and the timing
-metrics recorded in them. The GPU's times (`gpu.*`) are in neither of the two:
-they arrive some frames late, so `BenchmarkReport::gpu` gives the mean of each
-over the counted frames that recorded it (`GpuAverage`). Its `Display` is the
-report as text. A window that does not
-have the size when the skipped ticks end is `RunError::WindowSize`; one closed
-before the end, or hidden or resized while frames are measured, is
+counts as zero), the page's time (`BenchmarkReport::page`, the same figures of
+each frame's `frame.work` plus `jobs.messages`: what the thread that draws
+spent, since a web page also receives the workers' answers between frames; on
+native it equals the work), how long the world took to load
+(`BenchmarkReport::loaded`: from the start of the first frame drawn, skipped
+ones included, to that of the first with `jobs.in_flight` and `chunks.waiting`
+zero after one with a job in flight; absent if none had one or the run ended
+loading), the average per frame of every timing and gauge recorded (a frame
+without one counts as zero; `frame` itself is left out) and the five slowest
+with their tick and the timing metrics recorded in them. The GPU's times
+(`gpu.*`) are in neither of the two: they arrive some frames late, so
+`BenchmarkReport::gpu` gives the mean of each over the counted frames that
+recorded it (`GpuAverage`). Its `Display` is the report as text. A window that
+does not have the size when the skipped ticks end is `RunError::WindowSize`; one
+closed before the end, or hidden or resized while frames are measured, is
 `RunError::Interrupted`; on the web the call is `RunError::Unsupported`.
 
 A page is measured with `hive::benchmark_served(served, options, &Benchmark)`

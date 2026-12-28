@@ -56,7 +56,7 @@ use super::benchmark::BenchmarkRun;
 use super::bodies::{PhysicsSettings, outline_boxes};
 use super::buttons::{button_from_key, button_from_mouse};
 use super::capture::{CursorCapture, Grab, hidden_from_egui};
-use super::chunks::ChunkCache;
+use super::chunks::{CHANGE_TIME_PER_FRAME, ChunkCache};
 use super::debug::{
     DebugPanel, Failed, FrameTimer, PanelFrame, Shown, is_toggle_key, key_to_egui, key_to_game,
     mouse_to_game, record_chunks_generated, record_job_threads, record_message_time,
@@ -335,7 +335,8 @@ impl<P: Program> App<P> {
         hot_reload: bool,
     ) -> Self {
         let now = Instant::now();
-        let chunk_cache = ChunkCache::new(runner.world().inner().registry(), runner.jobs());
+        let mut chunk_cache = ChunkCache::new(runner.world().inner().registry(), runner.jobs());
+        chunk_cache.limit_change_time(CHANGE_TIME_PER_FRAME);
         let watching = watches_files(hot_reload, IS_WEB);
         let texture_watch = watching
             .then(|| TextureWatch::new(runner.textures()))

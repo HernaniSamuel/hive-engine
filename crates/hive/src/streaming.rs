@@ -41,25 +41,53 @@ const MIXED_CHUNKS_PER_TICK: usize = 64;
 /// change of request costs at most these.
 const MAX_GENERATING: usize = 256;
 
-/// The entries the log of changed chunks keeps, the newest: a
-/// reader further behind looks at every chunk. A step of the centre at radius
-/// 16 unloads about 1100 chunks, so a reader that keeps up never gets there.
-const LOG_LENGTH: usize = 8192;
+/// The chunks a tick unloads, at least, of those that wait to leave (ADR
+/// 0044): a step of the centre at view distance 12 makes some 500 wait, so it
+/// is spread over several ticks (the M17 plan's prototype). The simulation
+/// reads no clock, so the share is a count.
+const LEAVING_PER_TICK: usize = 64;
 
-/// The chunks that arrived, left or were written, in order, each entry
-/// numbered from the start of the log: what lets the client's meshes look at
-/// what changed only. Nothing clears it; each reader keeps the number it has
-/// read up to.
-#[derive(Default)]
-struct ChangeLog {
+/// A tick unloads this fraction of those that wait, if that is more than
+/// [`LEAVING_PER_TICK`] (ADR 0044): a long queue, as after a jump, empties fast,
+/// and one that grows cannot outrun its share for ever.
+const LEAVING_SHARE: usize = 8;
+
+/// The entries the log of streamed chunks keeps, the newest: a reader further
+/// behind looks at every chunk. More than the 24 400 chunks loaded at view
+/// distance 16, so that a jump, which makes all of them leave and as many
+/// arrive over some ticks, does not overrun a reader that takes its share each
+/// frame (ADR 0044). At most 0.8 MB, allocated as the log grows.
+const STREAMED_LOG_LENGTH: usize = 32_768;
+
+/// The entries the log of written chunks keeps, the newest: the reader takes
+/// all of them every frame, so only one that stops for long gets there.
+const WRITTEN_LOG_LENGTH: usize = 8192;
+
+/// Chunks that changed, in order, each entry numbered from the start of the
+/// log: what lets the client's meshes look at what changed only. Nothing
+/// clears it; each reader keeps the number it has read up to. The stream has
+/// two, one of what it brought and took away and one of the game's writes, so
+/// that the second can be read whole while the first is read in shares (ADR
+/// 0044).
+pub(crate) struct ChangeLog {
     entries: VecDeque<ChunkPos>,
     /// The number of the first of `entries`.
     first: u64,
+    /// The entries kept, at most.
+    length: usize,
 }
 
 impl ChangeLog {
+    fn new(length: usize) -> Self {
+        Self {
+            entries: VecDeque::new(),
+            first: 0,
+            length,
+        }
+    }
+
     fn push(&mut self, pos: ChunkPos) {
-        if self.entries.len() == LOG_LENGTH {
+        if self.entries.len() == self.length {
             self.entries.pop_front();
             self.first += 1;
         }
@@ -73,15 +101,21 @@ impl ChangeLog {
         self.entries.clear();
     }
 
-    /// The number the next entry will take.
-    fn end(&self) -> u64 {
+    /// The number the next entry will take: a reader that is up to date passes
+    /// it to [`since`](Self::since).
+    pub(crate) fn end(&self) -> u64 {
         self.first + self.entries.len() as u64
     }
 
-    /// The entries from number `from` on, or `None` if some were dropped.
-    fn since(&self, from: u64) -> Option<impl Iterator<Item = ChunkPos>> {
+    /// The entries from number `from` on, oldest first, one chunk possibly
+    /// more than once; `None` if some were dropped, or the log was reset.
+    // Only the client (feature `client`) reads it outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn since(&self, from: u64) -> Option<impl Iterator<Item = ChunkPos>> {
         let skip = usize::try_from(from.checked_sub(self.first)?).ok()?;
-        Some(self.entries.iter().skip(skip).copied())
+        // A range, so that a long log read in parts is not walked from its start.
+        let entries = self.entries.range(skip.min(self.entries.len())..);
+        Some(entries.copied())
     }
 }
 
@@ -138,7 +172,11 @@ struct Request {
     /// The chunks within `radius + 1` of the centre's, as offsets from it,
     /// nearest first.
     offsets: Vec<[i32; 3]>,
-    /// The first offset not yet looked at since the walk last started over.
+    /// The same one chunk wider, within `radius + 2`: where a loaded chunk
+    /// that does not wait to leave can be.
+    kept: Vec<[i32; 3]>,
+    /// The first offset the walk has yet to look at. Every chunk before it
+    /// that exists is loaded with `terrain` or being generated.
     cursor: usize,
 }
 
@@ -157,6 +195,69 @@ impl Request {
         delta.iter().all(|d| d.abs() <= reach)
             && delta.iter().map(|d| d * d).sum::<i64>() <= reach * reach
     }
+
+    /// Whether the chunk at `pos`, loaded as `loaded`, is to be unloaded: it
+    /// is beyond `radius + 2`, or stale (of another terrain) and beyond
+    /// `radius + 1`, where nothing would replace it.
+    fn leaves(&self, pos: ChunkPos, loaded: &Loaded) -> bool {
+        !self.within(pos, 2) || (loaded.terrain != self.terrain && !self.within(pos, 1))
+    }
+
+    /// The square of a distance from the centre within which every chunk is
+    /// before the cursor; `None` with the cursor at 0, where there may be none.
+    fn walked(&self) -> Option<i64> {
+        if self.cursor == 0 {
+            return None;
+        }
+        Some(match self.offsets.get(self.cursor) {
+            // Squared distances are integers: all below the next one's.
+            Some(&offset) => i64::from(squared(offset)) - 1,
+            // The walk is over, the whole ball of `radius + 1`.
+            None => (i64::from(self.radius) + 1).pow(2),
+        })
+    }
+
+    /// Where the walk goes on from once the centre has moved by `moved` chunks
+    /// on each axis, `offsets` and `radius` being the new ones and `walked` what
+    /// [`walked`](Self::walked) gave before: the first offset not known to have
+    /// been within the old walk. What is within the square root of `walked` less
+    /// the distance moved was within it, and still is before the cursor.
+    fn resume(&self, walked: i64, moved: [i64; 3]) -> usize {
+        let reach = i64::from(self.radius) + 1;
+        // A smaller radius: beyond `radius + 1` chunks may be unloaded.
+        first_beyond(&self.offsets, walked.min(reach * reach), moved)
+    }
+}
+
+/// How far, in chunks on each axis, `to` is from `from`.
+fn moved_between(from: ChunkPos, to: ChunkPos) -> [i64; 3] {
+    // Both are chunks, within 2^58 of the origin: cannot overflow.
+    [to.x() - from.x(), to.y() - from.y(), to.z() - from.z()]
+}
+
+/// The index in `offsets`, which are sorted by distance, of the first one
+/// farther than the square root of `walked` less the distance of `moved`.
+///
+/// So the chunks at the offsets before it, around a centre that then moved by
+/// `moved` chunks on each axis, are within the square root of `walked` of the
+/// new one, and those at the offsets from it on, around the old centre, are all
+/// that may be farther than that from the old one less the distance moved.
+/// `walked` is small and not negative: the square of a distance a request
+/// reaches.
+fn first_beyond(offsets: &[[i32; 3]], walked: i64, moved: [i64; 3]) -> usize {
+    // An axis moved more than `walked` is beyond its square root too. This
+    // keeps the squares small: a jump may be of 2^59 chunks.
+    if moved.iter().any(|d| d.abs() > walked) {
+        return 0;
+    }
+    let step: i64 = moved.iter().map(|d| d * d).sum();
+    // `sqrt(offset) + sqrt(step) <= sqrt(walked)`, squared twice so that it is
+    // exact in integers.
+    offsets.partition_point(|&offset| {
+        let offset = i64::from(squared(offset));
+        let rest = walked - offset - step;
+        rest >= 0 && 4 * offset * step <= rest * rest
+    })
 }
 
 /// A chunk that is loaded: what the world holds there, air included.
@@ -288,11 +389,15 @@ fn offset_from(center: ChunkPos, offset: [i32; 3]) -> Option<ChunkPos> {
     ChunkPos::new(center.x() + x, center.y() + y, center.z() + z)
 }
 
+/// The square of the length of an offset of [`offsets`].
+fn squared([x, y, z]: [i32; 3]) -> i32 {
+    x * x + y * y + z * z
+}
+
 /// The offsets of the chunks within `radius + 1` of a centre, by distance, x, y
-/// and z. `radius` is at most [`MAX_STREAM_RADIUS`].
+/// and z. `radius` is at most one more than [`MAX_STREAM_RADIUS`].
 fn offsets(radius: u32) -> Vec<[i32; 3]> {
     let reach = radius as i32 + 1;
-    let squared = |[x, y, z]: [i32; 3]| x * x + y * y + z * z;
     let mut offsets: Vec<[i32; 3]> = (-reach..=reach)
         .flat_map(|x| (-reach..=reach).flat_map(move |y| (-reach..=reach).map(move |z| [x, y, z])))
         .filter(|&offset| squared(offset) <= reach * reach)
@@ -320,11 +425,21 @@ pub(crate) struct Streaming {
     /// The chunks with a job whose result has not been taken: at most one job
     /// each.
     generating: BTreeSet<ChunkPos>,
-    /// The centre, the radius or the revision changed since the last unload.
-    moved: bool,
-    /// The chunks that entered or left `loaded`, were stored again or were
-    /// written by the game.
-    log: ChangeLog,
+    /// The loaded chunks that wait to leave, the first queued first. After
+    /// [`update`](Self::update), every loaded chunk that
+    /// [`leaves`](Request::leaves) is here; one may be here that no longer
+    /// does, and is dropped when its turn comes. A chunk leaves `loaded` only
+    /// from here, so each entry is a loaded chunk.
+    leaving: VecDeque<ChunkPos>,
+    /// The chunks of `leaving`, so that none is in it twice.
+    queued: BTreeSet<ChunkPos>,
+    /// The centre, the radius and the revision that `leaving` was last
+    /// collected for.
+    collected: Option<(ChunkPos, u32, u64)>,
+    /// The chunks that entered or left `loaded` or were stored again.
+    streamed: ChangeLog,
+    /// The chunks the game wrote to, one entry a chunk for a batch.
+    written: ChangeLog,
     /// The chunks generated or decoded since the world was made, stored or
     /// not.
     chunks: u64,
@@ -342,8 +457,11 @@ impl Streaming {
             unsaved: BTreeSet::new(),
             registry,
             generating: BTreeSet::new(),
-            moved: false,
-            log: ChangeLog::default(),
+            leaving: VecDeque::new(),
+            queued: BTreeSet::new(),
+            collected: None,
+            streamed: ChangeLog::new(STREAMED_LOG_LENGTH),
+            written: ChangeLog::new(WRITTEN_LOG_LENGTH),
             chunks: 0,
             job_time: Duration::ZERO,
         }
@@ -392,11 +510,12 @@ impl Streaming {
                 center,
                 radius: area.radius,
                 offsets: offsets(area.radius),
+                kept: offsets(area.radius + 1),
                 cursor: 0,
             });
-            self.moved = true;
             // The world was just emptied, with no entry to say so.
-            self.log.reset();
+            self.streamed.reset();
+            self.written.reset();
             return Ok(());
         };
         if request.def != def {
@@ -405,16 +524,17 @@ impl Streaming {
             request.terrain = save.terrain(terrain_record(&def, world.registry()));
             request.generator = Arc::new(Generator::new(&def));
             request.cursor = 0;
-            self.moved = true;
         }
         if request.center != center || request.radius != area.radius {
+            let walked = request.walked();
+            let moved = moved_between(request.center, center);
             if request.radius != area.radius {
                 request.offsets = offsets(area.radius);
+                request.kept = offsets(area.radius + 1);
             }
             request.center = center;
             request.radius = area.radius;
-            request.cursor = 0;
-            self.moved = true;
+            request.cursor = walked.map_or(0, |walked| request.resume(walked, moved));
         }
         Ok(())
     }
@@ -452,22 +572,20 @@ impl Streaming {
         self.request.as_ref().map(|request| request.center)
     }
 
-    /// The number the next change in the log will take: a reader that is up to
-    /// date passes it to [`changes_since`](Self::changes_since).
+    /// The chunks that arrived or left, the newest last. Empty without a
+    /// request; the first one resets it.
     // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub(crate) fn change_count(&self) -> u64 {
-        self.log.end()
+    pub(crate) fn streamed_log(&self) -> &ChangeLog {
+        &self.streamed
     }
 
-    /// The chunks that arrived, left or were written from change number `from`
-    /// on, oldest first, one possibly more than once; `None` if the log no
-    /// longer holds them all, or was reset by the first request. Empty without
-    /// a request.
+    /// The chunks the game wrote to, the newest last, as
+    /// [`streamed_log`](Self::streamed_log).
     // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
-    pub(crate) fn changes_since(&self, from: u64) -> Option<impl Iterator<Item = ChunkPos>> {
-        self.log.since(from)
+    pub(crate) fn written_log(&self) -> &ChangeLog {
+        &self.written
     }
 
     /// The chunks with a job whose result has not been taken.
@@ -518,7 +636,7 @@ impl Streaming {
         } else if let Some(loaded) = self.loaded.get_mut(&pos) {
             loaded.edited = true;
             self.unsaved.insert(pos);
-            self.log.push(pos);
+            self.written.push(pos);
         }
     }
 
@@ -565,25 +683,36 @@ impl Streaming {
         }
     }
 
-    /// Unloads the chunks that are too far from the centre and submits jobs for
-    /// the nearest wanted ones, up to [`MAX_GENERATING`] in flight.
+    /// Unloads a share of the chunks that are too far from the centre
+    /// ([`LEAVING_PER_TICK`] or, if more, one in [`LEAVING_SHARE`] of those
+    /// that wait) and submits jobs for the nearest wanted ones, up to
+    /// [`MAX_GENERATING`] in flight.
     pub(crate) fn update(&mut self, world: &mut hive_world::World, save: &mut Save) {
-        if std::mem::take(&mut self.moved) {
-            self.unload(world, save);
-        }
+        self.collect();
+        let share = LEAVING_PER_TICK.max(self.leaving.len() / LEAVING_SHARE);
+        self.unload(world, save, share);
         self.submit(save);
     }
 
     /// Submits and takes until no chunk is wanted or being generated,
-    /// waiting for the jobs.
+    /// waiting for the jobs, and unloads all that is too far, with no share.
     pub(crate) fn finish(&mut self, world: &mut hive_world::World, save: &mut Save) {
         loop {
-            self.update(world, save);
+            self.collect();
+            self.unload(world, save, usize::MAX);
+            self.submit(save);
             let Some(finished) = self.group.wait_next() else {
                 break;
             };
             self.accept(world, save, finished);
         }
+    }
+
+    /// The loaded chunks that wait to leave.
+    // Only the client (feature `client`) reads it outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn waiting(&self) -> usize {
+        self.leaving.len()
     }
 
     /// The chunks generated or decoded since the world was made, whether or not
@@ -624,10 +753,11 @@ impl Streaming {
         let pos = generated.pos;
         self.job_time += finished.time;
         self.chunks += 1;
-        self.generating.remove(&pos);
+        let submitted = self.generating.remove(&pos);
+        debug_assert!(submitted, "one job a chunk");
         let stored = self.store(world, save, &generated);
-        // Still wanted (made for an old definition): the walk has passed it, so
-        // it starts over.
+        // Still wanted (made for an old definition): the walk may have passed
+        // it, so it starts over.
         if self.wanted(pos)
             && let Some(request) = &mut self.request
         {
@@ -673,31 +803,85 @@ impl Streaming {
         };
         self.loaded.insert(pos, loaded);
         // Stored again with equal blocks too: the version it arrived at moved.
-        self.log.push(pos);
+        self.streamed.push(pos);
         true
     }
 
-    /// Removes the chunks beyond `radius + 2`, and the stale ones (of another
-    /// terrain) beyond `radius + 1`, which nothing would replace. The unsaved
-    /// ones are saved first.
-    fn unload(&mut self, world: &mut hive_world::World, save: &mut Save) {
+    /// Appends to `leaving` the loaded chunks that leave and are not in it, if
+    /// the request is not the one last collected for. After a move alone, only
+    /// the chunks the move may have put out of reach are looked at, nearest
+    /// the old centre first; after a new radius or definition, every loaded
+    /// one, in `ChunkPos` order.
+    ///
+    /// The first of those relies on `loaded` not having changed under another
+    /// request than the one collected for: [`receive`](Self::receive) comes
+    /// before a tick's requests and [`update`](Self::update) after them.
+    fn collect(&mut self) {
         let Some(request) = &self.request else {
             return;
         };
-        let gone: Vec<ChunkPos> = self
-            .loaded
-            .iter()
-            .filter(|&(&pos, loaded)| {
-                !request.within(pos, 2)
-                    || (loaded.terrain != request.terrain && !request.within(pos, 1))
-            })
-            .map(|(&pos, _)| pos)
-            .collect();
-        for pos in gone {
+        let current = (request.center, request.radius, request.revision);
+        let last = self.collected.replace(current);
+        if last == Some(current) {
+            return;
+        }
+        let mut queue = |pos: ChunkPos, loaded: &Loaded| {
+            if request.leaves(pos, loaded) && self.queued.insert(pos) {
+                self.leaving.push_back(pos);
+            }
+        };
+        match last {
+            Some((center, radius, revision))
+                if radius == request.radius && revision == request.revision =>
+            {
+                let reach = i64::from(radius) + 1;
+                let moved = moved_between(center, request.center);
+                let first = first_beyond(&request.kept, reach * reach, moved);
+                for &offset in &request.kept[first..] {
+                    // Within `radius + 1` of the new centre nothing leaves:
+                    // told before any lookup, which costs more.
+                    let Some(pos) = offset_from(center, offset) else {
+                        continue;
+                    };
+                    if request.within(pos, 1) {
+                        continue;
+                    }
+                    if let Some(loaded) = self.loaded.get(&pos) {
+                        queue(pos, loaded);
+                    }
+                }
+            }
+            _ => {
+                for (&pos, loaded) in &self.loaded {
+                    queue(pos, loaded);
+                }
+            }
+        }
+    }
+
+    /// Removes chunks from the front of `leaving` until `share` of them have
+    /// left. One that no longer leaves (the centre came back, or it was
+    /// replaced) is dropped from the queue and is none of the share. The
+    /// unsaved ones are saved first.
+    fn unload(&mut self, world: &mut hive_world::World, save: &mut Save, share: usize) {
+        let mut left = 0;
+        while left < share
+            && let Some(pos) = self.leaving.pop_front()
+        {
+            self.queued.remove(&pos);
+            let leaves = self
+                .request
+                .as_ref()
+                .zip(self.loaded.get(&pos))
+                .is_some_and(|(request, loaded)| request.leaves(pos, loaded));
+            if !leaves {
+                continue;
+            }
             let Some(loaded) = self.loaded.remove(&pos) else {
                 continue;
             };
-            self.log.push(pos);
+            left += 1;
+            self.streamed.push(pos);
             self.keep(world, save, pos, loaded.terrain);
             world.remove_chunk(pos);
         }
@@ -764,6 +948,7 @@ impl fmt::Debug for Streaming {
             .field("loaded", &self.loaded.len())
             .field("unsaved", &self.unsaved.len())
             .field("generating", &self.generating.len())
+            .field("leaving", &self.leaving.len())
             .field("chunks", &self.chunks)
             .finish_non_exhaustive()
     }
@@ -1511,6 +1696,397 @@ mod tests {
         assert_eq!(f.world.stream(&solid(stone), &around(0, 0, 0, 16)), Ok(()));
     }
 
+    /// What the walk relies on: every chunk before the cursor is loaded with
+    /// the request's terrain or being generated.
+    fn assert_walked(f: &Fixture) {
+        let streaming = f.world.streaming();
+        let request = streaming.request.as_ref().expect("streaming");
+        for &offset in &request.offsets[..request.cursor] {
+            let pos = offset_from(request.center, offset).expect("in range");
+            let loaded = streaming.loaded.get(&pos);
+            assert!(
+                loaded.is_some_and(|loaded| loaded.terrain == request.terrain)
+                    || streaming.generating.contains(&pos),
+                "{pos:?} around {:?}",
+                request.center
+            );
+        }
+    }
+
+    /// Numbers below a bound, the same every run.
+    fn seeded() -> impl FnMut(u64) -> u64 {
+        // A xorshift: no dependency. The shifts are Marsaglia's 13, 7, 17 and
+        // the seed any number but 0.
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        move |below| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % below
+        }
+    }
+
+    /// The requests of a game that wanders: steps, diagonals, jumps, returns,
+    /// new radii and definitions, several requests in one tick at times.
+    struct Wander<R> {
+        random: R,
+        rocks: [BlockId; 3],
+        centre: [i64; 3],
+        radius: u32,
+        rock: BlockId,
+        before: Vec<[i64; 3]>,
+    }
+
+    impl<R: FnMut(u64) -> u64> Wander<R> {
+        fn new(random: R, rocks: [BlockId; 3]) -> Self {
+            Self {
+                random,
+                rocks,
+                centre: [0; 3],
+                radius: 3,
+                rock: rocks[0],
+                before: Vec::new(),
+            }
+        }
+
+        /// The requests of one tick, the last one in force afterwards.
+        fn requests(&mut self) -> Vec<(WorldGenDef, StreamArea)> {
+            let random = &mut self.random;
+            let requests = 1 + random(8) / 6;
+            let mut asked = Vec::new();
+            for _ in 0..requests {
+                match random(12) {
+                    // A step along one axis.
+                    0..=3 => self.centre[random(3) as usize] += 1 - 2 * random(2) as i64,
+                    // A diagonal.
+                    4..=5 => self.centre = self.centre.map(|c| c + random(3) as i64 - 1),
+                    6 => self.centre = self.centre.map(|c| c + random(41) as i64 - 20),
+                    // Back to an earlier centre.
+                    7 if !self.before.is_empty() => {
+                        self.centre = self.before[random(self.before.len() as u64) as usize];
+                    }
+                    8 => self.radius = random(5) as u32,
+                    9 => self.rock = self.rocks[random(3) as usize],
+                    // The same request again.
+                    _ => {}
+                }
+                self.before.push(self.centre);
+                let [x, y, z] = self.centre;
+                asked.push((solid(self.rock), around(x, y, z, self.radius)));
+            }
+            asked
+        }
+
+        /// Runs some of the jobs, often not all of them.
+        fn run_some(&mut self, jobs: &Jobs) {
+            for _ in 0..(self.random)(150) {
+                jobs.run_one();
+            }
+        }
+    }
+
+    #[test]
+    fn every_chunk_is_loaded_after_any_moves() {
+        let mut f = Fixture::new();
+        let mut wander = Wander::new(seeded(), f.ids);
+        for round in 0..300 {
+            let asked = wander.requests();
+            f.tick(|world| {
+                for (def, area) in &asked {
+                    world.stream(def, area).expect("valid");
+                }
+            });
+            assert_walked(&f);
+            wander.run_some(&f.jobs);
+            if round % 7 != 0 {
+                continue;
+            }
+            let (centre, radius, rock) = (wander.centre, wander.radius, wander.rock);
+            f.world.finish_loading();
+            assert_walked(&f);
+            let streaming = f.world.streaming();
+            assert!(streaming.generating.is_empty());
+            let request = streaming.request.as_ref().expect("streaming");
+            for pos in ball(centre, i64::from(radius) + 1) {
+                let loaded = streaming.loaded.get(&pos).expect("loaded");
+                assert_eq!(loaded.terrain, request.terrain, "{pos:?}");
+                let block = f.world.block(api_pos(pos.origin()));
+                assert_eq!(block, rock, "{pos:?} at round {round}");
+            }
+        }
+    }
+
+    /// The loaded chunks that are to be unloaded under the request.
+    fn too_far(streaming: &Streaming) -> BTreeSet<ChunkPos> {
+        let request = streaming.request.as_ref().expect("streaming");
+        let loaded = streaming.loaded.iter();
+        loaded
+            .filter(|&(&pos, loaded)| request.leaves(pos, loaded))
+            .map(|(&pos, _)| pos)
+            .collect()
+    }
+
+    /// The queue holds no chunk twice, only loaded ones, and every chunk that
+    /// is to be unloaded.
+    fn assert_queue(f: &Fixture) {
+        let streaming = f.world.streaming();
+        let queued: BTreeSet<ChunkPos> = streaming.leaving.iter().copied().collect();
+        assert_eq!(queued.len(), streaming.leaving.len(), "one twice");
+        assert_eq!(queued, streaming.queued);
+        assert!(queued.iter().all(|pos| streaming.loaded.contains_key(pos)));
+        assert!(too_far(streaming).is_subset(&queued));
+    }
+
+    /// One tick that asks for `asked`: the chunks that left in it. Checks that
+    /// they are as many as the rule gives.
+    fn tick_and_take(f: &mut Fixture, asked: &[(WorldGenDef, StreamArea)]) -> Vec<ChunkPos> {
+        let (mut loaded, mut waiting, mut far) = Default::default();
+        f.tick(|world| {
+            for (def, area) in asked {
+                world.stream(def, area).expect("valid");
+            }
+            // As `update` finds them: after the tick's arrivals and requests.
+            let streaming = world.streaming();
+            loaded = streaming.loaded.keys().copied().collect::<BTreeSet<_>>();
+            waiting = streaming.queued.clone();
+            far = too_far(streaming);
+        });
+        let after = &f.world.streaming().loaded;
+        let left: Vec<ChunkPos> = loaded
+            .iter()
+            .copied()
+            .filter(|pos| !after.contains_key(pos))
+            .collect();
+        let share = 64.max(waiting.union(&far).count() / 8);
+        assert_eq!(left.len(), far.len().min(share));
+        assert!(left.iter().all(|pos| far.contains(pos)));
+        assert_queue(f);
+        left
+    }
+
+    #[test]
+    fn a_tick_unloads_its_share_and_after_enough_of_them_only_the_near_stay() {
+        let mut f = Fixture::new();
+        let mut wander = Wander::new(seeded(), f.ids);
+        let mut shared = false;
+        for round in 0..300 {
+            let asked = wander.requests();
+            tick_and_take(&mut f, &asked);
+            shared |= !too_far(f.world.streaming()).is_empty();
+            wander.run_some(&f.jobs);
+            if round % 7 != 0 {
+                continue;
+            }
+            let last = *asked.last().expect("one request at least");
+            loop {
+                f.jobs.run_pending(Duration::MAX);
+                tick_and_take(&mut f, std::slice::from_ref(&last));
+                let streaming = f.world.streaming();
+                if streaming.waiting() == 0 && streaming.generating.is_empty() {
+                    break;
+                }
+            }
+            assert!(too_far(f.world.streaming()).is_empty());
+            let reach = i64::from(wander.radius);
+            let loaded = f.loaded();
+            let within = ball(wander.centre, reach + 2);
+            assert!(loaded.iter().all(|pos| within.contains(pos)), "{round}");
+            let near = ball(wander.centre, reach + 1);
+            assert!(near.iter().all(|pos| loaded.contains(pos)), "{round}");
+        }
+        assert!(shared, "no tick left a chunk waiting");
+    }
+
+    /// A chunk that waits to leave once the centre has jumped from around the
+    /// origin, at radius 4, and ticked once: the farthest of those loaded in x.
+    const WAITS: [i64; 3] = [5, 0, 0];
+
+    #[test]
+    fn a_chunk_the_centre_comes_back_to_stays_loaded_with_its_edit_and_no_job() {
+        let mut f = Fixture::new();
+        let [grass, _, stone] = f.ids;
+        let area = around(0, 0, 0, 4);
+        f.load(stone, area);
+        let [x, y, z] = WAITS;
+        let (pos, edit) = (chunk(x, y, z), block_of(x, y, z));
+        f.world.set_block(edit, grass).expect("loaded");
+
+        f.stream(stone, around(100, 0, 0, 4));
+        assert!(f.world.streaming().queued.contains(&pos));
+        assert!(!f.world.streaming().loaded.contains_key(&chunk(0, 0, 0)));
+        assert!(f.world.is_loaded(edit));
+        let generated = f.world.chunks_generated();
+
+        f.stream(stone, area);
+        assert_eq!(f.world.block(edit), grass);
+        assert!(!f.world.streaming().generating.contains(&pos));
+        f.world.finish_loading();
+        assert_eq!(f.world.block(edit), grass);
+        // Only what had left was made again.
+        let again = f.world.chunks_generated() - generated;
+        assert!(again < ball([0, 0, 0], 5).len() as u64, "{again}");
+    }
+
+    #[test]
+    fn a_chunk_that_waits_to_leave_is_written_and_saved() {
+        let mut f = Fixture::new();
+        let [grass, _, stone] = f.ids;
+        f.load(stone, around(0, 0, 0, 4));
+        let [x, y, z] = WAITS;
+        let (pos, edit) = (chunk(x, y, z), block_of(x, y, z));
+        f.stream(stone, around(100, 0, 0, 4));
+        assert!(f.world.streaming().queued.contains(&pos));
+        f.world.set_block(edit, grass).expect("loaded");
+        assert!(f.world.streaming().unsaved.contains(&pos));
+
+        while f.world.streaming().waiting() > 0 {
+            f.tick(|_| ());
+        }
+        assert!(!f.world.is_loaded(edit));
+        assert!(f.world.streaming().unsaved.is_empty());
+        let terrain = f.world.streaming().terrain().expect("streaming");
+        assert!(f.world.save().chunk(terrain, pos).is_some());
+        f.load(stone, around(0, 0, 0, 4));
+        assert_eq!(f.world.block(edit), grass);
+    }
+
+    #[test]
+    fn stale_chunks_beyond_the_radius_and_one_leave_in_shares() {
+        let mut f = Fixture::new();
+        let [_, dirt, stone] = f.ids;
+        f.load(stone, around(0, 0, 0, 4));
+        // New definition and no job run: everything loaded is stale.
+        let asked = [(solid(dirt), around(1, 0, 0, 4))];
+        assert_eq!(tick_and_take(&mut f, &asked).len(), 64);
+        while f.world.streaming().waiting() > 0 {
+            tick_and_take(&mut f, &asked);
+        }
+        let stayed: Vec<ChunkPos> = ball([0, 0, 0], 5)
+            .into_iter()
+            .filter(|pos| ball([1, 0, 0], 5).contains(pos))
+            .collect();
+        assert_eq!(f.loaded(), stayed);
+    }
+
+    #[test]
+    fn finishing_the_load_leaves_no_chunk_waiting() {
+        let mut f = Fixture::new();
+        let stone = f.ids[2];
+        f.load(stone, around(0, 0, 0, 4));
+        f.stream(stone, around(100, 0, 0, 4));
+        assert!(f.world.streaming().waiting() > 0);
+        f.world.finish_loading();
+        assert_eq!(f.world.streaming().waiting(), 0);
+        assert_eq!(f.loaded(), ball([100, 0, 0], 5));
+    }
+
+    #[test]
+    fn a_jump_empties_in_the_ticks_the_rule_gives() {
+        let mut f = Fixture::new();
+        let stone = f.ids[2];
+        f.load(stone, around(0, 0, 0, 8));
+        // Enough that an eighth of them is the share at first.
+        let mut waiting = f.loaded().len();
+        assert!(waiting / 8 > 64);
+        f.stream(stone, around(100, 0, 0, 8));
+        loop {
+            waiting -= 64.max(waiting / 8).min(waiting);
+            assert_eq!(f.world.streaming().waiting(), waiting);
+            assert_eq!(f.loaded().len(), waiting, "no job has run");
+            if waiting == 0 {
+                break;
+            }
+            f.tick(|_| ());
+        }
+    }
+
+    #[test]
+    fn a_centre_that_moves_every_tick_unloads_the_first_queued_first() {
+        let mut f = Fixture::new();
+        let stone = f.ids[2];
+        f.load(stone, around(0, 0, 0, 6));
+        // The tick each waiting chunk was queued in.
+        let mut since = BTreeMap::new();
+        let mut oldest = 0;
+        for tick in 1..=60 {
+            let before: Vec<ChunkPos> = f.world.streaming().leaving.iter().copied().collect();
+            f.jobs.run_pending(Duration::MAX);
+            tick_and_take(&mut f, &[(solid(stone), around(tick, 0, 0, 6))]);
+            let after: Vec<ChunkPos> = f.world.streaming().leaving.iter().copied().collect();
+            // What stayed of the old queue is its end, now at the front.
+            let stayed = before.iter().filter(|pos| after.contains(pos)).count();
+            assert_eq!(after[..stayed], before[before.len() - stayed..]);
+            since.retain(|pos, _| after.contains(pos));
+            for pos in after {
+                let queued = *since.entry(pos).or_insert(tick);
+                oldest = oldest.max(tick - queued);
+            }
+        }
+        // Something waited, and none for long: the queue settles where an
+        // eighth of it is what a step brings, some 200 chunks.
+        assert!(oldest > 0 && oldest < 20, "{oldest}");
+    }
+
+    #[test]
+    fn a_definition_that_changes_every_tick_queues_no_chunk_twice() {
+        let mut f = Fixture::new();
+        let rocks = f.ids;
+        f.load(rocks[0], around(0, 0, 0, 4));
+        let mut most = 0;
+        for tick in 1..=40 {
+            // Out and back, so that waiting chunks come into reach again.
+            let x = [0, 3, 6, 3][tick % 4];
+            let asked = [(solid(rocks[tick % 3]), around(x, 0, 0, 4))];
+            f.jobs.run_pending(Duration::MAX);
+            tick_and_take(&mut f, &asked);
+            let streaming = f.world.streaming();
+            assert!(streaming.waiting() <= streaming.loaded.len());
+            most = most.max(streaming.waiting());
+        }
+        assert!(most > 0);
+    }
+
+    #[test]
+    fn the_same_moves_unload_the_same_chunks_on_the_same_ticks() {
+        let run = || {
+            let mut f = Fixture::new();
+            let mut wander = Wander::new(seeded(), f.ids);
+            (0..100)
+                .map(|_| {
+                    let asked = wander.requests();
+                    let left = tick_and_take(&mut f, &asked);
+                    wander.run_some(&f.jobs);
+                    left
+                })
+                .collect::<Vec<_>>()
+        };
+        let first = run();
+        assert!(first.iter().any(|left| !left.is_empty()));
+        assert_eq!(first, run());
+    }
+
+    #[test]
+    fn a_step_walks_only_the_chunks_that_came_into_reach() {
+        let mut f = Fixture::new();
+        let stone = f.ids[2];
+        let def = solid(stone);
+        // Only the request, with no tick to walk it.
+        let left = |f: &mut Fixture, x| {
+            f.world.stream(&def, &around(x, 0, 0, 12)).expect("valid");
+            let request = f.world.streaming().request.as_ref().expect("streaming");
+            (request.cursor, request.offsets.len())
+        };
+        // A cursor at 0 stays there: nothing is known to be walked.
+        assert_eq!(left(&mut f, 0).0, 0);
+        assert_eq!(left(&mut f, 1).0, 0);
+
+        f.world.finish_loading();
+        let request = f.world.streaming().request.as_ref().expect("streaming");
+        assert_eq!(request.cursor, request.offsets.len(), "walked to the end");
+        let (cursor, all) = left(&mut f, 2);
+        assert!(cursor > 0 && (all - cursor) * 3 < all, "{cursor} of {all}");
+    }
+
     #[test]
     fn a_jump_across_the_world_unloads_the_old_chunks() {
         let mut f = Fixture::new();
@@ -1637,29 +2213,37 @@ mod tests {
         }
     }
 
-    /// The log's entries from `from` on.
-    fn changes(f: &Fixture, from: u64) -> Option<Vec<ChunkPos>> {
-        f.world.changes_since(from).map(Iterator::collect)
+    /// The entries of `log` from `from` on.
+    fn changes(log: &ChangeLog, from: u64) -> Option<Vec<ChunkPos>> {
+        log.since(from).map(Iterator::collect)
+    }
+
+    /// Where the logs of what streamed and what was written end.
+    fn ends(f: &Fixture) -> [u64; 2] {
+        [f.world.streamed_log().end(), f.world.written_log().end()]
     }
 
     #[test]
-    fn the_log_says_which_chunks_arrived_left_and_were_written() {
+    fn the_logs_say_which_chunks_arrived_left_and_were_written() {
         let mut f = Fixture::new();
         let [grass, _, stone] = f.ids;
         let area = around(0, 0, 0, 1);
-        let start = f.world.change_count();
+        let [streamed, written] = ends(&f);
         f.stream(stone, area);
-        assert_eq!(changes(&f, start), None, "the first request resets it");
-        let asked = f.world.change_count();
-        assert_eq!(changes(&f, asked), Some(Vec::new()));
+        let reset = "the first request resets both";
+        assert_eq!(changes(f.world.streamed_log(), streamed), None, "{reset}");
+        assert_eq!(changes(f.world.written_log(), written), None, "{reset}");
+        let [streamed, written] = ends(&f);
+        assert_eq!(changes(f.world.streamed_log(), streamed), Some(Vec::new()));
 
         f.world.finish_loading();
-        let mut arrived = changes(&f, asked).expect("kept");
+        let mut arrived = changes(f.world.streamed_log(), streamed).expect("kept");
         arrived.sort_unstable();
         assert_eq!(arrived, ball([0, 0, 0], 2));
+        assert_eq!(changes(f.world.written_log(), written), Some(Vec::new()));
 
         // A batch is one entry a chunk, however its blocks are ordered.
-        let written = f.world.change_count();
+        let [streamed, written] = ends(&f);
         let mut batch: Vec<(WorldPos, BlockId)> = (0..10_000)
             .map(|i: i64| {
                 let (x, y, z) = (i % SIZE, i / (SIZE * SIZE), i / SIZE % SIZE);
@@ -1667,39 +2251,58 @@ mod tests {
             })
             .collect();
         f.world.set_blocks(&batch).expect("loaded");
-        assert_eq!(changes(&f, written), Some(vec![chunk(0, 0, 0)]));
+        let one = Some(vec![chunk(0, 0, 0)]);
+        assert_eq!(changes(f.world.written_log(), written), one);
         batch.truncate(2);
         batch.insert(1, (block_of(1, 0, 0), grass));
-        let written = f.world.change_count();
+        let [_, written] = ends(&f);
         f.world.set_blocks(&batch).expect("loaded");
         let both = vec![chunk(0, 0, 0), chunk(1, 0, 0)];
-        assert_eq!(changes(&f, written), Some(both));
+        assert_eq!(changes(f.world.written_log(), written), Some(both));
+        // A write is in the log of writes alone.
+        assert_eq!(changes(f.world.streamed_log(), streamed), Some(Vec::new()));
 
-        let left = f.world.change_count();
+        let [streamed, written] = ends(&f);
         f.load(stone, around(100, 0, 0, 1));
-        let entries = changes(&f, left).expect("kept");
+        let entries = changes(f.world.streamed_log(), streamed).expect("kept");
         for pos in ball([0, 0, 0], 2).into_iter().chain(ball([100, 0, 0], 2)) {
             assert!(entries.contains(&pos), "{pos:?}");
         }
+        assert_eq!(changes(f.world.written_log(), written), Some(Vec::new()));
     }
 
     #[test]
-    fn the_log_keeps_its_last_8192_entries() {
+    fn the_log_of_writes_keeps_its_last_8192_entries() {
         let mut f = Fixture::new();
         let stone = f.ids[2];
         f.load(stone, around(0, 0, 0, 0));
-        let start = f.world.change_count();
-        for i in 0..LOG_LENGTH {
+        let [_, start] = ends(&f);
+        for i in 0..WRITTEN_LOG_LENGTH {
             let id = [BlockId::AIR, stone][i % 2];
             f.world.set_block(block_of(0, 0, 0), id).expect("loaded");
         }
-        assert_eq!(changes(&f, start).expect("all kept").len(), LOG_LENGTH);
+        let written = |f: &Fixture, from| changes(f.world.written_log(), from);
+        assert_eq!(written(&f, start).expect("all kept").len(), 8192);
         f.world
             .set_block(block_of(0, 0, 0), BlockId::AIR)
             .expect("loaded");
-        assert_eq!(changes(&f, start), None);
-        assert_eq!(changes(&f, start + 1).expect("kept").len(), LOG_LENGTH);
-        assert_eq!(changes(&f, f.world.change_count()), Some(Vec::new()));
+        assert_eq!(written(&f, start), None);
+        assert_eq!(written(&f, start + 1).expect("kept").len(), 8192);
+        let end = f.world.written_log().end();
+        assert_eq!(written(&f, end), Some(Vec::new()));
+        assert_eq!(written(&f, end + 1), Some(Vec::new()), "no panic");
+    }
+
+    #[test]
+    fn the_log_of_streamed_chunks_keeps_its_last_32768_entries() {
+        let mut log = ChangeLog::new(STREAMED_LOG_LENGTH);
+        for i in 0..=32_768 {
+            log.push(chunk(i, 0, 0));
+        }
+        assert_eq!(changes(&log, 0), None);
+        let kept = changes(&log, 1).expect("kept");
+        assert_eq!(kept.len(), 32_768);
+        assert_eq!(kept[0], chunk(1, 0, 0));
     }
 
     /// Streams hills around a point that moves one chunk a tick.

@@ -14,11 +14,12 @@
 //! game's put out of date are meshed on the frame's thread, a few a frame (ADR
 //! 0023). Everything else is built in place, on the frame's thread.
 
+mod entries;
 mod streamed;
 
-use std::collections::BTreeMap;
 use std::mem;
 use std::sync::Arc;
+use std::time::Duration;
 
 use hive_diagnostics::{Metrics, Stopwatch};
 use hive_jobs::Jobs;
@@ -26,10 +27,15 @@ use hive_mesh::{BlockTable, ChunkMesh, ChunkView, Face, MESH, MESH_CHUNKS, MeshQ
 use hive_render::{ChunkGeometry, CubeInstance, SceneChunk};
 use hive_world::{BlockId, BlockRegistry, Chunk, ChunkPos, World};
 
+use self::entries::Entries;
 use self::streamed::Streamed;
 use super::drawing::{ChunkDrawing, ChunkSettings, is_large};
 use super::panel::{CHUNKS, MEMORY_BLOCKS_KIB, MEMORY_MESHES_KIB};
 use crate::CHUNK_SIZE;
+
+/// How long a frame of the window goes on looking at what streaming changed,
+/// once it has looked at its share (ADR 0044's 1 ms).
+pub(super) const CHANGE_TIME_PER_FRAME: Duration = Duration::from_millis(1);
 
 /// The versions a chunk was built from: its own, and for each of its six
 /// neighbours, in the order of [`Face::ALL`], that of the border which touches
@@ -143,7 +149,7 @@ struct Entry {
 /// until theirs arrive. A cache is made for one world.
 #[derive(Debug)]
 pub(super) struct ChunkCache {
-    entries: BTreeMap<ChunkPos, Entry>,
+    entries: Entries,
     /// Shared with the meshing jobs.
     table: Arc<BlockTable>,
     /// The world's registry number that `table` was made at.
@@ -158,9 +164,10 @@ pub(super) struct ChunkCache {
     last_version: u64,
     /// What is being meshed by jobs, for a world that streams.
     streamed: Streamed,
-    /// The bytes of the world's blocks, and the world's version when they
-    /// were summed; `None` before the first sum.
-    block_bytes: Option<(u64, usize)>,
+    /// How long [`update`](Self::update) goes on looking at what streaming
+    /// changed once it has read its share; `None`, the default, reads all of
+    /// it and no clock, so that a picture does not depend on the machine.
+    change_time: Option<Duration>,
 }
 
 impl ChunkCache {
@@ -168,14 +175,21 @@ impl ChunkCache {
     /// meshes a streamed world on `jobs`.
     pub(super) fn new(registry: &BlockRegistry, jobs: &Jobs) -> Self {
         Self {
-            entries: BTreeMap::new(),
+            entries: Entries::default(),
             table: Arc::new(BlockTable::new(registry)),
             registry_number: 0,
             look: 0,
             last_version: 0,
             streamed: Streamed::new(jobs),
-            block_bytes: None,
+            change_time: None,
         }
+    }
+
+    /// Has [`update`](Self::update) spread what streaming changes over frames:
+    /// each reads a share of it, and goes on until `time` has passed (ADR
+    /// 0044). For a window, which has a next frame.
+    pub(super) fn limit_change_time(&mut self, time: Duration) {
+        self.change_time = Some(time);
     }
 
     /// Makes the table again if `world`'s registry was replaced since it was
@@ -203,22 +217,11 @@ impl ChunkCache {
             .map(|entry| !entry.geometry.is_empty())
     }
 
-    /// Sets the gauges `memory.blocks_kib` and `memory.meshes_kib`. The
-    /// blocks are summed again only when the world changed (its version is all
-    /// that says so: a cache is for one world); the geometry every call, since
-    /// the cache itself changes it.
-    fn record_memory(&mut self, world: &World, metrics: &mut Metrics) {
-        let version = world.version();
-        let blocks = match self.block_bytes {
-            Some((summed_at, bytes)) if summed_at == version => bytes,
-            _ => world.chunks().map(|(_, chunk)| chunk.heap_bytes()).sum(),
-        };
-        self.block_bytes = Some((version, blocks));
-        let meshes: usize = self
-            .entries
-            .values()
-            .map(|entry| entry.geometry.heap_bytes())
-            .sum();
+    /// Sets the gauges `memory.blocks_kib` and `memory.meshes_kib`, from the
+    /// sums that the world and the entries keep.
+    fn record_memory(&self, world: &World, metrics: &mut Metrics) {
+        let blocks = world.heap_bytes();
+        let meshes = self.entries.heap_bytes();
         metrics.gauge(MEMORY_BLOCKS_KIB, blocks.div_ceil(1024) as u64);
         metrics.gauge(MEMORY_MESHES_KIB, meshes.div_ceil(1024) as u64);
     }
@@ -321,33 +324,35 @@ impl ChunkCache {
             }
 
             self.last_version += 1;
-            let entry = self.entries.entry(pos).or_insert_with(|| Entry {
+            let new = || Entry {
                 drawing,
                 seen,
                 look: self.look,
                 version: 0,
                 geometry: Geometry::Cubes(Vec::new()),
+            };
+            self.entries.change(pos, new, |entry| {
+                // Another drawing starts from an empty mesh, so that the old
+                // one's memory goes.
+                if entry.drawing != drawing {
+                    entry.geometry = Geometry::Mesh(ChunkMesh::new());
+                }
+                entry.drawing = drawing;
+                entry.seen = seen;
+                entry.look = self.look;
+                entry.version = self.last_version;
+                match (mesher, &view) {
+                    (Some(mesher), Some(view)) => entry.geometry.fill_mesh(mesher, view),
+                    (None, _) => entry.geometry.fill_cubes(pos, chunk, &self.table),
+                    // `pos` is one of the world's own chunks, so its view exists.
+                    (Some(_), None) => unreachable!("the world has the chunk it just listed"),
+                }
             });
-            // Another drawing starts from an empty mesh, so that the old
-            // one's memory goes.
-            if entry.drawing != drawing {
-                entry.geometry = Geometry::Mesh(ChunkMesh::new());
-            }
-            entry.drawing = drawing;
-            entry.seen = seen;
-            entry.look = self.look;
-            entry.version = self.last_version;
-            match (mesher, &view) {
-                (Some(mesher), Some(view)) => entry.geometry.fill_mesh(mesher, view),
-                (None, _) => entry.geometry.fill_cubes(pos, chunk, &self.table),
-                // `pos` is one of the world's own chunks, so its view exists.
-                (Some(_), None) => unreachable!("the world has the chunk it just listed"),
-            }
             rebuilt += 1;
         }
         // Every chunk of the world is cached now: what else is kept is gone
         // from the world.
-        self.entries.retain(|pos, _| world.chunk(*pos).is_some());
+        self.entries.retain(|pos| world.chunk(pos).is_some());
 
         metrics.gauge(MESH_CHUNKS, rebuilt as u64);
         if rebuilt > 0 {
@@ -1075,6 +1080,37 @@ mod tests {
         let greedy = cache.entries.values().next().unwrap().geometry.heap_bytes();
         // 6 rectangles where there were 192 quads.
         assert!(greedy * 8 < naive, "{greedy} of {naive} bytes");
+    }
+
+    #[test]
+    fn the_bytes_of_the_geometry_stay_the_sum_over_the_entries() {
+        let (mut world, red, blue) = world();
+        let line: Vec<_> = (0..32).map(|x| (at(x, 0, 0), red)).collect();
+        world.set_blocks(&line).unwrap();
+        world.set_block(at(40, 0, 0), blue).unwrap();
+        let mut cache = new_cache(&world);
+        let check = |cache: &ChunkCache, step: &str| {
+            let added_up = cache.entries.added_up();
+            assert_eq!(cache.entries.heap_bytes(), added_up, "{step}");
+            added_up
+        };
+        for drawing in MODES.into_iter().chain([ChunkDrawing::Cubes]) {
+            update(&mut cache, &world, drawing);
+            assert!(check(&cache, "a new drawing") > 0);
+            let edits: Vec<_> = (0..16).map(|x| (at(2 * x, 2, 2), blue)).collect();
+            world.set_blocks(&edits).unwrap();
+            update(&mut cache, &world, drawing);
+            check(&cache, "an edit that grows the geometry");
+            let erased: Vec<_> = edits.iter().map(|&(pos, _)| (pos, BlockId::AIR)).collect();
+            world.set_blocks(&erased).unwrap();
+            update(&mut cache, &world, drawing);
+            check(&cache, "an edit that shrinks it");
+        }
+        let second = ChunkPos::new(1, 0, 0).unwrap();
+        let before = check(&cache, "two chunks");
+        assert!(world.replace_chunk(second, &ChunkBlocks::new()).unwrap());
+        update(&mut cache, &world, ChunkDrawing::Cubes);
+        assert!(check(&cache, "a chunk that left") < before);
     }
 
     #[test]

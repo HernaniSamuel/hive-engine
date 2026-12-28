@@ -67,6 +67,9 @@ pub struct World {
     chunks: BTreeMap<ChunkPos, Arc<Chunk>>,
     /// The version of the latest change; the next one is this plus one.
     version: u64,
+    /// The sum of [`Chunk::heap_bytes`] over `chunks`, kept by every method
+    /// that adds, changes or removes one, so that asking does not walk them.
+    heap_bytes: usize,
 }
 
 impl World {
@@ -76,6 +79,7 @@ impl World {
             registry,
             chunks: BTreeMap::new(),
             version: 0,
+            heap_bytes: 0,
         }
     }
 
@@ -173,6 +177,7 @@ impl World {
             if run.iter().all(|&(pos, id)| chunk.get(pos.local()) == id) {
                 continue;
             }
+            let before = chunk.heap_bytes();
             // Copies the chunk first if someone else holds it.
             let chunk = Arc::make_mut(chunk);
             for &(pos, id) in run {
@@ -182,6 +187,7 @@ impl World {
                 }
             }
             chunk.set_version(stamp);
+            self.heap_bytes = self.heap_bytes - before + chunk.heap_bytes();
             changed_any = true;
         }
         if changed_any {
@@ -214,26 +220,31 @@ impl World {
         }
 
         let air = blocks.is_air();
-        let changed = match self.chunks.get(&pos) {
-            Some(chunk) => chunk.content() != blocks,
-            None => !air,
+        let (changed, before) = match self.chunks.get(&pos) {
+            Some(chunk) => (chunk.content() != blocks, chunk.heap_bytes()),
+            None => (!air, 0),
         };
         if !changed {
             return Ok(false);
         }
 
         self.version += 1;
-        if air {
+        let after = if air {
             self.chunks.remove(&pos);
+            0
         } else if let Some(chunk) = self.chunks.get_mut(&pos).and_then(Arc::get_mut) {
             chunk.replace(blocks);
             chunk.stamp_whole(self.version);
+            chunk.heap_bytes()
         } else {
             // No chunk, or one someone else holds: a new one, rather than a
             // copy of blocks about to be overwritten.
             let chunk = Chunk::with_blocks(blocks, self.version);
+            let bytes = chunk.heap_bytes();
             self.chunks.insert(pos, Arc::new(chunk));
-        }
+            bytes
+        };
+        self.heap_bytes = self.heap_bytes - before + after;
         Ok(true)
     }
 
@@ -257,7 +268,17 @@ impl World {
     pub fn remove_chunk(&mut self, pos: ChunkPos) -> Option<Arc<Chunk>> {
         let chunk = self.chunks.remove(&pos)?;
         self.version += 1;
+        self.heap_bytes -= chunk.heap_bytes();
         Some(chunk)
+    }
+
+    /// The bytes the blocks of the world's chunks take on the heap: the sum of
+    /// [`Chunk::heap_bytes`] over [`chunks`](Self::chunks), kept as they
+    /// change, so it costs nothing to ask. A chunk that was given away
+    /// ([`share_chunk`](Self::share_chunk)) and then replaced or removed is no
+    /// longer counted, though its holder still has it.
+    pub fn heap_bytes(&self) -> usize {
+        self.heap_bytes
     }
 
     /// Every chunk the world holds, in [`ChunkPos`] order (x, then y, then z).
@@ -481,6 +502,59 @@ mod tests {
             world.chunk(chunk_at(0, 0, 0)).unwrap().version(),
             before + 1
         );
+    }
+
+    #[test]
+    fn the_bytes_on_the_heap_stay_the_sum_over_the_chunks() {
+        let (mut world, stone, dirt) = world();
+        let added_up =
+            |world: &World| -> usize { world.chunks().map(|(_, chunk)| chunk.heap_bytes()).sum() };
+        let check = |world: &World, step: &str| {
+            assert_eq!(world.heap_bytes(), added_up(world), "{step}");
+        };
+        let mut rock = ChunkBlocks::new();
+        rock.fill(stone);
+        let mixed = corners(dirt);
+        let (a, b) = (chunk_at(0, 0, 0), chunk_at(1, 0, 0));
+        check(&world, "empty");
+
+        world.set_block(at(0, 0, 0), stone).unwrap();
+        check(&world, "a write makes a chunk, an array");
+        world.set_block(at(1, 0, 0), dirt).unwrap();
+        check(&world, "a write into an array");
+        world.replace_chunk(b, &rock).unwrap();
+        check(&world, "a chunk of one block");
+        world.replace_chunk(b, &rock).unwrap();
+        check(&world, "the same again");
+        world.set_block(at(32, 0, 0), stone).unwrap();
+        check(&world, "a write that changes nothing");
+        let held = world.share_chunk(b).unwrap();
+        world.set_block(at(32, 0, 0), dirt).unwrap();
+        check(&world, "an expansion of a chunk held elsewhere");
+        assert_eq!(held.heap_bytes(), 0);
+        assert!(world.heap_bytes() > 0);
+        world.replace_chunk(b, &rock).unwrap();
+        check(&world, "an array replaced by one block");
+        world.replace_chunk(b, &mixed).unwrap();
+        check(&world, "one block replaced by an array");
+        let held = world.share_chunk(a).unwrap();
+        world.replace_chunk(a, &rock).unwrap();
+        check(&world, "a held array replaced");
+        assert!(held.heap_bytes() > 0);
+        world
+            .set_blocks(&[(at(0, 0, 0), dirt), (at(64, 0, 0), stone)])
+            .unwrap();
+        check(&world, "a batch over two chunks, one expanded and one new");
+        world.replace_chunk(a, &ChunkBlocks::new()).unwrap();
+        check(&world, "a removal by air");
+        world.remove_chunk(b).unwrap();
+        check(&world, "a removal");
+        assert!(world.remove_chunk(b).is_none());
+        check(&world, "a removal of nothing");
+        world.set_block(at(64, 0, 0), BlockId::AIR).unwrap();
+        check(&world, "a chunk emptied block by block stays");
+        world.remove_chunk(chunk_at(2, 0, 0)).unwrap();
+        assert_eq!(world.heap_bytes(), 0);
     }
 
     /// Blocks with `id` at the two opposite corners, air elsewhere.

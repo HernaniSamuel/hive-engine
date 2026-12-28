@@ -67,7 +67,9 @@
 //!   encoding of `hive-persistence`. [`World::is_loaded`] says what is there,
 //!   [`StreamError`] why a request was refused and [`EditError`] why a write
 //!   was. [`Runner::run_jobs`] runs the jobs where there are no threads, and
-//!   [`Runner::finish_loading`] waits for all of them.
+//!   [`Runner::finish_loading`] waits for all of them. A tick unloads only a
+//!   share of the chunks that are too far (ADR 0044), and
+//!   [`Runner::finish_loading`] all of them.
 //! - **Saves** (ADR 0030, 0031, 0032): [`Runner::open`] starts a game over
 //!   the files of a save and [`Runner::save`] gives the ones that changed
 //!   ([`SaveFile`]); storing them is the caller's, or the window's: a game
