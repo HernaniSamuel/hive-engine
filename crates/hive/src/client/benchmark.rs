@@ -5,6 +5,11 @@
 //! what differs is in [`BenchmarkRun`], which holds no window and no clock of
 //! its own, so that tests give it frame times and sizes.
 //!
+//! A page is measured the same way, by
+//! [`benchmark_served`](super::benchmark_served), which [`served`](super::served)
+//! implements with the same [`BenchmarkRun`]. Nothing takes its result there,
+//! so `BenchmarkRun::publish` writes the report to the log and into the page.
+//!
 //! A frame's time is the gap from the start of its redraw to the start of the
 //! next one, which is what the metric `frame` measures: the frame's work and
 //! the time the loop took to come back. Its work (`frame.work`) is only the

@@ -62,6 +62,9 @@
 //!
 //! [`benchmark`](benchmark()) is the same loop with frames measured and the
 //! window closed by itself ([`benchmark`](mod@benchmark), desktop only).
+//! [`benchmark_served`] is its counterpart for a page: the module fetched as
+//! [`run_served`] fetches it, played measured, and the report written into the
+//! page.
 
 mod app;
 mod audio;
@@ -182,7 +185,8 @@ pub enum RunError {
     /// [`benchmark`](benchmark()) on the web, or [`run_served`] or
     /// [`benchmark_served`] on desktop.
     Unsupported,
-    /// The page of [`run_served`] did not get its game's module.
+    /// The page of [`run_served`] or [`benchmark_served`] did not get its
+    /// game's module.
     Fetch {
         /// The address asked for.
         url: String,

@@ -1,4 +1,11 @@
 //! The queue, the worker threads that empty it, and the handle to both.
+//!
+//! A queued job is an `Entry`: a closure, or, on the web, a portable job, which
+//! can leave the page's thread. The Web Workers of `web.rs` take the portable
+//! ones from the queue (`take_portables`) and put back those of a worker that
+//! is lost (`put_back`). While they take jobs, this thread runs only closures
+//! (`take_closure`), except for a group that waits, which runs whatever is left
+//! (`run_one_for_wait`).
 
 use std::collections::VecDeque;
 use std::io;
