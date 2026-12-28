@@ -1,0 +1,216 @@
+# Plan: M17 Arriving chunks cost the frame less
+
+Status: Approved
+ADRs: 0044
+Implementer model: sonnet
+Goal: chunks that arrive or leave no longer make a slow frame, most of all in a slow browser and at a long view distance.
+
+You see:
+The recorded flight in a browser slowed 4 times (`?benchmark&heavy`, or F in the game with
+the panel open and the slowdown of the browser's developer tools) without the tall bars
+that came each time the camera entered another chunk. On the panel, the gauge
+`chunks.waiting` rises at each step and falls back to 0. The picture is the same: agents
+check the scenes `terrain`, `streaming` and `editing`, the first and last with `--hosted`
+too, one `--picture` of the page, and `panel` and `sound`, whose heights were chosen to fit
+the panel's list, which gains a row.
+
+Done when:
+- `node scripts/web-benchmark.mjs benchmark [heavy] --slowed 4`, medians of three runs,
+  taken in turns with step 1's commit, on the development machine (Brave, RTX 3060, 16
+  logical processors). "Today" is the median of three runs of `main`, "prototype" the mean
+  of two of the one described under Design, which had steps 2 to 5 in a simpler form and
+  not step 6. "Page" is `frame.work` plus `jobs.messages`:
+
+  | | today | prototype | target |
+  |---|---|---|---|
+  | work, 99th percentile | 12.5 ms | 9.9 ms | <= 10.5 ms |
+  | page, 99th percentile | 14.7 ms | 13.3 ms | <= 13.5 ms |
+  | loaded | 1.31 s | 1.48 s | <= 1.6 s |
+  | heavy: work, 99th percentile | 23.4 ms | 12.4 ms | <= 13.5 ms |
+  | heavy: page, 99th percentile | 23.4 ms | 15.4 ms | <= 16.5 ms |
+  | heavy: loaded | 3.4 s | 3.7 s | <= 4.0 s |
+
+- The same page not slowed, medians of three: work at the 99th percentile at most 0.3 ms
+  above step 1's (some 2.7 ms; the browser's clock moves in steps of 0.1 ms).
+- `cargo run --release -p sandbox -- --benchmark`, medians of three, frame time (the
+  report's `mean` and `99th percentile`): <= 0.47 ms and <= 0.85 ms (M16: 0.45 and 0.76).
+- No reference image changed. The quality gate passes.
+- Manual: the owner flies in a browser and breaks blocks while chunks load: each edit
+  shows at once.
+
+Out of scope:
+- The bursts of messages to and from the workers, the largest part left of the slowed
+  page's slowest frames (5 to 8 ms after step 5). No milestone has it: the owner decides
+  whether it becomes a roadmap item once the final numbers are known.
+- `render.scene`, which grows with the chunks held, not with those that arrive: the
+  roadmap's multi-draw item.
+- The isolated slow frames of issue #28: the targets are on the frame's work, which the
+  noise of the screen does not enter.
+- Shares for mass edits and for light: the milestones that bring them.
+
+Defaults taken without asking:
+- The old bookkeeping is not kept beside the new (the owner's decision, against the rule
+  of phase 2, as in M15): step 1's commit is what is compared with.
+- The shares are constants, as `UPLOAD_BYTES_PER_FRAME` is, not settings: they change when
+  things appear and not how the game looks, sounds or feels.
+- `BTreeMap` stays everywhere: its order is what makes the world the same on every
+  machine (ADR 0004).
+
+Kept possible: several centres (portals, several players) each have a walk of their own,
+and the queue of leaving chunks asks "too far from every centre?" where it now asks about
+one. Positions stay `i64` chunk coordinates, and nothing assumes columns or a range of
+heights.
+
+## Design
+
+A throwaway prototype on 62b286f split the slow frames of the slowed page. There are two
+kinds (times at view distance 12):
+
+| Part | Entering a chunk | 256 chunks arriving |
+|---|---|---|
+| walk over all 9200 offsets from the first (`Streaming::submit`) | 3.7 ms | - |
+| unloading some 500 chunks, found among all those loaded | 2.5 ms | - |
+| storing the blocks (`receive`) | - | 2.5 ms |
+| looking at the changed chunks and their neighbours (`refresh`) | 2.5 ms | 2.1 ms |
+| adding up the memory gauges (`record_memory`) | 0.4 ms (heavy 1.0 to 2.2) | 0.4 ms |
+| sending meshing jobs, 64 KiB a mixed chunk | - | 4 to 12 ms, in the frame or between frames |
+
+**The walk** (`hive`, `streaming.rs`). Every offset within some distance `d` of the centre
+is before the cursor: `d = sqrt(squared(offsets[cursor]) - 1)`, or `d = radius + 1` once
+the walk is over; with the cursor at 0 there is no `d`, and it stays at 0. Every chunk within `d` is loaded with the request's terrain or being
+generated. When the centre moves by `m` (a distance in chunks), this still holds within
+`d - m`, so the cursor goes to the first offset farther than that instead of to 0; in
+doubt (rounding) the offset is walked again. It stays true for a chunk whose result is
+dropped because the centre had moved away: it was then beyond `radius + 1`, hence beyond
+`d`. A new definition, and a result still wanted (`accept`), set the cursor to 0 as today.
+A new radius caps `d` at the new `radius + 1`.
+
+**Unloading** (`streaming.rs`, ADR 0044). `leaving` is a first-in, first-out queue of
+loaded chunks, with a set beside it so that none is in it twice. Invariant, after each
+`update`: a loaded chunk that should leave (today's test in `unload`: beyond `radius + 2`,
+or stale and beyond `radius + 1`) is in the queue. `update` does two things:
+
+- *Collects*, if the request differs from the one it last collected for, whose centre,
+  radius and revision it keeps (`request` can be called several times in a tick). If only
+  the centre moved, by `m`, the candidates are the chunks around the centre last collected
+  for, farther from it than `radius + 1 - m` and within `radius + 2`, in the order of a
+  second list of offsets, one chunk wider; the test of distance to the new centre comes
+  before any lookup. After a new radius or definition they are all the loaded chunks, in
+  `ChunkPos` order, as today. Those that should leave and are not queued yet are appended.
+- *Unloads* from the front until `max(64, n / 8)` chunks have left, `n` being the queue's
+  length after collecting. One that should no longer leave is taken off the queue and
+  costs nothing of the share.
+
+A chunk leaves `loaded` only through the queue, so an entry is always a loaded chunk, and
+the queue is never longer than `loaded`, even if the definition changes every tick.
+
+**Looking at changes** (`streaming.rs`, `client/chunks/streamed.rs`, ADR 0044). The change
+log becomes two of the same type: `streamed` (arrived, left) and `written` (the game's
+writes). A frame reads `written` and the `outdated` results whole, then `streamed` in parts
+of 64 entries, until it has read `max(64, waiting / 8)`, `waiting` being the unread entries
+as the frame starts, and 1 ms has passed; the cache keeps a number for each log. A part
+costs one `retain` over `pending`, as in the prototype, and `pending` is sorted once, after
+the last part.
+
+The 1 ms is a field of `ChunkCache`, with no limit as the default, which the window sets:
+tests and every screenshot, the partly loaded ones included, read everything and no clock.
+`finish_streamed` reads everything too.
+
+Every check reads the world as it is now, so reading late, or a write before the arrival it
+follows, is harmless, but for one thing: a chunk in `pending` may have lost a neighbour
+whose entry is not read yet, and its mesh would show the faces between them for good. So
+`submit` and `mesh_edits` ask again whether it is `surrounded`, and take it off the list if
+not; the neighbour's return lists it again.
+
+The `streamed` log keeps 32 768 entries instead of 8192 (at most 0.8 MB, taken only when it
+grows): more than the 24 400 chunks loaded at view distance 16, so a jump cannot overrun a
+reader that falls behind. If one is overrun all the same (a window hidden for long), it
+looks at every chunk, as today. `written` keeps 8192.
+
+**`chunks.waiting`**, a new gauge: the entries of `streamed` not yet read, plus the length
+of the queue of leaving chunks. The benchmark's `loaded` needs it to be 0 as well as `jobs.in_flight`, which
+can now be 0 between the last generated chunk and its mesh.
+
+**Blocks as bytes** (`hive-world`, `chunk.rs`). An array of blocks is encoded as runs of
+equal ids in storage order (a new tag, the number of runs, then a length and an id of 2
+bytes each), or as today when there are more than 8000 runs, which would pass half the
+array's size. A burst fell from 1.7 MB to 0.3 MB. Borders and single-block chunks stay as
+they are. The bytes are no format (ADR 0043), so nothing stored changes. On native no byte
+is made.
+
+**The memory gauges.** `World::heap_bytes()` in `hive-world` is a sum kept as chunks are
+added, changed and removed; `ChunkCache` keeps the same for its geometry. The gauges and
+what they count do not change.
+
+Tried in the prototype and left out, since the page's 99th percentile did not improve:
+unpacking the workers' answers with a budget a frame; sending at most `max(8, pending / 8)`
+meshes a frame; moving a generated chunk's blocks into the world instead of copying them.
+
+Native and web run the same code; only the encoding matters on the web alone. No contract
+changes its form. ARCHITECTURE.md's text on the stream, the log, the encoding and the
+gauges changes with each step.
+
+Dependencies: none.
+
+## 1. feat(hive): report the page's time a frame
+- Status: todo
+- Changes: `BenchmarkReport::page`, a `TimeSpread` of `frame.work` plus `jobs.messages` of
+  each counted frame, printed after `work` (`client/benchmark.rs`); README. The commit
+  body has today's numbers for every case of "Done when".
+- Tests: a frame with both timings counts their sum, and one without messages its work
+  alone; the printed report has the lines.
+
+## 2. perf(hive): walk only the chunks that came into reach
+- Status: todo
+- Changes: the cursor after a move, in `streaming.rs`.
+- Tests: over a seeded list of moves (steps, diagonals, jumps, returns, new radii, a new
+  definition, several requests in one tick, with jobs finishing between them) every chunk within `radius + 1` is loaded
+  with the right terrain once the stream is finished, and no chunk has two jobs. At radius
+  12, one step from a finished walk walks under a third of the offsets; a cursor at 0 stays
+  there.
+
+## 3. perf(hive): unload far chunks in shares
+- Status: todo
+- Changes: the queue and its share in `streaming.rs`; the gauge `chunks.waiting`
+  (`client/panel.rs`, `client/chunks/streamed.rs`), which counts that queue for now, and the
+  benchmark's `loaded`, with its doc comment and the README; ARCHITECTURE.md.
+- Tests: a step unloads at most the share in its tick, and after enough ticks exactly the
+  chunks within `radius + 2` are loaded, over the moves of step 2; a chunk the centre comes
+  back to stays loaded, with its edit and with no new job; one that waits to leave can be
+  written and saved, and its edit is there when it loads again; stale chunks leave as
+  today; `finish_loading` leaves none waiting; a jump empties in the ticks the rule gives;
+  while the centre moves on every tick, the chunks queued first leave first and none stays
+  for good; a definition that changes on every tick queues no chunk twice; two runs of the
+  same moves unload the same chunks on the same ticks;
+  `loaded` waits for the gauge.
+
+## 4. perf(hive): look at streamed changes in shares
+- Status: todo
+- Changes: the two logs (`streaming.rs`, `world.rs`), the reader
+  (`client/chunks/streamed.rs`), `chunks.waiting` with the unread entries;
+  ARCHITECTURE.md.
+- Tests: with no time, a frame reads the least share, or an eighth of a long queue; an edit
+  made while thousands of changes wait is drawn by the next frame, its neighbours too (ADR
+  0023); a chunk whose unloading is not read yet keeps its mesh, and loses it once read;
+  a listed chunk that lost a neighbour, unread, is not meshed, by a job or in the frame, and
+  is once the neighbour returns; reading in shares ends with the same meshes as reading at
+  once; a jump at radius 16 looks at no chunk twice over (`scans` stays 1); a log that was
+  overrun leads to one look at everything. The tests there are, those of partly loaded
+  pictures included, set no limit and stay as they are.
+
+## 5. perf(world): send blocks as runs
+- Status: todo
+- Changes: `ChunkBlocks::encode` and `decode` in `hive-world`.
+- Tests: terrain, one block changed, a checkerboard (over 8000 runs), exactly 8000 and
+  8001 runs, and an array of equal ids come back equal and in the same form; terrain takes
+  under a quarter of 64 KiB. The gates `worldgen-wasm` and `mesh-wasm` pass unchanged.
+
+## 6. perf(hive): keep the memory gauges as sums
+- Status: todo
+- Changes: `World::heap_bytes` in `hive-world`; `client/chunks.rs`, `streamed.rs`;
+  ARCHITECTURE.md.
+- Tests: after a list of writes, replacements, removals and expansions the sum equals the
+  one added up chunk by chunk; the same for the cache over meshing, editing, a changed
+  drawing and unloading.
+
+Every `perf` step's commit body has the slowed and the heavy slowed run before and after.
