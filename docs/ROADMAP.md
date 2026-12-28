@@ -274,7 +274,7 @@ comparison.
   *You see:* the same picture, with the memory of the meshes on the panel about 19 times smaller.
 - [x] **M16 Web Workers.** On the web, chunks are generated and meshed in Web Workers, by copies of the program that get each job as bytes (ADR 0043), instead of on the frame's thread; measured by a benchmark that runs in the browser. Before biomes, which make generation dearer.
   *You see:* the terrain fills in sooner in a browser, and flying costs a frame less, most of all on a slow computer; the workers switched off and on live; the benchmark's report in the page.
-- [ ] **M17 Arriving chunks.** Chunks that arrive or leave cost the frame less: what was done all at once when the camera entered another chunk (finding, unloading and looking at chunks) is spread over frames (ADR 0044) and made cheaper. In a browser slowed 4 times it held the slowest frames, 12.5 ms of work at the 99th percentile and 23.4 ms at view distance 16. The old way is not kept to compare with: it is bookkeeping, not an algorithm behind a trait.
+- [x] **M17 Arriving chunks.** Chunks that arrive or leave cost the frame less: what was done all at once when the camera entered another chunk (finding, unloading and looking at chunks) is spread over frames (ADR 0044) and made cheaper. In a browser slowed 4 times it held the slowest frames, 12.5 ms of work at the 99th percentile and 23.4 ms at view distance 16. The old way is not kept to compare with: it is bookkeeping, not an algorithm behind a trait.
   *You see:* the recorded flight in a slowed browser without the tall bars at each new chunk
 
 Not numbered yet, in the order suggested today; each gets its number when it is
