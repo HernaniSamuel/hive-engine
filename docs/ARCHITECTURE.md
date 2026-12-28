@@ -179,9 +179,12 @@ Each is defined (in code, with docs) by the milestone listed.
    `World::fill` with a `Fill`, a `Shape` (a box of at most 257 blocks a side or
    a ball of radius at most `MAX_FILL_RADIUS`, 128), the block to write and
    `Over` which blocks (any, those listed or all but those); `FillError` for an
-   unknown block or a shape too large, and then nothing is written. Only the
-   loaded chunks are written, for now. It crosses the module boundary as the
-   import `fill`, a new one, so `wire::ABI` stays 1.
+   unknown block or a shape too large, and then nothing is written. The order
+   does what it would do if all it reaches were loaded: a loaded chunk changes
+   at once, and one that is not is *owed* the order, in the terrain asked for,
+   and gets it before it is loaded or, out of reach, in the save; until then it
+   reads as not loaded. It crosses the module boundary as the import `fill`, a
+   new one, so `wire::ABI` stays 1.
 
    A game also **asks for the engine's values** (ADR 0038): in `tick`,
    `World::set_setting` or `set_settings` (a batch, checked whole first) with a
@@ -381,7 +384,9 @@ The window does both for a game that names a save in `Config::save`
 task that then starts the rest, and goes through `Runner::open`. After the ticks
 of a frame it saves once the interval of the panel's group `save` has passed (5 s
 by default, 1 to 60, which a game may ask for, `Setting::SaveInterval`); it saves too when the loop falls asleep or the window is
-hidden, and as the loop ends, where native waits for the storage. A write that
+hidden, and as the loop ends, where native waits for the storage; before these
+saves, not the periodic one, it completes the owed orders
+(`Runner::finish_orders`). A write that
 fails stays on the panel in red and is tried again at the next save. With
 nowhere to store saves (`StorageError::Unavailable`) the game runs unsaved and
 says so; a save that is held, cannot be read or that the game cannot open ends
@@ -568,13 +573,24 @@ wanted again its job decodes it
 instead of generating it. A different definition
 regenerates everything from the centre outwards, the old chunks staying until
 replaced; a write to one of them belongs to the old terrain, and asking for that
-definition again brings its edits back. A request is refused, leaving the previous
+definition again brings its edits back. An order (contract 6) that reaches
+chunks that are not loaded leaves each owed it, under the requested terrain,
+with the definition it was given under (M18, ADR 0045). Before the walk, the
+owed chunks get jobs, at most 128 in flight, half of the 256, one a position
+whatever the terrain; wanted or not. A result whose terrain and chunk are owed
+gets the orders, oldest first: if they changed it, it comes into the world,
+edited and unsaved, when its terrain is still the one asked for and it is
+wanted, and otherwise goes into the `Save` and never into the world. It counts
+as 4 of the 64 mixed chunks a tick takes. No chunk loaded with a terrain is
+owed an order in it. A request is refused, leaving the previous
 one, when it names an unknown block or its radius is above 16 (`StreamError`). A
 world that never calls `stream` is loaded everywhere. `Runner::run_jobs` runs
 the jobs where there are no threads (the window calls it each frame), on the
 web after sending the workers those that can leave, and
-`Runner::finish_loading` waits for all of them and unloads all that waits
-(screenshots, tests). The client
+`Runner::finish_loading` waits for all of them, owed chunks included, and
+unloads all that waits (screenshots, tests); `Runner::finish_orders` waits
+for the owed ones alone, and is for the last save, since owed orders are not
+saved. The client
 shows the gauge `worldgen.chunks`, the chunks of the results taken in the frame,
 once there are any, and the timing `worldgen`, the time their jobs ran (not time
 of the frame); a chunk decoded from a saved edit counts in both.
@@ -750,7 +766,8 @@ the jobs of those taken ran and `mesh.edits` the time the frame spent meshing,
 in the frames that did. In both ways `chunks` is
 the time the cache's update took, and in the streamed one the gauge
 `jobs.in_flight` counts the generation and meshing jobs not yet taken and
-`chunks.waiting` the chunks that wait to be unloaded plus the entries of the
+`chunks.waiting` the chunks that wait to be unloaded and those owed an order,
+plus the entries of the
 log of arrived and left chunks the cache has not read. The
 window then runs `Runner::run_jobs` for 4 ms, the timing `jobs`, which does
 something only without threads. The web workers' answers arrive between

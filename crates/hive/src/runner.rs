@@ -131,7 +131,9 @@ impl<P: Program> Runner<P> {
     ///
     /// It asks the game for its state ([`Game::save`](crate::Game::save)), takes the parameters'
     /// values and encodes the chunks written since the last call, about 20 µs
-    /// each. Nothing is stored here: the files are whole, should be written in
+    /// each. An order still owed to chunks that are not loaded is not in them
+    /// ([`finish_orders`](Self::finish_orders)). Nothing is stored here: the
+    /// files are whole, should be written in
     /// the order given, and are the caller's to keep until they are stored.
     ///
     /// # Panics
@@ -261,6 +263,21 @@ impl<P: Program> Runner<P> {
     /// screenshots; a world that does not stream has nothing to wait for.
     pub fn finish_loading(&mut self) {
         self.simulation.finish_loading();
+    }
+
+    /// Completes every order ([`World::fill`](crate::World::fill)) still owed
+    /// to chunks that are not loaded, without running a tick: submits their
+    /// jobs, waits for them and takes their results until none is owed (ADR
+    /// 0045). Other results that come first are taken too; nothing else is
+    /// loaded or unloaded.
+    ///
+    /// Owed orders are not saved, so call it before the last
+    /// [`save`](Self::save): the window does when it closes, is hidden or
+    /// falls asleep, and whoever runs a server does the same. It holds the
+    /// thread meanwhile, for an order of the largest size some 0.1 s on native
+    /// and half a second in a page (estimates of ADR 0045).
+    pub fn finish_orders(&mut self) {
+        self.simulation.finish_orders();
     }
 
     /// Appends the sounds the game asked for ([`World::play_sound`](crate::World::play_sound)) since the

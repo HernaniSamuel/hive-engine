@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use hive_world::{BlockId, BlockRegistry, CHUNK_SIZE, Chunk, ChunkBlocks, LocalPos};
+use hive_world::{BlockId, BlockRegistry, CHUNK_SIZE, ChunkBlocks, LocalPos};
 
 use crate::format::{self, Reader, Reason};
 
@@ -150,7 +150,7 @@ pub(crate) fn parse(
 /// to name more than 65 535 blocks.
 pub(crate) fn encode(
     index: u16,
-    chunk: Option<&Chunk>,
+    chunk: Option<&ChunkBlocks>,
     names: &mut Arc<Vec<String>>,
     registry: &BlockRegistry,
 ) -> Arc<[u8]> {
@@ -178,7 +178,7 @@ pub(crate) fn encode(
             runs.push((*slot - 1, run.len() as u32));
         }
     } else {
-        palette.push(chunk.and_then(Chunk::uniform).unwrap_or(BlockId::AIR));
+        palette.push(chunk.and_then(ChunkBlocks::uniform).unwrap_or(BlockId::AIR));
         runs.push((0, VOLUME as u32));
     }
 

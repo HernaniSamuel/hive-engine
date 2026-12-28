@@ -215,7 +215,7 @@ Dependencies: none new (`criterion`, already in the workspace, for a bench in `h
     loads it; those of the rules and limits are in `world.rs`, without a stream.
 
 ## 3. feat(hive): complete orders where the world is not loaded
-- Status: todo
+- Status: done
 - Changes: `streaming.rs`, `world.rs`, `runner.rs` (`finish_orders`), `client/saving.rs`;
   `Save::set_chunk`; the docs of `fill`; ARCHITECTURE.md.
 - Tests: the same blocks with the order given before, during and after loading, and with a
@@ -226,6 +226,35 @@ Dependencies: none new (`criterion`, already in the workspace, for a bench in `h
   wholly out of reach is in the save and loads nothing; `finish_orders`, `save` and `open` give
   all of it, and `save` alone what is done; the window completes orders before a last save and
   not before a periodic one; the invariant above, over seeded moves and orders.
+- Decisions:
+  - `Save::set_chunk` taking `ChunkBlocks` needs `ChunkBlocks::uniform` public in `hive-world`,
+    which the plan does not list. The tests and the bench of `hive-persistence` pass
+    `Chunk::content`.
+  - An `Owed` keeps the definition, generator and revision of the latest order given in its
+    terrain: the same terrain may have been asked for again, under a new revision.
+  - The orders are `Arc<hive_world::Fill>`, one for all the chunks of an order: a box has up to
+    729 and `Over` holds tables.
+  - `owed_generating`, the positions whose job the owed pass submitted, holds the limit of 128
+    (`MAX_OWED_GENERATING`). A job the walk submitted for a chunk that is owed does not count:
+    its result gets the orders all the same.
+  - `OWED_COST` = 4 is a constant beside `MIXED_CHUNKS_PER_TICK`, and `accept` returns what a
+    result counts instead of whether it stored a mixed chunk.
+  - A result whose orders changed it, wanted and of the requested terrain, is stored by `store`
+    and put in `unsaved` without `mark_edited`, so it has no entry in the log of writes: the
+    version it arrived at covers the orders.
+  - `WorldState::fill` owes after `World::fill` succeeded, so a refused order owes nothing.
+    An order that can change nothing, as an empty `Only`, is not told apart: far chunks are
+    generated for it and dropped as never owed.
+  - `waiting()` itself counts the owed chunks, so the gauge and the map's readers need no
+    second number. The tests of the window use it to see what is owed.
+  - The window completes orders only with a save to write them to: a game that runs unsaved
+    does not wait. `Runner::finish_orders` also runs for a game paused by a fault, which is
+    harmless and not worth a condition.
+  - The test "also when a third one still shows" makes the third terrain's job be in flight
+    when the order is given, so that its chunk arrives under an older revision than the owed
+    one: without the rule, `newer` would store the owed result over it.
+  - The step 2 test of an order over a stream now expects the far chunk to get the order, and
+    was renamed.
 
 ## 4. feat(sandbox): blow craters and fill balls
 - Status: todo

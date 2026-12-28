@@ -402,7 +402,7 @@ impl ChunkBlocks {
 
     /// The id of every block, if the blocks are stored as one: `None` for an
     /// array, even of equal ids.
-    fn uniform(&self) -> Option<BlockId> {
+    pub fn uniform(&self) -> Option<BlockId> {
         match self.storage {
             Storage::Uniform(id) => Some(id),
             Storage::Flat(_) => None,

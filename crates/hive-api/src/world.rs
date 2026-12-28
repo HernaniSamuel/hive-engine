@@ -405,10 +405,18 @@ impl<'a> World<'a> {
     /// rim's block, then a smaller one of air. An order is small whatever its
     /// size, and the engine sees each one as one change.
     ///
-    /// Only the chunks that are loaded ([`is_loaded`](Self::is_loaded)) are
-    /// written; what the shape reaches beyond them stays as it is. The first
-    /// [`stream`](Self::stream) removes what was ordered before it, as it does
-    /// all else.
+    /// An order does what it would do if all it reaches were loaded. A chunk
+    /// that is loaded ([`is_loaded`](Self::is_loaded)) changes at once. One
+    /// that is not is *owed* the order, in the terrain the latest
+    /// [`stream`](Self::stream) asked for: the engine makes it, applies what it
+    /// is owed, oldest first, and only then loads it or, if it is out of reach,
+    /// keeps it with the edits of that terrain. Until then it reads as not
+    /// loaded. A save holds the owed chunks that are done; the engine completes
+    /// the rest before the save it makes when the game goes out of sight or
+    /// closes (ADR 0045).
+    ///
+    /// The first [`stream`](Self::stream) removes what was ordered before it,
+    /// owed or not, as it does all else.
     ///
     /// Air is a block like any other, to write and in [`Over`]. There is no
     /// limit on how many orders a tick gives.

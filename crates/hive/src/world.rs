@@ -242,6 +242,12 @@ impl WorldState {
         self.streaming.finish(&mut self.inner, &mut self.save);
     }
 
+    /// Waits until no chunk is owed an order (ADR 0045).
+    pub(crate) fn finish_orders(&mut self) {
+        self.streaming
+            .finish_orders(&mut self.inner, &mut self.save);
+    }
+
     /// The chunks generated, or decoded from a saved edit, since the world was
     /// made, whether or not they changed it.
     // Only the client (feature `client`) reads it outside the tests.
@@ -296,7 +302,8 @@ impl WorldState {
         self.streaming.written_log()
     }
 
-    /// The loaded chunks that wait to leave.
+    /// The loaded chunks that wait to leave and the chunks that are owed an
+    /// order, as [`Streaming::waiting`].
     // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn waiting(&self) -> usize {
@@ -435,15 +442,18 @@ impl WorldState {
         Ok(())
     }
 
-    /// [`World::fill`](crate::World::fill), over the loaded chunks alone.
+    /// [`World::fill`](crate::World::fill): writes the loaded chunks and
+    /// leaves the others owed the order.
     ///
     /// # Errors
     ///
     /// Those of [`World::fill`](crate::World::fill).
     pub(crate) fn fill(&mut self, fill: &Fill) -> Result<(), FillError> {
         let fill = convert::engine_fill(self.inner.registry(), fill)?;
-        let mut chunks = fill.chunks();
-        chunks.retain(|&pos| self.streaming.is_loaded(pos));
+        let (chunks, far): (Vec<ChunkPos>, Vec<ChunkPos>) = fill
+            .chunks()
+            .into_iter()
+            .partition(|&pos| self.streaming.is_loaded(pos));
         let changed = self
             .inner
             .fill(&fill, &chunks)
@@ -453,6 +463,7 @@ impl WorldState {
         for pos in changed {
             self.streaming.mark_edited(pos);
         }
+        self.streaming.owe(&Arc::new(fill), &far);
         Ok(())
     }
 }

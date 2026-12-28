@@ -70,6 +70,11 @@
 //!   [`Runner::finish_loading`] waits for all of them. A tick unloads only a
 //!   share of the chunks that are too far (ADR 0044), and
 //!   [`Runner::finish_loading`] all of them.
+//! - **Orders** (ADR 0045): [`World::fill`] writes a whole region. What it
+//!   reaches that is not loaded is owed the order, which a job applies before
+//!   the chunk comes in or goes into the save. Owed orders are not saved:
+//!   [`Runner::finish_orders`] completes them before a last
+//!   [`Runner::save`].
 //! - **Saves** (ADR 0030, 0031, 0032): [`Runner::open`] starts a game over
 //!   the files of a save and [`Runner::save`] gives the ones that changed
 //!   ([`SaveFile`]); storing them is the caller's, or the window's: a game

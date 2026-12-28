@@ -118,7 +118,7 @@ pub fn version_1() -> Save {
     save.set_chunk(
         written,
         pos(1, 2, 3),
-        Some(&chunk(&registry, slab)),
+        Some(chunk(&registry, slab).content()),
         &registry,
     );
     let terrain = save.terrain(record());
@@ -129,7 +129,7 @@ pub fn version_1() -> Save {
             "game:dirt"
         }
     });
-    save.set_chunk(terrain, pos(-3, 1, 2), Some(&odd), &registry);
+    save.set_chunk(terrain, pos(-3, 1, 2), Some(odd.content()), &registry);
     // A chunk dug to air.
     save.set_chunk(terrain, pos(-1, 0, 0), None, &registry);
     let params = PARAMS

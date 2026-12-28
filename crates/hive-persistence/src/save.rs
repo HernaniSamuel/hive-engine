@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use hive_world::{BlockRegistry, Chunk, ChunkPos, is_valid_name};
+use hive_world::{BlockRegistry, ChunkBlocks, ChunkPos, is_valid_name};
 
 use crate::chunk::{self, EncodedChunk, REGION_SIZE};
 use crate::format;
@@ -156,7 +156,7 @@ impl Save {
         &mut self,
         id: TerrainId,
         pos: ChunkPos,
-        chunk: Option<&Chunk>,
+        chunk: Option<&ChunkBlocks>,
         registry: &BlockRegistry,
     ) {
         assert!(

@@ -266,6 +266,12 @@ impl<P: Program> Simulation<P> {
         self.world.finish_loading();
     }
 
+    /// Completes the orders of chunks that are not loaded, waiting for the
+    /// jobs.
+    pub(crate) fn finish_orders(&mut self) {
+        self.world.finish_orders();
+    }
+
     /// Asks the game how it looks between its last two ticks; see
     /// [`Game::present`](crate::Game::present). A linked game draws into
     /// `frame` as it is; a hosted one replaces it whole. A paused game, or one

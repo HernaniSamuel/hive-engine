@@ -107,8 +107,8 @@ pub struct BenchmarkReport {
     /// The time from the start of the first frame drawn, skipped ones
     /// included, to the start of the first frame with no job in flight
     /// (`jobs.in_flight` of zero) and nothing left of streaming besides
-    /// (`chunks.waiting` of zero: no chunk waiting to be unloaded and no change
-    /// the meshes have not looked at) after a frame that had a job. `None` if no
+    /// (`chunks.waiting` of zero: no chunk waiting to be unloaded or owed an
+    /// order, and no change the meshes have not looked at) after a frame that had a job. `None` if no
     /// frame had a job in flight, or if the run ended with the world still
     /// loading.
     pub loaded: Option<Duration>,
