@@ -1006,9 +1006,7 @@ mod tests {
     }
 
     fn mesh_chunk(origin: [i64; 3], version: u64) -> SceneChunk<'static> {
-        static EMPTY: ChunkMesh = ChunkMesh {
-            vertices: Vec::new(),
-        };
+        static EMPTY: ChunkMesh = ChunkMesh { quads: Vec::new() };
         SceneChunk {
             origin,
             size: 32,

@@ -47,6 +47,16 @@ impl FaceLook {
         ])
     }
 
+    /// The two words a record takes this look from: the geometry's bits are 0.
+    pub(crate) fn words(self) -> [u32; 2] {
+        self.0
+    }
+
+    /// The look in the record of these words, without its geometry.
+    pub(crate) fn from_words([first, second]: [u32; 2]) -> Self {
+        Self([first & (0xF << LAYER_HIGH_SHIFT), second])
+    }
+
     /// The linear RGB color as drawn: the one given to [`FaceLook::new`],
     /// rounded to the nearest sRGB step.
     pub fn color(self) -> [f32; 3] {

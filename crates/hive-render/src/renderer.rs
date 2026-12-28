@@ -303,7 +303,7 @@ impl Renderer {
     }
 
     /// Uploads `array` as the block textures of the frames after this call:
-    /// the layer a mesh vertex or a cube face names is the array's. Until
+    /// the layer a mesh's record or a cube face names is the array's. Until
     /// called, and with an empty array, every face shows its color. It makes
     /// the GPU texture anew, so it is for the start and for a reload, not for
     /// every frame.

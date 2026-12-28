@@ -1,11 +1,11 @@
-// The mesh pipeline's shader: the quads of a chunk mesh (`MeshVertex` in
-// `hive-mesh`, 32 bytes) lit like the instanced cubes of `cube.wgsl`.
+// The mesh pipeline's shader: the faces of a chunk mesh (`MeshQuad` in
+// `hive-mesh`, 8 bytes, ADR 0042) lit like the instanced cubes of `cube.wgsl`.
 //
-// Two vertex buffers: the mesh's vertices, with positions relative to the
-// chunk, and one instance per chunk drawn, its origin in world space (a draw
-// call a chunk, with `first_instance` choosing which origin; the instance
-// buffer is written every frame by `mesh.rs`). One index buffer, with the
-// pattern of a quad, serves every chunk.
+// The records are read from a storage buffer a chunk, and there is one vertex
+// buffer: an instance per chunk drawn, its origin in world space (a draw call a
+// chunk, with `first_instance` choosing which origin; the instance buffer is
+// written every frame by `mesh.rs`). One index buffer, with the pattern of a
+// quad, serves every chunk.
 
 struct Camera {
     // World space to clip space: reverse-Z, infinite far plane.
@@ -24,6 +24,15 @@ struct Textures {
 @group(1) @binding(0) var block_textures: texture_2d_array<f32>;
 @group(1) @binding(1) var block_sampler: sampler;
 @group(1) @binding(2) var<uniform> textures: Textures;
+
+// The chunk's records, two words a face, bit 0 the lowest (ADR 0042, `MeshQuad`
+// in `hive-mesh`, which packs them):
+// - word 0: the block's x, y and z in the chunk (bits 0-4, 5-9, 10-14), the
+//   face (15-17), the size less 1 along axis i + 1 (18-22) and along axis i + 2
+//   (23-27) of a face of axis i, and the layer's high 4 bits (28-31);
+// - word 1: red, green and blue as sRGB (0-7, 8-15, 16-23) and the layer's low
+//   8 bits (24-31). The layer 4095 is none.
+@group(2) @binding(0) var<storage, read> quads: array<vec2<u32>>;
 
 // Where a point of a face falls in its texture, `u` to the right and `v` down
 // as seen from outside: a side face's top row is towards +Y, the top face's
@@ -131,17 +140,6 @@ fn edge_coverage(quad: vec2<f32>) -> f32 {
     return max(max(along_u, along_v), across);
 }
 
-struct Vertex {
-    @location(0) position: vec3<f32>,
-    // 0 to 5: +X, -X, +Y, -Y, +Z, -Z (`Face::index`), the order of `cube.wgsl`.
-    @location(1) face: u32,
-    @location(2) color: vec3<f32>,
-    // The layer of the texture array, or `u32::MAX` for none.
-    @location(3) texture: u32,
-    // Per instance: the chunk's minimum corner, in world space.
-    @location(4) origin: vec3<f32>,
-};
-
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) @interpolate(flat) normal: vec3<f32>,
@@ -158,50 +156,82 @@ fn axis(index: u32) -> vec3<f32> {
     return vec3<f32>(f32(index == 0u), f32(index == 1u), f32(index == 2u));
 }
 
-@vertex
-fn vs_main(vertex: Vertex, @builtin(vertex_index) index: u32) -> VertexOutput {
-    // Face 2i is +axis i and 2i + 1 is -axis i.
-    let negative = (vertex.face % 2u) == 1u;
-    let normal = select(1.0, -1.0, negative) * axis(vertex.face / 2u);
+// The linear values of the three sRGB channels of a record's second word, by
+// the exact curve of IEC 61966-2-1, as `FaceLook::color` in `hive-mesh`: the
+// two must agree, so that a mesh and a cube of one block look the same.
+fn linear_color(word: u32) -> vec3<f32> {
+    // Byte 0 first: red. Each byte over 255.
+    let srgb = unpack4x8unorm(word).rgb;
+    let low = srgb / 12.92;
+    let high = pow((srgb + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(high, low, srgb <= vec3<f32>(0.04045));
+}
 
-    // The corner of the quad, from the vertex's number. In an indexed draw
-    // `vertex_index` is the index read from the buffer plus the draw's base
-    // vertex, and `ChunkMesh` makes a quad of 4 consecutive vertices whose
-    // corners are (-,-) (+,-) (+,+) (-,+), with the triangles 0 1 2 and 0 2 3:
-    // the corner is `index % 4`, and the diagonal is u = v, as in `cube.wgsl`.
+@vertex
+fn vs_main(
+    // Per instance: the chunk's minimum corner, in world space.
+    @location(0) origin: vec3<f32>,
+    @builtin(vertex_index) index: u32,
+) -> VertexOutput {
+    // In an indexed draw `vertex_index` is the index read from the buffer plus
+    // the draw's base vertex. The shared indices make quad `n` of the vertices
+    // `4 n` to `4 n + 3`, whose corners are (-,-) (+,-) (+,+) (-,+), with the
+    // triangles 0 1 2 and 0 2 3: the diagonal is u = v, as in `cube.wgsl`.
     // This holds while the draw's base vertex is a multiple of 4 (`mesh.rs`
     // draws with 0).
+    let record = quads[index / 4u];
     let corner = index % 4u;
     let right = corner == 1u || corner == 2u;
     let top = corner == 2u || corner == 3u;
 
-    // The face's `across` and `up` axes, by the rule of `CORNERS` in
-    // `hive-mesh` (and of `cube.wgsl`): the next two axes, cyclically, for a
-    // positive face, swapped for a negative one.
-    let along = vertex.face / 2u;
+    let low = record.x;
+    let cell = vec3<f32>(vec3<u32>(low, low >> 5u, low >> 10u) & vec3<u32>(31u));
+    let face = (low >> 15u) & 7u;
+    // Face 2i is +axis i and 2i + 1 is -axis i.
+    let negative = (face % 2u) == 1u;
+    let along = face / 2u;
+    let normal = select(1.0, -1.0, negative) * axis(along);
+
+    // The sizes are along the next two axes, cyclically, for either sign.
     var across = axis((along + 1u) % 3u);
     var up = axis((along + 2u) % 3u);
+    let first = f32((low >> 18u) & 31u);
+    let second = f32((low >> 23u) & 31u);
+    let size = vec3<f32>(1.0) + first * across + second * up;
+
+    // The face's `across` and `up` axes, by the rule of `CORNERS` in
+    // `hive-mesh` (and of `cube.wgsl`): those two for a positive face, swapped
+    // for a negative one.
     if negative {
         let swap = across;
         across = up;
         up = swap;
     }
 
+    // The chunk-local corner, as `MeshQuad::corners` gives it: a positive face
+    // lies on the far side of its blocks.
+    let step = select(axis(along), vec3<f32>(0.0), negative)
+        + f32(right) * across
+        + f32(top) * up;
+    let position = cell + step * size;
+
     // The corner is moved outwards after its own transform, in clip space, so
     // that a large world position does not round the movement away. `clip.w`
     // is the distance in front of the camera; a corner behind it is not moved.
-    let clip = camera.view_projection * vec4<f32>(vertex.origin + vertex.position, 1.0);
+    let clip = camera.view_projection * vec4<f32>(origin + position, 1.0);
     let outwards = select(-1.0, 1.0, right) * across + select(-1.0, 1.0, top) * up;
     let wide = outwards * max(clip.w, 0.0) * camera.pixel.x * WIDEN;
 
     var out: VertexOutput;
     out.position = clip + camera.view_projection * vec4<f32>(wide, 0.0);
     out.normal = normal;
-    out.color = vertex.color;
+    out.color = linear_color(record.y);
     // The chunk-local position, so a larger quad repeats its texture with no
-    // new vertex data. It moves with the corner, so texels stay in place.
-    out.uv = face_uv(vertex.face, vertex.position + wide);
-    out.texture = vertex.texture;
+    // new data. It moves with the corner, so texels stay in place.
+    out.uv = face_uv(face, position + wide);
+    // 4095, no texture, is past the layers of any array, so `base_color` takes
+    // the color.
+    out.texture = ((low >> 28u) << 8u) | (record.y >> 24u);
     out.quad = vec2<f32>(f32(right), f32(top));
     return out;
 }

@@ -92,14 +92,18 @@ impl GrowBuffer {
 
     /// Replaces the buffer by a larger one if `needed` bytes do not fit.
     pub(crate) fn reserve(&mut self, device: &wgpu::Device, needed: u64) {
+        // Whether it was replaced does not matter to whoever only grows a buffer:
+        // none of them keeps a bind group of it.
         self.resize(device, grown_capacity(self.capacity, needed));
     }
 
     /// [`reserve`](Self::reserve), and replaces the buffer by one of `needed`
     /// bytes if they are less than half of it, so that the memory comes back.
-    /// What it held is lost whenever the buffer is replaced.
-    pub(crate) fn fit(&mut self, device: &wgpu::Device, needed: u64) {
-        self.resize(device, fitted_capacity(self.capacity, needed));
+    /// What it held is lost whenever the buffer is replaced, and whether it was
+    /// is returned: a bind group of the old buffer has to be made again.
+    #[must_use]
+    pub(crate) fn fit(&mut self, device: &wgpu::Device, needed: u64) -> bool {
+        self.resize(device, fitted_capacity(self.capacity, needed))
     }
 
     /// The bytes the buffer was made with.
@@ -107,11 +111,14 @@ impl GrowBuffer {
         self.capacity
     }
 
-    fn resize(&mut self, device: &wgpu::Device, capacity: u64) {
-        if capacity != self.capacity {
+    /// Makes the buffer anew if `capacity` is not its own, and says if it did.
+    fn resize(&mut self, device: &wgpu::Device, capacity: u64) -> bool {
+        let replaced = capacity != self.capacity;
+        if replaced {
             self.buffer = create_buffer(device, self.label, self.usage, capacity);
             self.capacity = capacity;
         }
+        replaced
     }
 }
 

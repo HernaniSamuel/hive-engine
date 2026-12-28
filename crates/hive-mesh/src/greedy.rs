@@ -250,8 +250,7 @@ fn merge(
                 bytes(cell(axis, layer, word, bit)),
                 bytes(cell(axis, 1, height, width)),
                 face,
-                table.color(id),
-                table.texture(id, face),
+                look,
             );
         }
     }

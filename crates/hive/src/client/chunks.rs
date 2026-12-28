@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use hive_diagnostics::{Metrics, Stopwatch};
 use hive_jobs::Jobs;
-use hive_mesh::{BlockTable, ChunkMesh, ChunkView, Face, MESH, MESH_CHUNKS, MeshVertex, Mesher};
+use hive_mesh::{BlockTable, ChunkMesh, ChunkView, Face, MESH, MESH_CHUNKS, MeshQuad, Mesher};
 use hive_render::{ChunkGeometry, CubeInstance, SceneChunk};
 use hive_world::{BlockId, BlockRegistry, Chunk, ChunkPos, World};
 
@@ -87,7 +87,7 @@ impl Geometry {
     fn heap_bytes(&self) -> usize {
         match self {
             Self::Cubes(cubes) => cubes.capacity() * size_of::<CubeInstance>(),
-            Self::Mesh(mesh) => mesh.vertices.capacity() * size_of::<MeshVertex>(),
+            Self::Mesh(mesh) => mesh.quads.capacity() * size_of::<MeshQuad>(),
         }
     }
 
@@ -611,7 +611,7 @@ mod tests {
             .map(|chunk| match chunk.geometry {
                 ChunkGeometry::Mesh(_) => {
                     let mesh = mesh(chunk);
-                    mesh.vertices.capacity() * 32
+                    mesh.quads.capacity() * 8
                 }
                 ChunkGeometry::Cubes(_) => unreachable!("drawn as meshes"),
             })
@@ -727,9 +727,10 @@ mod tests {
         assert_eq!(chunks[0].origin, [-32, 0, 32]);
         assert!(
             mesh(&chunks[0])
-                .vertices
+                .quads
                 .iter()
-                .all(|v| v.position.iter().all(|&c| (0.0..=32.0).contains(&c)))
+                .flat_map(|quad| quad.corners())
+                .all(|corner| corner.iter().all(|&c| c <= 32))
         );
     }
 
@@ -1111,7 +1112,7 @@ mod tests {
                 let chunks = cache.scene_chunks();
                 match chunks[0].geometry {
                     ChunkGeometry::Cubes(cubes) => cubes.as_ptr() as usize,
-                    ChunkGeometry::Mesh(mesh) => mesh.vertices.as_ptr() as usize,
+                    ChunkGeometry::Mesh(mesh) => mesh.quads.as_ptr() as usize,
                 }
             };
             let before = address(&cache);

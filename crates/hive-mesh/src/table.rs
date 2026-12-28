@@ -31,8 +31,8 @@ pub struct BlockTable {
     /// One `bool` a block, apart from the colors: the culling loop reads this
     /// for every neighbour, and a 1-byte slice stays in cache.
     opaque: Vec<bool>,
-    /// The colors of [`looks`](Self::looks), decoded once, so that the meshing
-    /// loop runs no `powf`.
+    /// The colors of [`looks`](Self::looks), decoded once, so that whoever
+    /// draws cubes runs no `powf` a block.
     colors: Vec<[f32; 3]>,
     /// What each face is drawn as, in [`Face::ALL`] order.
     looks: Vec<[FaceLook; 6]>,

@@ -248,7 +248,7 @@ Dependencies: none new (`bytemuck` has `NoUninit` with the `derive` it uses).
     second had none (mean 0.45 ms, p99 0.75 ms, against 0.45 and 0.76 before).
 
 ## 4. perf(mesh): pack a face into 8 bytes
-- Status: todo
+- Status: done
 - Changes: `hive-mesh` (`mesh.rs`, the meshers, `lib.rs`, `tests/meshers.rs`,
   `benches/meshers.rs`), `hive-render` (`mesh.rs`, `mesh.wgsl`, `ui.rs` for
   `fit`, `scene.rs`, `lib.rs`, tests), `hive` (`chunks.rs`, `streamed.rs`);
@@ -266,3 +266,64 @@ Dependencies: none new (`bytemuck` has `NoUninit` with the `derive` it uses).
   drawn from its new buffer each time; the tests of meshes against cubes, of seams
   and of reference images pass unchanged.
 - Benchmark: both tables of "Done when", in the commit body.
+- Decisions:
+  - `MeshQuad::new` holds the debug checks and calls a private `pack`, which
+    does the bits: what a release build does with a wrong value is then tested
+    in the debug build the tests run in.
+  - `push_quad` is now `push_rect` of one block. The two bodies were apart
+    because sharing one was up to 20% slower with four float vertices; with one
+    record the culling mesher got faster all the same (table below).
+  - The meshers ask `BlockTable::look` face by face. `BlockTable::color` and its
+    decoded colors stay, for the cubes. `FaceLook` gains `words` and
+    `from_words`, inside the crate, so only it knows where its bits lie.
+  - `benches/meshers.rs` needed no change: it names no vertex.
+  - A chunk's buffer and its bind group are one type, `QuadBuffer`, in
+    `hive-render`'s `mesh.rs`, so neither is there without the other. The group
+    binds the whole buffer, whose capacity is a multiple of 8 either way
+    (the records' bytes, or a power of two over them).
+  - `GrowBuffer::fit` is `#[must_use]`: ignoring the answer would draw from the
+    old buffer. `reserve` ignores it, since no caller of it keeps a bind group.
+  - The origins are the pipelines' only vertex buffer, now location 0 too.
+  - The shader hands the 12-bit layer on as it is: 4095, none, is past the
+    layers of any array (256 at most with the limits asked of the device), so
+    the one test `texture < layers` still serves cubes' and meshes' faces alike.
+  - The rectangle test looks at each face head on, from 4.5 blocks, at 128×128,
+    so that only that face of the covered cubes shows, with a tolerance of one
+    level. It fails with the two sizes swapped in the shader (94 levels), and
+    the layer test fails with the high bits dropped.
+  - The test of a mesh that grows replaced the one that only grew
+    (`a_mesh_that_grows_past_its_buffers_draws_all_its_blocks`). The test of
+    `render.chunks_kib` builds meshes of 1 536 and 128 records, since a few
+    blocks no longer fill a KiB. The tests of the vertex attributes and of the
+    check at upload went with what they tested.
+  - ARCHITECTURE.md said the upload budget was 3 MB; it is 3 MiB.
+  - Screenshots, release builds: `terrain`, `wireframe`, `xray` and `editing`
+    are the same PNGs, to the byte, as at `Base:`, and so are `terrain` and
+    `editing` with `--hosted`. `editing` hosted differs from native, at `Base:`
+    as well. The panel reads `memory.meshes_kib` 32 (608 before) and
+    `render.chunks_kib` 150 (409): its one chunk has 2 761 quads, 31 more than
+    the first index buffer holds, so that is 128 KiB of it.
+  - Recorded flight (RTX 3060, Vulkan, 1080p), medians of three runs each,
+    `Base:` and this step in turns, none repeated or left out:
+
+    | average | before | after | target |
+    |---|---|---|---|
+    | `render.chunks_kib` | 41 707 | 2 260 | ≤ 2 500 |
+    | `memory.meshes_kib` | 60 896 | 3 206 | ≤ 3 500 |
+    | `gpu.scene` | 0.1059 ms | 0.1047 ms | ≤ 0.112 ms |
+    | `gpu.scene`, `--mesher culling` | 0.2020 ms | 0.1896 ms | ≤ 0.2021 ms |
+    | mean frame | 0.45 ms | 0.45 ms | ≤ 0.46 ms |
+    | 99th percentile | 0.77 ms | 0.75 ms | ≤ 0.85 ms |
+
+    With culling: `render.chunks_kib` 116 852 to 6 215, `memory.meshes_kib`
+    160 362 to 8 441, mean 0.55 to 0.54 ms, 99th percentile 0.86 to 0.85 ms.
+  - `cargo bench -p hive-mesh`, one run each on the same machine, medians in µs
+    (`buried` 0.007 for greedy and 0.006 for culling):
+
+    | chunk | greedy: before | after | target | culling: before | after | target |
+    |---|---|---|---|---|---|---|
+    | `terrain` | 93 | 66 | ≤ 85 | 261 | 185 | ≤ 261 |
+    | `solid` | 41 | 40 | ≤ 45 | 361 | 296 | ≤ 400 |
+    | `noise` | 689 | 373 | ≤ 600 | 1011 | 663 | ≤ 900 |
+    | `checker` | 1561 | 608 | ≤ 1200 | 1014 | 373 | ≤ 700 |
+    | `empty` | 26 | 26 | ≤ 30 | 17 | 18 | ≤ 20 |

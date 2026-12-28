@@ -364,6 +364,36 @@ fn a_face_with_no_layer_in_use_shows_the_pixels_of_the_untextured_block() {
 }
 
 #[test]
+fn a_mesh_reads_the_high_bits_of_a_layer() {
+    // Layer 255 is green among red ones. No texture is stored as 4095, whose
+    // low 8 bits are those of 255: a shader that dropped the high bits would
+    // texture an untextured face.
+    let images: Vec<TextureImage> = (0..256)
+        .map(|layer| {
+            let color = if layer == 255 {
+                [0, 255, 0]
+            } else {
+                [255, 0, 0]
+            };
+            image(1, |_, _| color)
+        })
+        .collect();
+    let mut target = offscreen(WIDTH, HEIGHT);
+    target.set_block_textures(&TextureArray::new(&images).expect("one size"));
+
+    let textured = Block::cube([255; 6]).corner_views(&mut target);
+    let untextured = Block::cube([NO_TEXTURE; 6]).corner_views(&mut target);
+    assert_ne!(textured, untextured);
+    assert_eq!(
+        Block::mesh([255; 6]).corner_views(&mut target),
+        textured,
+        "layer 255"
+    );
+    let plain = Block::from_mesh(block_mesh(&[CELL], COLOR));
+    assert_eq!(plain.corner_views(&mut target), untextured, "no texture");
+}
+
+#[test]
 fn a_layer_past_the_last_shows_the_color() {
     let mut target = offscreen(WIDTH, HEIGHT);
     target.set_block_textures(&plain_array([0, 255, 0]));

@@ -27,9 +27,8 @@ impl Mesher for NaiveMesher {
                 continue;
             }
             let cell = [pos.x(), pos.y(), pos.z()];
-            let color = table.color(id);
             for face in Face::ALL {
-                out.push_quad(cell, face, color, table.texture(id, face));
+                out.push_quad(cell, face, table.look(id, face));
             }
         }
     }

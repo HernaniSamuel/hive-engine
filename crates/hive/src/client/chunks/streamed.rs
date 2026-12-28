@@ -37,7 +37,7 @@ use std::time::Duration;
 use hive_diagnostics::{Metrics, Stopwatch};
 use hive_jobs::{Finished, JobGroup, Jobs};
 use hive_mesh::{
-    BinaryGreedyMesher, ChunkMesh, ChunkSnapshot, ChunkView, MESH, MESH_CHUNKS, MeshVertex, Mesher,
+    BinaryGreedyMesher, ChunkMesh, ChunkSnapshot, ChunkView, MESH, MESH_CHUNKS, MeshQuad, Mesher,
 };
 use hive_world::{ChunkPos, Face};
 
@@ -45,10 +45,14 @@ use super::{ChunkCache, Entry, Geometry, SeenVersions, seen_versions};
 use crate::client::drawing::ChunkDrawing;
 use crate::client::panel::{JOBS_IN_FLIGHT, MESH_EDITS};
 
-/// The bytes of mesh a frame takes, after which the rest wait for the next:
-/// about 18 average chunks and 3 ms of uploading at view distance 12, where
-/// the recorded flight needs about 1 MB a frame (the M7 plan's prototype). The
-/// last mesh taken may pass it, so a frame takes at least one.
+/// The bytes of mesh a frame takes, after which the rest wait for the next.
+/// The last mesh taken may pass it, so a frame takes at least one.
+///
+/// It is some 393 000 faces at 8 bytes a face (ADR 0042), about 19 times the 18
+/// average chunks it held when a face was 152 bytes (view distance 12), so the
+/// [`JOBS_IN_FLIGHT`] results that can wait are the limit now and this one only
+/// stops extreme meshes. The recorded flight needed about 1 MB a frame at 152
+/// bytes a face (the M7 plan's prototype).
 pub(super) const UPLOAD_BYTES_PER_FRAME: usize = 3 << 20;
 
 /// The meshing jobs in flight, at most, one per chunk; a result waiting to be
@@ -155,7 +159,7 @@ struct Taken {
 
 /// The bytes the renderer uploads for `mesh`.
 fn upload_bytes(mesh: &ChunkMesh) -> usize {
-    mesh.vertices.len() * size_of::<MeshVertex>()
+    mesh.quads.len() * size_of::<MeshQuad>()
 }
 
 /// The chunk beside `pos` across `face`, or `None` past the edge of the world.
@@ -1000,9 +1004,9 @@ mod tests {
         // As the mesh holds it (ADR 0042).
         let color = FaceLook::new([0.25; 3], NO_TEXTURE).color();
         assert!(
-            mesh.vertices
+            mesh.quads
                 .iter()
-                .any(|vertex| vertex.color.map(f32::to_bits) == color.map(f32::to_bits)),
+                .any(|quad| quad.look().color().map(f32::to_bits) == color.map(f32::to_bits)),
             "the new block is drawn in its color"
         );
     }

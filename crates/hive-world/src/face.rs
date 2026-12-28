@@ -5,7 +5,7 @@
 ///
 /// The order, `+X, −X, +Y, −Y, +Z, −Z`, is the order of the faces in
 /// `hive-render`'s `cube.wgsl` and the number [`Face::index`] gives, which a
-/// mesh vertex of `hive-mesh` carries to the shader.
+/// mesh record of `hive-mesh` carries to the shader.
 ///
 /// A chunk's *border* on a face is its layer of blocks touching that face of
 /// its cube ([`Chunk::border_version`](crate::Chunk::border_version)).
