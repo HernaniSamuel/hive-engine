@@ -160,9 +160,10 @@ cargo run -p sandbox -- --record my.flight                # R records a flight o
 `--benchmark` needs a screen of at least 1920×1080 and closes by itself after
 about a minute; do not touch its window. Its report has the frame times, the
 frames' work (`frame.work`: a frame's time without the wait for the next one),
-how long the world took to load (`loaded`, from the first frame drawn until no
-job was in flight), the
-average per frame of every metric (what each part took, and counts such as
+the page's time (that work plus `jobs.messages`, what receiving the web workers'
+answers cost between frames; the same as the work on native), how long the
+world took to load (`loaded`, from the first frame drawn until no job was in
+flight), the average per frame of every metric (what each part took, and counts such as
 `render.triangles`) and the slowest frames. `--no-culling`, also after
 `vertical`, draws every chunk, to compare against; the report's first line then
 ends in `, culling off`. `--mesher culling`, last of all, meshes each block face

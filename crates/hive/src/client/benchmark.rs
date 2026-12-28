@@ -14,7 +14,9 @@
 //! next one, which is what the metric `frame` measures: the frame's work and
 //! the time the loop took to come back. Its work (`frame.work`) is only the
 //! first of the two, which is what tells frames apart where the screen sets
-//! their pace, as in a browser.
+//! their pace, as in a browser. There the page's thread also receives the
+//! workers' answers, between frames (`jobs.messages`): the page's time of a
+//! frame is the sum of the two.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -22,7 +24,7 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
 
-use hive_diagnostics::Metrics;
+use hive_diagnostics::{Metric, Metrics};
 use hive_platform::IS_WEB;
 use hive_platform::time::Instant;
 use hive_platform::window::show_report;
@@ -30,7 +32,7 @@ use hive_render::{FrustumCulling, RenderSettings};
 
 use super::drawing::ChunkSettings;
 use super::jobs::JobSettings;
-use super::panel::{FRAME, FRAME_WORK, JOBS_IN_FLIGHT};
+use super::panel::{FRAME, FRAME_WORK, JOBS_IN_FLIGHT, JOBS_MESSAGES};
 use super::{ChunkDrawing, Config, Mode, RunError, fatal, start};
 use crate::{Game, Tick, TickRate};
 
@@ -95,6 +97,13 @@ pub struct BenchmarkReport {
     /// did, without the wait for the next frame). A frame without it counts as
     /// zero.
     pub work: TimeSpread,
+    /// What the counted frames cost the thread that draws them: the sum of
+    /// `frame.work` and of the metric `jobs.messages` (receiving the web
+    /// workers' answers that arrived since the frame before, which is in no
+    /// other timing) of each. A frame without one of them counts it as zero,
+    /// so on native, which has no messages, this is
+    /// [`BenchmarkReport::work`].
+    pub page: TimeSpread,
     /// The time from the start of the first frame drawn, skipped ones
     /// included, to the start of the first frame with no job in flight
     /// (`jobs.in_flight` of zero) after a frame that had some. `None` if no
@@ -249,13 +258,12 @@ impl BenchmarkReport {
         budget: Duration,
     ) -> Self {
         let time = TimeSpread::of(frames.iter().map(|f| f.time));
-        let work = TimeSpread::of(frames.iter().map(|f| {
-            let work = f
-                .timings
+        let work = TimeSpread::of(frames.iter().map(|f| f.timing(FRAME_WORK)));
+        let page = TimeSpread::of(
+            frames
                 .iter()
-                .find(|&&(name, _)| name == FRAME_WORK.name());
-            work.map_or(Duration::ZERO, |&(_, time)| time)
-        }));
+                .map(|f| f.timing(FRAME_WORK).saturating_add(f.timing(JOBS_MESSAGES))),
+        );
         let count = frames.len();
         let over_budget = frames.iter().filter(|f| f.time > budget).count();
         let mut slowest = frames.to_vec();
@@ -292,6 +300,7 @@ impl BenchmarkReport {
             percentile_99: time.percentile_99,
             max: time.max,
             work,
+            page,
             loaded,
             budget,
             over_budget,
@@ -301,6 +310,31 @@ impl BenchmarkReport {
             slowest,
         }
     }
+}
+
+impl SlowFrame {
+    /// The frame's time of `metric`, zero if it recorded none.
+    fn timing(&self, metric: Metric) -> Duration {
+        let found = self
+            .timings
+            .iter()
+            .find(|&&(name, _)| name == metric.name());
+        found.map_or(Duration::ZERO, |&(_, time)| time)
+    }
+}
+
+/// The lines of `spread` in the report, each starting with `name`.
+fn write_spread(f: &mut fmt::Formatter<'_>, name: &str, spread: TimeSpread) -> fmt::Result {
+    for (figure, time) in [
+        ("mean", spread.mean),
+        ("median", spread.median),
+        ("95th percentile", spread.percentile_95),
+        ("99th percentile", spread.percentile_99),
+        ("maximum", spread.max),
+    ] {
+        writeln!(f, "{name} {figure}: {}", Millis(time))?;
+    }
+    Ok(())
 }
 
 /// A time in milliseconds with two decimals, as the report writes it.
@@ -320,19 +354,8 @@ impl fmt::Display for BenchmarkReport {
         writeln!(f, "99th percentile: {}", Millis(self.percentile_99))?;
         writeln!(f, "maximum: {}", Millis(self.max))?;
         writeln!(f, "over {}: {}", Millis(self.budget), self.over_budget)?;
-        writeln!(f, "work mean: {}", Millis(self.work.mean))?;
-        writeln!(f, "work median: {}", Millis(self.work.median))?;
-        writeln!(
-            f,
-            "work 95th percentile: {}",
-            Millis(self.work.percentile_95)
-        )?;
-        writeln!(
-            f,
-            "work 99th percentile: {}",
-            Millis(self.work.percentile_99)
-        )?;
-        writeln!(f, "work maximum: {}", Millis(self.work.max))?;
+        write_spread(f, "work", self.work)?;
+        write_spread(f, "page", self.page)?;
         if let Some(loaded) = self.loaded {
             // In seconds: a world takes that long to load, not a frame.
             writeln!(f, "loaded: {:.2} s", loaded.as_secs_f64())?;
@@ -599,8 +622,6 @@ pub fn benchmark<G: Game>(game: G, benchmark: &Benchmark) -> Result<BenchmarkRep
 
 #[cfg(test)]
 mod tests {
-    use hive_diagnostics::Metric;
-
     use super::*;
 
     const SIZE: (u32, u32) = (1920, 1080);
@@ -718,6 +739,7 @@ mod tests {
         );
         assert!(none.slowest.is_empty());
         assert_eq!(none.work, TimeSpread::default());
+        assert_eq!(none.page, TimeSpread::default());
         assert!(none.timings.is_empty() && none.gauges.is_empty() && none.gpu.is_empty());
     }
 
@@ -741,6 +763,29 @@ mod tests {
             }
         );
         assert_eq!((report.median, report.max), (ms(300), ms(300)));
+    }
+
+    #[test]
+    fn the_pages_time_is_the_work_and_the_messages_of_each_frame() {
+        let mut counted = frames([10, 10, 10, 10]);
+        counted[0].timings = vec![("jobs.messages", ms(3)), ("frame.work", ms(5))];
+        counted[1].timings = vec![("frame.work", ms(6)), ("mesh", ms(900))];
+        counted[2].timings = vec![("jobs.messages", ms(2))];
+        counted[3].timings = vec![("frame.work", ms(1)), ("jobs.messages", ms(9))];
+        let report = BenchmarkReport::new(&counted, &Totals::default(), None, ms(10));
+        // 8, 6 (the work alone), 2 (no work) and 10 ms.
+        assert_eq!(
+            report.page,
+            TimeSpread {
+                mean: Duration::from_micros(6500),
+                median: ms(6),
+                percentile_95: ms(10),
+                percentile_99: ms(10),
+                max: ms(10),
+            }
+        );
+        // The messages are not part of the work.
+        assert_eq!((report.work.mean, report.work.max), (ms(3), ms(6)));
     }
 
     #[test]
@@ -1019,6 +1064,7 @@ mod tests {
         let budget = Duration::from_micros(16_700);
         let mut frames = frames([4, 20, 5]);
         frames[1].timings = vec![("frame.work", ms(19)), ("mesh", ms(12))];
+        frames[2].timings = vec![("jobs.messages", ms(2))];
         let mut totals = Totals::default();
         totals.add(
             &[("render.scene", Duration::from_micros(318))],
@@ -1041,6 +1087,11 @@ mod tests {
              work 95th percentile: 19.00 ms\n\
              work 99th percentile: 19.00 ms\n\
              work maximum: 19.00 ms\n\
+             page mean: 7.00 ms\n\
+             page median: 2.00 ms\n\
+             page 95th percentile: 19.00 ms\n\
+             page 99th percentile: 19.00 ms\n\
+             page maximum: 19.00 ms\n\
              loaded: 4.53 s\n\
              average per frame:\n  \
              mesh 4.0000 ms\n  \
@@ -1050,7 +1101,7 @@ mod tests {
              gpu.scene 0.1060 ms over 1 frames\n\
              slowest:\n  \
              20.00 ms at tick 2: frame.work 19.00 ms, mesh 12.00 ms\n  \
-             5.00 ms at tick 3\n  \
+             5.00 ms at tick 3: jobs.messages 2.00 ms\n  \
              4.00 ms at tick 1"
         );
 

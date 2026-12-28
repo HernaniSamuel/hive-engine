@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0044
 Implementer model: sonnet
+Base: f7d4d27d0a16286019740988863e90d38570f837
 Goal: chunks that arrive or leave no longer make a slow frame, most of all in a slow browser and at a long view distance.
 
 You see:
@@ -153,12 +154,32 @@ gauges changes with each step.
 Dependencies: none.
 
 ## 1. feat(hive): report the page's time a frame
-- Status: todo
+- Status: done
 - Changes: `BenchmarkReport::page`, a `TimeSpread` of `frame.work` plus `jobs.messages` of
   each counted frame, printed after `work` (`client/benchmark.rs`); README. The commit
   body has today's numbers for every case of "Done when".
 - Tests: a frame with both timings counts their sum, and one without messages its work
   alone; the printed report has the lines.
+- Decisions:
+  - `page` is a `TimeSpread` like `work` and printed with the same five figures (`page
+    mean` to `page maximum`), by one function for both: the lines read side by side.
+  - `SlowFrame::timing` (private) reads a frame's time of a metric, zero if absent, for
+    both spreads. So a frame with messages and no `frame.work` counts its messages.
+  - A frame's messages are those recorded in it, which arrived since the frame before
+    (`jobs.messages`): they are added to that frame's work, with no shift.
+  - ARCHITECTURE.md's text on the benchmark lists `page` too, though the step names only
+    the README: it lists what the report holds.
+  - Today's numbers were measured with this step's build, which is `main` but for the
+    report, on the development machine (Brave, RTX 3060), medians of three:
+
+    | | work p99 | page p99 | loaded |
+    |---|---|---|---|
+    | slowed 4 | 12.1 ms | 13.9 ms | 1.26 s |
+    | heavy, slowed 4 | 23.1 ms | 23.1 ms | 3.11 s |
+    | not slowed | 2.5 ms | 3.2 ms | 1.00 s |
+
+    Native `--benchmark`: mean frame 0.43 ms, 99th percentile 0.64 ms (its runs: 0.75, 0.64,
+    0.63).
 
 ## 2. perf(hive): walk only the chunks that came into reach
 - Status: todo

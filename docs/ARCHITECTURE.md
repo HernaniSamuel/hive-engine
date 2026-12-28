@@ -961,7 +961,10 @@ after the skipped ticks (a frame's time is the gap to the next redraw): mean,
 median, 99th percentile, maximum, the frames over `budget`, the frames' work
 (`frame.work`: what the loop did, without the wait for the next frame) as mean,
 median, 95th and 99th percentile and maximum (`TimeSpread`; a frame without it
-counts as zero), how long the world took to load (`BenchmarkReport::loaded`:
+counts as zero), the page's time (`BenchmarkReport::page`, the same figures of
+each frame's `frame.work` plus `jobs.messages`: what the thread that draws
+spent, since a web page also receives the workers' answers between frames; on
+native it equals the work), how long the world took to load (`BenchmarkReport::loaded`:
 from the start of the first frame drawn, skipped ones included, to that of the
 first with `jobs.in_flight` zero after one with a job in flight; absent if none
 had one or the run ended loading), the average per
