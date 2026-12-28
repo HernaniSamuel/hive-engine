@@ -193,7 +193,13 @@ impl Renderer {
         let painter = UiPainter::new(&gpu.device);
         let textures = BlockTextureGroup::new(&gpu.device, RenderSettings::default().textures);
         let cubes = CubePainter::new(&gpu.device, view_format, &textures);
-        let meshes = MeshPainter::new(&gpu.device, view_format, cubes.camera_layout(), &textures);
+        let meshes = MeshPainter::new(
+            &gpu.device,
+            &gpu.queue,
+            view_format,
+            cubes.camera_layout(),
+            &textures,
+        );
         let lines = LinePainter::new(
             &gpu.device,
             view_format,

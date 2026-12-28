@@ -110,9 +110,9 @@ pub enum ChunkGeometry<'a> {
     Cubes(&'a [CubeInstance]),
     /// A mesh from `hive-mesh`, in chunk-local positions: the renderer adds
     /// the chunk's [`origin`](SceneChunk::origin). Uploaded as it is, so it
-    /// must keep the invariant of [`ChunkMesh`] (quads of 4 vertices and 6
-    /// indices, every index below the vertex count); a debug build checks it
-    /// at upload and a release build trusts it.
+    /// must keep the invariant of [`ChunkMesh`] (quads of 4 vertices); a debug
+    /// build checks at upload that the vertices are a multiple of 4, and a
+    /// release build trusts it.
     Mesh(&'a ChunkMesh),
 }
 

@@ -65,10 +65,10 @@
 //!   cube sees none of it. A [`SceneChunk`] carries a [`ChunkGeometry`]:
 //!   cubes, or a [`ChunkMesh`](hive_mesh::ChunkMesh) from `hive-mesh` drawn by
 //!   its own pipeline with the same sun (`mesh.wgsl`; chunk-local positions,
-//!   one instance of chunk origins per chunk drawn). The renderer keeps the
-//!   chunk's buffers per `origin`, uploads again only when its `version`
-//!   changes, and frees them when the origin leaves the scene or changes kind
-//!   of geometry. The camera is uploaded for every scene, with cubes or
+//!   one instance of chunk origins per chunk drawn, and one index buffer for
+//!   all mesh chunks). The renderer keeps a chunk's buffer per `origin`, uploads
+//!   again only when its `version` changes, and frees it when the origin leaves
+//!   the scene or changes kind of geometry. The camera is uploaded for every scene, with cubes or
 //!   without.
 //! - Frustum culling (`culling.rs`): each chunk's box, `size` blocks from its
 //!   origin, is tested against the five planes of the very matrix the shaders
@@ -158,9 +158,9 @@
 //!   (layer 2), for the vertex format of a chunk mesh, which `mesh.wgsl` is
 //!   written against (ADR 0014). `hive-world` is a dev-dependency only, to
 //!   build meshes in tests.
-//! - A mesh is uploaded as `hive-mesh` made it: quads of 4 vertices and 6
-//!   indices, every index below the vertex count. A debug build checks this at
-//!   upload; a release build trusts it.
+//! - A mesh is uploaded as `hive-mesh` made it: quads of 4 vertices, drawn
+//!   with the renderer's shared index buffer. A debug build checks at upload
+//!   that the vertices are a multiple of 4; a release build trusts it.
 //! - The 3D frame is always drawn through an sRGB view of the surface format,
 //!   so a linear color looks the same on every platform: desktop surfaces offer
 //!   sRGB formats, web canvases only an sRGB *view* of a plain format.

@@ -30,28 +30,27 @@ pub struct MeshVertex {
     pub texture: u32,
 }
 
-/// The geometry of one chunk: vertices and `u32` triangle indices.
+/// The geometry of one chunk: the vertices of its quads.
 ///
 /// # Invariant
 ///
-/// A mesh is made of quads: each is 4 consecutive vertices, the corners in
-/// the order `(−,−) (+,−) (+,+) (−,+)` along the face's `across` and `up`
-/// axes (see [`Face`]), counter-clockwise seen from outside, and 6 indices
-/// `0 1 2  0 2 3` added to the quad's first vertex. So `vertices.len() == 4 *
-/// quad_count()` and the diagonal of every quad runs from its first corner to
-/// its third, as it does on `cube.wgsl`'s instanced cubes. The fill draws
-/// `indices`; M4b's wireframe relies on the pattern. A quad is a rectangle of
-/// one or more blocks' faces. [`ChunkMesh::push_quad`] and
-/// [`ChunkMesh::push_rect`] keep the invariant; the fields are public so a renderer can upload the slices as they
-/// are, and it checks the invariant with a `debug_assert!` when it does. A
-/// future mesher of other shapes (block models) changes the invariant and the
-/// wireframe with it.
+/// A mesh is made of quads: each is 4 consecutive vertices, the corners in the
+/// order `(−,−) (+,−) (+,+) (−,+)` along the face's `across` and `up` axes (see
+/// [`Face`]), counter-clockwise seen from outside, so `vertices.len() == 4 *
+/// quad_count()`. A mesh has no indices: the renderer draws every quad as the
+/// triangles `0 1 2  0 2 3` of its four vertices, from one index buffer it
+/// shares between all chunks, so the diagonal of every quad runs from its first
+/// corner to its third, as it does on `cube.wgsl`'s instanced cubes. The
+/// wireframe relies on the same order. A quad is a rectangle of one or more
+/// blocks' faces. [`ChunkMesh::push_quad`] and [`ChunkMesh::push_rect`] keep
+/// the invariant; the field is public so a renderer can upload the slice as it
+/// is, and it checks that the vertices are a multiple of 4 with a
+/// `debug_assert!` when it does. A future mesher of other shapes (block models)
+/// changes the invariant and the wireframe with it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChunkMesh {
     /// The corners of every quad, 4 a quad.
     pub vertices: Vec<MeshVertex>,
-    /// Indices into `vertices`, 6 a quad, three a triangle.
-    pub indices: Vec<u32>,
 }
 
 impl ChunkMesh {
@@ -64,22 +63,21 @@ impl ChunkMesh {
     /// next chunk does not allocate again.
     pub fn clear(&mut self) {
         self.vertices.clear();
-        self.indices.clear();
     }
 
     /// Whether the mesh draws nothing.
     pub fn is_empty(&self) -> bool {
-        self.indices.is_empty()
+        self.vertices.is_empty()
     }
 
-    /// How many triangles the indices draw.
+    /// How many triangles the quads are drawn as: two each.
     pub fn triangle_count(&self) -> usize {
-        self.indices.len() / 3
+        self.quad_count() * 2
     }
 
     /// How many quads the mesh holds (see the invariant).
     pub fn quad_count(&self) -> usize {
-        self.indices.len() / 6
+        self.vertices.len() / 4
     }
 
     /// Adds the quad of `face` of the block at `cell` (its chunk-local
@@ -87,14 +85,7 @@ impl ChunkMesh {
     /// the chunk, which the caller must not mean), in `color`, showing
     /// `texture` (a layer number, or [`NO_TEXTURE`](crate::NO_TEXTURE)). It is
     /// [`push_rect`](Self::push_rect) of one block.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the mesh already holds more than `u32::MAX` vertices, which
-    /// no chunk can reach: a naive mesh of a full one has 786 432.
     pub fn push_quad(&mut self, cell: [u8; 3], face: Face, color: [f32; 3], texture: u32) {
-        let first =
-            u32::try_from(self.vertices.len()).expect("a chunk mesh has under 2^32 vertices");
         let corners = &CORNERS[face.index() as usize];
         self.vertices
             .extend(corners.iter().map(|corner| MeshVertex {
@@ -103,8 +94,6 @@ impl ChunkMesh {
                 color,
                 texture,
             }));
-        self.indices
-            .extend([0, 1, 2, 0, 2, 3].map(|offset| first + offset));
     }
 
     /// Adds one quad over the `face` of several blocks: a rectangle from the
@@ -115,8 +104,7 @@ impl ChunkMesh {
     ///
     /// # Panics
     ///
-    /// Panics as [`push_quad`](Self::push_quad) does. In a debug build, also
-    /// panics if `size` is not 1 along the face's axis.
+    /// In a debug build, panics if `size` is not 1 along the face's axis.
     pub fn push_rect(
         &mut self,
         cell: [u8; 3],
@@ -130,8 +118,6 @@ impl ChunkMesh {
         // 1: the culling mesher calls that for every face, and sharing one body
         // made it measurably slower (`cargo bench -p hive-mesh`, up to 20% on a
         // full chunk). A test holds the two to the same quad.
-        let first =
-            u32::try_from(self.vertices.len()).expect("a chunk mesh has under 2^32 vertices");
         let corners = &CORNERS[face.index() as usize];
         self.vertices
             .extend(corners.iter().map(|corner| MeshVertex {
@@ -142,8 +128,6 @@ impl ChunkMesh {
                 color,
                 texture,
             }));
-        self.indices
-            .extend([0, 1, 2, 0, 2, 3].map(|offset| first + offset));
     }
 }
 
@@ -159,7 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn push_quad_keeps_the_quad_pattern() {
+    fn push_quad_adds_a_quad_of_four_vertices() {
         let mut mesh = ChunkMesh::new();
         assert!(mesh.is_empty());
         mesh.push_quad([1, 2, 3], Face::PosX, [0.5; 3], 7);
@@ -167,7 +151,6 @@ mod tests {
         assert_eq!(mesh.vertices.len(), 8);
         assert_eq!(mesh.quad_count(), 2);
         assert_eq!(mesh.triangle_count(), 4);
-        assert_eq!(mesh.indices, [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
         // Every vertex of a quad carries the quad's color and texture.
         assert!(mesh.vertices[..4].iter().all(|v| v.texture == 7));
         assert!(mesh.vertices[4..].iter().all(|v| v.texture == NO_TEXTURE));
@@ -192,11 +175,10 @@ mod tests {
     fn clear_keeps_the_allocations() {
         let mut mesh = ChunkMesh::new();
         mesh.push_quad([0; 3], Face::PosY, [1.0; 3], NO_TEXTURE);
-        let (vertices, indices) = (mesh.vertices.capacity(), mesh.indices.capacity());
+        let vertices = mesh.vertices.capacity();
         mesh.clear();
         assert!(mesh.is_empty());
         assert!(mesh.vertices.is_empty());
         assert_eq!(mesh.vertices.capacity(), vertices);
-        assert_eq!(mesh.indices.capacity(), indices);
     }
 }

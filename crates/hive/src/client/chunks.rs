@@ -87,10 +87,7 @@ impl Geometry {
     fn heap_bytes(&self) -> usize {
         match self {
             Self::Cubes(cubes) => cubes.capacity() * size_of::<CubeInstance>(),
-            Self::Mesh(mesh) => {
-                mesh.vertices.capacity() * size_of::<MeshVertex>()
-                    + mesh.indices.capacity() * size_of::<u32>()
-            }
+            Self::Mesh(mesh) => mesh.vertices.capacity() * size_of::<MeshVertex>(),
         }
     }
 
@@ -614,7 +611,7 @@ mod tests {
             .map(|chunk| match chunk.geometry {
                 ChunkGeometry::Mesh(_) => {
                     let mesh = mesh(chunk);
-                    mesh.vertices.capacity() * 32 + mesh.indices.capacity() * 4
+                    mesh.vertices.capacity() * 32
                 }
                 ChunkGeometry::Cubes(_) => unreachable!("drawn as meshes"),
             })

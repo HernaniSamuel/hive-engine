@@ -106,7 +106,13 @@ impl Offscreen {
         let painter = UiPainter::new(&gpu.device);
         let textures = BlockTextureGroup::new(&gpu.device, RenderSettings::default().textures);
         let cubes = CubePainter::new(&gpu.device, FORMAT, &textures);
-        let meshes = MeshPainter::new(&gpu.device, FORMAT, cubes.camera_layout(), &textures);
+        let meshes = MeshPainter::new(
+            &gpu.device,
+            &gpu.queue,
+            FORMAT,
+            cubes.camera_layout(),
+            &textures,
+        );
         let lines = LinePainter::new(
             &gpu.device,
             FORMAT,

@@ -169,7 +169,6 @@ fn one_block_gives_six_quads_inside_its_cell() {
         one_block(&mut f, chunk_pos(0, 0, 0), [5, 6, 7]);
         let mesh = mesh_of(&*mesher, &f, chunk_pos(0, 0, 0));
         assert_eq!(mesh.vertices.len(), 24, "{name}");
-        assert_eq!(mesh.indices.len(), 36, "{name}");
         assert_eq!(mesh.triangle_count(), 12, "{name}");
         assert_eq!(mesh.quad_count(), 6, "{name}");
 
@@ -208,8 +207,12 @@ fn every_triangle_is_counter_clockwise_seen_from_outside() {
         let mut f = fixture();
         one_block(&mut f, chunk_pos(0, 0, 0), [1, 1, 1]);
         let mesh = mesher_mesh(&*mesher, &f);
-        for triangle in mesh.indices.chunks(3) {
-            let [a, b, c] = [0, 1, 2].map(|i| mesh.vertices[triangle[i] as usize]);
+        // The two triangles the renderer draws of each quad.
+        for [a, b, c] in mesh
+            .vertices
+            .chunks(4)
+            .flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]])
+        {
             let [nx, ny, nz] = Face::ALL[a.face as usize].normal();
             let normal = [nx as f32, ny as f32, nz as f32];
             let facing = dot(
@@ -250,37 +253,20 @@ fn expected_corner(face: Face, corner: usize) -> [f32; 3] {
 }
 
 #[test]
-fn quads_have_their_corners_in_order_and_the_indices_of_the_pattern() {
+fn quads_have_their_corners_in_order() {
     for mesher in meshers() {
         let name = mesher.name();
         let mut f = fixture();
         one_block(&mut f, chunk_pos(0, 0, 0), [4, 9, 2]);
         let mesh = mesher_mesh(&*mesher, &f);
-        for (q, quad) in mesh.vertices.chunks(4).enumerate() {
+        for quad in mesh.vertices.chunks(4) {
             let face = Face::ALL[quad[0].face as usize];
             for (corner, v) in quad.iter().enumerate() {
                 let expected = expected_corner(face, corner);
                 let local = sub(v.position, [4.0, 9.0, 2.0]);
                 assert_eq!(local, expected, "{name}: {face:?} corner {corner}");
             }
-            let first = 4 * q as u32;
-            let pattern = [0, 1, 2, 0, 2, 3].map(|i| first + i);
-            assert_eq!(mesh.indices[6 * q..6 * q + 6], pattern, "{name}: quad {q}");
         }
-    }
-}
-
-#[test]
-fn every_index_is_below_the_vertex_count() {
-    for mesher in meshers() {
-        let name = mesher.name();
-        let mut f = fixture();
-        fill(&mut f.world, chunk_pos(0, 0, 0), f.stone);
-        let mesh = mesher_mesh(&*mesher, &f);
-        assert!(!mesh.is_empty(), "{name}");
-        assert_eq!(mesh.vertices.len(), 4 * mesh.quad_count(), "{name}");
-        let count = mesh.vertices.len() as u32;
-        assert!(mesh.indices.iter().all(|&i| i < count), "{name}");
     }
 }
 
@@ -1037,18 +1023,12 @@ fn a_chunk_at_the_edge_of_the_world_is_not_buried() {
 type UnitFace = (u32, [i64; 3], [u32; 3], u32);
 
 /// `mesh` cut into the faces of single blocks, sorted. Checks on the way that
-/// every quad is a rectangle with its corners in the order of a unit one, one
-/// vertex data for the four and the indices of the pattern.
+/// every quad is a rectangle with its corners in the order of a unit one and one
+/// vertex data for the four.
 fn unit_faces(mesh: &ChunkMesh) -> Vec<UnitFace> {
     assert_eq!(mesh.vertices.len(), 4 * mesh.quad_count());
-    assert_eq!(mesh.indices.len(), 6 * mesh.quad_count());
     let mut faces = Vec::new();
-    for (q, quad) in mesh.vertices.chunks(4).enumerate() {
-        let first = 4 * q as u32;
-        assert_eq!(
-            mesh.indices[6 * q..6 * q + 6],
-            [0, 1, 2, 0, 2, 3].map(|i| first + i)
-        );
+    for quad in mesh.vertices.chunks(4) {
         let face = Face::ALL[quad[0].face as usize];
         let low: [f32; 3] =
             std::array::from_fn(|a| quad.iter().map(|v| v.position[a]).fold(32.0, f32::min));
@@ -1409,7 +1389,7 @@ fn push_rect_keeps_the_corner_order_of_each_face() {
         size[face.axis()] = 1;
         let mut mesh = ChunkMesh::new();
         mesh.push_rect(cell, size, face, STONE_COLOR, 9);
-        assert_eq!(mesh.indices, [0, 1, 2, 0, 2, 3], "{face:?}");
+        assert_eq!(mesh.vertices.len(), 4, "{face:?}");
         for (corner, v) in mesh.vertices.iter().enumerate() {
             let unit = expected_corner(face, corner);
             let expected: [f32; 3] =

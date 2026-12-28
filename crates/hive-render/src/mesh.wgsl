@@ -4,7 +4,8 @@
 // Two vertex buffers: the mesh's vertices, with positions relative to the
 // chunk, and one instance per chunk drawn, its origin in world space (a draw
 // call a chunk, with `first_instance` choosing which origin; the instance
-// buffer is written every frame by `mesh.rs`). The indices are the mesh's own.
+// buffer is written every frame by `mesh.rs`). One index buffer, with the
+// pattern of a quad, serves every chunk.
 
 struct Camera {
     // World space to clip space: reverse-Z, infinite far plane.

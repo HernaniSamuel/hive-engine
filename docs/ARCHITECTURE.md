@@ -573,22 +573,26 @@ through the same pipeline: the renderer keeps one instance buffer per origin,
 uploads a chunk's cubes only when its version differs from the stored one, and
 frees the buffer of an origin the scene no longer has. A mesh goes through the
 mesh pipeline (`mesh.wgsl`, the same sun and the same winding and culling): the
-renderer keeps a vertex and an index buffer per origin, grown when too small and
-reused for a smaller mesh, with the same upload rule; the vertices are
+renderer keeps a vertex buffer per origin, grown when too small and reused for a
+smaller mesh, with the same upload rule. A mesh has no indices: one index buffer
+serves every chunk, with the triangles `0 1 2  0 2 3` of each quad, 64 KiB at
+first (2 730 quads), grown to the next power of two when an uploaded mesh has
+more quads and filled for all it holds, and never shrunk; a chunk draws its
+first 6 indices a quad. The vertices are
 `hive_mesh::MeshVertex` as they are (`hive-render` depends on `hive-mesh` for
 it, ADR 0014, and on `hive-assets` for the block textures, below; `hive-world`
 only as a dev-dependency, to build meshes in tests), with chunk-local positions,
 so each chunk drawn is one instance of a small buffer of origins, rewritten
-every frame, picked by `first_instance`. A debug build checks the mesh's
-invariant (quads of 4 vertices and 6 indices, every index below the vertex
-count) at upload. A chunk that changes kind of geometry at one origin is
+every frame, picked by `first_instance`. A debug build checks at upload that
+the mesh's vertices are a multiple of 4. A chunk that changes kind of geometry at one origin is
 uploaded by one painter and freed by the other. The gauge `render.chunk_uploads`
 is the number of uploads in the frame (of either kind) and `render.triangles`
-the triangles the scene pass's fill draws (12 a cube, `indices / 3` a mesh).
+the triangles the scene pass's fill draws (12 a cube, 2 a quad of a mesh).
 A chunk's buffers grow to the next power of two when what they hold outgrows
 them; a mesh that needs less than half of one gets a new one of its size, and an
-empty mesh drops both. The gauge `render.chunks_kib` is what was asked of the
-device for every chunk's buffers, drawn or not.
+empty mesh drops its buffer. The gauge `render.chunks_kib` is what was asked of
+the device for every chunk's buffers, drawn or not, and for the shared index
+buffer.
 With `RenderSettings::frustum_culling` `On` (the default; a choice of the panel,
 not one of the settings a game asks for) the chunks, of cubes or of meshes,
 whose box is wholly outside the camera's view are not drawn (`culling.rs`): a
@@ -657,7 +661,7 @@ above the world's version when the chunk it comes from arrived
 (`WorldState::arrived`, inside `hive`); one without, only if its own is. A job in
 flight for such a chunk does not hold it back, and its result is dropped. The
 others go to the jobs, what streaming brought included. A frame takes
-results until their vertices and indices reach 3 MB (always at least one), so
+results until their vertices reach 3 MB (always at least one), so
 uploading does not make a frame late; the meshes it made itself do not count.
 In this way `mesh.chunks` is the meshes that came in the frame, `mesh` the time
 the jobs of those taken ran and `mesh.edits` the time the frame spent meshing,

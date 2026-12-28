@@ -22,9 +22,9 @@
 //!   look the same merged into rectangles, found 32 blocks at a time
 //!   (ADR 0039).
 //! - [`ChunkMesh`] and [`MeshVertex`]: the output, which `hive-render` uploads
-//!   as it is. A [`ChunkMesh`] is quads (4 vertices and 6 `u32` indices
-//!   each, in a fixed pattern its docs state); [`ChunkMesh::push_quad`] and
-//!   [`ChunkMesh::push_rect`] keep it.
+//!   as it is. A [`ChunkMesh`] is quads of 4 vertices each, in a fixed order its
+//!   docs state, with no indices (the renderer's one index buffer serves every
+//!   mesh); [`ChunkMesh::push_quad`] and [`ChunkMesh::push_rect`] keep it.
 //! - [`Face`]: the six faces in the order of `cube.wgsl`, re-exported from
 //!   `hive-world`.
 //! - [`BlockTable`]: whether each block is opaque, its color, and the texture
@@ -65,9 +65,9 @@
 //!
 //! - Positions are chunk-local, in `0.0..=32.0`: a mesh does not depend on
 //!   where its chunk is.
-//! - A [`ChunkMesh`] made by a mesher is quads in the pattern of its docs, so
-//!   `vertices.len() == 4 * quad_count()`, every index is below the vertex
-//!   count and a face is counter-clockwise seen from outside.
+//! - A [`ChunkMesh`] made by a mesher is quads in the order of its docs, so
+//!   `vertices.len() == 4 * quad_count()` and a face is counter-clockwise seen
+//!   from outside.
 //! - A missing neighbour chunk, or an id the [`BlockTable`] lacks, reads like
 //!   air.
 

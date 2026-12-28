@@ -205,7 +205,7 @@ Dependencies: none new (`bytemuck` has `NoUninit` with the `derive` it uses).
     cube now takes the rounded color, as the engine's cubes do.
 
 ## 3. perf(render): share one index buffer between the chunks
-- Status: todo
+- Status: done
 - Changes: `hive-mesh` (`ChunkMesh` loses `indices`; the pattern is documented as
   the renderer's; the last item of #48, so the commit body says `Closes #48`),
   `hive-render` (`mesh.rs`, `scene.rs`, `lib.rs`, the docs of `RENDER_CHUNKS_KIB`
@@ -218,6 +218,34 @@ Dependencies: none new (`bytemuck` has `NoUninit` with the `derive` it uses).
   `render.triangles` as before. The mesher tests on indices go.
 - Benchmark: the flight's `render.chunks_kib` and `gpu.scene`, one run before and
   after, in the commit body.
+- Decisions:
+  - The shared buffer is a type of its own in `hive-render`'s `mesh.rs`,
+    `QuadIndices` (a `GrowBuffer`, filled when made and when `reserve` replaces
+    it), so no other code can grow it and leave it empty. `MeshPainter::new`
+    takes the queue to fill it, so `renderer.rs` and `offscreen.rs` pass it.
+  - The indices of the whole capacity are built in a `Vec` and written in one
+    call: it happens only on growth (at most 64 KiB to 8 MiB, a few times).
+  - A chunk keeps its number of quads, not of indices: step 4 wants it so.
+  - `is_well_formed` and its pure test go; the check is one `debug_assert!`
+    in `upload_chunk`, held by the `should_panic` test.
+  - `ChunkMesh::is_empty` looks at the vertices. `push_quad` and `push_rect`
+    lose the `u32` panic: it was for the offsets of the indices.
+  - The mesher test of counter-clockwise triangles stays, over the two
+    triangles of each quad, and the one of the corners' order is renamed
+    without the indices; `every_index_is_below_the_vertex_count` goes.
+  - The growth test uploads 2 731 quads with the last one at a place of its own,
+    so it fails if the new buffer is not filled past the old one's end.
+  - The comment of `mesh.wgsl` about the indices, and the line of
+    ARCHITECTURE.md on the upload budget ("vertices and indices"), changed
+    though the step names neither: both had become false.
+  - The numbers in the docs of `UPLOAD_BYTES_PER_FRAME` ("about 18 average
+    chunks") are left for step 4, which the plan has rewrite them; a face is
+    128 bytes until then.
+  - Benchmark (recorded flight, RTX 3060, one run before and after):
+    `render.chunks_kib` 41 704 to 35 188, `gpu.scene` 0.1054 to 0.1049 ms
+    (`memory.meshes_kib` 60 894 to 51 284). A first run after had twelve stalls
+    of up to 39 ms in `render.acquire` (p99 1.35 ms) and was repeated: the
+    second had none (mean 0.45 ms, p99 0.75 ms, against 0.45 and 0.76 before).
 
 ## 4. perf(mesh): pack a face into 8 bytes
 - Status: todo

@@ -1008,7 +1008,6 @@ mod tests {
     fn mesh_chunk(origin: [i64; 3], version: u64) -> SceneChunk<'static> {
         static EMPTY: ChunkMesh = ChunkMesh {
             vertices: Vec::new(),
-            indices: Vec::new(),
         };
         SceneChunk {
             origin,

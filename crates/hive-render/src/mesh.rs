@@ -1,5 +1,6 @@
 //! The mesh pipeline: lit, depth-tested chunk meshes, and the chunks' vertex
-//! and index buffers that stay on the GPU between frames (ADR 0014).
+//! buffers that stay on the GPU between frames (ADR 0014), drawn with one index
+//! buffer shared by every chunk.
 //!
 //! One painter per device, built by one constructor for both
 //! [`Renderer`](crate::Renderer) and [`Offscreen`](crate::Offscreen), like the
@@ -13,6 +14,12 @@
 //! of an instance buffer of origins that is written every frame, and one
 //! `draw_indexed` call with `first_instance` choosing the instance.
 //!
+//! A mesh has no indices (see [`ChunkMesh`](hive_mesh::ChunkMesh)): every quad is the triangles
+//! `0 1 2  0 2 3` of its four vertices, the same for all chunks, so the painter
+//! keeps one `u32` index buffer, filled with that pattern for as many quads as
+//! it holds and grown when an uploaded mesh has more. A chunk draws the first
+//! 6 indices a quad of it.
+//!
 //! The wireframe finds a vertex's corner of its quad as `vertex_index % 4`
 //! (`mesh.wgsl`), so a draw's base vertex must stay a multiple of 4: it is 0
 //! here, and a later design that merges meshes into one buffer (multi-draw
@@ -20,7 +27,7 @@
 
 use std::collections::BTreeMap;
 
-use hive_mesh::{ChunkMesh, MeshVertex};
+use hive_mesh::MeshVertex;
 
 use crate::cube::{ChunkPlan, PipelineKind, Pipelines, plan_chunks};
 use crate::culling::{ChunkCounts, Frustum};
@@ -38,6 +45,65 @@ const INITIAL_CHUNKS: u64 = 16;
 /// Bytes of one origin in the instance buffer: a world-space `[f32; 3]`.
 const ORIGIN_BYTES: u64 = size_of::<[f32; 3]>() as u64;
 
+/// The corners of one quad's two triangles, the diagonal from the first to the
+/// third as on `cube.wgsl`'s cubes: what every quad of a
+/// [`ChunkMesh`](hive_mesh::ChunkMesh) is drawn with.
+const QUAD_PATTERN: [u32; 6] = [0, 1, 2, 0, 2, 3];
+
+/// Bytes of the indices of one quad.
+const QUAD_INDEX_BYTES: u64 = size_of::<[u32; 6]>() as u64;
+
+/// The bytes the shared index buffer is made with: enough for 2 730 quads, so
+/// that the terrain's chunks never grow it (the M15 plan).
+const INITIAL_INDEX_BYTES: u64 = 64 << 10;
+
+/// The indices of the first `quads` quads of a vertex buffer.
+fn quad_indices(quads: u32) -> impl Iterator<Item = u32> {
+    (0..quads).flat_map(|quad| QUAD_PATTERN.map(|corner| 4 * quad + corner))
+}
+
+/// The index buffer every chunk is drawn with. It is filled for as many whole
+/// quads as it holds, so its capacity alone says which meshes it serves. It only
+/// grows: a mesh that shrinks does not give its indices back, since another may
+/// need them.
+struct QuadIndices {
+    buffer: GrowBuffer,
+}
+
+impl QuadIndices {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let indices = Self {
+            buffer: GrowBuffer::new(
+                device,
+                "hive mesh quad indices",
+                wgpu::BufferUsages::INDEX,
+                INITIAL_INDEX_BYTES,
+            ),
+        };
+        indices.fill(queue);
+        indices
+    }
+
+    /// Makes the buffer hold the indices of `quads` quads, filling the new one
+    /// if it has to replace it.
+    fn reserve(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, quads: u32) {
+        let before = self.buffer.capacity();
+        self.buffer
+            .reserve(device, u64::from(quads) * QUAD_INDEX_BYTES);
+        if self.buffer.capacity() != before {
+            self.fill(queue);
+        }
+    }
+
+    fn fill(&self, queue: &wgpu::Queue) {
+        // A chunk has at most 196 608 quads (a naive mesh of a full one), so
+        // the count of a buffer that holds one fits a `u32`.
+        let quads = u32::try_from(self.buffer.capacity() / QUAD_INDEX_BYTES).unwrap_or(u32::MAX);
+        let indices: Vec<u32> = quad_indices(quads).collect();
+        queue.write_buffer(&self.buffer.buffer, 0, bytemuck::cast_slice(&indices));
+    }
+}
+
 /// The attributes of a [`MeshVertex`], in the order of its fields: position,
 /// face, color, texture. Their offsets are those of the struct's fields (a test pins
 /// it), which has no padding.
@@ -51,13 +117,13 @@ const ORIGIN_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![4
 struct MeshBuffer {
     /// The `SceneChunk::version` this mesh was uploaded for.
     version: u64,
-    /// `None` while the chunk has nothing to draw: an empty mesh has no
-    /// buffer. A chunk that is remeshed reuses its buffers, unless its mesh
-    /// grew past one or fell under half of it.
-    gpu: Option<MeshGpu>,
-    /// Indices to draw; may be less than the index buffer holds, and is 0 for
-    /// a chunk whose mesh is empty.
-    index_count: u32,
+    /// The vertices; `None` while the chunk has nothing to draw: an empty mesh
+    /// has no buffer. A chunk that is remeshed reuses its buffer, unless its
+    /// mesh grew past it or fell under half of it.
+    vertices: Option<GrowBuffer>,
+    /// Quads to draw; may be less than the buffer holds, and is 0 for a chunk
+    /// whose mesh is empty.
+    quads: u32,
     /// The `SceneChunk::size` this mesh was uploaded with: the edge of the box
     /// it lies in.
     size: u32,
@@ -67,32 +133,15 @@ struct MeshBuffer {
     visible: bool,
 }
 
-/// The two buffers of a chunk's mesh.
-struct MeshGpu {
-    vertices: GrowBuffer,
-    indices: GrowBuffer,
-}
-
-/// Whether `mesh` obeys the invariant of [`ChunkMesh`]: 4 vertices and 6
-/// indices a quad, and every index below the vertex count. What the upload
-/// trusts in a release build and checks in a debug one.
-fn is_well_formed(mesh: &ChunkMesh) -> bool {
-    mesh.indices.len().is_multiple_of(6)
-        && mesh.vertices.len() == 4 * mesh.quad_count()
-        && mesh
-            .indices
-            .iter()
-            .all(|&index| (index as usize) < mesh.vertices.len())
-}
-
-/// The mesh shader's state on one device: pipelines, the chunks' buffers and
-/// the buffer of the origins of the chunks drawn.
+/// The mesh shader's state on one device: pipelines, the chunks' buffers, the
+/// shared index buffer and the buffer of the origins of the chunks drawn.
 pub(crate) struct MeshPainter {
     pipelines: Pipelines,
     wireframe: Wireframe,
     /// Kept so a reloaded shader gets a pipeline of the same shape.
     layout: wgpu::PipelineLayout,
     color_format: wgpu::TextureFormat,
+    indices: QuadIndices,
     /// One origin a chunk drawn, in draw order; written every frame.
     origins: GrowBuffer,
     /// The origins of the scene being prepared, kept between frames so a frame
@@ -111,6 +160,7 @@ impl MeshPainter {
     /// textures through the layout of `textures`.
     pub(crate) fn new(
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         color_format: wgpu::TextureFormat,
         camera_layout: &wgpu::BindGroupLayout,
         textures: &BlockTextureGroup,
@@ -137,6 +187,7 @@ impl MeshPainter {
             wireframe: Wireframe::default(),
             layout,
             color_format,
+            indices: QuadIndices::new(device, queue),
             origins,
             scratch: Vec::new(),
             chunks: BTreeMap::new(),
@@ -179,8 +230,8 @@ impl MeshPainter {
     ///
     /// # Panics
     ///
-    /// In a debug build, if an uploaded mesh breaks the invariant of
-    /// [`ChunkMesh`] (see [`SceneChunk`]).
+    /// In a debug build, if the vertices of an uploaded mesh are not a multiple
+    /// of 4 (see [`SceneChunk`]).
     pub(crate) fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -203,7 +254,7 @@ impl MeshPainter {
 
         let mut in_view = ChunkCounts::default();
         for (&origin, chunk) in &mut self.chunks {
-            chunk.visible = in_view.decide(frustum, origin, chunk.size, chunk.index_count > 0);
+            chunk.visible = in_view.decide(frustum, origin, chunk.size, chunk.quads > 0);
         }
         self.in_view = in_view;
 
@@ -226,63 +277,57 @@ impl MeshPainter {
         u32::try_from(upload.len()).unwrap_or(u32::MAX)
     }
 
-    /// Writes `chunk`'s mesh into its buffers, making them for a new origin.
-    /// A chunk that carries no mesh is left alone (the plan never asks for
-    /// one).
+    /// Writes `chunk`'s mesh into its buffer, making it for a new origin, and
+    /// grows the index buffer if the mesh needs more quads than it holds. A
+    /// chunk that carries no mesh is left alone (the plan never asks for one).
     fn upload_chunk(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, chunk: &SceneChunk<'_>) {
         let ChunkGeometry::Mesh(mesh) = chunk.geometry else {
             return;
         };
         debug_assert!(
-            is_well_formed(mesh),
-            "a chunk mesh must be quads of 4 vertices and 6 indices, every index below the \
-             vertex count: {} vertices, {} indices",
+            mesh.vertices.len().is_multiple_of(4),
+            "a chunk mesh must be quads of 4 vertices: {} vertices",
             mesh.vertices.len(),
-            mesh.indices.len(),
         );
+        let quads = u32::try_from(mesh.quad_count()).unwrap_or(u32::MAX);
+        self.indices.reserve(device, queue, quads);
         let stored = self.chunks.entry(chunk.origin).or_insert(MeshBuffer {
             version: chunk.version,
-            gpu: None,
-            index_count: 0,
+            vertices: None,
+            quads: 0,
             size: chunk.size,
             visible: false,
         });
         stored.version = chunk.version;
         stored.size = chunk.size;
-        stored.index_count = u32::try_from(mesh.indices.len()).unwrap_or(u32::MAX);
+        stored.quads = quads;
         if mesh.is_empty() {
-            stored.gpu = None;
+            stored.vertices = None;
             return;
         }
-        let vertex_bytes: &[u8] = bytemuck::cast_slice(&mesh.vertices);
-        let index_bytes: &[u8] = bytemuck::cast_slice(&mesh.indices);
-        let gpu = stored.gpu.get_or_insert_with(|| MeshGpu {
-            vertices: GrowBuffer::new(
+        let bytes: &[u8] = bytemuck::cast_slice(&mesh.vertices);
+        let vertices = stored.vertices.get_or_insert_with(|| {
+            GrowBuffer::new(
                 device,
                 "hive chunk vertices",
                 wgpu::BufferUsages::VERTEX,
-                vertex_bytes.len() as u64,
-            ),
-            indices: GrowBuffer::new(
-                device,
-                "hive chunk indices",
-                wgpu::BufferUsages::INDEX,
-                index_bytes.len() as u64,
-            ),
+                bytes.len() as u64,
+            )
         });
-        gpu.vertices.fit(device, vertex_bytes.len() as u64);
-        gpu.indices.fit(device, index_bytes.len() as u64);
-        queue.write_buffer(&gpu.vertices.buffer, 0, vertex_bytes);
-        queue.write_buffer(&gpu.indices.buffer, 0, index_bytes);
+        vertices.fit(device, bytes.len() as u64);
+        queue.write_buffer(&vertices.buffer, 0, bytes);
     }
 
-    /// The bytes of every chunk's buffers, drawn or not.
+    /// The bytes of every chunk's vertex buffer, drawn or not, and of the
+    /// shared index buffer.
     pub(crate) fn buffer_bytes(&self) -> u64 {
-        self.chunks
+        let vertices: u64 = self
+            .chunks
             .values()
-            .filter_map(|chunk| chunk.gpu.as_ref())
-            .map(|gpu| gpu.vertices.capacity() + gpu.indices.capacity())
-            .sum()
+            .filter_map(|chunk| chunk.vertices.as_ref())
+            .map(GrowBuffer::capacity)
+            .sum();
+        self.indices.buffer.capacity() + vertices
     }
 
     /// The chunks of meshes [`paint`](Self::paint) draws and leaves out.
@@ -290,13 +335,13 @@ impl MeshPainter {
         self.in_view
     }
 
-    /// Triangles [`paint`](Self::paint) draws: a third of the indices of the
-    /// visible meshes.
+    /// Triangles [`paint`](Self::paint) draws: two a quad of the visible
+    /// meshes.
     pub(crate) fn triangles(&self) -> u64 {
         self.chunks
             .values()
             .filter(|chunk| chunk.visible)
-            .map(|chunk| u64::from(chunk.index_count) / 3)
+            .map(|chunk| u64::from(chunk.quads) * 2)
             .sum()
     }
 
@@ -342,8 +387,10 @@ impl MeshPainter {
     ) {
         let mut instance = 0_u32;
         for chunk in self.chunks.values().filter(|chunk| chunk.visible) {
-            // A visible chunk has indices, and so buffers.
-            let Some(gpu) = &chunk.gpu else { continue };
+            // A visible chunk has quads, and so a buffer.
+            let Some(vertices) = &chunk.vertices else {
+                continue;
+            };
             // The first chunk drawn sets the pipeline and the buffers every
             // draw shares.
             if instance == 0 {
@@ -351,14 +398,18 @@ impl MeshPainter {
                 pass.set_bind_group(0, camera, &[]);
                 pass.set_bind_group(1, textures, &[]);
                 pass.set_vertex_buffer(1, self.origins.buffer.slice(..));
+                pass.set_index_buffer(
+                    self.indices.buffer.buffer.slice(..),
+                    wgpu::IndexFormat::Uint32,
+                );
             }
-            pass.set_vertex_buffer(0, gpu.vertices.buffer.slice(..));
-            pass.set_index_buffer(gpu.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_vertex_buffer(0, vertices.buffer.slice(..));
             // `first_instance` picks this chunk's origin: the instance buffer
             // has one a chunk drawn, in this order.
             // The base vertex is 0, a multiple of 4: `mesh.wgsl` reads the
             // corner of a quad from `vertex_index % 4`.
-            pass.draw_indexed(0..chunk.index_count, 0, instance..instance + 1);
+            // The upload reserved the shared indices for this many quads.
+            pass.draw_indexed(0..6 * chunk.quads, 0, instance..instance + 1);
             instance += 1;
         }
     }
@@ -432,7 +483,7 @@ mod tests {
     use std::mem::offset_of;
 
     use glam::Vec3;
-    use hive_mesh::{Face, NO_TEXTURE};
+    use hive_mesh::{ChunkMesh, Face, NO_TEXTURE};
 
     use super::*;
     use crate::test_support::{
@@ -553,24 +604,15 @@ mod tests {
     }
 
     #[test]
-    fn a_mesh_of_quads_is_well_formed_and_a_broken_one_is_not() {
-        let mut mesh = ChunkMesh::new();
-        assert!(is_well_formed(&mesh));
-        mesh.push_quad([1, 2, 3], Face::PosX, [1.0; 3], NO_TEXTURE);
-        mesh.push_quad([0, 0, 0], Face::NegZ, [1.0; 3], NO_TEXTURE);
-        assert!(is_well_formed(&mesh));
-
-        let mut stray_index = mesh.clone();
-        stray_index.indices[5] = 8;
-        assert!(!is_well_formed(&stray_index));
-
-        let mut short = mesh.clone();
-        short.vertices.pop();
-        assert!(!is_well_formed(&short));
-
-        let mut cut = mesh;
-        cut.indices.pop();
-        assert!(!is_well_formed(&cut));
+    fn the_shared_indices_follow_the_pattern_of_a_quad() {
+        let first: Vec<u32> = quad_indices(3).collect();
+        assert_eq!(
+            first,
+            [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11]
+        );
+        assert_eq!(quad_indices(0).count(), 0);
+        // What the buffer is made with holds 2 730 whole quads.
+        assert_eq!(INITIAL_INDEX_BYTES / QUAD_INDEX_BYTES, 2730);
     }
 
     // On the GPU.
@@ -743,23 +785,23 @@ mod tests {
     }
 
     #[test]
-    fn a_mesh_of_half_the_size_or_more_reuses_its_buffers() {
+    fn a_mesh_of_half_the_size_or_more_reuses_its_buffer() {
         let mut target = offscreen(WIDTH, HEIGHT);
         let big = block_mesh(&[[0, 0, 0], [2, 0, 0], [4, 0, 0]], grey(0.8));
         let small = block_mesh(&[[0, 0, 0], [2, 0, 0]], grey(0.8));
 
         draw_on(&mut target, &[with(ORIGIN, 1, &big)]);
-        let buffers = |target: &crate::Offscreen| {
-            let gpu = target.meshes.chunks[&ORIGIN].gpu.as_ref().expect("a mesh");
-            (gpu.vertices.buffer.clone(), gpu.indices.buffer.clone())
+        let buffer = |target: &crate::Offscreen| {
+            let vertices = target.meshes.chunks[&ORIGIN].vertices.as_ref();
+            vertices.expect("a mesh").buffer.clone()
         };
-        let before = buffers(&target);
+        let before = buffer(&target);
 
         let (rgba, uploads) = draw_on(&mut target, &[with(ORIGIN, 2, &small)]);
         assert_eq!(uploads, 1);
-        // The same two buffers (`Buffer` compares by identity), and the stale
-        // end of the old mesh is not drawn.
-        assert!(buffers(&target) == before, "the buffers were made again");
+        // The same buffer (`Buffer` compares by identity), and the stale end of
+        // the old mesh is not drawn.
+        assert!(buffer(&target) == before, "the buffer was made again");
         assert!(block_is_drawn(&rgba, ORIGIN, [0, 0, 0]));
         assert!(block_is_drawn(&rgba, ORIGIN, [2, 0, 0]));
         assert!(!block_is_drawn(&rgba, ORIGIN, [4, 0, 0]));
@@ -774,31 +816,37 @@ mod tests {
     #[test]
     fn the_memory_of_the_chunks_buffers_follows_them() {
         let mut target = offscreen(WIDTH, HEIGHT);
-        // 24 vertices of 32 bytes and 36 indices of 4: 912 bytes a block that
-        // touches no other.
+        // 24 vertices of 32 bytes: 768 bytes a block that touches no other.
         let cells: Vec<[i64; 3]> = (0..16).map(|i| [i * 2, 0, 0]).collect();
         let big = block_mesh(&cells, grey(0.8));
         let small = block_mesh(&[[0, 0, 0]], grey(0.8));
         let empty = ChunkMesh::new();
         let elsewhere = [ORIGIN[0], ORIGIN[1] + 32, ORIGIN[2]];
-        let big_kib = (16_u64 * 912).div_ceil(1024);
-        let both_kib = (32_u64 * 912).div_ceil(1024);
+        // The index buffer is one for all chunks, and there with none.
+        let indices = INITIAL_INDEX_BYTES / 1024;
+        let big_kib = indices + (16_u64 * 768).div_ceil(1024);
+        let both_kib = indices + (32_u64 * 768).div_ceil(1024);
+        assert_eq!(chunks_kib(&mut target, &[]), indices);
 
-        // A chunk out of view counts as much as one drawn.
+        // A chunk out of view counts as much as one drawn, and the indices
+        // once.
         let two = [with(ORIGIN, 1, &big), with(elsewhere, 1, &big)];
         assert_eq!(chunks_kib(&mut target, &two), both_kib);
         assert_eq!(chunks_kib(&mut target, &two[..1]), big_kib);
 
-        // Under half of the buffers: new ones, of its size.
+        // Under half of the buffer: a new one, of its size.
         let shrunk = [with(ORIGIN, 2, &small)];
-        assert_eq!(chunks_kib(&mut target, &shrunk), 1);
-        assert_eq!(chunks_kib(&mut target, &shrunk), 1);
+        assert_eq!(chunks_kib(&mut target, &shrunk), indices + 1);
+        assert_eq!(chunks_kib(&mut target, &shrunk), indices + 1);
 
         // Growing again goes to the next power of two, as any buffer that only
-        // grows: 16 KiB of vertices for 12 and 4 KiB of indices for 2.25.
-        assert_eq!(chunks_kib(&mut target, &[with(ORIGIN, 3, &big)]), 20);
-        assert_eq!(chunks_kib(&mut target, &[with(ORIGIN, 4, &empty)]), 0);
-        assert!(target.meshes.chunks[&ORIGIN].gpu.is_none());
+        // grows: 16 KiB of vertices for 12.
+        assert_eq!(
+            chunks_kib(&mut target, &[with(ORIGIN, 3, &big)]),
+            indices + 16
+        );
+        assert_eq!(chunks_kib(&mut target, &[with(ORIGIN, 4, &empty)]), indices);
+        assert!(target.meshes.chunks[&ORIGIN].vertices.is_none());
 
         // A chunk of cubes counts too.
         let cubes = [CubeInstance {
@@ -813,8 +861,37 @@ mod tests {
             version: 5,
             geometry: ChunkGeometry::Cubes(&cubes),
         };
-        assert_eq!(chunks_kib(&mut target, &[as_cubes]), 1);
-        assert_eq!(chunks_kib(&mut target, &[]), 0);
+        assert_eq!(chunks_kib(&mut target, &[as_cubes]), indices + 1);
+        assert_eq!(chunks_kib(&mut target, &[]), indices);
+    }
+
+    #[test]
+    fn a_chunk_uploaded_first_is_still_drawn_after_a_larger_one_grew_the_indices() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let small = block_mesh(&[[0, 0, 0]], grey(0.8));
+        // One quad more than the index buffer is made for, the last one at a
+        // place of its own: it is drawn only if the new buffer is filled past
+        // the old one's end.
+        let held = INITIAL_INDEX_BYTES / QUAD_INDEX_BYTES;
+        let mut large = ChunkMesh::new();
+        for _ in 0..held {
+            large.push_quad([0; 3], Face::PosZ, grey(0.8), NO_TEXTURE);
+        }
+        large.push_quad([4, 0, 0], Face::PosZ, grey(0.8), NO_TEXTURE);
+        let above = [ORIGIN[0], ORIGIN[1] + 2, ORIGIN[2]];
+
+        draw_on(&mut target, &[with(ORIGIN, 1, &small)]);
+        assert_eq!(target.meshes.indices.buffer.capacity(), INITIAL_INDEX_BYTES);
+        let scene = [with(ORIGIN, 1, &small), with(above, 1, &large)];
+        let (rgba, uploads) = draw_on(&mut target, &scene);
+        assert_eq!(uploads, 1);
+        assert_eq!(
+            target.meshes.indices.buffer.capacity(),
+            2 * INITIAL_INDEX_BYTES
+        );
+        assert!(block_is_drawn(&rgba, ORIGIN, [0, 0, 0]));
+        assert!(block_is_drawn(&rgba, above, [0, 0, 0]));
+        assert!(block_is_drawn(&rgba, above, [4, 0, 0]));
     }
 
     #[test]
@@ -1107,7 +1184,7 @@ mod tests {
     fn a_chunk_mesh_that_breaks_its_invariant_is_refused_in_a_debug_build() {
         let mut target = offscreen(WIDTH, HEIGHT);
         let mut mesh = block_mesh(&[[0, 0, 0]], grey(0.8));
-        mesh.indices[0] = 99;
+        mesh.vertices.pop();
         draw_on(&mut target, &[with(ORIGIN, 1, &mesh)]);
     }
 }

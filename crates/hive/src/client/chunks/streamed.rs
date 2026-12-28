@@ -155,7 +155,7 @@ struct Taken {
 
 /// The bytes the renderer uploads for `mesh`.
 fn upload_bytes(mesh: &ChunkMesh) -> usize {
-    mesh.vertices.len() * size_of::<MeshVertex>() + mesh.indices.len() * size_of::<u32>()
+    mesh.vertices.len() * size_of::<MeshVertex>()
 }
 
 /// The chunk beside `pos` across `face`, or `None` past the edge of the world.
