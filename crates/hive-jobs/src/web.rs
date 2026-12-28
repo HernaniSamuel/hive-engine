@@ -462,13 +462,17 @@ fn lose(pool: &Pool, id: usize) {
 thread_local! {
     /// The bytes of the job to run, a buffer kept between jobs.
     static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    /// The last job's output, or after a trap the panic's message.
+    /// The last job's output, or after a trap the panic's message; emptied as
+    /// the next job starts, with its input.
     static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Where the script writes the `len` bytes of the next job.
 #[unsafe(no_mangle)]
 extern "C" fn hive_job_input(len: usize) -> *mut u8 {
+    // Here too, not only as the job runs: a buffer that cannot grow traps with
+    // no message, and the script would send the output before it as one.
+    OUTPUT.with_borrow_mut(Vec::clear);
     INPUT.with_borrow_mut(|input| {
         input.resize(len, 0);
         input.as_mut_ptr()
