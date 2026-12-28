@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0043 (builds on 0008, 0020, 0023, 0025, 0037, 0038)
 Implementer model: sonnet
+Base: b611bcd
 Goal: on the web, chunks are generated and meshed in Web Workers, measured by a
 benchmark that runs in the browser.
 
@@ -181,11 +182,26 @@ Dependencies: none new to the workspace. `hive-jobs` takes `js-sys`, `wasm-bindg
 `wasm-bindgen-cli-support` for its tests.
 
 ## 1. feat(hive): report a frame's work and the loading time
-- Status: todo
+- Status: done
 - Changes: `hive` (`benchmark.rs`), README (the report); ARCHITECTURE.md.
 - Tests: the percentiles of `work` over given frames; a frame without `frame.work` counts as
   zero; `loaded` is absent with no job ever in flight, and is not set by the frames before
   the first job; the report's text.
+- Decisions:
+  - `work` is a public `TimeSpread` (mean, median, 95th and 99th percentile, maximum), exported
+    by `hive`; the report's own frame times are computed by it too, so there is one nearest-rank
+    rule. Their fields and values are unchanged, and no 95th percentile of the frame time was
+    added.
+  - `work` is read from each counted frame's kept timings (`frame.work`), so the run keeps
+    nothing more per frame; a frame without it is zero. `frame.work` stays in the averages.
+  - `loaded` runs from the start of the first frame the benchmark is given (the first with a
+    renderer) to the start of the first frame whose own `jobs.in_flight` is 0 after one above 0:
+    start to start, as frame times are. Frames of the skipped ticks count, since that is when a
+    world loads. A frame with no such gauge says nothing, and the first result is kept, so
+    chunks streamed later do not move it.
+  - The report's text has five `work ...` lines after the `over` line, one figure a line, then
+    `loaded: N.NN s`, in seconds as the plan's table; the line is left out when `loaded` is
+    absent, as the GPU's section is with no times.
 
 ## 2. feat(hive): run the benchmark in a browser
 - Status: todo

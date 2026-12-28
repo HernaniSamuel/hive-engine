@@ -99,7 +99,7 @@ use hive_platform::window::winit::event_loop::{ControlFlow, EventLoop};
 use hive_platform::window::{block_on, run_event_loop, show_fatal_error, spawn};
 use hive_render::{RenderError, Renderer};
 
-pub use benchmark::{Benchmark, BenchmarkReport, GpuAverage, SlowFrame, benchmark};
+pub use benchmark::{Benchmark, BenchmarkReport, GpuAverage, SlowFrame, TimeSpread, benchmark};
 pub use drawing::ChunkDrawing;
 pub use hive_render::{FrustumCulling, Wireframe};
 pub use modules::{GameStatus, ModuleUpdate};

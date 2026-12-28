@@ -124,7 +124,8 @@
 //!   and the ones beyond those by the jobs (ADR 0023). Both decode the game's
 //!   textures right after `init` and fail with the name of one that cannot be
 //!   used ([`TextureError`]). [`benchmark`](benchmark()) (desktop only) is
-//!   `run` measured: it closes by itself and returns the frame times in a
+//!   `run` measured: it closes by itself and returns the frame times, the
+//!   frames' work and the world's loading time in a
 //!   [`BenchmarkReport`]. [`run_module`] is `run` for a [`ModuleGame`]: it
 //!   takes the [`ModuleUpdate`]s of whoever builds the module and swaps it
 //!   between two ticks with its textures and sounds (ADR 0036), saying what
@@ -185,7 +186,7 @@ mod world;
 pub use client::{
     Benchmark, BenchmarkReport, ChunkDrawing, Config, FrustumCulling, GameStatus, GpuAverage,
     Image, ModuleUpdate, RunError, SaveStatus, Screenshot, ScreenshotError, Served, SlowFrame,
-    Wireframe, benchmark, run, run_module, run_served, screenshot,
+    TimeSpread, Wireframe, benchmark, run, run_module, run_served, screenshot,
 };
 pub use clock::FixedClock;
 pub use collector::InputCollector;

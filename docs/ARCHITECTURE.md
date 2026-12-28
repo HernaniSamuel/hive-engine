@@ -914,7 +914,13 @@ culling against) and the chunks drawn as `Benchmark::chunk_drawing`
 without decorations of `size` physical pixels. It closes by itself after
 `skip_ticks + ticks` ticks and returns a `BenchmarkReport` of the frames drawn
 after the skipped ticks (a frame's time is the gap to the next redraw): mean,
-median, 99th percentile, maximum, the frames over `budget`, the average per
+median, 99th percentile, maximum, the frames over `budget`, the frames' work
+(`frame.work`: what the loop did, without the wait for the next frame) as mean,
+median, 95th and 99th percentile and maximum (`TimeSpread`; a frame without it
+counts as zero), how long the world took to load (`BenchmarkReport::loaded`:
+from the start of the first frame drawn, skipped ones included, to that of the
+first with `jobs.in_flight` zero after one with a job in flight; absent if none
+had one or the run ended loading), the average per
 frame of every timing and gauge recorded (a frame without one counts as zero;
 `frame` itself is left out) and the five slowest with their tick and the timing
 metrics recorded in them. The GPU's times (`gpu.*`) are in neither of the two:
