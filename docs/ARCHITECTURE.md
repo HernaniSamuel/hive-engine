@@ -84,7 +84,9 @@ Each is defined (in code, with docs) by the milestone listed.
    (`World::share_chunk`, M7): what was given never changes, since a write to a
    shared chunk goes to a new one. A whole chunk can be taken out
    (`remove_chunk`), a change with a version of its own,
-   and `World::version` tells whether anything changed at all. A chunk of a
+   and `World::version` tells whether anything changed at all. The bytes of all
+   the chunks' block arrays are a sum kept as they change (`World::heap_bytes`,
+   M17). A chunk of a
    single block is stored as that one id (M8b): `Chunk::uniform` tells which,
    and `ChunkBlocks::compact` makes blocks written one by one take that form, as
    generation does; a write by position of another block expands it and never
@@ -746,9 +748,11 @@ the frame, every frame) and `mesh` (the time of a frame that built any), in the
 window and in screenshots alike. It also sets two gauges of memory, counting
 what the engine asked for and not what the allocator rounds it to:
 `memory.blocks_kib`, the block arrays of the world's chunks
-(`Chunk::heap_bytes`: none for a chunk stored as one block; summed again only
-when the world's version changed; the edits kept for chunks that left are not in
-it), and `memory.meshes_kib`, the capacity of the geometry it holds on the CPU.
+(`Chunk::heap_bytes`: none for a chunk stored as one block; the edits kept for
+chunks that left are not in it), and `memory.meshes_kib`, the capacity of the
+geometry it holds on the CPU. Both are sums kept as things change
+(`World::heap_bytes` in `hive-world`, and the cache's own over its entries), so
+that a frame reads them without walking the chunks.
 The mode and `remesh every frame` are the
 panel's `chunks` settings group (`ChunkSettings`, next to `render`); the group
 is the app's, not the renderer's, since what a mesher does is not the

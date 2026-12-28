@@ -506,7 +506,7 @@ impl ChunkCache {
             self.streamed.scans += 1;
         }
         let inner = world.inner();
-        self.entries.retain(|pos, _| inner.chunk(*pos).is_some());
+        self.entries.retain(|pos| inner.chunk(pos).is_some());
         self.streamed.pending.clear();
         for (pos, _) in inner.chunks() {
             self.check(world, pos);
@@ -551,7 +551,7 @@ impl ChunkCache {
     fn check(&mut self, world: &crate::WorldState, pos: ChunkPos) {
         let inner = world.inner();
         let Some(chunk) = inner.chunk(pos) else {
-            self.entries.remove(&pos);
+            self.entries.remove(pos);
             return;
         };
         if !surrounded(world, pos) {
@@ -631,18 +631,20 @@ impl ChunkCache {
         }
         self.last_version += 1;
         let drawing = self.streamed.drawing;
-        let entry = self.entries.entry(pos).or_insert_with(|| Entry {
+        let new = || Entry {
             drawing,
             seen,
             look: self.look,
             version: 0,
             geometry: Geometry::Mesh(ChunkMesh::new()),
+        };
+        self.entries.change(pos, new, |entry| {
+            entry.drawing = drawing;
+            entry.seen = seen;
+            entry.look = self.look;
+            entry.version = self.last_version;
+            entry.geometry.fill_mesh(mesher(drawing), &view);
         });
-        entry.drawing = drawing;
-        entry.seen = seen;
-        entry.look = self.look;
-        entry.version = self.last_version;
-        entry.geometry.fill_mesh(mesher(drawing), &view);
         if self.streamed.in_flight.contains(&pos) {
             self.streamed.overtaken.insert(pos);
         }
@@ -1509,6 +1511,49 @@ mod tests {
     }
 
     #[test]
+    fn the_bytes_of_the_geometry_follow_meshing_editing_drawing_and_unloading() {
+        let mut f = Fixture::new();
+        let rocks = f.rocks;
+        let ground = ground(rocks[0]);
+        let check = |f: &Fixture, step: &str| {
+            let added_up = f.cache.entries.added_up();
+            assert_eq!(f.cache.entries.heap_bytes(), added_up, "{step}");
+            added_up
+        };
+        f.load(&ground, around(0, 0, 0, 3));
+        f.update();
+        check(&f, "jobs in flight");
+        f.mesh_all();
+        let meshed = check(&f, "meshed");
+        assert!(meshed > 0);
+
+        // Blocks apart from each other: more faces, in the frame's own mesh.
+        for x in 0..8 {
+            f.world
+                .set_block(WorldPos::new(2 * x, 30, 5), rocks[1])
+                .expect("loaded");
+        }
+        assert!(f.update() > 0);
+        assert!(check(&f, "edited") > meshed);
+
+        frame_as(&mut f, ChunkDrawing::CullingMesh);
+        check(&f, "a changed drawing, its jobs in flight");
+        settle_as(&mut f, ChunkDrawing::CullingMesh);
+        check(&f, "a changed drawing");
+
+        // Some chunks leave a tick at a time, and their entries with them.
+        let entries = f.cache.entries.len();
+        f.tick(&ground, around(100, 0, 0, 3));
+        f.update();
+        assert!(f.cache.entries.len() < entries);
+        check(&f, "some unloaded");
+        f.world.finish_loading();
+        f.mesh_all();
+        check(&f, "all unloaded");
+        assert!(f.cached().iter().all(|pos| pos.x() > 90));
+    }
+
+    #[test]
     fn a_frame_records_how_many_chunks_wait_to_leave() {
         let mut f = Fixture::new();
         let ground = ground(f.rocks[0]);
@@ -2205,7 +2250,7 @@ mod tests {
             f.mesh_all();
             assert_eq!(f.mesh_of(far), &f.mesh_in_place(far), "written: {written}");
             // Gone, to be listed anew.
-            f.cache.entries.clear();
+            f.cache.entries.retain(|_| false);
         }
     }
 

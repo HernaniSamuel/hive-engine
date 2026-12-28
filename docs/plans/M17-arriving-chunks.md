@@ -355,11 +355,38 @@ Dependencies: none.
     | not slowed, after | 2.5 ms | 3.3 ms | 1.02 s |
 
 ## 6. perf(hive): keep the memory gauges as sums
-- Status: todo
+- Status: done
 - Changes: `World::heap_bytes` in `hive-world`; `client/chunks.rs`, `streamed.rs`;
   ARCHITECTURE.md.
 - Tests: after a list of writes, replacements, removals and expansions the sum equals the
   one added up chunk by chunk; the same for the cache over meshing, editing, a changed
   drawing and unloading.
+- Decisions:
+  - `World::heap_bytes` is a field that `set_blocks`, `replace_chunk` and `remove_chunk` keep,
+    the only methods that change `chunks`. A chunk given away (`share_chunk`) and then
+    replaced or removed is no longer counted, as when the chunks were walked.
+  - The cache's sum is in a new type, `Entries`: the map and the bytes of its geometry, in a
+    module of its own (`client/chunks/entries.rs`, from the review), since private fields
+    declared in `chunks` would be open to it and to `streamed`. It derefs to the map for reading and has no `DerefMut`, so that only
+    `insert`, `change`, `remove` and `retain` can change an entry, each of which keeps the
+    sum: a new place that changes one cannot forget it.
+  - `Entries::change` looks the chunk up twice, for the bytes before. It is called for the
+    meshes made in the frame and by a world built in place, which are few.
+  - The old `block_bytes` of the cache, a sum remembered by the world's version, is gone.
+  - The tests compare each sum with one added up again, after every operation. The cache has
+    one test for a world built in place (all four drawings, a chunk that leaves) and one for
+    a streamed one (jobs, meshes in the frame, a changed drawing, unloading).
+  - Measured on the development machine (Brave, RTX 3060), medians of three runs, before
+    (step 5's commit) and after, in turns. Every slowed target of "Done when" is met, and
+    the page not slowed is not above step 1's.
+
+    | | work p99 | page p99 | loaded |
+    |---|---|---|---|
+    | before | 9.3 ms | 11.7 ms | 1.24 s |
+    | after | 9.1 ms | 11.5 ms | 1.24 s |
+    | heavy, before | 11.9 ms | 16.4 ms | 3.44 s |
+    | heavy, after | 10.8 ms | 15.2 ms | 3.13 s |
+    | not slowed, before | 2.5 ms | 3.4 ms | 0.97 s |
+    | not slowed, after | 2.4 ms | 3.3 ms | 0.96 s |
 
 Every `perf` step's commit body has the slowed and the heavy slowed run before and after.
