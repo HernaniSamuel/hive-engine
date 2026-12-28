@@ -70,8 +70,13 @@ The interfaces that stay stable while implementations behind them change.
 Each is defined (in code, with docs) by the milestone listed.
 
 1. **World access** (`hive-world`, M3). `World` reads and writes blocks by
-   `WorldPos` (one at a time or in batches), `Chunk` lets a reader get a block
-   or iterate all of them; a whole chunk is written at once from a
+   `WorldPos` (one at a time or in batches), or a whole region by an order
+   (`World::fill` with a `Fill`: a box or a ball, the block to write and over
+   which blocks; M18, ADR 0045): its part in the chunks named is one change
+   with one version, and `Fill::apply` writes blocks that are in no world.
+   `Chunk` lets a reader get a block
+   or iterate all of them, or take its blocks without the versions
+   (`Chunk::content`); a whole chunk is written at once from a
    `ChunkBlocks`, the blocks without a version that other crates may fill
    (`World::replace_chunk`, M6: equal blocks are no change, and all air removes
    a chunk that has non-air blocks, while one already emptied stays). Every

@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0045, 0046
 Implementer model: sonnet
+Base: 455a0cd
 Goal: a game or mod changes a whole region with one small order through the Game API, and the result appears at once, without gaps.
 
 You see:
@@ -147,13 +148,41 @@ Native and web run the same code. Contracts: 1 (`World::fill`) and 6 (`fill`) gr
 Dependencies: none new (`criterion`, already in the workspace, for a bench in `hive-world`).
 
 ## 1. feat(world): write a shape in one change
-- Status: todo
+- Status: done
 - Changes: `hive-world`: `fill.rs`, `World::fill`, `Chunk::content` public, a bench `fill`;
   ARCHITECTURE.md (contract 1).
 - Tests: over seeded shapes and every `over`, the blocks are those a walk over every position
   gives, across chunk borders, at negative positions and at both ends of `i64`; one version for
   all, only the borders with a changed block stamped; `heap_bytes` stays the sum; a chunk
   held elsewhere is not copied when nothing changes; one covered whole takes no array.
+- Decisions:
+  - `Fill`, `Shape` and `Over` are public in `hive-world`, with the names of the Game API's,
+    and the tables of `Over` are `Vec<bool>` indexed by `BlockId::index`: a lookup is one bounds
+    check, and `hive` can build one from a list without a helper here.
+  - `hive-world` has no size limit: the constant belongs to the Game API, which refuses the
+    order (step 2). `Fill::chunks` lists every chunk, so whoever takes a shape from a game bounds
+    it first, as the docs of `Shape` say. No `u32` radius or `i64` corner overflows.
+  - The rows are written by `ChunkBlocks::write_rows` in `chunk.rs`, which takes the span of a
+    row and the rule as closures, so that the array's layout stays private to it (contract 1);
+    `fill.rs` has the geometry alone.
+  - `ChunkBlocks::rows_would_change` reads up to the first block that would change before
+    `World::fill` calls `Arc::make_mut`: a chunk held elsewhere is not copied for nothing, at the
+    cost of reading the rows before that block twice.
+  - A chunk someone else holds that is to become one block is copied and then replaced, not made
+    anew: it is rare (a job holds it), and a second path for it was not worth it.
+  - The box around the changed blocks (`ChangedBox`) is what `write_rows` gives and
+    `Chunk::stamp_changed` takes; the borders it reaches are exactly those with a changed block,
+    as `set_blocks` stamps them.
+  - A position given twice to `World::fill` is listed once, since the second write changes
+    nothing; one the shape does not touch is skipped. A chunk whose blocks do not change keeps its
+    form, array or one id: only a changed chunk is compacted.
+  - The bench's ground is `10 sin(x / 37) + 8 cos(z / 23)` around y = 0, the ball's middle at
+    (5, 0, 11), off the chunks' corners; `ball_100` is over any block and `ball_128_over` over
+    `Except(air)`. Each iteration has a new world, built and dropped outside the time. Measured
+    here: 3.6 ms and 7.1 ms (targets 5 and 10).
+  - The tests compare with a walk over every position of the chunks around each shape, one past
+    its box on every side, with their own membership rule in `i128`; the seeds are a fixed
+    `xorshift64`, so no dependency.
 
 ## 2. feat(api): give orders from games
 - Status: todo

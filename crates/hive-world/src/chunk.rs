@@ -106,6 +106,59 @@ fn decode_ids<'a>(bytes: &mut &'a [u8], count: usize) -> impl Iterator<Item = Bl
         .map(|b| BlockId::from_bits(u16::from_le_bytes([b[0], b[1]])))
 }
 
+/// The box around the blocks of a chunk that a write changed: the lowest and
+/// highest local coordinate on each axis, both in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChangedBox {
+    min: [u8; 3],
+    max: [u8; 3],
+}
+
+impl ChangedBox {
+    /// The box of the whole chunk.
+    const WHOLE: Self = Self {
+        min: [0; 3],
+        max: [CHUNK_SIZE as u8 - 1; 3],
+    };
+
+    /// Grows `changed` to hold the blocks from `from` to `to`.
+    fn grow(changed: &mut Option<Self>, from: [u8; 3], to: [u8; 3]) {
+        let held = changed.get_or_insert(Self { min: from, max: to });
+        for axis in 0..3 {
+            held.min[axis] = held.min[axis].min(from[axis]);
+            held.max[axis] = held.max[axis].max(to[axis]);
+        }
+    }
+
+    /// Whether the box reaches the border on `face`.
+    fn touches(self, face: Face) -> bool {
+        if face.is_positive() {
+            self.max[face.axis()] == Self::WHOLE.max[face.axis()]
+        } else {
+            self.min[face.axis()] == 0
+        }
+    }
+}
+
+/// The rows of a chunk along x that `row` names, as `(y, z, first x)` and where
+/// the row lies in storage. `row` gives the first and last x of a row, both in
+/// it, and `None` for a row with no block to write.
+fn rows(
+    row: impl Fn(u8, u8) -> Option<(u8, u8)>,
+) -> impl Iterator<Item = (u8, u8, u8, std::ops::RangeInclusive<usize>)> {
+    const SIDE: u8 = CHUNK_SIZE as u8;
+    let index = |x, y, z| {
+        LocalPos::new(x, y, z)
+            .expect("a row stays inside its chunk")
+            .index()
+    };
+    (0..SIDE)
+        .flat_map(|y| (0..SIDE).map(move |z| (y, z)))
+        .filter_map(move |(y, z)| {
+            row(y, z).map(|(from, to)| (y, z, from, index(from, y, z)..=index(to, y, z)))
+        })
+}
+
 /// The blocks of one chunk, a cube of [`CHUNK_SIZE`]³, on their own: no
 /// position and no version.
 ///
@@ -261,6 +314,90 @@ impl ChunkBlocks {
             tag => panic!("no encoding of blocks starts with {tag}"),
         };
         Self { storage }
+    }
+
+    /// Whether [`write_rows`](Self::write_rows), given the same, would change
+    /// a block. It reads only, so that a chunk someone else holds is not copied
+    /// for nothing.
+    pub(crate) fn rows_would_change(
+        &self,
+        id: BlockId,
+        row: impl Fn(u8, u8) -> Option<(u8, u8)>,
+        writes: impl Fn(BlockId) -> bool,
+    ) -> bool {
+        let changes = |old: BlockId| old != id && writes(old);
+        match &self.storage {
+            Storage::Uniform(old) => changes(*old) && rows(row).next().is_some(),
+            Storage::Flat(ids) => {
+                rows(row).any(|(.., range)| ids[range].iter().any(|&old| changes(old)))
+            }
+        }
+    }
+
+    /// Writes `id` over the blocks that `writes` accepts in the rows that `row`
+    /// names (see [`rows`]), and gives the box around those that changed, or
+    /// `None` if none did. `whole` says that `row` names every block, and `any`
+    /// that `writes` accepts every id: the two together need no array.
+    ///
+    /// A chunk that changed ends compact if its blocks are all equal; one that
+    /// did not keeps its form.
+    pub(crate) fn write_rows(
+        &mut self,
+        id: BlockId,
+        whole: bool,
+        any: bool,
+        row: impl Fn(u8, u8) -> Option<(u8, u8)>,
+        writes: impl Fn(BlockId) -> bool,
+    ) -> Option<ChangedBox> {
+        let changes = |old: BlockId| old != id && writes(old);
+        if let Storage::Uniform(old) = self.storage {
+            // One lookup for the whole chunk.
+            if !changes(old) || rows(&row).next().is_none() {
+                return None;
+            }
+            if whole {
+                self.storage = Storage::Uniform(id);
+                return Some(ChangedBox::WHOLE);
+            }
+            self.storage = Storage::Flat(vec![old; VOLUME].into_boxed_slice());
+        }
+        let Storage::Flat(ids) = &mut self.storage else {
+            unreachable!("a chunk of one block was expanded or returned above");
+        };
+        // With both, what is there only says what changed.
+        let replaced = whole && any;
+        let mut bounds = None;
+        for (y, z, from, range) in rows(row) {
+            let row = &mut ids[range];
+            let Some(first) = row.iter().position(|&old| changes(old)) else {
+                continue;
+            };
+            let last = row
+                .iter()
+                .rposition(|&old| changes(old))
+                .expect("there is a first");
+            // Both are below 32, the longest a row is.
+            ChangedBox::grow(
+                &mut bounds,
+                [from + first as u8, y, z],
+                [from + last as u8, y, z],
+            );
+            if !replaced {
+                for old in &mut row[first..=last] {
+                    if writes(*old) {
+                        *old = id;
+                    }
+                }
+            }
+        }
+        if bounds.is_some() {
+            if replaced {
+                self.storage = Storage::Uniform(id);
+            } else {
+                self.compact();
+            }
+        }
+        bounds
     }
 
     /// The id of every block, if the blocks are stored as one: `None` for an
@@ -484,9 +621,15 @@ impl Chunk {
         changed
     }
 
-    /// All the blocks, to compare with others.
-    pub(crate) fn content(&self) -> &ChunkBlocks {
+    /// All the blocks, without the versions: to compare with others, or to
+    /// keep apart from the world.
+    pub fn content(&self) -> &ChunkBlocks {
         &self.blocks
+    }
+
+    /// The blocks, to write. The versions are the caller's to stamp.
+    pub(crate) fn content_mut(&mut self) -> &mut ChunkBlocks {
+        &mut self.blocks
     }
 
     /// Copies `blocks` over the chunk's. The versions are the caller's to
@@ -511,6 +654,17 @@ impl Chunk {
                 0
             };
             if i32::from(at[face.axis()]) == layer {
+                self.borders[face.index() as usize] = version;
+            }
+        }
+    }
+
+    /// Stamps the chunk, and the borders that the box around the changed
+    /// blocks reaches.
+    pub(crate) fn stamp_changed(&mut self, changed: ChangedBox, version: u64) {
+        self.version = version;
+        for face in Face::ALL {
+            if changed.touches(face) {
                 self.borders[face.index() as usize] = version;
             }
         }
