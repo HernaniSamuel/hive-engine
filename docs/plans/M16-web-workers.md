@@ -251,13 +251,24 @@ Dependencies: none new to the workspace. `hive-jobs` takes `js-sys`, `wasm-bindg
     and loading.
 
 ## 3. feat(jobs): take jobs that can be sent as bytes
-- Status: todo
+- Status: done
 - Changes: `hive-jobs` (`portable.rs`, `group.rs`, `pool.rs`), the first two items of #22;
   ARCHITECTURE.md (contract 2). No worker yet.
 - Tests: a portable job gives its result on threads and inline, in order with closures; its
   panic reaches who takes the result; `finish` runs once; no byte is made on native. From
   #22: a pool starts no thread before its first job; a dropped group's queued jobs run and
   their results are thrown away.
+- Decisions:
+  - `submit_portable` is `submit` of a closure that runs the job and then `finish`, on every
+    platform for now, so the queue stays one of closures: the entry that keeps a portable job
+    apart, `set_workers` and `take_message_time` come with the workers that need them.
+  - So `Finished::time` includes `finish` where the job runs in place, and a panic in either is
+    the job's panic.
+  - "No byte is made on native" is tested by a job whose four encoding methods panic.
+  - `pool.rs` changes only by #22's first test, which reads `Workers` and so is a unit test.
+    #22's second item already had its test (7e84861,
+    `dropping_a_group_that_is_not_the_last_handle_leaves_its_queued_jobs_to_run`): kept as it is.
+    With the first one, every item of #22 is done.
 
 ## 4. feat(hive): make generation and meshing portable
 - Status: todo

@@ -254,6 +254,23 @@ mod tests {
     }
 
     #[test]
+    fn a_pool_starts_no_thread_before_its_first_job() {
+        let jobs = Jobs::new();
+        let unstarted = || matches!(*lock(&jobs.pool.workers), Workers::Unstarted(1..));
+        let mut group = jobs.group();
+        assert!(!jobs.run_one());
+        jobs.run_pending(Duration::ZERO);
+        assert_ne!(jobs.threads(), 0);
+        assert!(unstarted(), "nothing but a job starts the threads");
+
+        group.submit(|| 7);
+        assert!(
+            matches!(&*lock(&jobs.pool.workers), Workers::Started(handles) if !handles.is_empty())
+        );
+        assert_eq!(group.wait_next().map(|finished| finished.value), Some(7));
+    }
+
+    #[test]
     fn a_pool_whose_threads_cannot_start_is_inline() {
         let jobs = Jobs::with_threads(4);
         jobs.pool

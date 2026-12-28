@@ -9,6 +9,7 @@ use std::time::Duration;
 use web_time::Instant;
 
 use crate::pool::Pool;
+use crate::portable::PortableJob;
 
 /// What a job sends back: its result, or what it panicked with.
 type Outcome<T> = Result<Finished<T>, Box<dyn Any + Send>>;
@@ -63,6 +64,21 @@ impl<T: Send + 'static> JobGroup<T> {
             // Fails only if the group is gone, and then nobody wants it.
             let _ = sender.send(outcome);
         }));
+    }
+
+    /// Puts `job` at the back of the pool's queue, as [`JobGroup::submit`]
+    /// does a closure. `finish` turns its output into the group's result and
+    /// adds what need not travel with the job; it runs once, after the job.
+    ///
+    /// Every job runs in this program, so no byte of it is made. `finish` runs
+    /// with the job, its time is part of [`Finished::time`], and a panic in
+    /// either reaches whoever takes the result.
+    pub fn submit_portable<J: PortableJob>(
+        &mut self,
+        job: J,
+        finish: impl FnOnce(J::Output) -> T + Send + 'static,
+    ) {
+        self.submit(move || finish(job.run()));
     }
 
     /// How many jobs were submitted and their results not yet taken.

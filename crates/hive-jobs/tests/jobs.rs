@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hive_jobs::{JobGroup, Jobs};
+use hive_jobs::{JobGroup, Jobs, PortableJob};
 
 /// Far longer than any step of these tests: reaching it means a hang.
 const HANG: Duration = Duration::from_mins(1);
@@ -26,6 +26,34 @@ fn drain(group: &mut JobGroup<usize>) -> Vec<usize> {
         std::iter::from_fn(|| group.wait_next().map(|finished| finished.value)).collect();
     values.sort_unstable();
     values
+}
+
+/// A portable job that doubles its number, or panics with none. It runs where
+/// it was submitted, so asking it for bytes fails the test.
+struct Double(Option<usize>);
+
+impl PortableJob for Double {
+    type Output = usize;
+
+    fn run(&self) -> usize {
+        2 * self.0.expect("the portable job's own message")
+    }
+
+    fn encode(&self, _: &mut Vec<u8>) {
+        unreachable!("no byte is made on native");
+    }
+
+    fn decode(_: &[u8]) -> Self {
+        unreachable!("no byte is read on native");
+    }
+
+    fn encode_output(_: &usize, _: &mut Vec<u8>) {
+        unreachable!("no byte is made on native");
+    }
+
+    fn decode_output(_: &[u8]) -> usize {
+        unreachable!("no byte is read on native");
+    }
 }
 
 #[test]
@@ -284,4 +312,68 @@ fn a_job_that_holds_the_last_handle_drops_the_pool_without_hanging() {
     drop(jobs);
     release_tx.send(()).expect("the job is waiting or queued");
     done_rx.recv_timeout(HANG).expect("the drop returns");
+}
+
+#[test]
+fn a_portable_job_gives_its_finished_result_and_finish_runs_once() {
+    for jobs in pools() {
+        let finishes = Arc::new(AtomicUsize::new(0));
+        let mut group = jobs.group();
+        for i in 0..100 {
+            let finishes = Arc::clone(&finishes);
+            group.submit_portable(Double(Some(i)), move |doubled| {
+                finishes.fetch_add(1, Ordering::SeqCst);
+                doubled + 1
+            });
+        }
+        assert_eq!(group.in_flight(), 100);
+        assert_eq!(
+            drain(&mut group),
+            (0..100).map(|i| 2 * i + 1).collect::<Vec<_>>()
+        );
+        assert_eq!(finishes.load(Ordering::SeqCst), 100);
+    }
+}
+
+#[test]
+fn portable_jobs_and_closures_share_one_queue_oldest_first() {
+    let jobs = Jobs::inline();
+    let mut group = jobs.group();
+    group.submit(|| 1);
+    group.submit_portable(Double(Some(1)), |doubled| doubled);
+    group.submit(|| 3);
+    group.submit_portable(Double(Some(2)), |doubled| doubled);
+    for expected in [1, 2, 3, 4] {
+        assert!(jobs.run_one());
+        assert_eq!(
+            group.try_next().map(|finished| finished.value),
+            Some(expected)
+        );
+    }
+    assert!(!jobs.run_one());
+}
+
+#[test]
+fn a_panic_of_a_portable_job_or_of_its_finish_reaches_whoever_takes_the_result() {
+    for jobs in pools() {
+        let mut group = jobs.group::<usize>();
+        group.submit_portable(Double(None), |_| unreachable!("the job panicked"));
+        let payload = panic::catch_unwind(AssertUnwindSafe(|| group.wait_next()))
+            .expect_err("wait_next resumes the job's panic");
+        // `expect` panics with a `&str` or a `String`, as the compiler likes.
+        let message = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied());
+        assert_eq!(message, Some("the portable job's own message"));
+
+        group.submit_portable(Double(Some(1)), |_| panic!("finish's own message"));
+        let payload = panic::catch_unwind(AssertUnwindSafe(|| group.wait_next()))
+            .expect_err("wait_next resumes finish's panic");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"finish's own message")
+        );
+        assert_eq!(group.in_flight(), 0);
+    }
 }

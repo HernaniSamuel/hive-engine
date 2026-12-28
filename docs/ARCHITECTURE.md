@@ -97,7 +97,12 @@ Each is defined (in code, with docs) by the milestone listed.
    cloneable handle to a first-in, first-out queue; each system submits through
    a `JobGroup<T>` of its own and takes each result with the time its job took.
    There are no priorities and no cancelling, and a job is pure and short,
-   about 1 ms at most (ADR 0020).
+   about 1 ms at most (ADR 0020). A job may also be data, a `PortableJob`,
+   which turns itself and its output into bytes and back so that it can run
+   in another copy of the program (ADR 0043). A group takes it with
+   `submit_portable` and a `finish`, which adds to the output what need not
+   travel. No such copy exists yet: it runs as a closure does, `finish` after
+   it, and no byte is made.
 3. **Render graph** (`hive-render`, phase 3; a fixed pass list until then).
    Every visual feature is a pass that declares what it reads and writes. A
    feature can be turned off, replaced or measured on its own.

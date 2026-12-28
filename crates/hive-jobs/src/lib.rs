@@ -15,6 +15,10 @@
 //! - [`JobGroup`]: each system has its own. It submits closures that return a
 //!   `T` and hands each result back, with the time its job took
 //!   ([`Finished`]).
+//! - [`PortableJob`]: a job that is data, which turns itself and its output
+//!   into bytes and back, so that it can run in another copy of the program
+//!   (ADR 0043). A group takes it with [`JobGroup::submit_portable`]. There is
+//!   no such copy yet: it runs as a closure does, and no byte is made.
 //!
 //! # What it deliberately does not do
 //!
@@ -41,6 +45,8 @@
 
 mod group;
 mod pool;
+mod portable;
 
 pub use group::{Finished, JobGroup};
 pub use pool::Jobs;
+pub use portable::PortableJob;
