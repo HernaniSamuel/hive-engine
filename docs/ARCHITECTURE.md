@@ -22,7 +22,7 @@ A crate is created by the milestone that first needs it, not before.
 | Layer | Crate | Owns | Status |
 |---|---|---|---|
 | 0 Foundation | `hive-diagnostics` | metric names, the stopwatch, per-frame statistics, settings types | skeleton |
-| 0 Foundation | `hive-jobs` | background work on threads (native) or time-sliced (web) | skeleton |
+| 0 Foundation | `hive-jobs` | background work on threads (native), in Web Workers and time slices (web) | skeleton |
 | 0 Foundation | `hive-module` | compiling and running WebAssembly modules that exchange bytes with the engine, with wasmtime on native and the browser's own engine on the web | skeleton |
 | 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | skeleton |
 | 1 Data | `hive-assets` | decoding textures, their mip levels and texture arrays, and sounds; block models later | skeleton |
@@ -96,7 +96,8 @@ Each is defined (in code, with docs) by the milestone listed.
    palette → octree) freely.
 2. **Jobs** (`hive-jobs`, M7). Heavy work (generation, meshing, light
    propagation) is submitted as jobs. Systems never spawn threads, so the same
-   code runs on native (thread pool) and web (time-sliced). `Jobs` is a
+   code runs on native (thread pool) and web (Web Workers and time slices).
+   `Jobs` is a
    cloneable handle to a first-in, first-out queue; each system submits through
    a `JobGroup<T>` of its own and takes each result with the time its job took.
    There are no priorities and no cancelling, and a job is pure and short,
@@ -104,8 +105,21 @@ Each is defined (in code, with docs) by the milestone listed.
    which turns itself and its output into bytes and back so that it can run
    in another copy of the program (ADR 0043). A group takes it with
    `submit_portable` and a `finish`, which adds to the output what need not
-   travel. No such copy exists yet: it runs as a closure does, `finish` after
-   it, and no byte is made. `hive`'s generation and meshing are such jobs
+   travel. On native, and in a pool of `Jobs::inline`, it runs as a closure
+   does, `finish` after it, and no byte is made. In a pool of `Jobs::new` on
+   the web it runs in a Web Worker: a second instance of the page's own
+   program, with imports that throw, started by a script embedded in
+   `hive-jobs` (`web.rs`, `worker.js`). The first such job makes the workers
+   (the logical processors less 2, between 1 and 4); `run_pending` sends them
+   up to 16 jobs each, in one buffer a message, and runs on the page's thread
+   what none will take: closures, or every job while no worker is ready or
+   after `set_workers(false)`. `finish` runs on the page. `Jobs::threads` is
+   the workers taking jobs, and `take_message_time` what receiving their
+   answers cost the page's thread. Workers are never required: one that cannot
+   start or fails is dropped and its jobs return to the queue, `wait_next`
+   runs here what they hold, and a job that panics in one panics the page,
+   with its message, when its result is taken. `hive`'s generation and
+   meshing are such jobs
    (`GenerateChunk` in `streaming.rs`, `MeshChunk` in
    `client/chunks/streamed.rs`); the encodings lie with the data they read
    (`hive-world`, `WorldGenDef` in `hive-worldgen`, `ChunkSnapshot` and
@@ -306,6 +320,13 @@ desktop's, with the command line and cargo, or the page's. The other is for test
 only: the example that plays the sandbox's module in Node (`play_module` of
 `sandbox-game`) is empty on native, and its `wasm-bindgen` is a `wasm32` dev
 dependency.
+
+On the web `hive-jobs` runs jobs that are data in Web Workers (contract 2),
+which need no shared memory and no header from the server. Code such a job runs
+must not call the browser (no clock, no log, no `web-sys`). What only the
+browser runs of `hive-jobs` is tested in Node: `tests/web.rs` builds
+`examples/job_cases.rs` and dresses Node's worker threads as the browser's
+`Worker`, so that the real `worker.js` runs.
 
 ### Saves
 
@@ -520,7 +541,8 @@ replaced; a write to one of them belongs to the old terrain, and asking for that
 definition again brings its edits back. A request is refused, leaving the previous
 one, when it names an unknown block or its radius is above 16 (`StreamError`). A
 world that never calls `stream` is loaded everywhere. `Runner::run_jobs` runs
-the jobs where there are no threads (the window calls it each frame) and
+the jobs where there are no threads (the window calls it each frame), on the
+web after sending the workers those that can leave, and
 `Runner::finish_loading` waits for all of them (screenshots, tests). The client
 shows the gauge `worldgen.chunks`, the chunks of the results taken in the frame,
 once there are any, and the timing `worldgen`, the time their jobs ran (not time
@@ -689,7 +711,9 @@ in the frames that did. In both ways `chunks` is
 the time the cache's update took, and in the streamed one the gauge
 `jobs.in_flight` counts the generation and meshing jobs not yet taken. The
 window then runs `Runner::run_jobs` for 4 ms, the timing `jobs`, which does
-something only without threads.
+something only without threads. The web workers' answers arrive between
+frames; what receiving them took is the timing `jobs.messages` of the next
+frame, in those that had any, and in no other timing.
 The version it hands the renderer is its own counter's, taken at each build, so
 an origin never gets one twice. It records `mesh.chunks` (the chunks built in
 the frame, every frame) and `mesh` (the time of a frame that built any), in the
@@ -915,7 +939,7 @@ with a dot on those that hold edits and an outline on the centre's. The panel
 reads it while it runs, so its cost counts in `ui`. The loop
 records its own metrics (`frame`,
 `frame.work`, `sim`, `sim.ticks`, `worldgen.chunks`, `worldgen`, `chunks`,
-`jobs`, `jobs.in_flight`, `present`, `ui`, `render`, `save`)
+`jobs`, `jobs.in_flight`, `jobs.messages`, `present`, `ui`, `render`, `save`)
 with `hive_diagnostics::Metrics`, and a screenshot records its ticks the same
 way.
 
@@ -1055,7 +1079,8 @@ run their tests under Miri.
   crate reports its time per frame (contract 5).
 - `hive_jobs::Jobs` (`crates/hive-jobs/src/pool.rs`): the pool that runs
   background work, and its `JobGroup` (`group.rs`), through which a system
-  submits jobs and takes their results (contract 2).
+  submits jobs and takes their results (contract 2). `web.rs` beside them,
+  with `worker.js`, is the web's workers (ADR 0043).
 - `hive_persistence::Save` (`crates/hive-persistence/src/save.rs`): a world's
   edits in memory and the files it writes and opens; the format is in the
   crate's docs, and `cargo bench -p hive-persistence` times it.

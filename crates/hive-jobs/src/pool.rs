@@ -10,9 +10,30 @@ use std::time::Duration;
 use web_time::Instant;
 
 use crate::group::JobGroup;
+#[cfg(target_arch = "wasm32")]
+use crate::web::{Movable, Web};
 
-/// A queued job: the closure with the sending of its result already in it.
+/// A closure with the sending of its result already in it.
 pub(crate) type Job = Box<dyn FnOnce() + Send>;
+
+/// A queued job.
+pub(crate) enum Entry {
+    Closure(Job),
+    /// A portable job of a pool with Web Workers, which can leave this thread.
+    #[cfg(target_arch = "wasm32")]
+    Portable(Box<dyn Movable>),
+}
+
+impl Entry {
+    /// Runs the job on this thread.
+    fn run(self) {
+        match self {
+            Self::Closure(job) => job(),
+            #[cfg(target_arch = "wasm32")]
+            Self::Portable(job) => job.run(),
+        }
+    }
+}
 
 /// The most worker threads a pool starts (ADR 0020).
 const MAX_THREADS: usize = 8;
@@ -32,15 +53,27 @@ pub struct Jobs {
 
 impl Jobs {
     /// A pool with worker threads: the machine's logical processors less 2,
-    /// between 1 and 8, started with the first job. On the web it is inline,
-    /// as it is from the first job on if no thread can start.
+    /// between 1 and 8, started with the first job. If no thread can start it
+    /// is inline from the first job on.
+    ///
+    /// On the web it has no thread, and Web Workers for the portable jobs (ADR
+    /// 0043): the logical processors the browser tells less 2, between 1 and
+    /// 4, made by the first of them. Closures run on the page's thread, as
+    /// portable jobs do until a worker is ready and where none starts.
     pub fn new() -> Self {
         let threads = if cfg!(target_arch = "wasm32") {
             0
         } else {
-            worker_count(thread::available_parallelism().map_or(1, usize::from))
+            let processors = thread::available_parallelism().map_or(1, usize::from);
+            worker_count(processors, MAX_THREADS)
         };
-        Self::with_threads(threads)
+        #[cfg_attr(not(target_arch = "wasm32"), expect(unused_mut))]
+        let mut pool = Pool::with_threads(threads);
+        #[cfg(target_arch = "wasm32")]
+        {
+            pool.web = Some(Web::new());
+        }
+        Self::from_pool(pool)
     }
 
     /// A pool that never starts a thread: its jobs run only when
@@ -51,22 +84,31 @@ impl Jobs {
     }
 
     fn with_threads(threads: usize) -> Self {
-        Self {
-            pool: Arc::new(Pool {
-                shared: Arc::new(Shared::default()),
-                workers: Mutex::new(Workers::Unstarted(threads)),
-            }),
-        }
+        Self::from_pool(Pool::with_threads(threads))
+    }
+
+    fn from_pool(pool: Pool) -> Self {
+        // In a browser a pool holds JavaScript's values and stays on its one
+        // thread, where an `Rc` would do; native needs the `Arc`.
+        #[cfg_attr(target_arch = "wasm32", expect(clippy::arc_with_non_send_sync))]
+        let pool = Arc::new(pool);
+        Self { pool }
     }
 
     /// The number of worker threads, 0 when inline. Before the first job it is
     /// the number that job will try to start.
+    ///
+    /// On the web it is the workers that take jobs: those ready, so 0 before
+    /// and just after the first portable job, and 0 while they are off.
     pub fn threads(&self) -> usize {
         self.pool.threads()
     }
 
     /// Runs the oldest queued job on this thread. `false` if none is queued, or
     /// if the pool has threads, which run the jobs themselves.
+    ///
+    /// On the web, while workers take jobs, it is the oldest closure: the
+    /// portable jobs are theirs.
     pub fn run_one(&self) -> bool {
         self.pool.run_one()
     }
@@ -74,13 +116,43 @@ impl Jobs {
     /// Calls [`Jobs::run_one`] until `budget` is spent or it returns `false`.
     /// It runs at least one job if any is queued, and starts none once the
     /// budget is spent; the last one may end past it.
+    ///
+    /// On the web it first sends the queued portable jobs to the ready
+    /// workers, as many as they take.
     pub fn run_pending(&self, budget: Duration) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(web) = self.pool.web() {
+            web.send(self.pool.queue());
+        }
         let start = Instant::now();
         while self.run_one() {
             if start.elapsed() >= budget {
                 break;
             }
         }
+    }
+
+    /// On the web, whether the workers take jobs; they do until this says
+    /// otherwise. Turned off, they are kept with their memory, what they were
+    /// sent still arrives, and the jobs queued run on this thread. Nothing on
+    /// native, nor in a pool of [`Jobs::inline`].
+    #[cfg_attr(not(target_arch = "wasm32"), expect(unused_variables))]
+    pub fn set_workers(&self, on: bool) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(web) = self.pool.web() {
+            web.set_on(on);
+        }
+    }
+
+    /// The time this thread spent receiving the workers' answers, and sending
+    /// them more, since the last call. It is spent between frames, outside any
+    /// timing of the caller's. Zero on native.
+    pub fn take_message_time(&self) -> Duration {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(web) = self.pool.web() {
+            return web.take_message_time();
+        }
+        Duration::ZERO
     }
 
     /// A new group, through which one system submits jobs that return a `T` and
@@ -97,11 +169,10 @@ impl Default for Jobs {
     }
 }
 
-/// The worker threads for a machine with `processors` logical processors.
-fn worker_count(processors: usize) -> usize {
-    processors
-        .saturating_sub(SPARE_PROCESSORS)
-        .clamp(1, MAX_THREADS)
+/// The workers, at most `most`, for a machine with `processors` logical
+/// processors.
+pub(crate) fn worker_count(processors: usize, most: usize) -> usize {
+    processors.saturating_sub(SPARE_PROCESSORS).clamp(1, most)
 }
 
 /// What the handles share. The workers hold only [`Shared`], so the last handle
@@ -109,6 +180,9 @@ fn worker_count(processors: usize) -> usize {
 pub(crate) struct Pool {
     shared: Arc<Shared>,
     workers: Mutex<Workers>,
+    /// The Web Workers, of a pool made by [`Jobs::new`] on the web.
+    #[cfg(target_arch = "wasm32")]
+    web: Option<Web>,
 }
 
 /// What the handles and the workers share.
@@ -120,10 +194,53 @@ struct Shared {
 }
 
 #[derive(Default)]
-struct Queue {
-    jobs: VecDeque<Job>,
+pub(crate) struct Queue {
+    jobs: VecDeque<Entry>,
     /// Set when the pool is dropped: the workers leave.
     closed: bool,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Queue {
+    /// How many portable jobs are queued.
+    pub(crate) fn portables(&self) -> usize {
+        let portable = |entry: &&Entry| matches!(entry, Entry::Portable(_));
+        self.jobs.iter().filter(portable).count()
+    }
+
+    /// Takes the `count` oldest portable jobs, or all if there are fewer,
+    /// leaving the closures in their order.
+    pub(crate) fn take_portables(&mut self, count: usize) -> Vec<Box<dyn Movable>> {
+        let mut taken = Vec::with_capacity(count);
+        let mut left = VecDeque::new();
+        while taken.len() < count {
+            match self.jobs.pop_front() {
+                Some(Entry::Portable(job)) => taken.push(job),
+                Some(closure) => left.push_back(closure),
+                None => break,
+            }
+        }
+        left.append(&mut self.jobs);
+        self.jobs = left;
+        taken
+    }
+
+    /// Puts jobs that a worker did not run back at the front, oldest first.
+    pub(crate) fn put_back(
+        &mut self,
+        jobs: impl IntoIterator<Item = Box<dyn Movable>, IntoIter: DoubleEndedIterator>,
+    ) {
+        for job in jobs.into_iter().rev() {
+            self.jobs.push_front(Entry::Portable(job));
+        }
+    }
+
+    /// Takes the oldest closure.
+    fn take_closure(&mut self) -> Option<Entry> {
+        let closure = |entry: &Entry| matches!(entry, Entry::Closure(_));
+        let index = self.jobs.iter().position(closure)?;
+        self.jobs.remove(index)
+    }
 }
 
 /// The threads of a pool. Inline is none, planned or started.
@@ -134,28 +251,91 @@ enum Workers {
 }
 
 impl Pool {
+    fn with_threads(threads: usize) -> Self {
+        Self {
+            shared: Arc::new(Shared::default()),
+            workers: Mutex::new(Workers::Unstarted(threads)),
+            #[cfg(target_arch = "wasm32")]
+            web: None,
+        }
+    }
+
     pub(crate) fn push(&self, job: Job) {
         self.start(spawn_thread);
-        lock(&self.shared.queue).jobs.push_back(job);
+        lock(&self.shared.queue).jobs.push_back(Entry::Closure(job));
         self.shared.wake.notify_one();
     }
 
+    /// Queues a job that can leave for a Web Worker, making the workers if it
+    /// is the first. Only for a pool that [`Pool::web`] gives workers.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn push_portable(self: &Arc<Self>, job: Box<dyn Movable>) {
+        if let Some(web) = &self.web {
+            web.start(self);
+        }
+        lock(&self.shared.queue)
+            .jobs
+            .push_back(Entry::Portable(job));
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn web(&self) -> Option<&Web> {
+        self.web.as_ref()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn queue(&self) -> &Mutex<Queue> {
+        &self.shared.queue
+    }
+
     pub(crate) fn run_one(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
         if self.threads() != 0 {
             return false;
         }
-        // Taken in its own statement, so the job runs with the queue unlocked.
-        let job = lock(&self.shared.queue).jobs.pop_front();
-        match job {
-            Some(job) => {
-                job();
+        // Taken in a statement of its own, so the job runs with the queue
+        // unlocked.
+        let entry = self.next_here();
+        match entry {
+            Some(entry) => {
+                entry.run();
                 true
             }
             None => false,
         }
     }
 
+    /// The oldest queued job that is to run on this thread.
+    fn next_here(&self) -> Option<Entry> {
+        let mut queue = lock(&self.shared.queue);
+        #[cfg(target_arch = "wasm32")]
+        if self.web.as_ref().is_some_and(|web| web.taking() > 0) {
+            return queue.take_closure();
+        }
+        queue.jobs.pop_front()
+    }
+
+    /// Runs a job for [`JobGroup::wait_next`], which cannot wait for a
+    /// worker's message: on the web, first those sent, oldest first, then those
+    /// queued, workers or not. Elsewhere [`Pool::run_one`].
+    pub(crate) fn run_one_for_wait(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(web) = &self.web {
+            if let Some(job) = web.take_oldest_sent() {
+                job.run();
+                return true;
+            }
+            let entry = lock(&self.shared.queue).jobs.pop_front();
+            return entry.map(Entry::run).is_some();
+        }
+        self.run_one()
+    }
+
     fn threads(&self) -> usize {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(web) = &self.web {
+            return web.taking();
+        }
         match &*lock(&self.workers) {
             Workers::Unstarted(threads) => *threads,
             Workers::Started(handles) => handles.len(),
@@ -232,13 +412,13 @@ fn work(shared: &Shared) {
                     .unwrap_or_else(PoisonError::into_inner);
             }
         };
-        job();
+        job.run();
     }
 }
 
 /// Locks `mutex`. No job runs under a lock of this crate, so a poisoned one
 /// still holds consistent data.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -249,7 +429,11 @@ mod tests {
     #[test]
     fn the_worker_count_leaves_two_processors_and_stays_from_one_to_eight() {
         for (processors, expected) in [(1, 1), (2, 1), (3, 1), (4, 2), (10, 8), (64, 8)] {
-            assert_eq!(worker_count(processors), expected, "{processors}");
+            assert_eq!(
+                worker_count(processors, MAX_THREADS),
+                expected,
+                "{processors}"
+            );
         }
     }
 

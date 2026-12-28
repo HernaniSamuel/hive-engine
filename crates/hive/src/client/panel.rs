@@ -58,6 +58,12 @@ pub(super) const MEMORY_MESHES_KIB: Metric = Metric::new("memory.meshes_kib");
 /// workers.
 pub(super) const JOBS: Metric = Metric::new("jobs");
 
+/// A timing: what receiving the web workers' answers cost this thread between
+/// the frame before and this one, in the frames that had any
+/// (`Jobs::take_message_time`). It is in no other timing, `frame.work`
+/// included.
+pub(super) const JOBS_MESSAGES: Metric = Metric::new("jobs.messages");
+
 /// A timing: the meshing of edited chunks of a streamed world on this thread
 /// (ADR 0023), in the frames that did any. The jobs' time is `mesh`.
 pub(super) const MESH_EDITS: Metric = Metric::new("mesh.edits");

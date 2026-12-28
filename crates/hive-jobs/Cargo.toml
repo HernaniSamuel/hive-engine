@@ -1,6 +1,6 @@
 [package]
 name = "hive-jobs"
-description = "HIVE foundation layer: background jobs on threads, or time-sliced on the web"
+description = "HIVE foundation layer: background jobs on threads, or Web Workers or time slices on the web"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,3 +10,17 @@ workspace = true
 
 [dependencies]
 web-time.workspace = true
+
+# Web Workers (ADR 0043).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+web-sys.workspace = true
+
+# `tests/web.rs` runs `examples/job_cases.rs` in Node.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+wasm-bindgen-cli-support.workspace = true
+
+[[example]]
+name = "job_cases"
+crate-type = ["cdylib"]

@@ -320,7 +320,7 @@ Dependencies: none new to the workspace. `hive-jobs` takes `js-sys`, `wasm-bindg
     percentiles that much.
 
 ## 5. feat(jobs): run portable jobs in web workers
-- Status: todo
+- Status: done
 - Changes: `hive-jobs` (`web.rs`, `worker.js`, `group.rs`, `examples/job_cases.rs`, `tests/`),
   `Cargo.toml`, `scripts/node_example.rs` (awaits what the export returns, prints a last line
   once it is done and fails without that line, so a case that never ends is no pass; and runs an
@@ -337,6 +337,49 @@ Dependencies: none new to the workspace. `hive-jobs` takes `js-sys`, `wasm-bindg
   a job that panics, whose message Node prints (the example installs a panic hook, as a page
   does).
 - Benchmark: the four cases, against step 2's.
+- Decisions:
+  - The queue holds an `Entry`: a closure, or, on `wasm32` only, a `Movable` (in `web.rs`): the
+    job, its `finish` and its sender behind one trait object. So `web.rs` holds all that knows
+    the job's type, and native compiles the queue of closures it had.
+  - The workers are a `RefCell` in the `Pool` (`Option<Web>`, set by `Jobs::new`), which makes a
+    pool `!Send` in a browser; nothing needs it to be. No borrow is held while a job or a
+    `finish` runs.
+  - A pool with workers queues every portable job, also when none could be made: `run_one`
+    runs them. `wait_next` goes through `Pool::run_one_for_wait`.
+  - A worker lost for any reason, after `ready` too, or because the browser refused a message,
+    is dropped and its jobs return to the front of the queue. None is made in its place.
+  - The error callback calls `preventDefault`, so that a refused worker is not reported as an
+    error of the page's, which the benchmark script would fail on; that is what the
+    `ErrorEvent` feature is for. Nothing of the event is read: a refusal is a plain `Event`.
+  - The script's `blob:` address is kept while the pool lives and revoked with it, not after
+    `new Worker`, since a worker loads it later.
+  - `hardwareConcurrency` is read from the global object's `navigator` through `js_sys`, which
+    Node has as a page does, and needs no `web-sys` feature. Missing, it is 1.
+  - `worker_count` of native is shared, with the most as an argument.
+  - `hive_job_run` is `unsafe extern "C"` with a `# Safety` section, as its number is the
+    caller's duty. The job's input and output are taken out of their `thread_local`s while it
+    runs, so the panic hook can write the message into the output.
+  - A message's `panic` is the field that says the worker's instance stopped: the job after the
+    answered ones is the one that panicked, and gets the text.
+  - `node_example`: `Example` gains `prelude`, the script Node requires first (the shim);
+    `run_failing` is the run that must fail; each export has a JavaScript directory of its own,
+    since the two tests run at once. The other two crates that include it say `prelude: None`.
+  - The example has no `wasm-bindgen-futures`, which the plan does not list: its exports return
+    a `Promise` over a few lines that poll the future on each turn of `setTimeout`, and a case
+    fails after 30 s of waiting. The shim ends Node after 120 s with a worker still running.
+  - Besides the step's cases: a worker lost after it was sent jobs, and the jobs behind a
+    panicked one coming back to run here. From the review: a refused message (the shim's
+    `postMessage` throws), whose jobs must run here all and in order, and a trap with no
+    message (`unreachable` after another job of the message), whose text the page's panic
+    must carry.
+  - `jobs.messages` is recorded by `record_message_time` in `debug.rs`, beside
+    `record_worldgen_time` and tested as it is; `app.rs` calls it from `begin_frame`, a function
+    of its own because `redraw` was at clippy's line limit.
+  - The four cases, headless Brave, development machine, medians of three runs each taken in
+    turns, 4 workers, against step 2's (in its commit), work p95 / page mean / loaded: as is
+    4.2 / 0.78 / 1.06 to 1.0 / 0.64 / 1.07 s; slowed 9.3 / 3.36 / 3.93 to 4.0 / 2.65 / 1.25 s;
+    heavy 5.6 / 1.41 / 2.73 to 2.3 / 1.13 / 2.42 s; heavy and slowed 12.3 / 7.12 / 8.80 to 9.9 /
+    4.58 / 3.01 s. Work p99: 6.4 to 2.4, 14.6 to 11.5, 8.7 to 4.6 and 22.7 to 22.4 ms.
 
 ## 6. feat(hive): show and switch the web's workers
 - Status: todo

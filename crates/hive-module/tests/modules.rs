@@ -39,6 +39,7 @@ fn the_cases_pass_in_node() {
         name: "wasm_cases",
         export: "run",
         release: false,
+        prelude: None,
         files: &[],
     };
     let output = node_example::run(&cases_example, env!("CARGO_TARGET_TMPDIR").as_ref());

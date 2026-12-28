@@ -44,8 +44,8 @@ headless() {
 # a game module alone compiles: an example is not among the targets clippy takes
 # by default, so the fixture that exports it is named, and so is the feature that
 # makes the sandbox's game a module, and the examples that run in Node: the
-# meshers from bytes, the cases of `hive-module` and the engine playing the
-# sandbox's module.
+# meshers from bytes, the cases of `hive-jobs` and of `hive-module` and the
+# engine playing the sandbox's module.
 clippy_wasm() {
     cargo clippy --workspace --target wasm32-unknown-unknown -- -D warnings || return $?
     cargo clippy -p hive-api --example module_fixture --target wasm32-unknown-unknown \
@@ -53,6 +53,8 @@ clippy_wasm() {
     cargo clippy -p sandbox-game --features module --target wasm32-unknown-unknown \
         -- -D warnings || return $?
     cargo clippy -p hive-mesh --example mesh_cases --target wasm32-unknown-unknown \
+        -- -D warnings || return $?
+    cargo clippy -p hive-jobs --example job_cases --target wasm32-unknown-unknown \
         -- -D warnings || return $?
     cargo clippy -p hive-module --example wasm_cases --target wasm32-unknown-unknown \
         -- -D warnings || return $?

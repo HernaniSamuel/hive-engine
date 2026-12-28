@@ -205,6 +205,18 @@ fn wait_next_ends_when_nothing_is_in_flight() {
 }
 
 #[test]
+fn the_webs_switch_and_message_time_are_nothing_on_native() {
+    let jobs = Jobs::new();
+    let threads = jobs.threads();
+    jobs.set_workers(false);
+    assert_eq!(jobs.threads(), threads);
+    let mut group = jobs.group();
+    group.submit(|| 1);
+    assert_eq!(drain(&mut group), [1]);
+    assert_eq!(jobs.take_message_time(), Duration::ZERO);
+}
+
+#[test]
 fn dropping_a_threaded_pool_drops_the_queued_jobs_and_waits_for_the_running_ones() {
     let jobs = Jobs::new();
     let threads = jobs.threads();

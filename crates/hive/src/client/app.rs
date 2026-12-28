@@ -59,7 +59,7 @@ use super::capture::{CursorCapture, Grab, hidden_from_egui};
 use super::chunks::ChunkCache;
 use super::debug::{
     DebugPanel, Failed, FrameTimer, PanelFrame, Shown, is_toggle_key, key_to_egui, key_to_game,
-    mouse_to_game, record_chunks_generated, record_worldgen_time,
+    mouse_to_game, record_chunks_generated, record_message_time, record_worldgen_time,
 };
 use super::drawing::ChunkSettings;
 use super::history::FrameSettings;
@@ -527,6 +527,14 @@ impl<P: Program> App<P> {
         }
     }
 
+    /// Opens the metrics' frame that starts at `now`.
+    fn begin_frame(&mut self, now: Instant) {
+        self.timer.begin(&mut self.metrics, now);
+        // The workers' messages arrive between frames, so their time is that
+        // of the frame after them.
+        record_message_time(&mut self.metrics, self.runner.jobs().take_message_time());
+    }
+
     /// Runs the ticks that `elapsed` owes, measures them and returns how
     /// many there were.
     fn tick(&mut self, elapsed: Duration) -> u32 {
@@ -610,7 +618,7 @@ impl<P: Program> App<P> {
             now.saturating_duration_since(self.last_frame)
         };
         self.last_frame = now;
-        self.timer.begin(&mut self.metrics, now);
+        self.begin_frame(now);
         // Before the frame is drawn, so a saved file shows in this one. The
         // cost (reading it, then building the pipeline or decoding and
         // uploading the textures) lands in this frame's time, which can
@@ -700,7 +708,8 @@ impl<P: Program> App<P> {
             }
         }
         // After the drawing, so that the frame's own work comes first. Only a
-        // pool without threads, the web's, does anything here.
+        // pool without threads, the web's, does anything here: it sends jobs
+        // to its workers and runs those they do not take.
         let stopwatch = Stopwatch::start();
         self.runner.run_jobs(JOBS_BUDGET);
         self.metrics.record(JOBS, stopwatch.elapsed());
