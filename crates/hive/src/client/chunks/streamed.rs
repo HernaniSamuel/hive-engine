@@ -37,7 +37,7 @@ use std::time::Duration;
 use hive_diagnostics::{Metrics, Stopwatch};
 use hive_jobs::{Finished, JobGroup, Jobs};
 use hive_mesh::{
-    BinaryGreedyMesher, ChunkMesh, ChunkSnapshot, ChunkView, MESH, MESH_CHUNKS, MeshVertex, Mesher,
+    BinaryGreedyMesher, ChunkMesh, ChunkSnapshot, ChunkView, MESH, MESH_CHUNKS, MeshQuad, Mesher,
 };
 use hive_world::{ChunkPos, Face};
 
@@ -45,10 +45,14 @@ use super::{ChunkCache, Entry, Geometry, SeenVersions, seen_versions};
 use crate::client::drawing::ChunkDrawing;
 use crate::client::panel::{JOBS_IN_FLIGHT, MESH_EDITS};
 
-/// The bytes of mesh a frame takes, after which the rest wait for the next:
-/// about 18 average chunks and 3 ms of uploading at view distance 12, where
-/// the recorded flight needs about 1 MB a frame (the M7 plan's prototype). The
-/// last mesh taken may pass it, so a frame takes at least one.
+/// The bytes of mesh a frame takes, after which the rest wait for the next.
+/// The last mesh taken may pass it, so a frame takes at least one.
+///
+/// It is some 393 000 faces at 8 bytes a face (ADR 0042). At 152 bytes a face
+/// it held about 18 average chunks (view distance 12), so it now holds over
+/// 340: more than the [`MAX_MESHING`] results that can wait, which are the
+/// limit, and this one only stops extreme meshes. The recorded flight needed
+/// about 1 MB a frame at 152 bytes a face (the M7 plan's prototype).
 pub(super) const UPLOAD_BYTES_PER_FRAME: usize = 3 << 20;
 
 /// The meshing jobs in flight, at most, one per chunk; a result waiting to be
@@ -155,7 +159,7 @@ struct Taken {
 
 /// The bytes the renderer uploads for `mesh`.
 fn upload_bytes(mesh: &ChunkMesh) -> usize {
-    mesh.vertices.len() * size_of::<MeshVertex>() + mesh.indices.len() * size_of::<u32>()
+    mesh.quads.len() * size_of::<MeshQuad>()
 }
 
 /// The chunk beside `pos` across `face`, or `None` past the edge of the world.
@@ -571,7 +575,7 @@ impl ChunkCache {
 #[cfg(test)]
 mod tests {
     use hive_diagnostics::Instant;
-    use hive_mesh::{BlockTable, CullingMesher};
+    use hive_mesh::{BlockTable, CullingMesher, FaceLook, NO_TEXTURE};
     use hive_render::{ChunkGeometry, SceneChunk};
     use hive_world::{BlockProperties, RegistryBuilder};
 
@@ -997,10 +1001,12 @@ mod tests {
         assert_eq!(frame(&mut f), 1);
         let mesh = f.mesh_of(chunk(0, 0, 0));
         assert_eq!(mesh, &f.mesh_in_place(chunk(0, 0, 0)));
+        // As the mesh holds it (ADR 0042).
+        let color = FaceLook::new([0.25; 3], NO_TEXTURE).color();
         assert!(
-            mesh.vertices
+            mesh.quads
                 .iter()
-                .any(|vertex| vertex.color.map(f32::to_bits) == [0.25_f32.to_bits(); 3]),
+                .any(|quad| quad.look().color().map(f32::to_bits) == color.map(f32::to_bits)),
             "the new block is drawn in its color"
         );
     }
@@ -1323,7 +1329,8 @@ mod tests {
         assert_eq!(gauge(&metrics, MESH_CHUNKS), Some(built));
         assert!(metrics.timing(MESH).is_some());
         assert_eq!(gauge(&metrics, JOBS_IN_FLIGHT), Some(0));
-        // The ground is a chunk of one block here and there, and meshes.
+        // `ground` has its surface inside the chunks of height 0, some of which
+        // the area holds, so a mesh has faces and the gauge is above 0.
         assert!(gauge(&metrics, MEMORY_MESHES_KIB) > Some(0));
         let arrays = f.world.inner().chunks().map(|(_, c)| c.heap_bytes());
         let blocks = arrays.sum::<usize>().div_ceil(1024) as u64;

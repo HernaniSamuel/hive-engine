@@ -29,16 +29,17 @@ pub const RENDER_SUBMIT: Metric = Metric::new("render.submit");
 pub const RENDER_CHUNK_UPLOADS: Metric = Metric::new("render.chunk_uploads");
 
 /// A gauge: the triangles the scene pass's fill draws in the frame: 12 for
-/// each cube, loose or in a chunk drawn, plus a third of the indices of each
-/// chunk mesh drawn. Chunks left out by frustum culling and the chunk borders'
+/// each cube, loose or in a chunk drawn, plus two for each quad of each chunk
+/// mesh drawn. Chunks left out by frustum culling and the chunk borders'
 /// lines are not counted. Set every frame, 0 for an empty scene.
 pub const RENDER_TRIANGLES: Metric = Metric::new("render.triangles");
 
-/// A gauge: the KiB, rounded up, of every chunk's vertex, index and instance
-/// buffers on the GPU, drawn or not: what was asked of the device, not what the
-/// driver rounds it to. The buffers that are not a chunk's (the loose cubes,
-/// the origins, the lines, the textures, the UI) are not in it. Set every
-/// frame.
+/// A gauge: the KiB, rounded up, of every chunk's buffers (the records of a
+/// mesh, the instances of cubes) on the GPU, drawn or not, and of the index
+/// buffer the chunk meshes share (there with no chunk): what was asked of the
+/// device, not what the driver rounds it to. The buffers that are not a chunk's
+/// (the loose cubes, the origins, the lines, the textures, the UI) are not in
+/// it. Set every frame.
 pub const RENDER_CHUNKS_KIB: Metric = Metric::new("render.chunks_kib");
 
 /// A gauge: the chunks with something to draw that the frame drew. Set every

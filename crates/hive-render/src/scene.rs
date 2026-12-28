@@ -55,7 +55,7 @@ pub struct CubeInstance {
     /// Linear RGB, shown by the faces that have no texture. Cubes are opaque.
     pub color: [f32; 3],
     /// The layer of the texture array each face shows, in the face order +X,
-    /// −X, +Y, −Y, +Z, −Z: the same numbers as a mesh vertex carries, so
+    /// −X, +Y, −Y, +Z, −Z: the same numbers as a mesh's record carries, so
     /// [`NO_TEXTURE`](hive_mesh::NO_TEXTURE), or any layer past the array's
     /// last, shows `color`.
     pub textures: [u32; 6],
@@ -109,10 +109,8 @@ pub enum ChunkGeometry<'a> {
     /// block (M3's way of drawing a chunk).
     Cubes(&'a [CubeInstance]),
     /// A mesh from `hive-mesh`, in chunk-local positions: the renderer adds
-    /// the chunk's [`origin`](SceneChunk::origin). Uploaded as it is, so it
-    /// must keep the invariant of [`ChunkMesh`] (quads of 4 vertices and 6
-    /// indices, every index below the vertex count); a debug build checks it
-    /// at upload and a release build trusts it.
+    /// the chunk's [`origin`](SceneChunk::origin). Its records are uploaded as
+    /// they are.
     Mesh(&'a ChunkMesh),
 }
 

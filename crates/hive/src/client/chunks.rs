@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use hive_diagnostics::{Metrics, Stopwatch};
 use hive_jobs::Jobs;
-use hive_mesh::{BlockTable, ChunkMesh, ChunkView, Face, MESH, MESH_CHUNKS, MeshVertex, Mesher};
+use hive_mesh::{BlockTable, ChunkMesh, ChunkView, Face, MESH, MESH_CHUNKS, MeshQuad, Mesher};
 use hive_render::{ChunkGeometry, CubeInstance, SceneChunk};
 use hive_world::{BlockId, BlockRegistry, Chunk, ChunkPos, World};
 
@@ -87,10 +87,7 @@ impl Geometry {
     fn heap_bytes(&self) -> usize {
         match self {
             Self::Cubes(cubes) => cubes.capacity() * size_of::<CubeInstance>(),
-            Self::Mesh(mesh) => {
-                mesh.vertices.capacity() * size_of::<MeshVertex>()
-                    + mesh.indices.capacity() * size_of::<u32>()
-            }
+            Self::Mesh(mesh) => mesh.quads.capacity() * size_of::<MeshQuad>(),
         }
     }
 
@@ -289,7 +286,8 @@ impl ChunkCache {
     /// and, in a call that built any, `mesh` (the time of the whole call). A
     /// call that built nothing records no time, as `sim` does for a frame with
     /// no tick, so the mean of `mesh` is the cost of a frame that meshes and
-    /// not that cost spread over the frames that did not.
+    /// not that cost spread over the frames that did not. Every call also sets
+    /// the gauges `memory.blocks_kib` and `memory.meshes_kib`.
     ///
     /// A version is compared for equality, as the renderer does, so the cache
     /// is only right for one world at a time: a different world may reuse a
@@ -406,8 +404,7 @@ fn seen_versions(chunk: &Chunk, view: Option<&ChunkView<'_>>) -> SeenVersions {
 mod tests {
     use super::*;
     use hive_diagnostics::Instant;
-    use hive_mesh::NO_TEXTURE;
-    use hive_mesh::{BinaryGreedyMesher, CullingMesher, NaiveMesher};
+    use hive_mesh::{BinaryGreedyMesher, CullingMesher, FaceLook, NO_TEXTURE, NaiveMesher};
     use hive_world::{BlockProperties, BlockTextures, ChunkBlocks, RegistryBuilder, WorldPos};
 
     const MODES: [ChunkDrawing; 4] = [
@@ -558,6 +555,9 @@ mod tests {
         let mut cache = new_cache(&world);
         assert_eq!(update(&mut cache, &world, ChunkDrawing::Cubes), 1);
 
+        // The colors as they are drawn (ADR 0042).
+        let [red_drawn, blue_drawn] = [[1.0, 0.25, 0.5], [0.0, 0.5, 1.0]]
+            .map(|color| FaceLook::new(color, NO_TEXTURE).color());
         let chunks = cache.scene_chunks();
         assert_eq!(chunks.len(), 1);
         assert_eq!((chunks[0].origin, chunks[0].size), ([0, 0, 0], 32));
@@ -568,19 +568,19 @@ mod tests {
                 CubeInstance {
                     center: [0.5, 0.5, 0.5],
                     size: 1.0,
-                    color: [1.0, 0.25, 0.5],
+                    color: red_drawn,
                     textures: [NO_TEXTURE; 6],
                 },
                 CubeInstance {
                     center: [3.5, 4.5, 5.5],
                     size: 1.0,
-                    color: [0.0, 0.5, 1.0],
+                    color: blue_drawn,
                     textures: [NO_TEXTURE; 6],
                 },
                 CubeInstance {
                     center: [31.5, 31.5, 31.5],
                     size: 1.0,
-                    color: [1.0, 0.25, 0.5],
+                    color: red_drawn,
                     textures: [NO_TEXTURE; 6],
                 },
             ]
@@ -611,7 +611,7 @@ mod tests {
             .map(|chunk| match chunk.geometry {
                 ChunkGeometry::Mesh(_) => {
                     let mesh = mesh(chunk);
-                    mesh.vertices.capacity() * 32 + mesh.indices.capacity() * 4
+                    mesh.quads.capacity() * 8
                 }
                 ChunkGeometry::Cubes(_) => unreachable!("drawn as meshes"),
             })
@@ -727,9 +727,10 @@ mod tests {
         assert_eq!(chunks[0].origin, [-32, 0, 32]);
         assert!(
             mesh(&chunks[0])
-                .vertices
+                .quads
                 .iter()
-                .all(|v| v.position.iter().all(|&c| (0.0..=32.0).contains(&c)))
+                .flat_map(|quad| quad.corners())
+                .all(|corner| corner.iter().all(|&c| c <= 32))
         );
     }
 
@@ -1111,7 +1112,7 @@ mod tests {
                 let chunks = cache.scene_chunks();
                 match chunks[0].geometry {
                     ChunkGeometry::Cubes(cubes) => cubes.as_ptr() as usize,
-                    ChunkGeometry::Mesh(mesh) => mesh.vertices.as_ptr() as usize,
+                    ChunkGeometry::Mesh(mesh) => mesh.quads.as_ptr() as usize,
                 }
             };
             let before = address(&cache);
@@ -1186,15 +1187,15 @@ mod tests {
             .set_blocks(&[(at(1, 2, 3), red), (at(96, 0, 0), red)])
             .unwrap();
         let mut cache = new_cache(&world);
-        let culling = ChunkSettings::default();
+        let defaults = ChunkSettings::default();
 
         // The first frame builds both chunks.
-        assert_eq!(frame(&mut cache, &world, culling), (2, 2, true));
+        assert_eq!(frame(&mut cache, &world, defaults), (2, 2, true));
         // Nothing changed: a gauge of 0, no time.
-        assert_eq!(frame(&mut cache, &world, culling), (0, 0, false));
+        assert_eq!(frame(&mut cache, &world, defaults), (0, 0, false));
         // One chunk was edited.
         world.set_block(at(1, 2, 4), red).unwrap();
-        assert_eq!(frame(&mut cache, &world, culling), (1, 1, true));
+        assert_eq!(frame(&mut cache, &world, defaults), (1, 1, true));
         // A switch of mode builds all of them again.
         let naive = ChunkSettings::drawing(ChunkDrawing::NaiveMesh);
         assert_eq!(frame(&mut cache, &world, naive), (2, 2, true));

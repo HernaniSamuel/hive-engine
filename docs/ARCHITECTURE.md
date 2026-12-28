@@ -232,8 +232,12 @@ pub trait Mesher: Send + Sync {
 
 A `ChunkView` is a chunk, its six face neighbours and a `BlockTable`, borrowed
 from the world; a `ChunkSnapshot` holds the same, to be meshed off the main
-thread. `ChunkMesh` and `MeshVertex` are defined by `hive-mesh` and uploaded by
-`hive-render` as they are (ADR 0014).
+thread. `ChunkMesh` and `MeshQuad` are defined by `hive-mesh` and uploaded by
+`hive-render` as they are (ADR 0014). A `ChunkMesh` is one `MeshQuad` a face, a
+rectangle of whole blocks, in 8 bytes (ADR 0042): its lowest block, size and
+face, and its `FaceLook`. The `BlockTable` holds each face's `FaceLook`: its
+color clamped to 0–1 and rounded to 256 sRGB steps a channel, and its texture
+layer. Cubes and meshes are drawn with the rounded color.
 
 The culling mesher reads how a chunk is stored (M8b). Air stored as one block,
 and a buried chunk (`ChunkView::is_buried`: it and its six neighbours are each
@@ -244,9 +248,10 @@ same blocks in an array give.
 The binary greedy mesher (M14, ADR 0039), the one the client draws with by
 default, makes the culling mesher's faces and
 merges the neighbouring ones of one plane that look the same (equal color and
-texture on that face) into rectangles, which stay inside their chunk. It finds
-the visible faces 32 blocks at a time, in `u32` rows rearranged for each axis;
-cut into unit faces its mesh is the culling one, which the shared tests check.
+texture on that face, the color as a mesh can hold it) into rectangles, which
+stay inside their chunk. It finds the visible faces 32 blocks at a time, in
+`u32` rows rearranged for each axis; cut into unit faces its mesh is the culling
+one, which the shared tests check.
 
 The old implementation stays as long as it is useful as a reference in tests.
 
@@ -557,7 +562,8 @@ a `vec4<f32>` whose `x` is the size of a pixel at distance 1,
 `2 * tan(fov_y / 2) / height`, from the field of view the matrix takes.
 `mesh.wgsl` and `cube.wgsl` use it to draw **every face 1/32 of a pixel wider**
 (`WIDEN`, ADR 0040): each corner is moved outwards along the face's `across`
-and `up` axes (in `mesh.wgsl` found from the face and `vertex_index % 4`), in
+and `up` axes (in `mesh.wgsl` found from the record's face and
+`vertex_index % 4`), in
 clip space after its own transform, by that fraction of a pixel at its
 distance, and not at all behind the camera. Merged faces meet in T-junctions,
 where rounding would otherwise leave single pixels of sky between them; a GPU
@@ -570,22 +576,29 @@ through the same pipeline: the renderer keeps one instance buffer per origin,
 uploads a chunk's cubes only when its version differs from the stored one, and
 frees the buffer of an origin the scene no longer has. A mesh goes through the
 mesh pipeline (`mesh.wgsl`, the same sun and the same winding and culling): the
-renderer keeps a vertex and an index buffer per origin, grown when too small and
-reused for a smaller mesh, with the same upload rule; the vertices are
-`hive_mesh::MeshVertex` as they are (`hive-render` depends on `hive-mesh` for
-it, ADR 0014, and on `hive-assets` for the block textures, below; `hive-world`
-only as a dev-dependency, to build meshes in tests), with chunk-local positions,
-so each chunk drawn is one instance of a small buffer of origins, rewritten
-every frame, picked by `first_instance`. A debug build checks the mesh's
-invariant (quads of 4 vertices and 6 indices, every index below the vertex
-count) at upload. A chunk that changes kind of geometry at one origin is
-uploaded by one painter and freed by the other. The gauge `render.chunk_uploads`
-is the number of uploads in the frame (of either kind) and `render.triangles`
-the triangles the scene pass's fill draws (12 a cube, `indices / 3` a mesh).
-A chunk's buffers grow to the next power of two when what they hold outgrows
-them; a mesh that needs less than half of one gets a new one of its size, and an
-empty mesh drops both. The gauge `render.chunks_kib` is what was asked of the
-device for every chunk's buffers, drawn or not.
+renderer keeps a storage buffer per origin with the mesh's records, and the bind
+group that reads it (group 2 of the mesh pipelines, made again whenever the
+buffer is replaced), grown when too small and reused for a smaller mesh, with
+the same upload rule. A mesh has no vertex buffer and no indices: `mesh.wgsl`
+reads record `vertex_index / 4` and computes the corner `vertex_index % 4` of
+it, the position and the color, decoded from sRGB by the curve `FaceLook` uses;
+one index buffer serves every chunk, with the triangles `0 1 2  0 2 3` of each
+quad, 64 KiB at first (2 730 quads), grown to the next power of two when an
+uploaded mesh has more quads and filled for all it holds, and never shrunk; a
+chunk draws its first 6 indices a quad. The records are `hive_mesh::MeshQuad` as
+they are (`hive-render` depends on `hive-mesh` for it, ADR 0014, and on
+`hive-assets` for the block textures, below; `hive-world` only as a
+dev-dependency, to build meshes in tests), with chunk-local coordinates, so each
+chunk drawn is one instance of a small buffer of origins, the pipelines' only
+vertex buffer, rewritten every frame, picked by `first_instance`. A chunk that
+changes kind of geometry at one origin is uploaded by one painter and freed by
+the other. The gauge `render.chunk_uploads` is the number of uploads in the
+frame (of either kind) and `render.triangles` the triangles the scene pass's
+fill draws (12 a cube, 2 a quad of a mesh). A chunk's buffers grow to the next
+power of two when what they hold outgrows them; a mesh that needs less than half
+of one gets a new one of its size, and an empty mesh drops its buffer. The gauge
+`render.chunks_kib` is what was asked of the device for every chunk's buffers,
+drawn or not, and for the shared index buffer.
 With `RenderSettings::frustum_culling` `On` (the default; a choice of the panel,
 not one of the settings a game asks for) the chunks, of cubes or of meshes,
 whose box is wholly outside the camera's view are not drawn (`culling.rs`): a
@@ -628,9 +641,10 @@ greedy meshes, by the same rule, and `remesh every frame` does not apply to it
 after a changed look (ADR 0036), and drawn with its old mesh until the new one
 arrives; a chunk no longer surrounded keeps the old one until it is again. A job
 carries its drawing, and the result of another is dropped and its chunk looked
-at again; an edit meshed in the frame uses the current one. Its chunks are meshed by jobs of the simulation's pool (except those a
-game's write put out of date, below), from a `ChunkSnapshot`, once they and
-their six neighbours are loaded (one past the world's edge counts as loaded).
+at again; an edit meshed in the frame uses the current one. Its chunks are
+meshed by jobs of the simulation's pool (except those a game's write put out of
+date, below), from a `ChunkSnapshot`, once they and their six neighbours are
+loaded (one past the world's edge counts as loaded).
 The stream keeps a log of the chunks that arrived, left or were written by the
 game (one entry a chunk for a batch), the last 8192, each numbered; the cache
 keeps the number it has read up to, so nobody clears the log and any number of
@@ -653,7 +667,7 @@ above the world's version when the chunk it comes from arrived
 (`WorldState::arrived`, inside `hive`); one without, only if its own is. A job in
 flight for such a chunk does not hold it back, and its result is dropped. The
 others go to the jobs, what streaming brought included. A frame takes
-results until their vertices and indices reach 3 MB (always at least one), so
+results until their records reach 3 MiB (always at least one), so
 uploading does not make a frame late; the meshes it made itself do not count.
 In this way `mesh.chunks` is the meshes that came in the frame, `mesh` the time
 the jobs of those taken ran and `mesh.edits` the time the frame spent meshing,
@@ -678,15 +692,17 @@ renderer's. The camera uniform is written for every scene, with cubes or
 without. With `RenderSettings::wireframe` `On` (default `Off`, in every profile)
 the cubes and the meshes are drawn by a second pipeline of the same state whose
 fragment entry point, `fs_wireframe`, mixes black into the lit color where the
-fragment is near an edge of its quad: each vertex carries its corner's
+fragment is near an edge of its quad: each vertex has its corner's
 coordinate in the quad (`cube.wgsl`: from the corner the vertex shader already
-computes; `mesh.wgsl`: `vertex_index % 4`, which relies on `ChunkMesh`'s quads
-of 4 consecutive vertices and a draw's base vertex staying a multiple of 4), and
+computes; `mesh.wgsl`: `vertex_index % 4`, which relies on the shared indices'
+quads of 4 consecutive vertices and a draw's base vertex staying a multiple of
+4), and
 the edge test, copied in both shaders, measures the distance to the four sides
 and the diagonal in pixels with `fwidthFine`, about 1 px for a silhouette and 2
 px for an edge two faces share; the four sides are measured 1/32 of a pixel
-further in, as far as the widening moved them, the diagonal is not. It adds no draw and no depth change, so faces
-keep the depth they have with the wireframe off. With `XRay` the edged fill is
+further in, as far as the widening moved them, the diagonal is not. It adds no
+draw and no depth change, so faces keep the depth they have with the wireframe
+off. With `XRay` the edged fill is
 followed, in the same pass, by a third pipeline per shader (`fs_xray`) that
 draws the same buffers again for the edges of the faces behind others, in grey:
 depth `Less` against the fill's (a face is hidden where it is farther;
@@ -743,14 +759,15 @@ uploads a `hive_assets::TextureArray`, every mip level, as one
 `Rgba8UnormSrgb` array texture, bound as group 1 of the cube and mesh pipelines
 with its sampler (nearest when magnified, nearest within a mip level and linear
 between levels when minified, repeating) and a 16-byte uniform with the number
-of layers in use (`textures.rs`). Each face names a layer: a mesh vertex in its
-`texture`, a `CubeInstance` in its six `textures`. `fs_main` and `fs_wireframe`
-show the texel where the number is below the count, else the face's color; the
-count is 0 with `RenderSettings::textures` off, with no array and with an empty
-one, so there is one pipeline shape. `fs_xray` does not sample. The vertex
-shader computes `(u, v)` from the position, `u` to the right and `v` down in the
-picture as seen from outside the block (side faces have their top towards +Y,
-the top face is seen with -Z up, the bottom one with +Z up):
+of layers in use (`textures.rs`). Each face names a layer: a mesh record in its
+12 bits for it (4095 is none), a `CubeInstance` in its six `textures`. `fs_main`
+and `fs_wireframe` show the texel where the number is below the count, else the
+face's color; the count is 0 with `RenderSettings::textures` off, with no array
+and with an empty one, so there is one pipeline shape. `fs_xray` does not
+sample. The vertex shader computes `(u, v)` from the position, `u` to the right
+and `v` down in the picture as seen from outside the block (side faces have
+their top towards +Y, the top face is seen with -Z up, the bottom one with +Z
+up):
 
 | Face | +X | -X | +Y | -Y | +Z | -Z |
 |---|---|---|---|---|---|---|
@@ -758,7 +775,7 @@ the top face is seen with -Z up, the bottom one with +Z up):
 | v | -y | -y | +z | -z | -y | -y |
 
 `mesh.wgsl` uses the chunk-local position, so a quad over several blocks
-repeats its picture with no new vertex data; `cube.wgsl` uses the corner in the
+repeats its picture with no new data; `cube.wgsl` uses the corner in the
 unit cell. Both add the widening of the corner, so texels stay in place. The
 quad coordinate of the wireframe is separate.
 

@@ -80,10 +80,9 @@ impl Mesher for CullingMesher {
                     let id = ids[index];
                     if id != BlockId::AIR {
                         let cell = [x, y, z];
-                        let color = table.color(id);
                         for face in Face::ALL {
                             if !hides(view, &ids, index, cell, face) {
-                                out.push_quad(cell, face, color, table.texture(id, face));
+                                out.push_quad(cell, face, table.look(id, face));
                             }
                         }
                     }
@@ -109,7 +108,6 @@ pub(crate) fn copy_ids(chunk: &Chunk) -> Vec<BlockId> {
 /// [`hive_world::Chunk::blocks`] and face by face in that of [`Face::ALL`].
 fn mesh_borders(view: &ChunkView<'_>, id: BlockId, out: &mut ChunkMesh) {
     let table = view.table();
-    let color = table.color(id);
     let last = SIDE_U8 - 1;
     for y in 0..SIDE_U8 {
         for z in 0..SIDE_U8 {
@@ -122,7 +120,7 @@ fn mesh_borders(view: &ChunkView<'_>, id: BlockId, out: &mut ChunkMesh) {
                 for face in Face::ALL {
                     let border = if face.is_positive() { last } else { 0 };
                     if cell[face.axis()] == border && !neighbour_hides(view, cell, face) {
-                        out.push_quad(cell, face, color, table.texture(id, face));
+                        out.push_quad(cell, face, table.look(id, face));
                     }
                 }
             }

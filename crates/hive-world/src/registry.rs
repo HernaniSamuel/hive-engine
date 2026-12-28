@@ -108,7 +108,9 @@ impl BlockTextures {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BlockProperties {
     /// The block's debug color in linear RGB, each channel in `0.0..=1.0`:
-    /// what a block without textures is drawn with.
+    /// what a block without textures is drawn with. When drawn, a channel
+    /// outside the range is clamped to it (NaN is 0), and the color is rounded
+    /// to 256 steps a channel of its sRGB encoding (ADR 0042).
     pub color: [f32; 3],
     /// Whether the block hides the faces of its neighbours that touch it. A
     /// mesher leaves out a face when the block across it is opaque. `hive:air`

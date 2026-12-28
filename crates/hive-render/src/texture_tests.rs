@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use glam::{Mat3, Quat, Vec3};
 use hive_assets::{TextureArray, TextureImage};
-use hive_mesh::{ChunkMesh, NO_TEXTURE};
+use hive_mesh::{ChunkMesh, FaceLook, NO_TEXTURE};
 
 use crate::test_support::{
     assert_matches_golden, block_mesh, linear_to_srgb_byte, looking_at, offscreen, pixel_of,
@@ -142,12 +142,13 @@ enum Block {
 }
 
 impl Block {
-    /// The cube whose face `i` shows layer `layers[i]`.
+    /// The cube whose face `i` shows layer `layers[i]`, in [`COLOR`] rounded
+    /// as a mesh holds it (ADR 0042), as the engine's cubes are.
     fn cube(layers: [u32; 6]) -> Self {
         Self::Cube(CubeInstance {
             center: middle().to_array(),
             size: 1.0,
-            color: COLOR,
+            color: FaceLook::new(COLOR, NO_TEXTURE).color(),
             textures: layers,
         })
     }
@@ -360,6 +361,36 @@ fn a_face_with_no_layer_in_use_shows_the_pixels_of_the_untextured_block() {
             "{name}: empty"
         );
     }
+}
+
+#[test]
+fn a_mesh_reads_the_high_bits_of_a_layer() {
+    // Layer 255 is green among red ones. No texture is stored as 4095, whose
+    // low 8 bits are those of 255: a shader that dropped the high bits would
+    // texture an untextured face.
+    let images: Vec<TextureImage> = (0..256)
+        .map(|layer| {
+            let color = if layer == 255 {
+                [0, 255, 0]
+            } else {
+                [255, 0, 0]
+            };
+            image(1, |_, _| color)
+        })
+        .collect();
+    let mut target = offscreen(WIDTH, HEIGHT);
+    target.set_block_textures(&TextureArray::new(&images).expect("one size"));
+
+    let textured = Block::cube([255; 6]).corner_views(&mut target);
+    let untextured = Block::cube([NO_TEXTURE; 6]).corner_views(&mut target);
+    assert_ne!(textured, untextured);
+    assert_eq!(
+        Block::mesh([255; 6]).corner_views(&mut target),
+        textured,
+        "layer 255"
+    );
+    let plain = Block::from_mesh(block_mesh(&[CELL], COLOR));
+    assert_eq!(plain.corner_views(&mut target), untextured, "no texture");
 }
 
 #[test]

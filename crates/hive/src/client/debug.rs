@@ -584,11 +584,18 @@ mod tests {
     fn the_panel_is_told_from_the_world_that_it_streams() {
         let mut runner = Runner::with_jobs(Terrain, TickRate::DEFAULT, Jobs::inline()).unwrap();
         let mut panel = DebugPanel::new(TickRate::DEFAULT);
-        let line = "streamed world";
-        assert!(!panel_says(&mut panel, &mut runner, line), "no request yet");
+        let lines = [
+            "streamed world: cubes, naive drawn as greedy",
+            "streamed world: no remesh every frame",
+        ];
+        for line in lines {
+            assert!(!panel_says(&mut panel, &mut runner, line), "no request yet");
+        }
         // Said as soon as the game asks, before any chunk arrives.
         runner.step();
-        assert!(panel_says(&mut panel, &mut runner, line));
+        for line in lines {
+            assert!(panel_says(&mut panel, &mut runner, line), "{line}");
+        }
         assert!(!panel_says(&mut panel, &mut runner, "over 8 chunks"));
     }
 

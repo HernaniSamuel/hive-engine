@@ -21,17 +21,22 @@
 //! - [`BinaryGreedyMesher`]: the culling mesh with neighbouring faces that
 //!   look the same merged into rectangles, found 32 blocks at a time
 //!   (ADR 0039).
-//! - [`ChunkMesh`] and [`MeshVertex`]: the output, which `hive-render` uploads
-//!   as it is. A [`ChunkMesh`] is quads (4 vertices and 6 `u32` indices
-//!   each, in a fixed pattern its docs state); [`ChunkMesh::push_quad`] and
-//!   [`ChunkMesh::push_rect`] keep it.
+//! - [`ChunkMesh`] and [`MeshQuad`]: the output, which `hive-render` uploads as
+//!   it is. A [`ChunkMesh`] is one 8-byte record a face (a rectangle of whole
+//!   blocks), with the bits of ADR 0042 and no indices (the renderer's one
+//!   index buffer serves every mesh); [`MeshQuad::corners`] gives the four
+//!   corners the shader computes from a record.
 //! - [`Face`]: the six faces in the order of `cube.wgsl`, re-exported from
 //!   `hive-world`.
-//! - [`BlockTable`]: whether each block is opaque, its color and the texture
-//!   of each face ([`NO_TEXTURE`] for none), built from a frozen registry so
-//!   the meshing loop touches no `String`. After a reload replaced the registry
-//!   (ADR 0036), [`BlockTable::draws_alike_in`] says whether old meshes still
-//!   hold.
+//! - [`BlockTable`]: whether each block is opaque, its color, and the texture
+//!   ([`NO_TEXTURE`] for none) and [`FaceLook`] of each face, built from a
+//!   frozen registry so the meshing loop touches no `String`. After a reload
+//!   replaced the registry (ADR 0036), [`BlockTable::draws_alike_in`] says
+//!   whether old meshes still hold.
+//! - [`FaceLook`]: a face's color and texture layer as a mesh can hold them
+//!   (ADR 0042): the color clamped to `0.0..=1.0` and rounded to 256 sRGB
+//!   steps a channel, the layer in 12 bits. Faces with equal looks are drawn
+//!   the same, and the greedy mesher merges them.
 //! - [`ChunkView`]: the chunk, its six face neighbours and the table.
 //!   [`ChunkView::is_buried`] says, without reading a block, that no face can
 //!   show.
@@ -42,15 +47,15 @@
 //!
 //! # What it deliberately does not do
 //!
-//! - It draws nothing and knows no GPU: [`MeshVertex`] is plain data.
-//! - It holds no picture and no texture coordinate: a vertex names a layer, and
+//! - It draws nothing and knows no GPU: [`MeshQuad`] is plain data.
+//! - It holds no picture and no texture coordinate: a record names a layer, and
 //!   the shader takes the coordinates from the position.
 //! - It records no metric: the caller times the call (it owns the frame).
 //! - It does not cache, schedule or version meshes: whoever meshes remeshes a
 //!   chunk when its version, or a neighbour's facing border version
 //!   (`Chunk::border_version`), changes (ADRs 0013, 0023), on whatever
 //!   thread it likes (`hive` meshes a streamed world in jobs, from a
-//!   [`ChunkSnapshot`]). A packed vertex is phase 2.
+//!   [`ChunkSnapshot`]).
 //! - It puts no light and no ambient occlusion in a mesh, nor merges by them:
 //!   phase 3 finds them by position (ADR 0039).
 //! - It merges no faces across chunks.
@@ -59,17 +64,17 @@
 //!
 //! # Invariants
 //!
-//! - Positions are chunk-local, in `0.0..=32.0`: a mesh does not depend on
-//!   where its chunk is.
-//! - A [`ChunkMesh`] made by a mesher is quads in the pattern of its docs, so
-//!   `vertices.len() == 4 * quad_count()`, every index is below the vertex
-//!   count and a face is counter-clockwise seen from outside.
+//! - Positions are chunk-local, in `0..=32`: a mesh does not depend on where
+//!   its chunk is.
+//! - Every rectangle of a mesh lies inside its chunk and is one block deep,
+//!   and its corners run counter-clockwise seen from outside.
 //! - A missing neighbour chunk, or an id the [`BlockTable`] lacks, reads like
 //!   air.
 
 mod culling;
 mod face;
 mod greedy;
+mod look;
 mod mesh;
 mod metrics;
 mod naive;
@@ -78,7 +83,8 @@ mod view;
 
 pub use culling::CullingMesher;
 pub use greedy::BinaryGreedyMesher;
-pub use mesh::{ChunkMesh, MeshVertex};
+pub use look::FaceLook;
+pub use mesh::{ChunkMesh, MeshQuad};
 pub use metrics::{MESH, MESH_CHUNKS};
 pub use naive::NaiveMesher;
 pub use table::{BlockTable, NO_TEXTURE};
@@ -92,7 +98,7 @@ pub use hive_world::Face;
 ///
 /// Every implementation passes the same tests and runs in the same benchmark;
 /// an old one stays as a reference for the new. Its output obeys the
-/// invariants of the [crate docs](crate) and of [`ChunkMesh`].
+/// invariants of the [crate docs](crate).
 pub trait Mesher: Send + Sync {
     /// A short stable name, for tests, benchmarks and the debug panel.
     fn name(&self) -> &'static str;

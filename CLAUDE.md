@@ -62,11 +62,12 @@ uses them does not apply.
   desktop only) writes `target/screenshots/<scene>.png` and prints the path.
   Scenes: `chunk` (the chunk of textured test shapes from the start view,
   borders on, no panel), `panel` (the same with the debug panel, at 1280×960,
-  tall enough for the panel's list of timings and gauges), `wireframe` (the same with the edges of every visible triangle drawn
-  over the faces), `xray` (the naive mesh with the edges of the hidden faces
-  too), `terrain` (the generated hills from their start view, borders off),
-  `streaming` (that view with the terrain partly loaded, under the panel and
-  the two views of the map of the chunks), `editing` (the shapes from close by,
+  tall enough for the panel's list of timings and gauges), `wireframe` (the same
+  with the edges of every visible triangle drawn over the faces), `xray` (the
+  naive mesh with the edges of the hidden faces too), `terrain` (the generated
+  hills from their start view, borders off), `streaming` (that view with the
+  terrain partly loaded, under the panel and the two views of the map of the
+  chunks), `editing` (the shapes from close by,
   with blocks broken and placed and the targeted one outlined), `mountains`
   (the terrain with amplitude 400 and wavelength 1024, borders off),
   `collision` (the shapes with the collision boxes on and borders off: a body on
@@ -75,10 +76,10 @@ uses them does not apply.
   leaves only a corner of the cube of the chosen block), `saving` (the scene
   `sound` with the panel's group `save` and a failed save), `reload` (the
   scene `panel`, at its size, with the panel's group `game` and a failed build
-  of the game's module) and `rooms` (the brick room of the world of two rooms from inside,
-  with the panel, at the size of `sound`, borders off). Every scene has the
-  crosshair and the cube of the chosen block, but `rooms`, whose narrow level
-  view leaves the cube out.
+  of the game's module) and `rooms` (the brick room of the world of two rooms
+  from inside, with the panel, at the size of `sound`, borders off). Every scene
+  has the crosshair and the cube of the chosen block, but `rooms`, whose narrow
+  level view leaves the cube out.
   `--hosted` after the scene plays the game as a WebAssembly module and writes
   `target/screenshots/<scene>-hosted.png`.
   Agents use it whenever a step changes what is drawn, and open the image

@@ -21,9 +21,9 @@
 //!   `render(scene, ui, metrics)`; it recovers from an outdated or lost
 //!   surface by itself and reports whether anything was shown ([`Presented`]).
 //! - [`Renderer::set_block_textures`] takes a `hive-assets` `TextureArray`
-//!   (also on [`Offscreen`]): the pictures the faces of blocks show. A mesh
-//!   vertex and a face of a [`CubeInstance`] name a layer of it; a layer in use
-//!   is sampled (nearest when magnified, linear between mip levels when
+//!   (also on [`Offscreen`]): the pictures the faces of blocks show. A record
+//!   of a mesh and a face of a [`CubeInstance`] name a layer of it; a layer in
+//!   use is sampled (nearest when magnified, linear between mip levels when
 //!   minified, repeating), any other number,
 //!   [`NO_TEXTURE`](hive_mesh::NO_TEXTURE) included, shows the face's color.
 //!   With no array, an empty one or the setting `textures` off, every face
@@ -65,11 +65,11 @@
 //!   cube sees none of it. A [`SceneChunk`] carries a [`ChunkGeometry`]:
 //!   cubes, or a [`ChunkMesh`](hive_mesh::ChunkMesh) from `hive-mesh` drawn by
 //!   its own pipeline with the same sun (`mesh.wgsl`; chunk-local positions,
-//!   one instance of chunk origins per chunk drawn). The renderer keeps the
-//!   chunk's buffers per `origin`, uploads again only when its `version`
-//!   changes, and frees them when the origin leaves the scene or changes kind
-//!   of geometry. The camera is uploaded for every scene, with cubes or
-//!   without.
+//!   one instance of chunk origins per chunk drawn, and one index buffer for
+//!   all mesh chunks). The renderer keeps a chunk's buffer per `origin`,
+//!   uploads again only when its `version` changes, and frees it when the
+//!   origin leaves the scene or changes kind of geometry. The camera is
+//!   uploaded for every scene, with cubes or without.
 //! - Frustum culling (`culling.rs`): each chunk's box, `size` blocks from its
 //!   origin, is tested against the five planes of the very matrix the shaders
 //!   get (left, right, bottom, top, near; there is no far plane), with a slack
@@ -155,12 +155,12 @@
 //! - It depends on three HIVE crates: `hive-diagnostics` (layer 0), for the
 //!   metrics and the settings pattern, `hive-assets` (layer 1), for the
 //!   [`TextureArray`](hive_assets::TextureArray) it uploads, and `hive-mesh`
-//!   (layer 2), for the vertex format of a chunk mesh, which `mesh.wgsl` is
-//!   written against (ADR 0014). `hive-world` is a dev-dependency only, to
-//!   build meshes in tests.
-//! - A mesh is uploaded as `hive-mesh` made it: quads of 4 vertices and 6
-//!   indices, every index below the vertex count. A debug build checks this at
-//!   upload; a release build trusts it.
+//!   (layer 2), for the record format of a chunk mesh, which `mesh.wgsl` is
+//!   written against (ADRs 0014, 0042). `hive-world` is a dev-dependency only,
+//!   to build meshes in tests.
+//! - A mesh is uploaded as `hive-mesh` made it: one record a face, in a
+//!   storage buffer, drawn as 4 vertices with the renderer's shared index
+//!   buffer. The vertex stage needs storage buffers (WebGPU guarantees them).
 //! - The 3D frame is always drawn through an sRGB view of the surface format,
 //!   so a linear color looks the same on every platform: desktop surfaces offer
 //!   sRGB formats, web canvases only an sRGB *view* of a plain format.
