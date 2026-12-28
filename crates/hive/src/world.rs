@@ -231,13 +231,13 @@ impl WorldState {
         &self.contacts
     }
 
-    /// Unloads what is too far and submits what is wanted. The simulation
+    /// Unloads a share of what is too far and submits what is wanted. The simulation
     /// calls it after each [`Game::tick`](crate::Game::tick).
     pub(crate) fn update_stream(&mut self) {
         self.streaming.update(&mut self.inner, &mut self.save);
     }
 
-    /// Waits until nothing is left to load.
+    /// Waits until nothing is left to load, and unloads all that is too far.
     pub(crate) fn finish_loading(&mut self) {
         self.streaming.finish(&mut self.inner, &mut self.save);
     }
@@ -294,6 +294,13 @@ impl WorldState {
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn changes_since(&self, from: u64) -> Option<impl Iterator<Item = ChunkPos>> {
         self.streaming.changes_since(from)
+    }
+
+    /// The loaded chunks that wait to leave.
+    // Only the client (feature `client`) reads it outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn waiting(&self) -> usize {
+        self.streaming.waiting()
     }
 
     /// The chunks being generated.

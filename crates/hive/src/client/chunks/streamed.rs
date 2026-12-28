@@ -43,7 +43,7 @@ use hive_world::{ChunkPos, Face};
 
 use super::{ChunkCache, Entry, Geometry, SeenVersions, seen_versions};
 use crate::client::drawing::ChunkDrawing;
-use crate::client::panel::{JOBS_IN_FLIGHT, MESH_EDITS};
+use crate::client::panel::{CHUNKS_WAITING, JOBS_IN_FLIGHT, MESH_EDITS};
 
 /// The bytes of mesh a frame takes, after which the rest wait for the next.
 /// The last mesh taken may pass it, so a frame takes at least one.
@@ -265,8 +265,8 @@ impl ChunkCache {
     /// Records `mesh.chunks` (those, every call), `mesh` (the time the jobs of
     /// the results taken in the call ran, not this call's; only if any),
     /// `mesh.edits` (the time the call took to mesh edited chunks; only if
-    /// any), `jobs.in_flight` (generating and meshing) and the two `memory.*`
-    /// gauges.
+    /// any), `jobs.in_flight` (generating and meshing), `chunks.waiting` (the
+    /// chunks that wait to be unloaded) and the two `memory.*` gauges.
     pub(super) fn update_streamed(
         &mut self,
         world: &crate::WorldState,
@@ -313,6 +313,7 @@ impl ChunkCache {
         }
         let in_flight = world.generating() + self.streamed.in_flight.len();
         metrics.gauge(JOBS_IN_FLIGHT, in_flight as u64);
+        metrics.gauge(CHUNKS_WAITING, world.waiting() as u64);
     }
 
     /// Whether the cache looks for chunks to mesh by itself, as it has from
@@ -1403,12 +1404,33 @@ mod tests {
         assert_eq!(gauge(&metrics, MESH_CHUNKS), Some(built));
         assert!(metrics.timing(MESH).is_some());
         assert_eq!(gauge(&metrics, JOBS_IN_FLIGHT), Some(0));
+        assert_eq!(gauge(&metrics, CHUNKS_WAITING), Some(0));
         // `ground` has its surface inside the chunks of height 0, some of which
         // the area holds, so a mesh has faces and the gauge is above 0.
         assert!(gauge(&metrics, MEMORY_MESHES_KIB) > Some(0));
         let arrays = f.world.inner().chunks().map(|(_, c)| c.heap_bytes());
         let blocks = arrays.sum::<usize>().div_ceil(1024) as u64;
         assert_eq!(gauge(&metrics, MEMORY_BLOCKS_KIB), Some(blocks));
+    }
+
+    #[test]
+    fn a_frame_records_how_many_chunks_wait_to_leave() {
+        let mut f = Fixture::new();
+        let ground = ground(f.rocks[0]);
+        f.load(&ground, around(0, 0, 0, 4));
+        // One tick after a jump: some have left and the rest wait.
+        f.tick(&ground, around(100, 0, 0, 4));
+        let waiting = f.world.waiting() as u64;
+        assert!(waiting > 0);
+        let mut metrics = Metrics::new();
+        f.cache
+            .update(&f.world, ChunkSettings::default(), &mut metrics);
+        metrics.end_frame(Instant::now());
+        let recorded = metrics
+            .gauges()
+            .find(|&(metric, _)| metric == CHUNKS_WAITING)
+            .map(|(_, stats)| stats.last);
+        assert_eq!(recorded, Some(waiting));
     }
 
     /// One frame's update that is allowed no meshing job: how many meshes came

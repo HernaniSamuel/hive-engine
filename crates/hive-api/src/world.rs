@@ -51,7 +51,8 @@ pub struct StreamArea {
     pub center: WorldPos,
     /// How far, in chunks and in a straight line in all three axes, every chunk
     /// has its neighbours: the engine loads the chunks within `radius + 1` of
-    /// the centre's and unloads those beyond `radius + 2`. At most 16.
+    /// the centre's and unloads those beyond `radius + 2`, within some ticks. At
+    /// most 16.
     pub radius: u32,
 }
 
@@ -164,8 +165,10 @@ impl<'a> World<'a> {
     /// within `radius + 1` of the centre's, in a straight line in all three
     /// axes, nearest first, at the start of each tick as jobs finish them (64 a
     /// tick of those that are not of a single block, any number of the others),
-    /// and unloads those beyond `radius + 2`. The engine
-    /// clamps the settings that are out of range.
+    /// and unloads those beyond `radius + 2`, some each tick (at least 64, an
+    /// eighth of those that wait if more; ADR 0044): until then one is loaded as
+    /// any other, and stays if the centre comes back. The engine clamps the
+    /// settings that are out of range.
     ///
     /// The chunks the game wrote to are kept when they unload and put back when
     /// they return, and each terrain (seed and settings, after clamping) has

@@ -218,7 +218,7 @@ Dependencies: none.
     | heavy, after | 15.3 ms | 19.0 ms | 3.06 s |
 
 ## 3. perf(hive): unload far chunks in shares
-- Status: todo
+- Status: done
 - Changes: the queue and its share in `streaming.rs`; the gauge `chunks.waiting`
   (`client/panel.rs`, `client/chunks/streamed.rs`), which counts that queue for now, and the
   benchmark's `loaded`, with its doc comment and the README; ARCHITECTURE.md.
@@ -231,6 +231,46 @@ Dependencies: none.
   for good; a definition that changes on every tick queues no chunk twice; two runs of the
   same moves unload the same chunks on the same ticks;
   `loaded` waits for the gauge.
+- Decisions:
+  - `LEAVING_PER_TICK` (64) and `LEAVING_SHARE` (8) are constants of `streaming.rs`, ADR
+    0044's numbers. The client's share of step 4 is its own, in the client.
+  - `unload` takes the share as an argument: `update` gives the rule's, `finish` `usize::MAX`,
+    so that `Runner::finish_loading` takes everything through the same code.
+  - `Streaming::collected` (the centre, radius and revision last collected for) replaces the
+    flag `moved`: the comparison says both whether to collect and how.
+  - The second list is `Request::kept`, `offsets(radius + 1)`. The start of the candidates
+    is the walk's own test (`first_beyond`, now shared with `resume`): the offsets not
+    within `radius + 1` less the move. Its overflow guard compares each axis with `walked`,
+    a squared distance, which is looser than the reach and needs no second argument.
+  - The test of whether a chunk leaves is `Request::leaves`, asked when collecting and again
+    when its turn comes.
+  - Collecting the shell relies on `loaded` not changing under a request other than the one
+    collected for, which `Simulation::step` gives: results are taken before the tick's
+    requests, and `update` follows them. Noted on `collect`; only a test that asks outside
+    a tick could break it.
+  - `WorldState::waiting` gives the client the queue's length, entries that will turn out
+    not to leave included. `chunks.waiting` is recorded with `jobs.in_flight`, so only for a
+    streamed world: the test shapes' panel (`panel`, `sound`) gains no row, and their
+    heights stay; the scene `streaming` shows it.
+  - The benchmark takes a frame without the gauge as 0 chunks waiting.
+  - `hive-api`'s docs of `StreamArea::radius` and `World::stream` say that unloading takes
+    some ticks (ADR 0044 amends ADR 0025 so).
+  - The tests of a tick check the number that left exactly, `min(those too far, max(64,
+    n / 8))`, `n` computed inside the tick from the state `update` will find, and the queue's
+    invariant after it. The moves of step 2 became `Wander`, shared by the three tests.
+  - Measured on the development machine (Brave, RTX 3060), medians of three runs, before
+    (step 2's commit) and after, in turns. Slowed 4 times alone is not better yet, and the
+    heavy page is worse: the client still looks at all the changes at once (step 4) and adds
+    up the gauges in every frame that changed (step 6).
+
+    | | work p99 | page p99 | loaded |
+    |---|---|---|---|
+    | before | 10.6 ms | 12.4 ms | 1.27 s |
+    | after | 11.3 ms | 12.9 ms | 1.23 s |
+    | heavy, before | 14.9 ms | 18.7 ms | 3.14 s |
+    | heavy, after | 13.4 ms | 20.3 ms | 3.11 s |
+    | not slowed, before | 2.4 ms | 3.2 ms | 1.06 s |
+    | not slowed, after | 2.5 ms | 3.2 ms | 1.02 s |
 
 ## 4. perf(hive): look at streamed changes in shares
 - Status: todo

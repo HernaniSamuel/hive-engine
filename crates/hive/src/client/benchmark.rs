@@ -32,7 +32,7 @@ use hive_render::{FrustumCulling, RenderSettings};
 
 use super::drawing::ChunkSettings;
 use super::jobs::JobSettings;
-use super::panel::{FRAME, FRAME_WORK, JOBS_IN_FLIGHT, JOBS_MESSAGES};
+use super::panel::{CHUNKS_WAITING, FRAME, FRAME_WORK, JOBS_IN_FLIGHT, JOBS_MESSAGES};
 use super::{ChunkDrawing, Config, Mode, RunError, fatal, start};
 use crate::{Game, Tick, TickRate};
 
@@ -106,7 +106,8 @@ pub struct BenchmarkReport {
     pub page: TimeSpread,
     /// The time from the start of the first frame drawn, skipped ones
     /// included, to the start of the first frame with no job in flight
-    /// (`jobs.in_flight` of zero) after a frame that had some. `None` if no
+    /// (`jobs.in_flight` of zero) and no chunk waiting to be unloaded
+    /// (`chunks.waiting` of zero) after a frame that had a job. `None` if no
     /// frame had a job in flight, or if the run ended with the world still
     /// loading.
     pub loaded: Option<Duration>,
@@ -529,20 +530,25 @@ impl BenchmarkRun {
         Ok(false)
     }
 
-    /// Takes the jobs in flight of the last frame closed, which started `since`
-    /// the first one, to find when the world had loaded.
+    /// Takes the jobs in flight and the chunks waiting of the last frame
+    /// closed, which started `since` the first one, to find when the world had
+    /// loaded.
     fn watch_loading(&mut self, since: Duration, metrics: &Metrics) {
         if self.loaded.is_some() {
             return;
         }
         // A frame that drew no streamed world has no such gauge, and says
         // nothing either way.
-        let in_flight = metrics
-            .last_frame_gauges()
-            .find(|&(metric, _)| metric == JOBS_IN_FLIGHT)
-            .map(|(_, jobs)| jobs);
-        match in_flight {
-            Some(0) if self.had_jobs => self.loaded = Some(since),
+        let gauge = |wanted| {
+            metrics
+                .last_frame_gauges()
+                .find(|&(metric, _)| metric == wanted)
+                .map(|(_, value)| value)
+        };
+        // Chunks may wait to leave with no job left.
+        let waiting = gauge(CHUNKS_WAITING).unwrap_or(0);
+        match gauge(JOBS_IN_FLIGHT) {
+            Some(0) if self.had_jobs && waiting == 0 => self.loaded = Some(since),
             Some(jobs) => self.had_jobs |= jobs > 0,
             None => {}
         }
@@ -811,17 +817,26 @@ mod tests {
     /// `jobs.in_flight` (`None` for a frame that records none), and one more
     /// to close the last.
     fn load(run: &mut BenchmarkRun, jobs: &[Option<u64>]) {
+        let gauges: Vec<_> = jobs.iter().map(|&jobs| (jobs, None)).collect();
+        load_waiting(run, &gauges);
+    }
+
+    /// As [`load`], each frame also with a `chunks.waiting`.
+    fn load_waiting(run: &mut BenchmarkRun, gauges: &[(Option<u64>, Option<u64>)]) {
         let mut metrics = Metrics::new();
         let mut now = Instant::now();
-        for (tick, &jobs) in (1..).zip(jobs) {
+        for (tick, &(jobs, waiting)) in (1..).zip(gauges) {
             run.frame(now, Tick(tick), SIZE, &metrics).unwrap();
             if let Some(jobs) = jobs {
                 metrics.gauge(JOBS_IN_FLIGHT, jobs);
             }
+            if let Some(waiting) = waiting {
+                metrics.gauge(CHUNKS_WAITING, waiting);
+            }
             now += ms(10);
             metrics.end_frame(now);
         }
-        let next = Tick(jobs.len() as u64 + 1);
+        let next = Tick(gauges.len() as u64 + 1);
         run.frame(now, next, SIZE, &metrics).unwrap();
     }
 
@@ -845,6 +860,16 @@ mod tests {
         let report = run.report().expect("the run is over");
         // The sixth frame started 50 ms after the first.
         assert_eq!(report.loaded, Some(ms(50)));
+    }
+
+    #[test]
+    fn the_world_has_not_loaded_while_chunks_wait_to_leave() {
+        let mut run = BenchmarkRun::new(&spec(0, 4));
+        let gauges = [(7, 3), (0, 5), (0, 1), (0, 0)].map(|(j, w)| (Some(j), Some(w)));
+        load_waiting(&mut run, &gauges);
+        let report = run.report().expect("the run is over");
+        // The fourth frame started 30 ms after the first.
+        assert_eq!(report.loaded, Some(ms(30)));
     }
 
     #[test]

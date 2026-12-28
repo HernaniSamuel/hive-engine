@@ -524,12 +524,19 @@ only records the request (`streaming.rs`), and `Simulation::step` does the rest
 around `Game::tick`: before it, the chunks whose jobs are done come into the
 world (`World::replace_chunk`), until 64 of them are stored as an array of
 blocks (a single-block one, air included, costs almost nothing and does not
-count); after it, the chunks beyond `radius + 2` of the centre's, in a straight
-line in all three axes, leave and the nearest missing ones within `radius + 1`
+count); after it, a share of the chunks beyond `radius + 2` of the centre's, in a
+straight line in all three axes, leaves and the nearest missing ones within `radius + 1`
 are submitted to `hive-jobs`, one job a chunk and at most 256 in flight. So
 every chunk within `radius` gets its six neighbours; one past the edge of the
 world counts as loaded. The nearest missing are found by a walk over the offsets
-from the centre, nearest first, that goes on from where it stopped; when the
+from the centre, nearest first, that goes on from where it stopped. The chunks
+that are too far, the stale ones beyond `radius + 1` included, wait in a
+first-in, first-out queue, filled when the request changes (after a move alone,
+from the chunks the move may have put out of reach; after a new radius or
+definition, from all the loaded ones), and a tick unloads 64 of them, or an
+eighth of the queue if that is more (ADR 0044). One that waits is loaded like
+any other, can be read, written and saved, and stays if the centre comes back
+before its turn. In the walk, when the
 centre moves, it steps back only past what the move may have brought into reach.
 A new definition, or a result made for an old one and still wanted, starts it
 over. *What* a chunk holds depends only on the request; *when*
@@ -548,7 +555,8 @@ one, when it names an unknown block or its radius is above 16 (`StreamError`). A
 world that never calls `stream` is loaded everywhere. `Runner::run_jobs` runs
 the jobs where there are no threads (the window calls it each frame), on the
 web after sending the workers those that can leave, and
-`Runner::finish_loading` waits for all of them (screenshots, tests). The client
+`Runner::finish_loading` waits for all of them and unloads all that waits
+(screenshots, tests). The client
 shows the gauge `worldgen.chunks`, the chunks of the results taken in the frame,
 once there are any, and the timing `worldgen`, the time their jobs ran (not time
 of the frame); a chunk decoded from a saved edit counts in both.
@@ -714,7 +722,8 @@ In this way `mesh.chunks` is the meshes that came in the frame, `mesh` the time
 the jobs of those taken ran and `mesh.edits` the time the frame spent meshing,
 in the frames that did. In both ways `chunks` is
 the time the cache's update took, and in the streamed one the gauge
-`jobs.in_flight` counts the generation and meshing jobs not yet taken. The
+`jobs.in_flight` counts the generation and meshing jobs not yet taken and
+`chunks.waiting` the chunks that wait to be unloaded. The
 window then runs `Runner::run_jobs` for 4 ms, the timing `jobs`, which does
 something only without threads. The web workers' answers arrive between
 frames; what receiving them took is the timing `jobs.messages` of the next
@@ -947,7 +956,7 @@ with a dot on those that hold edits and an outline on the centre's. The panel
 reads it while it runs, so its cost counts in `ui`. The loop
 records its own metrics (`frame`,
 `frame.work`, `sim`, `sim.ticks`, `worldgen.chunks`, `worldgen`, `chunks`,
-`jobs`, `jobs.in_flight`, `jobs.threads`, `jobs.messages`, `present`, `ui`,
+`jobs`, `jobs.in_flight`, `chunks.waiting`, `jobs.threads`, `jobs.messages`, `present`, `ui`,
 `render`, `save`)
 with `hive_diagnostics::Metrics`, and a screenshot records its ticks the same
 way.
@@ -970,7 +979,8 @@ each frame's `frame.work` plus `jobs.messages`: what the thread that draws
 spent, since a web page also receives the workers' answers between frames; on
 native it equals the work), how long the world took to load (`BenchmarkReport::loaded`:
 from the start of the first frame drawn, skipped ones included, to that of the
-first with `jobs.in_flight` zero after one with a job in flight; absent if none
+first with `jobs.in_flight` and `chunks.waiting` zero after one with a job in
+flight; absent if none
 had one or the run ended loading), the average per
 frame of every timing and gauge recorded (a frame without one counts as zero;
 `frame` itself is left out) and the five slowest with their tick and the timing
