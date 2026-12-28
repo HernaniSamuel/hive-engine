@@ -92,8 +92,8 @@ impl GrowBuffer {
 
     /// Replaces the buffer by a larger one if `needed` bytes do not fit.
     pub(crate) fn reserve(&mut self, device: &wgpu::Device, needed: u64) {
-        // Whether it was replaced does not matter to whoever only grows a buffer:
-        // none of them keeps a bind group of it.
+        // Whether it was replaced does not matter to whoever only grows a
+        // buffer: none of them keeps a bind group of it.
         self.resize(device, grown_capacity(self.capacity, needed));
     }
 

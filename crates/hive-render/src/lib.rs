@@ -66,10 +66,10 @@
 //!   cubes, or a [`ChunkMesh`](hive_mesh::ChunkMesh) from `hive-mesh` drawn by
 //!   its own pipeline with the same sun (`mesh.wgsl`; chunk-local positions,
 //!   one instance of chunk origins per chunk drawn, and one index buffer for
-//!   all mesh chunks). The renderer keeps a chunk's buffer per `origin`, uploads
-//!   again only when its `version` changes, and frees it when the origin leaves
-//!   the scene or changes kind of geometry. The camera is uploaded for every scene, with cubes or
-//!   without.
+//!   all mesh chunks). The renderer keeps a chunk's buffer per `origin`,
+//!   uploads again only when its `version` changes, and frees it when the
+//!   origin leaves the scene or changes kind of geometry. The camera is
+//!   uploaded for every scene, with cubes or without.
 //! - Frustum culling (`culling.rs`): each chunk's box, `size` blocks from its
 //!   origin, is tested against the five planes of the very matrix the shaders
 //!   get (left, right, bottom, top, near; there is no far plane), with a slack
@@ -156,8 +156,8 @@
 //!   metrics and the settings pattern, `hive-assets` (layer 1), for the
 //!   [`TextureArray`](hive_assets::TextureArray) it uploads, and `hive-mesh`
 //!   (layer 2), for the record format of a chunk mesh, which `mesh.wgsl` is
-//!   written against (ADRs 0014, 0042). `hive-world` is a dev-dependency only, to
-//!   build meshes in tests.
+//!   written against (ADRs 0014, 0042). `hive-world` is a dev-dependency only,
+//!   to build meshes in tests.
 //! - A mesh is uploaded as `hive-mesh` made it: one record a face, in a
 //!   storage buffer, drawn as 4 vertices with the renderer's shared index
 //!   buffer. The vertex stage needs storage buffers (WebGPU guarantees them).

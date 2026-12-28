@@ -30,9 +30,9 @@
 //!   `hive-world`.
 //! - [`BlockTable`]: whether each block is opaque, its color, and the texture
 //!   ([`NO_TEXTURE`] for none) and [`FaceLook`] of each face, built from a
-//!   frozen registry so the meshing loop touches no `String`. After a reload replaced the registry
-//!   (ADR 0036), [`BlockTable::draws_alike_in`] says whether old meshes still
-//!   hold.
+//!   frozen registry so the meshing loop touches no `String`. After a reload
+//!   replaced the registry (ADR 0036), [`BlockTable::draws_alike_in`] says
+//!   whether old meshes still hold.
 //! - [`FaceLook`]: a face's color and texture layer as a mesh can hold them
 //!   (ADR 0042): the color clamped to `0.0..=1.0` and rounded to 256 sRGB
 //!   steps a channel, the layer in 12 bits. Faces with equal looks are drawn

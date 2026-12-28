@@ -48,11 +48,11 @@ use crate::client::panel::{JOBS_IN_FLIGHT, MESH_EDITS};
 /// The bytes of mesh a frame takes, after which the rest wait for the next.
 /// The last mesh taken may pass it, so a frame takes at least one.
 ///
-/// It is some 393 000 faces at 8 bytes a face (ADR 0042), about 19 times the 18
-/// average chunks it held when a face was 152 bytes (view distance 12), so the
-/// [`JOBS_IN_FLIGHT`] results that can wait are the limit now and this one only
-/// stops extreme meshes. The recorded flight needed about 1 MB a frame at 152
-/// bytes a face (the M7 plan's prototype).
+/// It is some 393 000 faces at 8 bytes a face (ADR 0042). At 152 bytes a face
+/// it held about 18 average chunks (view distance 12), so it now holds over
+/// 340: more than the [`MAX_MESHING`] results that can wait, which are the
+/// limit, and this one only stops extreme meshes. The recorded flight needed
+/// about 1 MB a frame at 152 bytes a face (the M7 plan's prototype).
 pub(super) const UPLOAD_BYTES_PER_FRAME: usize = 3 << 20;
 
 /// The meshing jobs in flight, at most, one per chunk; a result waiting to be

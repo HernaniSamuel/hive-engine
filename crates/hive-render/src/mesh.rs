@@ -20,9 +20,9 @@
 //!
 //! A mesh has no indices (see [`ChunkMesh`](hive_mesh::ChunkMesh)): every quad
 //! is the triangles `0 1 2  0 2 3` of its four vertices, the same for all
-//! chunks, so the painter keeps one `u32` index buffer, filled with that pattern
-//! for as many quads as it holds and grown when an uploaded mesh has more. A
-//! chunk draws the first 6 indices a quad of it.
+//! chunks, so the painter keeps one `u32` index buffer, filled with that
+//! pattern for as many quads as it holds and grown when an uploaded mesh has
+//! more. A chunk draws the first 6 indices a quad of it.
 //!
 //! Since the shader derives the record and the corner from `vertex_index`, a
 //! draw's base vertex must stay a multiple of 4, and 4 times the chunk's first
@@ -65,9 +65,9 @@ fn quad_indices(quads: u32) -> impl Iterator<Item = u32> {
 }
 
 /// The index buffer every chunk is drawn with. It is filled for as many whole
-/// quads as it holds, so its capacity alone says which meshes it serves. It only
-/// grows: a mesh that shrinks does not give its indices back, since another may
-/// need them.
+/// quads as it holds, so its capacity alone says which meshes it serves. It
+/// only grows: a mesh that shrinks does not give its indices back, since
+/// another may need them.
 struct QuadIndices {
     buffer: GrowBuffer,
 }

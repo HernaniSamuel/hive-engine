@@ -25,8 +25,9 @@ const SECOND_SIZE_SHIFT: u32 = 23;
 
 /// One face of a chunk mesh: a rectangle of the faces of one or more blocks,
 /// 8 bytes, with exactly the bits of the storage buffer `hive-render` uploads
-/// (ADR 0042): there is no conversion between the two. A change here changes
-/// `mesh.wgsl` and nothing else.
+/// (ADR 0042): there is no conversion between the two. The layout is shared by
+/// this module, [`FaceLook`]'s (the bits of the color and the layer) and
+/// `mesh.wgsl`: a change to it is a change to them.
 ///
 /// It holds the lowest block of the rectangle, its size, the face and how it is
 /// drawn ([`FaceLook`]). The corners follow from the first three

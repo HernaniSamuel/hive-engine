@@ -53,7 +53,9 @@ pub struct BlockDef {
     /// The name, `namespace:name`; the `hive` namespace is the engine's.
     pub name: String,
     /// The block's debug color, linear RGB: what a block without textures is
-    /// drawn with, and every block while textures are off.
+    /// drawn with, and every block while textures are off. When drawn, a
+    /// channel outside `0.0..=1.0` is clamped to it (NaN is 0), and the color
+    /// is rounded to 256 steps a channel of its sRGB encoding (ADR 0042).
     pub color: Color,
     /// Whether the block hides the faces of its neighbours that touch it. Set
     /// it to `false` for a block you can see through; the block's own faces
