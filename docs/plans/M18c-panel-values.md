@@ -1,0 +1,254 @@
+# Plan: M18c Debug panel: values
+
+Status: Approved
+ADRs: 0047
+Implementer model: sonnet
+Base: 78b6406
+Goal: see which values were changed and put them back, compare two sets of them, and repeat what
+the owner saw from a line of text.
+
+You see:
+Change ten values in the terrain, sliders of the game among them: each has a dot, its group says how
+many, and the button `changed` lists only those. A press on a dot puts one back; `undo` and `redo`
+walk through the changes; `reset all` puts back everything. Press `B`, change something, and the
+metrics show A's numbers beside B's. Press `copy state` and paste: the values, the view and the
+metrics, whose `values` and `view` lines go behind `--set` and `--view`. Agents check
+`--screenshot panel` alone and with `--set sandbox:gravity=20,render.textures=off,audio.echo_level=2`
+(dots and counts), `narrow`, `streaming`, `terrain` (must not change) and `terrain` with `--view`.
+
+Done when:
+- A test changes every value of the panel, one of each kind and all the parameters, and one press of
+  `reset all` gives back each default, and what the game asks for where it asks.
+- A test: the `values` line of the copied text, given to `--set`, gives the same `values` line.
+- `--screenshot terrain --set ... --view ...`, linked and `--hosted`, shows those values from there,
+  twice the same picture.
+- A wrong name, value or view ends the program with a message that names it, before any window. Only
+  a drawing that the world cannot draw is found later, after the first tick (step 4).
+- `--benchmark --panel` and `node scripts/web-benchmark.mjs benchmark panel`, medians of three runs
+  taken in turns with 78b6406: `ui` over the frames that ran the panel at most 15 % more (it was
+  1.71 ms and 2.14 ms), and `ui` over all frames still under M18b's 0.10 ms and 0.51 ms. The second
+  is the mean the report lists; the first is that mean times the frames, over the count in "longest,
+  and in how many frames".
+- No reference image changed. The quality gate passes.
+- Manual: the owner does what "You see" says on desktop and in a browser, and pastes the text in
+  another program in both (Chrome or Edge, and Firefox).
+
+Out of scope:
+- Copying in Safari, which may take a copy only inside the click's own handler, while egui sees the
+  click in the next redraw: the text is then in the log. Not checked, for want of a Mac.
+- Values kept between runs, more than two sets, sets with names: no milestone yet.
+- Edited blocks and the player's state in the text: a save has them.
+- The name of the GPU in the text, and pasting values into the panel: no milestone yet.
+- Copy and paste in the search field: egui's own clipboard stays inside the program.
+- `--no-culling`, `--mesher culling`, `workers=0` and `heavy` stay, though `--set` can say the same.
+
+Defaults taken without asking:
+- Buttons only, no Ctrl+Z: a key reaches egui only while a text field has the focus (M18b).
+- Undo has a redo and 100 steps. A drag, or typing in one field, is one step.
+- `--set` on a window with a save acts as a hand on the sliders: the game's parameters are then
+  saved. `--no-save` avoids it, and README says so.
+- A screenshot with `--set` or `--view` is written to `<scene>-changed.png`
+  (`<scene>-hosted-changed.png`), so that it is never taken for the plain scene.
+- `reset sliders` and the mark `*` go away: the group's `reset` and the dot replace them.
+- Issue #54 is step 4 (the owner's choice).
+
+## Design
+
+In `hive`'s feature `client` (layer 5), but the clipboard (`hive-platform`), the option `view`
+(`sandbox-game`) and the launcher. Contract 4 loses `Settings::reset`, which only reached sliders and
+has no caller left (step 5).
+
+**Values** (new `client/values.rs`, ADR 0047).
+
+```rust
+pub struct Values(Vec<(String, String)>);          // public: FromStr, Display, Default (none), Eq
+pub enum ValuesError { .. }                         // no `=`, an empty name, a name twice
+enum Value { Toggle(bool), Quality(Quality), Choice(&'static str), Number(f32), Time(Duration) }
+type State = Option<Value>;                         // None: not changed
+```
+
+`Values` keeps texts, since names are known only after the game's `init`. `Config`, `Benchmark` and
+`Screenshot` gain `values: Values`. They are applied last, over what the scene or the benchmark sets,
+after a save's parameters were restored and before the first tick; what is refused is
+`RunError::Value(String)` or `ScreenshotError::Value(String)`, before the window opens. A name is
+looked up in every group, shown or not: `jobs.web_workers` is accepted on desktop, where it does
+nothing, and `save.interval` without a save.
+
+An empty text is refused, like a name with nothing after it.
+
+`Tuning` becomes the one place that knows states. At its creation it visits a default of each
+settings struct and keeps the values as the defaults of toggles, qualities, choices and budgets; a
+slider says its own. It reads all states, in the panel's order, and writes one: `None` lets go of a
+held value or writes the default, `Some` holds or writes. It writes to the structs themselves, not to
+a `Layered`, which would take a written default for the player's hand, and to parameters through
+`Runner::input_param`. The microphone is read for its mark and written only as `None`, by a reset;
+the text, the sets and the steps of undo leave it out.
+
+**What the panel shows** (`panel/settings.rs`). Two rows of buttons under the search stay on top with
+it: `undo`, `redo`, `A`, `B`, `drop`; and `changed`, `reset all`, `copy state`. All are always there,
+grey when they have nothing to do. Each field has a gutter of 12 points at its left, always there,
+where a changed one has a dot: a button whose tooltip gives the default. A group's header has, at
+its right, the count and `reset`, in a place kept for them. The settings' window grows by the gutter,
+from 320 to 332 points. With text in the search or `changed` pressed, groups have no `reset`, as
+today, since it would write to fields not seen; `reset all` always means everything.
+
+`DebugPanel::run` reads the states before it draws and again after, inside what `ui` times, into two
+vectors it keeps; `PanelData` gives the first, and the defaults, to the widgets by position. Names
+are made only for what differs and for the copied text, so a run that nobody touches makes none.
+
+The panel does not write a reset itself: `run` also returns an `Option<Action>` (`Reset(One | Group |
+All)`, `Undo`, `Redo`, `Switch`, `Drop`, `Copy`), which `App` carries out after it, when the structs
+are no longer lent, and touches the panel. The screenshot, with no input, gets none.
+
+**Undo and sets** (new `client/edits.rs`). A state that differs after a run is an edit: (name, before,
+after). It joins the last step only if that step is of the same value and still open; otherwise it
+starts one. At the end of the run that started it, a step is open if the primary button is down or a
+text field has the focus, and it closes at the end of the first run where neither holds, or where the
+focus is on another field. So a drag is one step, typing a number is one, and two clicks are two. A
+reset is one step, closed. Undo writes the `before` of a step, redo the `after`; a new edit empties
+redo. Only the names of the step are touched, and one that is no longer declared after a reload is
+passed over.
+
+`A` is in force at the start and `B` is empty. A press on an empty set makes it a copy of the states
+in force, at first and again after `drop`, which forgets the set not in force. A change of set keeps
+the states and the numbers of the one left and writes the other's; each set has its own undo. The
+numbers are each row's first column (mean or last) of the live readings, frozen or not, and are kept
+only if they were read more than a second, the window of `Metrics`, after the set came into force;
+otherwise those kept before stay, or `-`. While there is another set, the metrics' second column is
+its numbers under its name instead of `max`; a picked frame leaves the column empty, as today.
+
+**The drawings a world offers** (issue #54). `ChunkSettings` is told each frame what the world can
+draw. In a large or streamed world it lists only `culling` and `greedy`, and in a streamed one it
+leaves out `remesh every frame`. A pick that stops being offered is replaced, before the panel runs,
+by the default, for good: `cubes` and `naive` by `greedy`, the remeshing by off. So the state, the
+text and the picture always agree, and a set or an undo that brings such a pick back meets the same
+end. It is no edit. The lines under the group go away. Whether a world is large or streamed is known
+after its first tick: if the `values` given at the start hold one that is then not offered, the run
+ends with the same error as above, from the window, the benchmark and the screenshot. `off` for the
+remeshing is what such a world does, so it is accepted. A world that grows large later only replaces
+the pick.
+
+**The text** (new `client/state_text.rs`, a pure function), of what the panel shows, frozen or picked
+frame included:
+
+```
+HIVE state
+build: debug, desktop, 1920x1080 at scale 1.25
+start: --world terrain
+tick: 5123 at 30 Hz
+view: 12.5,40,-3,1.57,-0.3
+values: sandbox:amplitude=200,render.chunk_borders=on
+values A: render.chunk_borders=on
+metrics (ms; mean or last, max, A):
+frame 2.110 10.531 3.480
+...
+```
+
+`values` is the set in force and `values A` or `values B` the other, if there is one; neither is ever
+empty, since `render.chunk_borders` is always there (ADR 0047). `start` is `Config::start`, a new text
+in which the launcher names what it opened; empty, no line. The sandbox gives `--world <name>` on
+desktop and `page, --world terrain` in a page, and nothing else: `--set` and `--view` have lines of
+their own, and the save is the owner's. The columns are always these, `max` included, whatever the
+panel shows; the last is there with another set, `-` in a row it has no number for. `view` is
+the frame's camera: position, then the yaw about +Y and the pitch about X of its rotation, in
+radians. A metric never recorded is left out and an idle one ends in `idle`; with a picked frame the
+numbers are its own, and the heading says so.
+
+**The clipboard** (new `hive-platform` `clipboard.rs`, feature `window`): `Clipboard::copy(String)`
+and `poll() -> Option<Result<(), String>>`. Native: `arboard`, one object kept for the life of the
+window, since on X11 the program that copied serves the text. Web:
+`navigator.clipboard.writeText`, whose promise answers later; the object is missing on a page that is
+not secure (HTTP on another machine), which is checked before the call. The button says `copied` for
+two seconds; on failure `in the log`, where the text then is.
+
+**The sandbox.** `--set <values>` and `--view <x,y,z,yaw,pitch>` are taken out of the arguments, from
+any place and at most once each, before the rest is read as today. The window, `--screenshot` and
+`--benchmark` take `--set`; the window and `--screenshot`, but not `editing`, whose script moves the
+camera, take `--view`; `--record` neither. The benchmark's heading adds `, set <values>`. The page
+reads `set` and `view` from its address, the second only without `benchmark`; the script passes both
+words on. `--view` is the game's option `view`, so it crosses to a module: after the opening, and
+again in tick 0, over what a save restored, it puts the camera there, flying, with a body left where
+it is. A reload goes on counting ticks (ADR 0036), so it does not send the camera back. The launcher
+refuses a view that is not five finite numbers, has a coordinate beyond a million blocks, where `f32`
+steps are a sixteenth of a block, or a pitch beyond a quarter turn; the game then brings the pitch to
+its own limit of 89 degrees, as it does a save's.
+
+Dependencies:
+- `arboard` 3.7.0, `default-features = false` (text only), in `hive-platform`, native only: the
+  clipboard of Windows, macOS and X11 (Wayland through XWayland). MIT or Apache-2.0; brings
+  `clipboard-win` on Windows and `x11rb` on Linux. Not `egui-winit`'s feature `clipboard`, which
+  brings it with images and `smithay-clipboard`, and does nothing on the web.
+- `web-sys`: feature `Clipboard`.
+
+## 1. feat(hive): name every value and set it at the start
+- Status: todo
+- Changes: `values.rs`, `tuning.rs`, `client.rs`, `app.rs`, `benchmark.rs`, `served.rs`,
+  `screenshot.rs`; ARCHITECTURE.md.
+- Tests: the list of all names, each unique, and no option with a comma, `=` or space; every kind of
+  value written and read gives the same bits; each error; a value given is in force on the first
+  tick, a parameter over the save's; one a game asks for stays held while the game changes it; the
+  microphone is refused.
+
+## 2. feat(sandbox): take values from the command line and the address
+- Status: todo
+- Changes: `desktop.rs`, `page.rs`, `main.rs`, `web-benchmark.mjs`, README, CLAUDE.md
+  (Screenshots), ARCHITECTURE.md.
+- Tests: `--set` in each command and place, twice, missing its text, and with `--record`; the file's
+  name; the heading; the page's word with and without `benchmark`.
+
+## 3. feat(sandbox): start from a given view
+- Status: todo
+- Changes: `sandbox-game` (`lib.rs`, `saving.rs`), `desktop.rs`, `page.rs`, `web-benchmark.mjs`,
+  README, CLAUDE.md.
+- Tests: the camera after the first tick is the one given, its position bit for bit and its angles
+  within 1e-5 (a pitch past 89 degrees gives 89), in every world and opening that takes it, linked and
+  hosted, and over a restored save;
+  a reload after moving away leaves it there; the body of `collision` still moves; each wrong view is
+  refused; `editing`, `--benchmark` and `--record` refuse the argument.
+
+## 4. fix(hive): offer only the drawings a world can draw
+- Status: todo
+- Changes: `drawing.rs`, `app.rs`, `screenshot.rs`, `benchmark.rs`, `panel.rs`, `panel/settings.rs`;
+  ARCHITECTURE.md. Closes #54.
+- Tests: what is listed in a small, a large and a streamed world; a pick replaced when the world grows
+  large; `chunks.drawing=naive` ends a run of the terrain and not of the shapes.
+
+## 5. feat(hive): mark changed values and reset them
+- Status: todo
+- Changes: `panel.rs`, `panel/settings.rs`, `debug.rs`, `app.rs`, `tuning.rs`, `hive-diagnostics`
+  (`Settings::reset` goes away), README; ARCHITECTURE.md (contract 4 and "Debug UI").
+- Tests: "Done when"'s `reset all`; one and a group; a reset gives back what the game asks for and
+  follows it after; a parameter's reaches the next tick; a microphone that is on has a dot and each of
+  the three resets turns it off; `changed` lists those and no others; no widget moves when a value
+  becomes changed. The commit body has the numbers of `ui`, before and after.
+
+## 6. feat(hive): undo and redo changes of values
+- Status: todo
+- Changes: `edits.rs`, `debug.rs`, `app.rs`, `panel/settings.rs`; ARCHITECTURE.md.
+- Tests: a drag over several runs is one step; two clicks on one box are two; a drag of one slider and
+  then of another, and a drag and then typing in another field, are two; undoing the first change of a
+  value the game asks for lets go of it; a reset is undone whole; redo, and an edit after an undo;
+  the 101st step; the microphone is not touched; a parameter gone after a reload is passed over.
+
+## 7. feat(hive): compare two sets of values
+- Status: todo
+- Changes: `edits.rs`, `app.rs`, `panel/settings.rs`, `panel/metrics.rs`; ARCHITECTURE.md.
+- Tests: B starts as A; each keeps its values and its undo; the other's numbers and head are in the
+  second column and `drop` gives back `max`, with every row in place; a press after `drop` copies
+  again; numbers read within a second of the change are not kept, and those of a frozen panel are the
+  live ones.
+
+## 8. feat(platform): copy text to the clipboard
+- Status: todo
+- Changes: `clipboard.rs`, `Cargo.toml` of the workspace and of the crate; ARCHITECTURE.md (crate
+  map).
+- Tests: none of the real clipboard, which is the user's and which a machine without a screen lacks:
+  the step says how it was checked by hand, on desktop and in a page, secure and not.
+
+## 9. feat(hive): copy the state of the panel as text
+- Status: todo
+- Changes: `state_text.rs`, `app.rs`, `client.rs` (`Config::start`), `panel/settings.rs`, the
+  sandbox's launchers, README, CLAUDE.md; ARCHITECTURE.md.
+- Tests: the text of a fixed state, whole, live, frozen, picked and with two sets; "Done when"'s
+  round trip; the view read from a camera and given to the sandbox gives that camera, within the
+  tolerance of step 3. The commit body has the numbers of "Done when" for `ui`.
