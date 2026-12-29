@@ -8,7 +8,8 @@
 //! The window shows the debug panel (ADR 0006): [`panel`] draws it from
 //! plain data, [`debug`] runs it, records the loop's metrics and routes input
 //! between the panel and the game, and [`app`] connects them to the window.
-//! The panel graphs the last frame times against a budget ([`history`]), and
+//! The panel lists a row per metric that stays in its place ([`readings`]),
+//! graphs the last frame times against a budget ([`history`]), and
 //! scrolls when it is taller than the window. For a streamed world a second
 //! window beside it maps the state of the chunks around the camera ([`map`]).
 //! The key left of `1` hides and shows both.
@@ -81,6 +82,7 @@ mod jobs;
 mod map;
 mod modules;
 mod panel;
+mod readings;
 mod saving;
 mod scene;
 mod screenshot;

@@ -824,6 +824,7 @@ impl<P: Program> App<P> {
             &mut self.metrics,
             &mut settings,
             Shown {
+                readings: self.timer.readings(),
                 history: self.timer.history(),
                 failed: Failed {
                     shaders: self.shader_errors.as_slice(),
@@ -1328,6 +1329,7 @@ mod tests {
                 &mut app.metrics,
                 &mut [],
                 Shown {
+                    readings: history.readings(),
                     history: history.history(),
                     failed: Failed::default(),
                     chunks: &cache,

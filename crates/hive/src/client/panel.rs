@@ -1,7 +1,8 @@
 //! The debug panel: what the window and the screenshot show, as a function of
 //! egui and plain data.
 //!
-//! [`show`] takes an `egui::Context` and a [`PanelData`] (the metrics, the
+//! [`show`] takes an `egui::Context` and a [`PanelData`] (the metrics' rows,
+//! a group per first segment of the names ([`Readings`]), the
 //! last frame times, drawn as a graph with the frame budget as a line, the
 //! settings, the parameter definitions and their values, the tick rate, the
 //! tick and the shaders and textures that failed to reload) and draws one
@@ -15,12 +16,13 @@ use std::borrow::Cow;
 use std::fmt;
 use std::time::Duration;
 
-use hive_diagnostics::{Metric, Metrics, Quality, Settings, SettingsVisitor, Slider};
+use hive_diagnostics::{Metric, Quality, Settings, SettingsVisitor, Slider};
 use hive_render::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, pos2, vec2};
 
 use super::drawing::{ChunkSettings, MAX_DEBUG_DRAWING_CHUNKS};
 use super::history::{FRAMES, FrameHistory};
 use super::modules::GameStatus;
+use super::readings::{Kind, Numbers, Readings, Row};
 use super::saving::{SaveSettings, SaveStatus};
 use crate::{ParamDef, Tick, TickRate};
 
@@ -143,6 +145,12 @@ const BAR: Color32 = Color32::from_rgb(112, 160, 112);
 /// The budget's line, unlike both colors of the bars.
 const BUDGET_LINE: Color32 = Color32::from_rgb(255, 208, 64);
 
+/// What stands before the name of a metric that is a part of a group.
+const PART_INDENT: &str = "  ";
+
+/// What stands in place of a number that was never read.
+const NO_NUMBER: &str = "-";
+
 /// The button that puts a group's sliders back to their defaults.
 const RESET: &str = "reset sliders";
 
@@ -154,8 +162,8 @@ const NOT_SAVING: &str = "paused: nothing is being saved";
 
 /// Everything the panel shows and may change.
 pub(super) struct PanelData<'a, 's, 'v> {
-    /// The loop's and the crates' timings of the last second.
-    pub(super) metrics: &'a Metrics,
+    /// The rows of the loop's and the crates' metrics, with their numbers.
+    pub(super) readings: &'a Readings,
     /// The last frame times, for the graph.
     pub(super) history: &'a FrameHistory,
     /// The settings structs of every crate that has one, in display order.
@@ -264,8 +272,8 @@ impl ReloadFailures {
 /// Draws the panel into `ctx`, in the top-left corner. It is as tall as what is
 /// in it, up to the height of the screen, and then scrolls.
 ///
-/// With no frame in the metrics' window it says "no frames yet" instead of the
-/// frame rate and the timings.
+/// Every row of the readings is drawn, with [`NO_NUMBER`] where there is no
+/// number yet, so that what is under it does not move when one arrives.
 pub(super) fn show(ctx: &egui::Context, data: &mut PanelData<'_, '_, '_>) {
     // The budgets come before the table that marks them, which is above the
     // settings that hold them, so they are read in a pass of their own.
@@ -302,14 +310,10 @@ fn contents(ui: &mut egui::Ui, data: &mut PanelData<'_, '_, '_>, budgets: &Budge
     if let Some(status) = data.game {
         game_group(ui, status);
     }
-    if data.metrics.frames() == 0 {
-        ui.label("no frames yet");
-    } else {
-        frame_summary(ui, data.metrics);
-        frame_graph(ui, data.history, budgets.of(FRAME));
-        ui.separator();
-        metrics_table(ui, data.metrics, budgets);
-    }
+    frame_summary(ui, data.readings);
+    frame_graph(ui, data.history, budgets.of(FRAME));
+    ui.separator();
+    metrics_table(ui, data.readings, budgets);
     ui.label(format!(
         "tick {} at {} Hz",
         data.tick.0,
@@ -422,16 +426,12 @@ fn failures(ui: &mut egui::Ui, title: &str, failures: &[ReloadFailure]) {
         });
 }
 
-/// The frame rate and the frame time, from the `frame` metric.
-fn frame_summary(ui: &mut egui::Ui, metrics: &Metrics) {
-    match metrics.timing(FRAME) {
-        Some(stats) if !stats.mean.is_zero() => {
-            ui.label(format!("{:.0} FPS", 1.0 / stats.mean.as_secs_f64()));
-            ui.label(format!(
-                "frame {} mean, {} max",
-                millis(stats.mean),
-                millis(stats.max)
-            ));
+/// The frame rate, from the mean of the `frame` metric.
+fn frame_summary(ui: &mut egui::Ui, readings: &Readings) {
+    let frame = readings.row(FRAME, Kind::Timing).and_then(|row| row.shown);
+    match frame {
+        Some(Numbers::Timing { mean, .. }) if !mean.is_zero() => {
+            ui.label(format!("{:.0} FPS", 1.0 / mean.as_secs_f64()));
         }
         // The first frame of a window, or of a screenshot with one tick, has
         // no predecessor to measure from.
@@ -468,48 +468,66 @@ fn frame_graph(ui: &mut egui::Ui, history: &FrameHistory, budget: Option<Duratio
 }
 
 /// The width, in characters, of every number column of the metrics table:
-/// `999.999 ms` fits, the longest time under the largest budget the panel
+/// `999.999` (ms) fits, the longest time under the largest budget the panel
 /// offers. A fixed width keeps the columns from changing size: egui sizes a
 /// grid's columns from the frame before, so a value that grew in this frame
 /// used to overflow into its neighbour.
 const NUMBER_WIDTH: usize = 10;
 
-/// One table of the metrics: a row per timing metric, in name order, with the
-/// over-budget ones red; then, if there are any, a row per gauge. One grid,
-/// so the gauges' columns line up with the timings'. The numbers are
-/// monospace and right-aligned in [`NUMBER_WIDTH`] characters.
-fn metrics_table(ui: &mut egui::Ui, metrics: &Metrics, budgets: &Budgets) {
-    let header = |ui: &mut egui::Ui, columns: [&str; 3]| {
-        let [name, first, second] = columns;
+/// One table of the metrics, a row per row of the readings in their order.
+/// Each group, the first segment of the names, starts with its head: the
+/// metric of that name if there is one, else the name alone. The parts are
+/// under it, indented, by their last segment. A timing shows its mean and
+/// maximum in milliseconds, red when the mean is over its budget; a gauge its
+/// last value and maximum; an idle row is grey. The numbers are monospace and
+/// right-aligned in [`NUMBER_WIDTH`] characters.
+fn metrics_table(ui: &mut egui::Ui, readings: &Readings, budgets: &Budgets) {
+    egui::Grid::new("metrics").striped(true).show(ui, |ui| {
+        let [name, first, second] = ["ms", "mean/last", "max"];
         ui.label(RichText::new(name).weak());
         ui.label(RichText::new(number(first)).monospace().weak());
         ui.label(RichText::new(number(second)).monospace().weak());
         ui.end_row();
-    };
-    egui::Grid::new("metrics").striped(true).show(ui, |ui| {
-        header(ui, ["timing", "mean", "max"]);
-        for (metric, stats) in metrics.timings() {
-            let over = budgets.over(metric, stats.mean);
-            let cell = |text: String| {
-                let text = RichText::new(text).monospace();
-                if over { text.color(OVER_BUDGET) } else { text }
-            };
-            ui.label(cell(metric.name().to_owned()));
-            ui.label(cell(number(&millis(stats.mean))));
-            ui.label(cell(number(&millis(stats.max))));
-            ui.end_row();
-        }
-        let mut gauges = metrics.gauges().peekable();
-        if gauges.peek().is_some() {
-            header(ui, ["gauge", "last", "max"]);
-        }
-        for (metric, stats) in gauges {
-            ui.label(RichText::new(metric.name()).monospace());
-            ui.label(RichText::new(number(&stats.last.to_string())).monospace());
-            ui.label(RichText::new(number(&stats.max.to_string())).monospace());
-            ui.end_row();
+        let mut group = "";
+        for row in readings.rows() {
+            if row.group() != group {
+                group = row.group();
+                if row.metric.name() != group {
+                    ui.label(RichText::new(group).monospace());
+                    ui.end_row();
+                }
+            }
+            metric_row(ui, row, budgets);
         }
     });
+}
+
+/// The cells of one metric: its name, then its two numbers.
+fn metric_row(ui: &mut egui::Ui, row: &Row, budgets: &Budgets) {
+    let name = row.metric.name();
+    let name = match name.rsplit_once('.') {
+        Some((_, part)) => format!("{PART_INDENT}{part}"),
+        None => name.to_owned(),
+    };
+    let (first, second, over) = match row.shown {
+        Some(Numbers::Timing { mean, max }) => {
+            (millis(mean), millis(max), budgets.over(row.metric, mean))
+        }
+        Some(Numbers::Gauge { last, max }) => (last.to_string(), max.to_string(), false),
+        None => (NO_NUMBER.to_owned(), NO_NUMBER.to_owned(), false),
+    };
+    let grey = ui.visuals().weak_text_color();
+    for text in [name, number(&first), number(&second)] {
+        let text = RichText::new(text).monospace();
+        ui.label(if row.idle {
+            text.color(grey)
+        } else if over {
+            text.color(OVER_BUDGET)
+        } else {
+            text
+        });
+    }
+    ui.end_row();
 }
 
 /// `text` right-aligned in a number column.
@@ -517,9 +535,10 @@ fn number(text: &str) -> String {
     format!("{text:>NUMBER_WIDTH$}")
 }
 
-/// A time as milliseconds with three decimals (microseconds).
+/// A time in milliseconds with three decimals (microseconds), without the
+/// unit, which the table's head says once.
 fn millis(time: Duration) -> String {
-    format!("{:.3} ms", time.as_secs_f64() * 1000.0)
+    format!("{:.3}", time.as_secs_f64() * 1000.0)
 }
 
 /// The budgets that the settings declare, by metric.
@@ -642,7 +661,7 @@ impl SettingsVisitor for PanelVisitor<'_> {
 
 #[cfg(test)]
 mod tests {
-    use hive_diagnostics::Instant;
+    use hive_diagnostics::{Instant, Metrics};
     use hive_render::egui::{Event, PointerButton, Pos2, RawInput, Rect, Shape, Vec2};
 
     use super::super::history::FrameSettings;
@@ -706,6 +725,14 @@ mod tests {
             metrics.end_frame(start + Duration::from_millis(10) * i);
         }
         metrics
+    }
+
+    /// The rows of what `metrics` holds, and no others: the engine's would
+    /// push the rest of the panel off these small screens.
+    fn read(metrics: &Metrics) -> Readings {
+        let mut readings = Readings::empty();
+        readings.refresh(metrics);
+        readings
     }
 
     fn input(events: Vec<Event>) -> RawInput {
@@ -772,7 +799,7 @@ mod tests {
             &ctx,
             vec![],
             &mut PanelData {
-                metrics: &metrics,
+                readings: &read(&metrics),
                 history: &FrameHistory::default(),
                 settings: &mut [],
                 params: &[],
@@ -788,28 +815,28 @@ mod tests {
             },
         );
         let texts = drawn(&output);
-        for name in ["frame", "render.shadows", "ui", "sim.ticks"] {
+        // `render.shadows` and `sim.ticks` are parts, under their groups.
+        for name in ["frame", "render", "shadows", "ui", "sim", "ticks"] {
             assert!(has(&texts, name), "{name} is missing from {texts:?}");
         }
-        // Mean and max of `frame`, and the FPS they give.
+        // Mean and max of `frame`, and the FPS they give; the unit is said
+        // once, in the head of the table.
         assert!(has(&texts, "100 FPS"), "{texts:?}");
-        assert!(has(&texts, "frame 10.000 ms mean, 10.000 ms max"));
-        assert!(has(&texts, "3.000 ms"));
+        assert!(has(&texts, "ms") && has(&texts, "10.000"), "{texts:?}");
+        assert!(has(&texts, "3.000"));
+        assert!(!texts.iter().any(|(text, ..)| text.contains("000 ms")));
         assert!(has(&texts, "tick 7 at 30 Hz"));
-        assert!(!has(&texts, "no frames yet"));
         // No settings and no parameters: no headers for them.
         assert!(!has(&texts, "Settings") && !has(&texts, "Game"));
     }
 
-    #[test]
-    fn no_frames_say_so_instead_of_numbers() {
-        let metrics = Metrics::new();
-        let ctx = egui::Context::default();
+    /// Draws `readings` alone on the panel.
+    fn table_of(readings: &Readings) -> Vec<(String, Pos2, Color32)> {
         let output = frame(
-            &ctx,
+            &egui::Context::default(),
             vec![],
             &mut PanelData {
-                metrics: &metrics,
+                readings,
                 history: &FrameHistory::default(),
                 settings: &mut [],
                 params: &[],
@@ -824,10 +851,84 @@ mod tests {
                 tick: Tick(0),
             },
         );
-        let texts = drawn(&output);
-        assert!(has(&texts, "no frames yet"), "{texts:?}");
-        assert!(!texts.iter().any(|(text, ..)| text.contains("FPS")));
-        assert!(!has(&texts, "timing"));
+        drawn(&output)
+    }
+
+    #[test]
+    fn before_any_frame_the_engines_rows_are_there_without_numbers() {
+        let texts = table_of(&Readings::new());
+        assert!(has(&texts, "FPS: no frame time yet"), "{texts:?}");
+        for name in ["frame", "work", "audio", "mix"] {
+            assert!(has(&texts, name), "{name} is missing from {texts:?}");
+        }
+        assert!(has(&texts, NO_NUMBER), "{texts:?}");
+    }
+
+    #[test]
+    fn rows_are_drawn_by_group_under_its_head_and_parts_indented() {
+        const GPU_UI: Metric = Metric::new("gpu.ui");
+        const RENDER_UI: Metric = Metric::new("render.ui");
+        let mut metrics = Metrics::new();
+        for metric in [
+            UI,
+            RENDER_UI,
+            GPU_UI,
+            Metric::new("render"),
+            Metric::new("frame.work"),
+            FRAME,
+        ] {
+            metrics.record(metric, Duration::from_millis(1));
+        }
+        metrics.end_frame(Instant::now());
+        let texts = table_of(&read(&metrics));
+        // The name column, from the top, under the head of the columns.
+        let top = position(&texts, "ms", 0);
+        let mut names: Vec<_> = texts
+            .iter()
+            .filter(|(_, at, _)| at.x.to_bits() == top.x.to_bits() && at.y > top.y)
+            .map(|(text, at, _)| (at.y, text.as_str()))
+            .filter(|(_, text)| !text.starts_with("tick"))
+            .collect();
+        names.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let names: Vec<_> = names.into_iter().map(|(_, text)| text).collect();
+        assert_eq!(
+            names,
+            ["frame", "  work", "gpu", "  ui", "render", "  ui", "ui",]
+        );
+        // `gpu` has no metric of its own, so its head has no numbers;
+        // `render` has one.
+        let numbers_beside = |name: &str| {
+            let at = position(&texts, name, 0);
+            texts
+                .iter()
+                .filter(|(_, other, _)| other.y.to_bits() == at.y.to_bits() && other.x > at.x)
+                .count()
+        };
+        assert_eq!(numbers_beside("gpu"), 0, "{texts:?}");
+        assert_eq!(numbers_beside("render"), 2, "{texts:?}");
+    }
+
+    #[test]
+    fn an_idle_row_is_grey_with_its_last_numbers() {
+        let start = Instant::now();
+        let mut metrics = Metrics::new();
+        metrics.record(SHADOWS, Duration::from_millis(3));
+        metrics.end_frame(start);
+        let mut readings = read(&metrics);
+        let color = |texts: &[(String, Pos2, Color32)], wanted: &str| {
+            texts
+                .iter()
+                .find(|(text, ..)| text.trim() == wanted)
+                .map_or_else(|| panic!("{wanted} is missing"), |&(.., color)| color)
+        };
+        let busy = color(&table_of(&readings), "3.000");
+
+        metrics.end_frame(start + Duration::from_secs(2));
+        readings.refresh(&metrics);
+        let texts = table_of(&readings);
+        let idle = color(&texts, "3.000");
+        assert_ne!(idle, busy);
+        assert_eq!(color(&texts, "shadows"), idle, "the whole row");
     }
 
     #[test]
@@ -841,7 +942,7 @@ mod tests {
             &ctx,
             vec![],
             &mut PanelData {
-                metrics: &metrics,
+                readings: &read(&metrics),
                 history: &FrameHistory::default(),
                 settings: &mut [],
                 params: &[],
@@ -871,7 +972,7 @@ mod tests {
             &ctx,
             vec![],
             &mut PanelData {
-                metrics: &metrics,
+                readings: &read(&metrics),
                 history: &FrameHistory::default(),
                 settings: &mut [],
                 params: &params,
@@ -902,7 +1003,7 @@ mod tests {
             &ctx,
             vec![],
             &mut PanelData {
-                metrics: &metrics,
+                readings: &read(&metrics),
                 history: &FrameHistory::default(),
                 settings: &mut [&mut settings],
                 params: &[],
@@ -945,7 +1046,7 @@ mod tests {
             ctx,
             events,
             &mut PanelData {
-                metrics: &metrics,
+                readings: &read(&metrics),
                 history: &FrameHistory::default(),
                 settings: &mut [settings],
                 params: &[],
@@ -1080,7 +1181,7 @@ mod tests {
             ctx,
             events,
             &mut PanelData {
-                metrics: &metrics,
+                readings: &read(&metrics),
                 history: &FrameHistory::default(),
                 settings: groups,
                 params: &[],
@@ -1297,7 +1398,7 @@ mod tests {
                 &ctx,
                 events,
                 &mut PanelData {
-                    metrics: &metrics,
+                    readings: &read(&metrics),
                     history: &FrameHistory::default(),
                     settings: &mut [first, second],
                     params: &[],
@@ -1344,7 +1445,7 @@ mod tests {
                 &ctx,
                 vec![],
                 &mut PanelData {
-                    metrics: &metrics,
+                    readings: &read(&metrics),
                     history: &FrameHistory::default(),
                     settings: &mut [&mut chunks, &mut after],
                     large_world,
@@ -1403,7 +1504,7 @@ mod tests {
             &ctx,
             vec![],
             &mut PanelData {
-                metrics: &metrics,
+                readings: &read(&metrics),
                 history: &FrameHistory::default(),
                 settings: &mut [&mut over],
                 params: &[],
@@ -1419,7 +1520,7 @@ mod tests {
             },
         );
         let texts = drawn(&output);
-        assert_eq!(color_of(&texts, "render.shadows"), OVER_BUDGET);
+        assert_eq!(color_of(&texts, "  shadows"), OVER_BUDGET);
         assert_ne!(color_of(&texts, "ui"), OVER_BUDGET, "no budget on `ui`");
         assert_ne!(color_of(&texts, "frame"), OVER_BUDGET);
 
@@ -1431,7 +1532,7 @@ mod tests {
             &ctx,
             vec![],
             &mut PanelData {
-                metrics: &metrics,
+                readings: &read(&metrics),
                 history: &FrameHistory::default(),
                 settings: &mut [&mut within],
                 params: &[],
@@ -1447,7 +1548,7 @@ mod tests {
             },
         );
         let texts = drawn(&output);
-        assert_ne!(color_of(&texts, "render.shadows"), OVER_BUDGET);
+        assert_ne!(color_of(&texts, "  shadows"), OVER_BUDGET);
     }
 
     /// What the frame graph drew: its area, its bars from left to right with
@@ -1489,7 +1590,7 @@ mod tests {
             &ctx,
             vec![],
             &mut PanelData {
-                metrics: &metrics,
+                readings: &read(&metrics),
                 history: &history,
                 settings,
                 params: &[],
@@ -1617,7 +1718,7 @@ mod tests {
             };
             let history = FrameHistory::default();
             let mut data = PanelData {
-                metrics: &metrics,
+                readings: &read(&metrics),
                 history: &history,
                 settings: &mut [],
                 params: &params,
@@ -1689,7 +1790,7 @@ mod tests {
                 &ctx,
                 events,
                 &mut PanelData {
-                    metrics: &metrics,
+                    readings: &read(&metrics),
                     history: &FrameHistory::default(),
                     settings: &mut [settings],
                     params: &[],
@@ -1748,7 +1849,7 @@ mod tests {
                     &ctx,
                     vec![],
                     &mut PanelData {
-                        metrics: &metrics,
+                        readings: &read(&metrics),
                         history: &FrameHistory::default(),
                         settings: &mut [&mut settings],
                         params: &[],
@@ -1780,7 +1881,7 @@ mod tests {
             ctx,
             vec![],
             &mut PanelData {
-                metrics,
+                readings: &read(metrics),
                 history: &FrameHistory::default(),
                 settings: &mut [],
                 params: &[],
@@ -1805,7 +1906,7 @@ mod tests {
             &egui::Context::default(),
             vec![],
             &mut PanelData {
-                metrics: &Metrics::new(),
+                readings: &Readings::empty(),
                 history: &FrameHistory::default(),
                 settings: &mut [],
                 params: &[],
@@ -1832,7 +1933,7 @@ mod tests {
             &egui::Context::default(),
             vec![],
             &mut PanelData {
-                metrics: &Metrics::new(),
+                readings: &Readings::empty(),
                 history: &FrameHistory::default(),
                 settings: &mut [],
                 params: &[],

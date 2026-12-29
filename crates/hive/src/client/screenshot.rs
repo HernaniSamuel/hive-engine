@@ -32,7 +32,7 @@ use super::debug::{
     record_worldgen_time,
 };
 use super::drawing::{ChunkDrawing, ChunkSettings};
-use super::history::{FrameHistory, FrameSettings};
+use super::history::FrameSettings;
 use super::modules::GameStatus;
 use super::panel::{PRESENT, RENDER, SIM, SavePanel};
 use super::saving::{SaveSettings, SaveStatus};
@@ -276,6 +276,12 @@ impl From<RenderError> for ScreenshotError {
 /// [`ScreenshotError::Render`] when there is no adapter (not even a software
 /// one), the device is refused or lost, or the pixels cannot be read.
 pub fn screenshot<P: Program>(game: P, spec: &Screenshot) -> Result<Image, ScreenshotError> {
+    picture(game, spec).map(|(image, _)| image)
+}
+
+/// [`screenshot`], with the timer of its frames, so that a test can see which
+/// metrics the picture recorded.
+fn picture<P: Program>(game: P, spec: &Screenshot) -> Result<(Image, FrameTimer), ScreenshotError> {
     if IS_WEB {
         return Err(ScreenshotError::Unsupported);
     }
@@ -368,7 +374,7 @@ pub fn screenshot<P: Program>(game: P, spec: &Screenshot) -> Result<Image, Scree
                     &mut audio_settings,
                 ],
                 &mut save_settings,
-                (spec, timer.history(), &chunk_cache),
+                (spec, &mut timer, &chunk_cache),
             );
         }
         if !partial {
@@ -391,7 +397,7 @@ pub fn screenshot<P: Program>(game: P, spec: &Screenshot) -> Result<Image, Scree
     if let Some(fault) = runner.fault() {
         return Err(fault.clone().into());
     }
-    read_image(&offscreen, spec)
+    Ok((read_image(&offscreen, spec)?, timer))
 }
 
 /// Renders `scene` with what `panel` kept over it, if there is a panel.
@@ -428,13 +434,16 @@ fn run_panel<P: Program>(
     tuning: &Tuning,
     groups: [&mut dyn Settings; 5],
     save: &mut SaveSettings,
-    (spec, history, chunks): (&Screenshot, &FrameHistory, &ChunkCache),
+    (spec, timer, chunks): (&Screenshot, &mut FrameTimer, &ChunkCache),
 ) {
     let mut layered = groups.map(|group| tuning.over(group));
     let mut groups = layered.each_mut().map(|group| group as &mut dyn Settings);
     let mut save = tuning.over(save);
+    // A picture's frames end faster than the numbers are read again.
+    timer.refresh_readings(metrics);
     let shown = Shown {
-        history,
+        readings: timer.readings(),
+        history: timer.history(),
         // A screenshot has no hot reload, so nothing has failed to.
         failed: Failed::default(),
         chunks,
@@ -536,6 +545,7 @@ fn raw_input(width: u32, height: u32, max_texture_side: u32, time: f64) -> RawIn
 
 #[cfg(test)]
 mod tests {
+    use super::super::readings;
     use super::*;
     use crate::module_game::tests::{fixture, hex, module};
     use crate::{Color, Game, TickInput};
@@ -785,6 +795,68 @@ mod tests {
         // The panel is a window in the corner, not the whole picture.
         assert_eq!(panel.pixel(799, 499), plain.pixel(799, 499));
         assert_ne!(panel.pixel(30, 15), plain.pixel(30, 15), "the title bar");
+    }
+
+    #[test]
+    fn every_metric_that_a_picture_records_has_a_row_from_the_start() {
+        let _turn = ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A streamed world, meshed by jobs, under the panel with a save; and
+        // a world meshed here.
+        let streamed = Screenshot {
+            jobs_per_tick: Some(30),
+            save_status: Some(SaveStatus::Failed("disk full".to_owned())),
+            ..panel_spec(true)
+        };
+        let known = |metric, kind| readings::KNOWN.contains(&(metric, kind));
+        for (_, timer) in [
+            picture(Streaming, &streamed).unwrap(),
+            picture(Ticker::default(), &panel_spec(true)).unwrap(),
+        ] {
+            let rows = timer.readings().rows();
+            for row in rows {
+                assert!(known(row.metric, row.kind), "{}", row.metric.name());
+            }
+            // Read after a render, so that a render's metric missing from the
+            // table would have a row above.
+            let render = rows.iter().find(|row| row.metric.name() == "render");
+            assert!(render.is_some_and(|row| row.shown.is_some()));
+        }
+    }
+
+    #[test]
+    fn a_pictures_run_of_the_panel_reads_the_numbers_at_once() {
+        let spec = panel_spec(true);
+        let (mut runner, _) = start(Ticker::default(), &spec).unwrap();
+        let cache = ChunkCache::new(runner.world().inner().registry(), runner.jobs());
+        let mut metrics = Metrics::new();
+        let mut timer = FrameTimer::new();
+        // The first frame is read as it closes; the second ends too soon
+        // after it to be.
+        for time in [2, 8] {
+            metrics.record(SIM, std::time::Duration::from_millis(time));
+            timer.end(&mut metrics, 1, true);
+        }
+        let max = |timer: &FrameTimer| {
+            let row = timer.readings().row(SIM, readings::Kind::Timing);
+            match row.and_then(|row| row.shown) {
+                Some(readings::Numbers::Timing { max, .. }) => max.as_millis(),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(max(&timer), 2);
+        let mut groups: [ChunkSettings; 5] = Default::default();
+        run_panel(
+            &mut DebugPanel::new(spec.tick_rate),
+            raw_input(spec.width, spec.height, 2048, 0.0),
+            (&mut runner, &mut metrics),
+            &Tuning::default(),
+            groups.each_mut().map(|group| group as &mut dyn Settings),
+            &mut SaveSettings::default(),
+            (&spec, &mut timer, &cache),
+        );
+        assert_eq!(max(&timer), 8);
     }
 
     #[test]

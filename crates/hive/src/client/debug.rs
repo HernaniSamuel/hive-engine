@@ -10,6 +10,9 @@
 //! keeps what it drew and the window runs it again only when it is
 //! [`due`](DebugPanel::due): touched, asked for by egui, or `REDRAW` old. The
 //! screenshot runs it in every render.
+//!
+//! [`FrameTimer`] also reads the metrics of each frame it closes into the
+//! [`Readings`] that the panel draws.
 
 use std::time::Duration;
 
@@ -28,6 +31,7 @@ use super::panel::{
     self, FRAME, FRAME_WORK, JOBS_MESSAGES, JOBS_THREADS, PanelData, ReloadFailure, SIM_TICKS,
     SavePanel, UI, WORLDGEN, WORLDGEN_CHUNKS,
 };
+use super::readings::Readings;
 use crate::{ParamId, Program, Runner, TickRate};
 
 /// The key that shows and hides the panel: the one left of `1`, by physical
@@ -98,7 +102,7 @@ pub(super) fn mouse_to_game(down: bool, consumed_by_egui: bool) -> bool {
 /// Sets the gauge `worldgen.chunks` for the open frame: the chunks generated
 /// in it, from the world's running total before its ticks (`before`) and after
 /// them (`total`). A world that never generated anything has no gauge, so the
-/// panel of a game without terrain does not list it.
+/// panel of a game without terrain shows its row without a number.
 pub(super) fn record_chunks_generated(metrics: &mut Metrics, before: u64, total: u64) {
     if total > 0 {
         metrics.gauge(WORLDGEN_CHUNKS, total - before);
@@ -145,6 +149,8 @@ pub(super) struct FrameTimer {
     /// Every `frame` time recorded, for the panel's graph. Here, so that the
     /// graph and the metric cannot disagree.
     history: FrameHistory,
+    /// The metrics of the frames closed, as the panel shows them.
+    readings: Readings,
 }
 
 impl FrameTimer {
@@ -166,8 +172,9 @@ impl FrameTimer {
     }
 
     /// Ends the frame: records `frame.work` (from `begin` to now) and the
-    /// ticks it ran, and closes the metrics' frame. The next frame measures
-    /// its gap from this one's start, unless `keep` is false.
+    /// ticks it ran, closes the metrics' frame and gives it to the readings
+    /// ([`Readings::take`]). The next frame measures its gap from this one's
+    /// start, unless `keep` is false.
     ///
     /// Without a `begin` before it, no `frame.work` is recorded.
     pub(super) fn end(&mut self, metrics: &mut Metrics, ticks: u32, keep: bool) {
@@ -178,6 +185,7 @@ impl FrameTimer {
         }
         metrics.gauge(SIM_TICKS, u64::from(ticks));
         metrics.end_frame(now);
+        self.readings.take(now, metrics);
         self.previous = start.filter(|_| keep);
     }
 
@@ -190,6 +198,17 @@ impl FrameTimer {
     /// The last frame times.
     pub(super) fn history(&self) -> &FrameHistory {
         &self.history
+    }
+
+    /// The rows of the metrics, for the panel.
+    pub(super) fn readings(&self) -> &Readings {
+        &self.readings
+    }
+
+    /// Reads the numbers of `metrics` now, not when they are next due: for the
+    /// screenshot, whose frames end faster than the readings refresh.
+    pub(super) fn refresh_readings(&mut self, metrics: &Metrics) {
+        self.readings.refresh(metrics);
     }
 }
 
@@ -204,6 +223,8 @@ pub(super) struct Failed<'a> {
 /// What the loop knows and the panel shows, besides the metrics and the game.
 #[derive(Debug)]
 pub(super) struct Shown<'a, 's> {
+    /// The rows of the metrics.
+    pub(super) readings: &'a Readings,
     /// The last frame times, for the graph.
     pub(super) history: &'a FrameHistory,
     /// The reloads listed in red.
@@ -335,7 +356,7 @@ impl DebugPanel {
         self.ctx.memory_mut(egui::Memory::stop_text_input);
     }
 
-    /// Runs the panel for the frame at `now` on `input`: shows `metrics`,
+    /// Runs the panel for the frame at `now` on `input`: shows
     /// `settings`, the game's parameters and what is in `shown` (with the
     /// map's window, if the world streams), delivers a changed parameter to
     /// the game through `runner` (it reaches the next tick), and tessellates.
@@ -346,8 +367,8 @@ impl DebugPanel {
     /// which replaces them.
     ///
     /// Records `ui`, the time of all that, in `metrics`; the panel itself
-    /// reads the frames closed before this one. A frame that does not run the
-    /// panel records none.
+    /// shows what `shown.readings` read of the frames before this one. A frame
+    /// that does not run the panel records none.
     pub(super) fn run<P: Program>(
         &mut self,
         now: Instant,
@@ -358,7 +379,7 @@ impl DebugPanel {
         shown: Shown<'_, '_>,
     ) -> egui::PlatformOutput {
         let stopwatch = Stopwatch::start();
-        let mut output = self.show(input, runner, metrics, settings, shown);
+        let mut output = self.show(input, runner, settings, shown);
 
         let primitives = self
             .ctx
@@ -383,7 +404,6 @@ impl DebugPanel {
         &mut self,
         input: egui::RawInput,
         runner: &mut Runner<P>,
-        metrics: &Metrics,
         settings: &mut [&mut dyn Settings],
         shown: Shown<'_, '_>,
     ) -> egui::FullOutput {
@@ -396,7 +416,7 @@ impl DebugPanel {
         // Read here, inside what `ui` times.
         let map = ChunkMap::new(runner.world(), shown.chunks);
         let mut data = PanelData {
-            metrics,
+            readings: shown.readings,
             history: shown.history,
             settings,
             large_world: is_large(runner.world().inner()),
@@ -453,6 +473,7 @@ mod tests {
 
     use super::super::chunks::ChunkCache;
     use super::super::drawing::ChunkSettings;
+    use super::super::readings::Kind;
     use super::*;
     use crate::Game;
     use crate::{
@@ -504,6 +525,7 @@ mod tests {
             &mut Metrics::new(),
             &mut [],
             Shown {
+                readings: &Readings::empty(),
                 history: &history,
                 failed: Failed::default(),
                 chunks: &cache,
@@ -712,9 +734,9 @@ mod tests {
         let mut output = panel.show(
             screen(vec![]),
             runner,
-            &Metrics::new(),
             &mut [],
             Shown {
+                readings: &Readings::empty(),
                 history: &history,
                 failed: Failed::default(),
                 chunks: &cache,
@@ -944,9 +966,9 @@ mod tests {
             let mut output = panel.show(
                 egui::RawInput::default(),
                 runner,
-                &Metrics::new(),
                 &mut [&mut chunks],
                 Shown {
+                    readings: &Readings::empty(),
                     game: None,
                     history: &FrameHistory::default(),
                     failed: Failed::default(),
@@ -1097,6 +1119,16 @@ mod tests {
         // Not the first frame, nor the one after the forgotten gap.
         let recorded: Vec<_> = timer.history().times().collect();
         assert_eq!(recorded, [ms(16), ms(30), ms(20)]);
+    }
+
+    #[test]
+    fn a_closed_frame_reaches_the_readings() {
+        let mut metrics = Metrics::new();
+        let mut timer = FrameTimer::new();
+        timer.begin(&mut metrics, Instant::now());
+        timer.end(&mut metrics, 0, true);
+        let work = timer.readings().row(FRAME_WORK, Kind::Timing);
+        assert!(work.expect("has a row").shown.is_some());
     }
 
     #[test]

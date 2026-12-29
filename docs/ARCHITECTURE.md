@@ -995,10 +995,23 @@ to the sRGB view and logs it. egui sends each texture change once, so every
 what they show on the panel they declare as plain data (parameters, ADR 0007).
 
 `hive` owns the egui context and the panel (`crates/hive/src/client/panel.rs`):
-a function of egui and plain data (the `Metrics` of the last second, the last
+a function of egui and plain data (the rows of the metrics, the last
 240 frame times, the settings structs of the crates, the game's parameters and
 their values), shared
-by the window and by `screenshot`. Laying it out costs far more than painting
+by the window and by `screenshot`. The rows are `Readings`
+(`client/readings.rs`), which `FrameTimer::end` feeds with the `Metrics` of
+each frame it closes: one row per metric, with the numbers read every 250 ms
+(`REFRESH`; the screenshot reads them before each run of the panel), and a row,
+once there, stays. Every metric the engine's crates declare has its row from
+the start (the table `KNOWN`; `jobs.messages` on the web alone), so that the
+first save, edit or sound moves nothing; one missing from the table gets a row
+when it is first read. A row that no frame of the
+window of `Metrics` (the last second, or the last 1024 frames) recorded is grey,
+with its last numbers, or `-`. The rows are grouped by the first segment of
+the names, `frame` first and the rest by name: the metric of the group's own
+name is its head, the parts are indented under it by their last segment, and
+a group without one (`gpu`, `memory`) has a head without numbers. Times are in
+milliseconds. Laying it out costs far more than painting
 it, so `DebugPanel` (`client/debug.rs`) keeps what it last drew and the window
 paints that again until the panel is due (`DebugPanel::due`): it was touched,
 the time egui asked for has passed, or 100 ms (`REDRAW`) have. What touches it

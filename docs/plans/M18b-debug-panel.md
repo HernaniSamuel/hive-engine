@@ -226,12 +226,46 @@ Dependencies: none.
     `frame.work` 1.07 ms a frame (2.37).
 
 ## 3. feat(hive): keep the rows of the metrics in place
-- Status: todo
+- Status: done
 - Changes: `readings.rs` without histories, `panel.rs`, `debug.rs`, `screenshot.rs`;
   ARCHITECTURE.md.
 - Tests: a metric that stops stays, idle, with its last numbers, and comes back; a first `save` adds
   no row, and every metric that the scenes record is in `KNOWN`; numbers do not change within 250 ms
   and do after; the groups and their order, with and without a head of their own.
+- Decisions:
+  - `Readings` is owned by `FrameTimer`, which closes the metrics' frame, and reaches the panel
+    through `Shown::readings`; so `app.rs` changes too, one line and a test, though the step does
+    not list it. `FrameHistory` and `Shown::history` stay until step 5.
+  - A row is a metric and its `Kind`, since `Metrics` keeps timings and gauges apart. Its numbers
+    are `Option<Numbers>`, `None` until first read (`-`). `idle` is worked out when the numbers are
+    read, so a row greys at a read, not between two.
+  - `take` reads at its first call and then 250 ms after the last read; `refresh` does not move
+    that clock. A metric missing from `KNOWN` gets its row at a read. The window of `Metrics` is
+    the last second, or the last 1024 frames, so rows grey after the shorter of the two, and above
+    about 4100 frames a second, where it is shorter than 250 ms, such a metric recorded once can be
+    missed (from the review).
+  - The screenshot reads the numbers in `run_panel`, before each run, so that a test can tell that
+    read from the timed one (from the review).
+  - `KNOWN` lists `jobs.messages` on every target, and `Readings::new` leaves its row out off the
+    web, so that the list is one.
+  - The order is `(group is not frame, name, kind)`: a dot sorts before every other character a
+    name may have, so plain name order keeps a group together with its own metric first.
+  - A part's name is indented by two spaces in its cell (`PART_INDENT`); one of three segments
+    shows its last alone.
+  - The head of the columns is `ms`, `mean/last`, `max`: a gauge shows its last value under the
+    timings' mean, and the unit is said there once. The values lose their `ms`.
+  - The line `frame ... mean, ... max` over the graph is gone: the row `frame` says both, the
+    Design's top has the frames per second alone, and it was a line that appeared with the first
+    frame time and moved the rows. `no frames yet` is gone for the same reason: the graph and the
+    table are always drawn. The tick stays under the table until step 4 moves it.
+  - `screenshot` is now `picture`, which also returns the `FrameTimer`, dropped by the public
+    function: the test that every metric a picture records is in `KNOWN` reads its rows. The
+    metrics only the window records (`save`, `jobs`, `jobs.messages`, `mesh.edits`, `mesh.swap`)
+    are listed by hand.
+  - Tests of other parts of the panel use `Readings::empty()` (test only), or the rows of what they
+    record: the engine's 37 rows would push the settings off their 640x480 screen.
+  - Until step 4's two columns, the rows fill the one window: in the scenes `panel`, `sound`,
+    `saving` and the like the settings are below the window's scroll.
 
 ## 4. feat(hive): give the metrics and the settings a place each
 - Status: todo
