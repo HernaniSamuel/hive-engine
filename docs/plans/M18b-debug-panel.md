@@ -1,0 +1,213 @@
+# Plan: M18b Debug panel: metrics
+
+Status: Approved
+ADRs: none
+Implementer model: sonnet
+Goal: the metrics and the settings get a place each, where nothing moves but the numbers and the
+graphs, and the panel costs a small part of what it costs today.
+
+You see:
+In the terrain, on desktop and in a browser: the metrics on the left, the settings on the right, the
+game and its crosshair between them. Drag `sandbox:amplitude` while the terrain regenerates: the
+slider stays under the mouse and the rows stay in place. Each row has a small graph; a click on the
+row shows it large on top. A click on a tall bar freezes the panel and shows what each metric took
+in that frame. Type in the search and only the matching settings are left. In a window narrower than
+1000 points the two are tabs of one column. Agents check the scenes `panel`, `streaming`, `saving`,
+`reload`, `rooms` and the new `narrow`, and `terrain`, which does not change.
+
+Done when:
+- `--benchmark --panel` on the development machine, medians of three runs, against those of step 1.
+  A throwaway build of 0f3fd95 with the panel on, one run, gave `ui` 0.90 ms, `render.ui` 0.079,
+  `gpu.ui` 0.035 and `frame.work` 1.39 ms a frame, at 684 frames per second.
+  - `ui` averaged over all frames <= 0.10 ms;
+  - `ui` averaged over the frames that ran the panel <= 1.5 ms: the average per frame times the
+    frames, over the count the report gives in "longest, and in how many frames";
+  - `render.ui` <= 0.12 ms and `gpu.ui` <= 0.06 ms.
+- `node scripts/web-benchmark.mjs benchmark panel`, medians of three: `ui` averaged over all frames
+  <= a third of step 1's. The targets are estimates: nobody has drawn the new panel yet. If one is
+  missed, the owner decides with the numbers. The screen's scale is written down with them: over 160
+  % the window has fewer than 1200 points and the map starts folded.
+- `--benchmark` without the panel: mean and 99th percentile of the frame time not above those of
+  0f3fd95 by more than 5 %, medians of three runs of each, taken in turns.
+- A test: between two runs of the panel whose metrics differ in every value, in which of them are
+  idle and in their graphs, every text and widget of the settings is at the same place, and so is
+  every row of the metrics.
+- No reference image changed. The quality gate passes.
+- Manual: the owner does what "You see" says on desktop and in a browser, and finds the numbers slow
+  enough to read.
+
+Out of scope:
+- The mark of changed values, undo, resets beyond today's `reset sliders`, sets of values, the state
+  as text and the command line's values: M18c. The mark `*` and the button stay as they are.
+- Tracy: later, without a date, when a picked frame does not explain a slow one. ADR 0008 leaves
+  room for it, and the roadmap lists it unnumbered in phase 2.
+- Remembering folds, the search or the tab between runs: no milestone yet.
+- What makes the isolated slow frames of issue #28: a picked frame is a tool for it, not its fix.
+
+Defaults taken without asking:
+- Graphs of our own, not `egui_plot` 0.39 (which fits egui 0.38): bars and two lines need neither
+  its axes nor its zoom, and one mesh a graph keeps the cost ours to bound.
+- The panel is laid out at most 10 times a second unless it is touched, so the graphs advance in
+  steps, not frame by frame; the numbers change 4 times a second.
+- Groups come from the metrics' names (`render.scene` is of `render`), so a new metric finds its
+  place alone. `frame` first, the others by name.
+- 240 frames of history, as the frame graph has today: 4 s at 60 frames per second.
+- The scene `sound` goes away: with the settings in their own column, `panel` shows the group
+  `audio` too. `panel`, `saving`, `reload` and `rooms` share one size, 1280 wide and as tall as both
+  columns need to be whole, the group `save` included; it is set by looking at the picture in step
+  4, and again in step 5.
+- Issues: of #17, only the test that clicks a choice at hand-picked pixels, in step 6.
+
+## Design
+
+All in the feature `client` of `hive` (layer 5), but the benchmark's word in the sandbox. No crate
+below changes, unless step 5 needs it (see "The graphs"): `Metrics` already gives the last frame and
+the statistics of the last second. Native and web run the same code. No contract of ARCHITECTURE.md
+changes; its section "Debug UI" does.
+
+**When it is drawn** (`debug.rs`, `app.rs`). Today every frame lays the panel out and tessellates
+it. `DebugPanel` keeps its last `PanelFrame`, and `DebugPanel::due(now) -> bool` says whether to
+make another: when it was touched, when egui's own `repaint_delay` has passed, or after 100 ms
+(`REDRAW`). Otherwise the kept triangles are painted again, with no texture changes: those are
+cleared once a render took them. What touches it is a list, `DebugPanel::touch()`, and not the
+`repaint` that `egui-winit` answers, which is true for `RedrawRequested` too, so for every frame:
+
+- an event of the pointer (moved, button, wheel, touch, left the window) that egui was given, so
+  none while the cursor is captured;
+- a key or text while a text field has the focus. Without one, `key_to_egui` no longer gives egui a
+  key's press, only its release: egui asks for another run at once after one that had any event, so
+  a held W, which repeats, would have the panel laid out on nearly every frame;
+- a change of the window's size or scale, or of its focus;
+- the panel being shown, and the cursor being captured or let go, which write to egui's input
+  directly.
+
+`ui` is recorded only in frames that ran the panel, so its mean on the panel is the cost of a run. A
+change of a setting or parameter can only come from a run, so none is late. The screenshot always
+runs it.
+
+**What is shown** (new `client/readings.rs`; `history.rs` keeps `FrameSettings` alone).
+
+```rust
+struct Readings { rows: Vec<Row>, frames: Ring, /* when the numbers were last read */ }
+struct Row { metric: Metric, kind: Kind /* Timing | Gauge */, shown: Numbers, idle: bool, history: [f32; 240] }
+```
+
+- `take(&mut self, now, &Metrics)`, called by `FrameTimer::end` after the metrics' frame is closed,
+  in the window and in the screenshot: writes the newest frame into every row's history, NaN where a
+  metric was not recorded, under the frame's number, and every 250 ms (`REFRESH`) copies the
+  numbers. `refresh` copies them at once, for the screenshot. About 45 rows: 43 KiB, no allocation
+  once every metric was seen.
+- A row, once there, stays. `idle` when no frame of the last second recorded it: grey, with its last
+  numbers, or `-` if it never had any. Every metric the engine's crates declare has its row from the
+  start (a table `KNOWN` in `readings.rs`), so that the first save, edit or sound moves nothing;
+  `jobs.messages` only on the web, the one place that records it. A metric missing from the table
+  still gets a row when it is first recorded.
+- `frame` is recorded in the frame after the one it measures, so it is written one place back. The
+  times of the GPU (`gpu.*`) arrive some frames late (ADR 0041), by a number nobody knows: they have
+  a graph, but no value in a picked frame, and their graph picks none.
+
+**The places** (`panel.rs`, split into `panel/metrics.rs`, `panel/settings.rs`, `panel/graph.rs`).
+Two windows of fixed width, 330 points at the left and 320 at the right, as tall as their content up
+to the screen. In each, what is on top stays and the rest scrolls under it: the rows under the large
+graph, the groups under the search. The map of the chunks stands left of the settings, folds by its
+title and starts folded under 1200 points. Under 1000 points (`NARROW`) there is one column at the
+left with two tabs, the metrics open at the start, and the map stays at the right edge. What fails
+(the module, shaders, textures) and the state of the game's module are at the top of the left
+column, over the tabs, seen in both, at most 160 points tall with a scroll of its own, so that a
+long compiler's error does not push the rows off the screen; a failed save stays with its group, the
+last of the settings, where its text pushes nothing. The game's parameters are the group
+`parameters`, before `save`. What the panel remembers is one struct, `PanelState` (tab, search,
+chosen metric, what is frozen), in `DebugPanel`.
+
+**The metrics.** On top: frames per second, tick, the button `freeze`; the large graph; the worst
+frames; a line, always there, for the picked frame. Under them the rows. A group is a first segment:
+its own metric (`render`) is the head, its parts are under it, indented, by their last segment;
+without one (`gpu`, `memory`) the head has no numbers. In a group the parts are in name order,
+timings and gauges together: name, mean and maximum (a gauge: last and maximum), graph. A timing
+whose mean is over its budget is red, as today. Times are in milliseconds, said once in the head of
+the columns.
+
+**The graphs.** The small one is 60 bars of a point, each the largest of 4 frames, grouped by the
+frame's number, so that a bar keeps its height as it moves (the 60 newest groups, the last one
+perhaps not full yet); the large one 240, of the chosen metric (`frame` at the start), with the mean
+of the last second and the budget, if it has one, as lines, and under it the three worst of the 240,
+each a button. A bar over the budget by more than 1 ms is red, as today. The top of a graph is the
+least of 0.01, 0.02, 0.05, 0.1, ... ms (1, 2, 5, 10, ... for a gauge) that holds its largest value,
+worked out with the numbers, 4 times a second; `frame` keeps today's 33.4 ms, so that its budget
+line does not move.
+
+Each graph is one `egui::Mesh` of rectangles, and a row outside the scroll's view makes none: at
+most some 45 x 60 + 240 rectangles, 12,000 vertices or 300 KB with the indices. `render.ui` sends
+them on every frame, kept or not. If that misses its target, step 5 lets `UiFrame` say that nothing
+changed, and the painter of `hive-render` keep its buffers.
+
+**Freezing.** Each run keeps a copy of what it drew (`Readings`, tick and map) until the next.
+`freeze` holds that copy, and the panel shows it while the live ones go on; `resume` drops it. A
+press on a bar of the large graph, or on a worst frame, picks a frame by its number and freezes: it
+is looked up in the copy, that is, in the bars that were on the screen, since the live history has
+moved on by some 6 frames at 60 frames per second. The columns then show the picked frame's values,
+with `-` for what it did not record, and the line over the rows says how many frames before the last
+one drawn it was, and its `frame`. A press on a bar or a worst value of `gpu.*` does nothing: the
+frame it stands at is not the one it measured (ADR 0041). The settings are never frozen.
+
+**The settings.** Each group is an `egui::CollapsingHeader`, open at the start. Over them a text
+field: a field is shown if its label or its group's name holds the text, whatever the case, and
+while there is text every group with a match is open and the others are hidden. `PanelVisitor` skips
+the fields that do not match and writes nothing to them. What is searched is the text drawn: a
+budget is `frame budget`. The lines under `chunks` and `save` show whenever their group does. There
+is no `reset sliders` while there is text, since it would write to sliders not seen. A button clears
+the text.
+
+Dependencies: none.
+
+## 1. feat(sandbox): benchmark with the panel shown
+- Status: todo
+- Changes: `Benchmark::panel` (`benchmark.rs`, `app.rs`); `--panel`, last of `--benchmark`'s words,
+  the page's `panel` and the script's word; the report's heading says `, panel on`; README;
+  ARCHITECTURE.md.
+- Tests: the arguments on both launchers; the app of such a run has its panel visible and one
+  without does not. The commit body has the numbers of the old panel, on desktop and in the page.
+
+## 2. perf(hive): lay the panel out ten times a second
+- Status: todo
+- Changes: `debug.rs`, `app.rs`, `screenshot.rs`; ARCHITECTURE.md.
+- Tests: `due` for each of its reasons and for none (a redraw request), on instants the test makes;
+  a real run of egui while a key is held with no field focused leaves the panel not due until 100
+  ms; a kept frame has the same triangles and no texture change after a render took them; a slider
+  changed in a run reaches the game on the next tick. The commit body has the numbers.
+
+## 3. feat(hive): keep the rows of the metrics in place
+- Status: todo
+- Changes: `readings.rs` without histories, `panel.rs`, `debug.rs`, `screenshot.rs`;
+  ARCHITECTURE.md.
+- Tests: a metric that stops stays, idle, with its last numbers, and comes back; a first `save` adds
+  no row, and every metric that the scenes record is in `KNOWN`; numbers do not change within 250 ms
+  and do after; the groups and their order, with and without a head of their own.
+
+## 4. feat(hive): give the metrics and the settings a place each
+- Status: todo
+- Changes: the split of `panel.rs`, `map.rs`, `PanelState`; the scenes: `sound` removed, `narrow`
+  added (`panel` at 800×960), the sizes; README, CLAUDE.md's list of scenes, ARCHITECTURE.md.
+- Tests: the test of "Done when" on places, wide and narrow; at 1280 points the middle 200 are free
+  over the whole height, with the map open at view distance 16, the sandbox's largest; the tabs
+  under 1000 points; a failure is seen in both tabs, and with one of 100 lines the rows are still on
+  a screen 720 points tall.
+
+## 5. feat(hive): graph every metric and freeze them
+- Status: todo
+- Changes: the histories in `readings.rs`, `panel/graph.rs`, `panel/metrics.rs`; `FrameHistory` goes
+  away; ARCHITECTURE.md.
+- Tests: the test on places takes in the graphs; histories with gaps, over more than 240 frames,
+  `frame` one place back; the bars, lines and scale of a graph from its mesh; a click on a row; a
+  press on a bar and on a worst frame, with 60 frames taken since they were drawn, picks the frame
+  that was there; one on `gpu.*` picks none; frozen numbers, graphs, tick and map stay while the
+  live ones change, and `resume` shows those; the values of a picked frame, `-` for `gpu.*`. The
+  commit body has the numbers and what `take` costs a frame.
+
+## 6. feat(hive): fold and search the settings
+- Status: todo
+- Changes: `panel/settings.rs`; README; ARCHITECTURE.md. Closes one item of issue #17.
+- Tests: the search by label, by group and in capitals; a hidden field is never written, and there
+  is no `reset sliders` while searching; a folded group keeps its values and opens for a match;
+  typing reaches no action of the game; the test of picking an option of a choice finds the box and
+  the option by the text drawn, not by pixels.
