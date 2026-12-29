@@ -261,7 +261,8 @@ impl From<RenderError> for ScreenshotError {
 /// is drawn over it, listing the timings of the ticks and of the first three of
 /// its four renders (the last render's own are not yet recorded when the panel
 /// is built), and the game's parameters at their defaults; a world that streams
-/// also has the map of its chunks, in the top-right corner.
+/// also has the map of its chunks, at the top, left of the panel's settings (at
+/// the right edge of a picture too narrow for two columns).
 ///
 /// Native only: it blocks until the GPU is done.
 ///

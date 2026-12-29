@@ -268,13 +268,48 @@ Dependencies: none.
     `saving` and the like the settings are below the window's scroll.
 
 ## 4. feat(hive): give the metrics and the settings a place each
-- Status: todo
+- Status: done
 - Changes: the split of `panel.rs`, `map.rs`, `PanelState`; the scenes: `sound` removed, `narrow`
   added (`panel` at 800×960), the sizes; README, CLAUDE.md's list of scenes, ARCHITECTURE.md.
 - Tests: the test of "Done when" on places, wide and narrow; at 1280 points the middle 200 are free
   over the whole height, with the map open at view distance 16, the sandbox's largest; the tabs
   under 1000 points; a failure is seen in both tabs, and with one of 100 lines the rows are still on
   a screen 720 points tall.
+- Decisions:
+  - `panel.rs` keeps the windows, the places and what both sides share; `panel/metrics.rs`,
+    `panel/settings.rs` and `panel/graph.rs` (today's frame graph, unchanged, until step 5) draw
+    the rest. The tests stay together in `panel/tests.rs`: they share their helpers.
+  - `PanelState` holds the tab alone, the rest comes with its step. It is an argument of
+    `panel::show` of its own, not a field of `PanelData`, which is built anew in every run.
+  - 330 and 320 are the windows' widths with their frames: with the content that wide, the map at
+    view distance 16 would reach into the middle 200 points of 1280. `MARGIN` (8) is also the gap
+    between the map and the settings, and the
+    map's distance from the top, which `map.rs` takes from `panel.rs` instead of an 8 of its own
+    (from the review). `Window::default_width` is needed too: without it egui 0.38.1
+    holds the window at its default 340 points, through the title bar.
+  - The left window keeps the title `HIVE debug`, and is the one window of a narrow screen; the
+    right one is `Settings`, which replaces the collapsing header of that name. The header `Game`
+    became the group `parameters`, named as the other groups are, still without `reset sliders`.
+    Groups fold in step 6. Without any group there is no right window.
+  - Frames per second and tick are two lines, so that the tick does not move when the text of the
+    frame rate changes length.
+  - What failed is drawn in the order game, shaders, textures, over one separator, and takes no
+    space without any.
+  - `map::show` takes a `MapPlace` from `panel::map_place`, so that the widths stay in one module.
+    The map folds through egui's `default_open`, decided at its first run: a window made narrower
+    later does not fold it, and the title does either way. Both limits are strict: 1000 points are
+    wide, 1200 have the map open.
+  - The shared size of the scenes is 1280×1320: the tallest column, the metrics of `reload` under
+    its error, ends some 1280 points down. `rooms` takes it too. `narrow` cuts the rows after
+    `render.submit`, which scroll, and shows only a corner of the cube of the chosen block.
+    `rooms`, which left that cube out at its old size, shows it now, and the docs of the scenes
+    say so (from the review).
+  - The panel's tests run at 1280×720: their 640×480 is now a narrow screen. The test of the places
+    compares where every text is and, wide, the bounds of every shape of the settings' column, and
+    takes its rows from `KNOWN`, half of them idle. `ChunkMap::empty` (test only) gives the map's
+    size without a world.
+  - The order `parameters`, then `save`, has a test of its own, which looks for the texts in the
+    settings' column alone, as the metrics have a row named `save` (from the review).
 
 ## 5. feat(hive): graph every metric and freeze them
 - Status: todo

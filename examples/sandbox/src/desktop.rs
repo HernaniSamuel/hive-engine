@@ -160,16 +160,16 @@ enum Scene {
     /// The shapes with the collision boxes on, borders off: a body pushed
     /// against a step of the stairs, seen from farther than the reach.
     Collision,
-    /// `Panel` in a picture of `SOUND_SIZE`, so that the panel is seen down to
-    /// its `audio` group.
-    Sound,
-    /// `Sound` with the panel's `save` group and `SAVE_FAILURE` under it.
+    /// `Panel` in a picture of `NARROW_SIZE`, under 1000 points, where the
+    /// panel is one window with the metrics and the settings as tabs.
+    Narrow,
+    /// `Panel` with the panel's `save` group and `SAVE_FAILURE` under it.
     Saving,
     /// `Panel` with the panel's group `game` after a build that failed with
     /// `BUILD_FAILURE`.
     Reload,
     /// The brick room of the rooms from inside, after `ROOMS_TICKS` ticks,
-    /// with the panel in a picture of `SOUND_SIZE`, borders off.
+    /// with the panel in a picture of `PANEL_SIZE`, borders off.
     Rooms,
     /// `Terrain` after a crater and a ball of brick were ordered on its first
     /// tick, when none of the terrain had loaded.
@@ -202,16 +202,14 @@ const SCREENSHOT_HZ: u32 = 30;
 /// quickly.
 const SCREENSHOT_SIZE: (u32, u32) = (1280, 720);
 
-/// Size of the scenes `panel` and `reload`: the width of the others, and a
-/// height at which the panel shows its whole list of timings and gauges, which
-/// ends some 830 px down (at 720 it was cut before `render.triangles`), with
-/// room for a few metrics more.
-const PANEL_SIZE: (u32, u32) = (SCREENSHOT_SIZE.0, 960);
+/// Size of the scenes `panel`, `saving`, `reload` and `rooms`: the width of
+/// the others, and a height at which both of the panel's columns are whole,
+/// the group `save` included.
+const PANEL_SIZE: (u32, u32) = (SCREENSHOT_SIZE.0, 1320);
 
-/// Size of the scenes `sound`, `saving` and `rooms`: the width of the others,
-/// and the height the panel's settings take down to its `audio` group, which is
-/// below the edge of `panel`.
-const SOUND_SIZE: (u32, u32) = (SCREENSHOT_SIZE.0, 1600);
+/// Size of the scene `narrow`: under the 1000 points at which the panel's two
+/// columns become tabs, at the height the M18b plan gives it.
+const NARROW_SIZE: (u32, u32) = (800, 960);
 
 /// What the scene `saving` says of its save, as a full disk would.
 const SAVE_FAILURE: &str =
@@ -253,7 +251,7 @@ impl Scene {
         Self::Editing,
         Self::Mountains,
         Self::Collision,
-        Self::Sound,
+        Self::Narrow,
         Self::Saving,
         Self::Reload,
         Self::Rooms,
@@ -272,7 +270,7 @@ impl Scene {
             Self::Editing => "editing",
             Self::Mountains => "mountains",
             Self::Collision => "collision",
-            Self::Sound => "sound",
+            Self::Narrow => "narrow",
             Self::Saving => "saving",
             Self::Reload => "reload",
             Self::Rooms => "rooms",
@@ -299,7 +297,7 @@ impl Scene {
             | Self::XRay
             | Self::Editing
             | Self::Collision
-            | Self::Sound
+            | Self::Narrow
             | Self::Saving
             | Self::Reload => WorldKind::Shapes,
             Self::Rooms => WorldKind::Rooms,
@@ -325,8 +323,8 @@ impl Scene {
 
     fn spec(self) -> Screenshot {
         let (width, height) = match self {
-            Self::Panel | Self::Reload => PANEL_SIZE,
-            Self::Sound | Self::Saving | Self::Rooms => SOUND_SIZE,
+            Self::Panel | Self::Saving | Self::Reload | Self::Rooms => PANEL_SIZE,
+            Self::Narrow => NARROW_SIZE,
             _ => SCREENSHOT_SIZE,
         };
         // A constant out of range is a bug to see, not to replace quietly with
@@ -344,7 +342,7 @@ impl Scene {
                 self,
                 Self::Panel
                     | Self::Streaming
-                    | Self::Sound
+                    | Self::Narrow
                     | Self::Saving
                     | Self::Reload
                     | Self::Rooms
@@ -964,11 +962,11 @@ pub(crate) mod tests {
     #[test]
     fn the_panel_scene_is_the_chunk_scene_with_the_panel_in_a_taller_picture() {
         let (chunk, panel) = (Scene::Chunk.spec(), Scene::Panel.spec());
-        assert_eq!((panel.width, panel.height), (1280, 960));
+        assert_eq!((panel.width, panel.height), (1280, 1320));
         assert_eq!(
             panel,
             Screenshot {
-                height: 960,
+                height: 1320,
                 debug_panel: true,
                 ..chunk
             }
@@ -1008,41 +1006,42 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_sound_scene_is_the_panel_scene_in_a_taller_picture() {
-        let (panel, sound) = (Scene::Panel.spec(), Scene::Sound.spec());
-        assert_eq!((sound.width, sound.height), (1280, 1600));
+    fn the_narrow_scene_is_the_panel_scene_in_a_narrower_picture() {
+        let (panel, narrow) = (Scene::Panel.spec(), Scene::Narrow.spec());
+        assert_eq!((narrow.width, narrow.height), (800, 960));
         assert_eq!(
-            sound,
+            narrow,
             Screenshot {
-                height: 1600,
+                width: 800,
+                height: 960,
                 ..panel
             }
         );
     }
 
     #[test]
-    fn the_saving_scene_is_the_sound_scene_with_a_failed_save() {
-        let (sound, saving) = (Scene::Sound.spec(), Scene::Saving.spec());
-        assert_eq!(sound.save_status, None);
+    fn the_saving_scene_is_the_panel_scene_with_a_failed_save() {
+        let (panel, saving) = (Scene::Panel.spec(), Scene::Saving.spec());
+        assert_eq!(panel.save_status, None);
         assert_eq!(
             saving,
             Screenshot {
                 save_status: Some(SaveStatus::Failed(SAVE_FAILURE.to_owned())),
-                ..sound
+                ..panel
             }
         );
     }
 
     #[test]
-    fn the_rooms_scene_is_the_sound_scene_of_the_rooms_after_a_second() {
-        let (sound, rooms) = (Scene::Sound.spec(), Scene::Rooms.spec());
+    fn the_rooms_scene_is_the_panel_scene_of_the_rooms_after_a_second() {
+        let (panel, rooms) = (Scene::Panel.spec(), Scene::Rooms.spec());
         assert_eq!(Scene::Rooms.world(), WorldKind::Rooms);
         assert_eq!(
             rooms,
             Screenshot {
                 ticks: 30,
                 chunk_borders: false,
-                ..sound
+                ..panel
             }
         );
     }
@@ -1628,8 +1627,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// The `streaming` scene has chunks in every state on its map, which is in
-    /// the top-right corner: the view from the side has the ground, so chunks
+    /// The `streaming` scene has chunks in every state on its map, which is at
+    /// the top, left of the settings: the view from the side has the ground, so chunks
     /// drawn and loaded and not meshed, besides the air. A GPU test.
     #[test]
     fn the_streaming_scene_maps_chunks_in_every_state() {
@@ -1644,7 +1643,7 @@ pub(crate) mod tests {
             [48, 176, 72],
             [56, 104, 184],
         ] {
-            let pixels = (1100..1280)
+            let pixels = (780..950)
                 .flat_map(|x| (0..350).map(move |y| (x, y)))
                 .filter(|&(x, y)| image.pixel(x, y)[..3] == color)
                 .count();

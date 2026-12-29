@@ -229,7 +229,7 @@ Each is defined (in code, with docs) by the milestone listed.
    them, so that a bad one refuses the module; then the textures are uploaded
    again and the audio takes the new clips, keeping the old ones until no sound
    plays. A texture no longer declared keeps its layer, as solid magenta if the
-   declared ones have another size. The panel's group `game`, at its top, shows
+   declared ones have another size. The panel's group `game`, at the top of its left window, shows
    the last thing that happened (`GameStatus`: running, building, reloaded,
    why a module was not taken, or why the game is paused), and the group `save`
    says that nothing is being saved while it is paused. The log has the same,
@@ -994,11 +994,20 @@ to the sRGB view and logs it. egui sends each texture change once, so every
 `render` call applies them, even for a frame it skips. Games never see egui:
 what they show on the panel they declare as plain data (parameters, ADR 0007).
 
-`hive` owns the egui context and the panel (`crates/hive/src/client/panel.rs`):
-a function of egui and plain data (the rows of the metrics, the last
-240 frame times, the settings structs of the crates, the game's parameters and
-their values), shared
-by the window and by `screenshot`. The rows are `Readings`
+`hive` owns the egui context and the panel (`crates/hive/src/client/panel.rs`,
+with `panel/metrics.rs`, `panel/settings.rs` and `panel/graph.rs`): a function
+of egui, plain data (the rows of the metrics, the last 240 frame times, the
+settings structs of the crates, the game's parameters and their values) and what
+the panel remembers (`PanelState`: the tab), shared by the window and by
+`screenshot`. It draws two windows of a fixed width, the metrics at the left
+(330 points) and the settings at the right (320), each as tall as its content up
+to the screen: what is on top stays (frames per second, tick and the frame
+graph) and the rest scrolls under it. The settings are the groups in their
+order, then `parameters` (the game's), then `save`. Under 1000 points of width
+there is one window at the left with the two as tabs, the metrics open at the
+start. What failed and the state of the game's module are at the top of the left
+window, over the tabs, at most 160 points tall with a scroll of their own. The
+rows are `Readings`
 (`client/readings.rs`), which `FrameTimer::end` feeds with the `Metrics` of
 each frame it closes: one row per metric, with the numbers read every 250 ms
 (`REFRESH`; the screenshot reads them before each run of the panel), and a row,
@@ -1039,9 +1048,10 @@ group `frame` (`FrameSettings`). A bar more than 1 ms over it is red, since
 vsync at 60 Hz varies around the budget itself. On the web alone there is the
 settings group `jobs` (`client/jobs.rs`, `JobSettings`), whose toggle
 `web workers` is applied with `Jobs::set_workers` before the frame's jobs are
-run; it is no `Setting` of the Game API. The panel scrolls when it is
-taller than the window. For a streamed world a second window, in the top-right
-corner and shown and hidden with the panel, maps the chunks within `radius + 2`
+run; it is no `Setting` of the Game API. For a streamed world a third window,
+left of the settings (at the right edge under 1000 points), folded by its title
+and at first under 1200 points of width, and shown and hidden with the panel,
+maps the chunks within `radius + 2`
 of the centre on two planes through it, one above the other: seen from above (x
 and z) and from the side (x and y, from the south, up is up) (`client/map.rs`,
 `ChunkMap`). Each chunk is waiting, generating, loaded and not meshed, drawn,

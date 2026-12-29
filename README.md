@@ -91,10 +91,14 @@ under half of that for a moment before the next shout. The setting turns itself
 off if the microphone is refused or unplugged, and the microphone is released
 while the window is minimized or the tab hidden.
 
-The key left of `1` hides and shows the debug panel, which scrolls when it is
-taller than the window. In the terrain it comes with a map of the chunks around
-the camera in the top-right corner, seen from above (at its height) and under
-that from the side (from the south, up is up), colored by how far each chunk has
+The key left of `1` hides and shows the debug panel: the metrics at the left and
+the settings, with the game's sliders, at the right. In each, the rows or groups
+scroll when they are taller than the window. Under 1000 points of width the two
+are tabs, `metrics` and `settings`, of one column. A failed reload and the state
+of the game's module are at the top of the left column. In the terrain the panel
+comes with a map of the chunks around the camera, left of the settings (folded
+under 1200 points; its title folds and unfolds it), seen from above (at its
+height) and under that from the side (from the south, up is up), colored by how far each chunk has
 got: waiting, generating, loaded and not meshed, drawn, or nothing to draw.
 
 Chunks outside the camera's view are not drawn. The panel's `render` group has

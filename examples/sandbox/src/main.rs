@@ -44,8 +44,8 @@
 //! shapes from the start view after a fixed number of ticks, the greedy mesh,
 //! chunk borders on) to `target/screenshots/chunk.png` without opening a
 //! window, and exits: how agents see what a step draws. The scene `panel` is
-//! the same with the debug panel, in a picture of 1280×960, tall enough for
-//! the panel's list of timings and gauges; `wireframe` is the same as `chunk` with the
+//! the same with the debug panel, in a picture of 1280×1320, tall enough for
+//! both of the panel's columns, the metrics and the settings; `wireframe` is the same as `chunk` with the
 //! edges of every visible triangle drawn over the faces, and `xray` is the
 //! naive mesh with the edges of the hidden faces too (the panel's `wireframe`
 //! choice, `on` and `x-ray`). The scene `terrain` is the terrain from its start
@@ -58,16 +58,15 @@
 //! the shapes with the collision boxes on and borders off: the player's body,
 //! left behind on the stairs and pushed against the next step, seen from
 //! farther than the reach. Every scene has the crosshair and the cube of the
-//! chosen block, as the window does, but `rooms`, whose narrow level view
-//! leaves the cube out; the views of `editing` and of `rooms` have a block
-//! within reach, so an outline, and the others none. The scene `sound` is `panel` in a picture of
-//! 1280×1600, tall enough to show the panel's `audio` group; its narrower view
-//! leaves only a corner of the cube. The scene `saving` is `sound` with the
+//! chosen block, as the window does; the views of `editing` and of `rooms`
+//! have a block within reach, so an outline, and the others none. The scene `narrow` is
+//! `panel` in a picture of 800×960, under the 1000 points at which the panel's
+//! columns become the tabs of one; its narrower view leaves only a corner of the
+//! cube. The scene `saving` is `panel` with the
 //! panel's group `save` and a save that failed. The scene `reload` is `panel`
-//! at its size, with a failed build of the game's module on the panel's group
-//! `game`. The
+//! with a failed build of the game's module on the panel's group `game`. The
 //! scene `rooms` is the brick room of the rooms from inside after 1 s of ticks,
-//! under the panel, in a picture of the size of `sound`, borders off. The
+//! under the panel, in a picture of the size of `panel`, borders off. The
 //! scene `blast` is `terrain` after a crater and a ball of brick were ordered
 //! on its first tick, before any of the terrain had loaded. Every
 //! scene leaves out the chunks outside its view, as the window does, which

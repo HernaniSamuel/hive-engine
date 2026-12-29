@@ -28,8 +28,8 @@ use super::history::FrameHistory;
 use super::map::{self, ChunkMap};
 use super::modules::GameStatus;
 use super::panel::{
-    self, FRAME, FRAME_WORK, JOBS_MESSAGES, JOBS_THREADS, PanelData, ReloadFailure, SIM_TICKS,
-    SavePanel, UI, WORLDGEN, WORLDGEN_CHUNKS,
+    self, FRAME, FRAME_WORK, JOBS_MESSAGES, JOBS_THREADS, PanelData, PanelState, ReloadFailure,
+    SIM_TICKS, SavePanel, UI, WORLDGEN, WORLDGEN_CHUNKS,
 };
 use super::readings::Readings;
 use crate::{ParamId, Program, Runner, TickRate};
@@ -264,6 +264,8 @@ pub(super) struct DebugPanel {
     /// Shown or hidden by the toggle key. Starts shown.
     visible: bool,
     tick_rate: TickRate,
+    /// What the panel remembers from one run to the next: the tab.
+    state: PanelState,
     /// What the last run drew, painted until the next one.
     kept: Option<PanelFrame>,
     /// From when the panel is due again; `None` at once (never run, or
@@ -285,6 +287,7 @@ impl DebugPanel {
             ctx,
             visible: true,
             tick_rate,
+            state: PanelState::default(),
             kept: None,
             next: None,
             before: Vec::new(),
@@ -431,9 +434,9 @@ impl DebugPanel {
             save: shown.save,
         };
         let output = self.ctx.run_ui(input, |ui| {
-            panel::show(ui.ctx(), &mut data);
+            panel::show(ui.ctx(), &mut self.state, &mut data);
             if let Some(map) = &map {
-                map::show(ui.ctx(), map);
+                map::show(ui.ctx(), map, panel::map_place(ui.ctx()));
             }
         });
         for (index, value) in changed(&self.before, &self.after) {
