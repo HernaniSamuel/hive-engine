@@ -11,12 +11,13 @@ repository has a remote, each finished milestone's web build can be published,
 so it can be shown with a link.
 
 **Intention: dimensions and portals.** Games and mods will declare whole
-dimensions of their own (named like blocks, `mod:name`), several loaded at
-once, joined by portals you see through and walk through without a loading
-screen, also within one dimension. Nothing builds this yet; each milestone
-that touches it (worldgen seeds, streaming, raycast, collision, saves, the
-Game API) keeps it possible, and its planner records how. The first to need a
-decision writes the ADR.
+dimensions of their own (named like blocks, `mod:name`), several loaded at once,
+joined by portals you see through and walk through without a loading screen,
+also within one dimension. The item "Dimensions" of the phase "Mods and
+entities" builds the first part, without the view through a portal; until then
+each milestone that touches it (worldgen seeds, streaming, raycast, collision,
+saves, the Game API) keeps it possible, and its planner records how. The first
+to need a decision writes the ADR.
 
 **Intention: voxel structures that move.** A game or mod will turn a group of
 blocks into a body of its own (a ship, an airship, a lift) that moves, turns
@@ -485,9 +486,13 @@ only, ...) and its quality levels to the panel.
 - Water: reflection, refraction, waves
 - Volumetric clouds and light shafts
 - Short-lived visual effects: particles and glowing shapes that last from a
-  fraction of a second to a few seconds (rain, sparks, smoke, the dust of a broken
-  block, a bolt of lightning). The engine draws and ages them; the game says
-  which, where and when, and they are neither entities nor saved
+  fraction of a second to a few seconds (rain, sparks, smoke, the pieces of a
+  broken block, the dust of a hard landing, the splash of a fall into water, a
+  bolt of lightning). Pieces of a block take their colors from its texture, and
+  particles may fall, bounce on blocks and drift with the wind. The engine draws
+  and ages them; the game says which, where and when, and they are neither
+  entities nor saved. *You see:* break a block and watch its pieces fall and
+  bounce, land hard and raise dust, jump into water and splash
 
 ## Mods and entities (sketch; a phase of its own, after phase 1 and before phase 4)
 
@@ -519,6 +524,14 @@ run. It has no number, so that what already says "phase 4" stays right.
   phone, with sticks and buttons drawn by the game. Its planner settles which
   part is the engine's and how a typed text reaches the tick. *You see:* name a
   world with an accent, move jump to another key, and walk around on a phone
+- Pictures made while the game runs: a game or mod writes the pixels of a
+  texture during play and shows it on the UI, on a face of a block or on an
+  entity: a map in the hand, a banner, the skin a player chose. Also a picture
+  laid over a block that exists, such as the cracks of one being broken, which
+  follows its shape and asks for no new mesh of the chunk. Its planner settles
+  the limits of size, number and pixels a tick, what is saved, and what a server
+  sends to its clients. *You see:* a map in the hand that draws itself as you
+  walk, and cracks that grow on the block you are breaking
 - Several worlds: a menu made by the game lists the worlds of the player,
   creates, opens, copies, renames and deletes them, and exports one as a file to
   open on another computer, on desktop and web. Today a game names one save
@@ -534,6 +547,18 @@ run. It has no number, so that what already says "phase 4" stays right.
   planner settles the limit of areas and of memory, how the work is shared among
   them, and which are only simulated and need no mesh. *You see:* two areas far
   apart on the debug map, and a machine that kept working in the one you left
+- Dimensions: a game or mod declares worlds of their own beside the first, each
+  with its name, seed, generation, sky and settings, and moves a player, an
+  entity or a sound's place from one to another. Several are loaded at once,
+  each with its own loaded areas, and the one the player goes to is loaded
+  before they arrive, so that there is no loading screen. Seeing one through a
+  portal of the other comes later. After several loaded areas. It touches the
+  world, streaming, physics, sound, the module API and the save, whose regions
+  gain the name of a dimension (ADR 0030), and it needs an ADR. Its planner
+  settles how a call of the Game API says which dimension it means, what goes on
+  in one where nobody is, and what becomes of one whose mod is gone. *You see:*
+  step into a portal and be in another world, with another sky, then come back
+  to find the first as it was left
 - Several modules at once: a list of mods, their load order and dependencies
 - Conflicts: what adds up, what has one owner, and the same result every time
   when two mods change the same block
@@ -563,6 +588,16 @@ run. It has no number, so that what already says "phase 4" stays right.
   (ADR 0034), how long an old ABI version is supported (ADR 0033)
 - Entities: kinds declared by mods (ADR 0012), stored, moved and drawn by the
   engine; then NPCs, many at once
+- Entities among themselves: they push or stop one another, or pass through, as
+  each kind declares; a ray and a box find the entities they meet, as they find
+  blocks; and one rides another (a horse, a boat, a cart on rails), moving with
+  it with no shake, its rider still looking around freely. Today `move_box`
+  knows only blocks (ADR 0026). The engine finds who meets whom without
+  comparing every pair; the game decides what follows. Its planner settles the
+  order in which bodies move, which must be the same on every machine (ADR
+  0004), the target in numbers for a crowd, standing on a body that moves, and
+  what it shares with the voxel structures that move. *You see:* push through a
+  herd, ride one of the animals, and cross a lake in a boat
 - Animated models: an entity has a model with parts or a skeleton, and
   animations that the game starts, blends and stops (walk, turn the head,
   strike). Also what hangs on it: an item in a hand, also the player's own in
@@ -604,6 +639,16 @@ run. It has no number, so that what already says "phase 4" stays right.
   declares what it uses, so the engine knows without guessing
 - The list of mods and their versions kept with the world, so that it opens the
   same on another computer, and exported as a game to share
+- Resource packs and languages: a pack of files alone replaces the textures,
+  sounds and models of the game and of its mods, by name, chosen by the player
+  and their order too; and every text of a game or mod is a key with a
+  translation for each language, which mods and packs may add to. A pack is the
+  player's: it changes what is seen and heard, never the simulation (ADR 0004).
+  Its planner settles a pack whose textures have another size than the game's
+  (ADR 0016), what shows where a translation is missing, plurals and the order
+  of words, and the letters that the fonts of the UI must have. *You see:*
+  change the look of the blocks and the language of the menus without closing
+  the game
 - Mods of data only (a block with its texture and properties, no code), the first
   step for people who do not program; a simpler language or a visual editor may
   come later
@@ -620,6 +665,15 @@ Built on the rules of ADR 0004, followed since M0.
 - Connection: protocol version, block name table, seed
 - Replication: player changes over seed-generated terrain, chunk diffs, for the
   loaded area of each player ("Several loaded areas", above)
+- Mods from the server: a client that joins learns which mods, versions and
+  packs the server runs, and gets those it lacks, which the sandbox of the
+  modules makes safer to run (ADR 0003). Its planner settles which part of a mod
+  runs on the client and which only on the server, the limits of size, how a
+  download is checked and kept, and what the player is asked first
+- Accounts and permissions: the server knows who a player is from one visit to
+  the next, on desktop and web, and the game or a mod decides what each may do;
+  the engine applies no rule of its own. Its planner settles where an identity
+  comes from, without making every game depend on a service of ours
 - Client-side prediction and reconciliation for the player
 - Interpolation of other players and entities
 
