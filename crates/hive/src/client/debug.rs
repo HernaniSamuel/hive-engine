@@ -5,10 +5,16 @@
 //! The window and [`screenshot`](super::screenshot) both use [`DebugPanel`] and
 //! [`FrameTimer`], so they cannot measure or draw differently. Only the window
 //! has input, so only it uses the routing functions.
+//!
+//! Laying the panel out costs far more than painting it, so [`DebugPanel`]
+//! keeps what it drew and the window runs it again only when it is
+//! [`due`](DebugPanel::due): touched, asked for by egui, or `REDRAW` old. The
+//! screenshot runs it in every render.
 
 use std::time::Duration;
 
 use hive_diagnostics::{Instant, Metrics, Settings, Stopwatch};
+use hive_platform::window::winit::event::WindowEvent;
 use hive_platform::window::winit::keyboard::KeyCode;
 use hive_render::UiFrame;
 use hive_render::egui::{self, ClippedPrimitive, TexturesDelta};
@@ -29,6 +35,12 @@ use crate::{ParamId, Program, Runner, TickRate};
 /// so no game can bind it, and it reaches neither egui nor the game.
 pub(super) const TOGGLE_KEY: KeyCode = KeyCode::Backquote;
 
+/// The longest a shown panel keeps its picture before it runs again (the M18b
+/// plan), so it runs at least about 10 times a second, enough for numbers that
+/// change 4 times a second. A touch or a shorter `repaint_delay` of egui's
+/// adds runs: this is no upper bound on them.
+pub(super) const REDRAW: Duration = Duration::from_millis(100);
+
 /// Whether `code` is the key that shows and hides the panel.
 pub(super) fn is_toggle_key(code: KeyCode) -> bool {
     code == TOGGLE_KEY
@@ -37,9 +49,34 @@ pub(super) fn is_toggle_key(code: KeyCode) -> bool {
 /// Whether a key event goes to egui, when the panel is shown. Tab never does:
 /// egui would move its focus into the panel, taking every key from the game
 /// until the user clicks away, and a game's Tab is its own. The toggle key
-/// never does either.
-pub(super) fn key_to_egui(code: KeyCode) -> bool {
-    code != KeyCode::Tab && !is_toggle_key(code)
+/// never does either. A press goes only while a text field is being typed
+/// into: egui asks for another run after one that had any event, so a held
+/// key, which repeats, would lay the panel out on nearly every frame. A
+/// release always goes.
+pub(super) fn key_to_egui(code: KeyCode, down: bool, text_field_focused: bool) -> bool {
+    code != KeyCode::Tab && !is_toggle_key(code) && (!down || text_field_focused)
+}
+
+/// Whether `event`, once egui was given it, makes the panel due at once: a
+/// pointer event, a key or text while a text field is being typed into, or a
+/// change of the window's size, scale or focus. Not `egui_winit`'s `repaint`,
+/// which is true for a redraw request too, so for every frame.
+pub(super) fn touches_panel(event: &WindowEvent, text_field_focused: bool) -> bool {
+    match event {
+        WindowEvent::CursorMoved { .. }
+        | WindowEvent::CursorLeft { .. }
+        | WindowEvent::MouseInput { .. }
+        | WindowEvent::MouseWheel { .. }
+        | WindowEvent::Touch(_)
+        | WindowEvent::PinchGesture { .. }
+        | WindowEvent::PanGesture { .. }
+        | WindowEvent::RotationGesture { .. }
+        | WindowEvent::Resized(_)
+        | WindowEvent::ScaleFactorChanged { .. }
+        | WindowEvent::Focused(_) => true,
+        WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_) => text_field_focused,
+        _ => false,
+    }
 }
 
 /// Whether a key event reaches the game, given whether an egui text field has
@@ -180,28 +217,16 @@ pub(super) struct Shown<'a, 's> {
     pub(super) save: Option<SavePanel<'a, 's>>,
 }
 
-/// What the panel drew in one frame, ready for `render` to paint.
+/// What the panel drew in its last run, ready for `render` to paint, more
+/// than once if the panel is not due.
 ///
-/// `render` applies its texture changes on every call, drawn or skipped, so
-/// dropping the frame after the call is right; the drop clears them, which
-/// egui's debug check asks for.
-pub(super) struct PanelFrame {
+/// `render` applies its texture changes on every call, drawn or skipped, and
+/// egui sends each change once: [`DebugPanel::painted`] clears them after the
+/// first. The drop clears what is left, which egui's debug check asks for.
+struct PanelFrame {
     primitives: Vec<ClippedPrimitive>,
     textures: TexturesDelta,
     pixels_per_point: f32,
-    /// What egui wants of the platform (the cursor); only the window has one.
-    pub(super) platform_output: egui::PlatformOutput,
-}
-
-impl PanelFrame {
-    /// The frame as `render` takes it.
-    pub(super) fn ui(&self) -> UiFrame<'_> {
-        UiFrame {
-            primitives: &self.primitives,
-            textures: &self.textures,
-            pixels_per_point: self.pixels_per_point,
-        }
-    }
 }
 
 impl Drop for PanelFrame {
@@ -218,6 +243,11 @@ pub(super) struct DebugPanel {
     /// Shown or hidden by the toggle key. Starts shown.
     visible: bool,
     tick_rate: TickRate,
+    /// What the last run drew, painted until the next one.
+    kept: Option<PanelFrame>,
+    /// From when the panel is due again; `None` at once (never run, or
+    /// touched since).
+    next: Option<Instant>,
     /// The parameters' values before and after the panel ran; kept to reuse
     /// their storage.
     before: Vec<f32>,
@@ -234,6 +264,8 @@ impl DebugPanel {
             ctx,
             visible: true,
             tick_rate,
+            kept: None,
+            next: None,
             before: Vec::new(),
             after: Vec::new(),
         }
@@ -249,8 +281,47 @@ impl DebugPanel {
         self.visible
     }
 
+    /// Shows or hides the panel. Either way what was drawn is dropped and the
+    /// panel is due: it is stale by the time it is shown again.
     pub(super) fn set_visible(&mut self, visible: bool) {
         self.visible = visible;
+        self.kept = None;
+        self.touch();
+    }
+
+    /// Whether the panel should [`run`](Self::run) at `now`, instead of
+    /// painting what it kept: it never ran, it was touched, or the time egui
+    /// asked for has passed, or `REDRAW` has.
+    pub(super) fn due(&self, now: Instant) -> bool {
+        self.next.is_none_or(|next| now >= next)
+    }
+
+    /// Makes the panel due at once: something egui will answer to happened.
+    pub(super) fn touch(&mut self) {
+        self.next = None;
+    }
+
+    /// Sets when the panel is due again after a run at `now` in which egui
+    /// asked for another in `repaint_delay` (`Duration::MAX` for never).
+    fn ran(&mut self, now: Instant, repaint_delay: Duration) {
+        self.next = Some(now + repaint_delay.min(REDRAW));
+    }
+
+    /// What the last run drew, for `render`; `None` if there is none.
+    pub(super) fn ui(&self) -> Option<UiFrame<'_>> {
+        self.kept.as_ref().map(|kept| UiFrame {
+            primitives: &kept.primitives,
+            textures: &kept.textures,
+            pixels_per_point: kept.pixels_per_point,
+        })
+    }
+
+    /// A `render` took what [`ui`](Self::ui) gave it: its texture changes must
+    /// not be applied again.
+    pub(super) fn painted(&mut self) {
+        if let Some(kept) = &mut self.kept {
+            kept.textures.clear();
+        }
     }
 
     /// Whether an egui text field has the keyboard focus.
@@ -264,35 +335,46 @@ impl DebugPanel {
         self.ctx.memory_mut(egui::Memory::stop_text_input);
     }
 
-    /// Runs the panel for one frame on `input`: shows `metrics`, `settings`,
-    /// the game's parameters and what is in `shown` (with the map's window, if
-    /// the world streams), delivers a changed parameter to the game through
-    /// `runner` (it reaches the next tick), and tessellates.
+    /// Runs the panel for the frame at `now` on `input`: shows `metrics`,
+    /// `settings`, the game's parameters and what is in `shown` (with the
+    /// map's window, if the world streams), delivers a changed parameter to
+    /// the game through `runner` (it reaches the next tick), and tessellates.
+    /// Keeps what it drew for [`ui`](Self::ui), and returns what egui wants of
+    /// the platform (the cursor), which only the window has.
+    ///
+    /// The texture changes of a run must reach a `render` before the next one,
+    /// which replaces them.
     ///
     /// Records `ui`, the time of all that, in `metrics`; the panel itself
-    /// reads the frames closed before this one.
+    /// reads the frames closed before this one. A frame that does not run the
+    /// panel records none.
     pub(super) fn run<P: Program>(
         &mut self,
+        now: Instant,
         input: egui::RawInput,
         runner: &mut Runner<P>,
         metrics: &mut Metrics,
         settings: &mut [&mut dyn Settings],
         shown: Shown<'_, '_>,
-    ) -> PanelFrame {
+    ) -> egui::PlatformOutput {
         let stopwatch = Stopwatch::start();
         let mut output = self.show(input, runner, metrics, settings, shown);
 
         let primitives = self
             .ctx
             .tessellate(std::mem::take(&mut output.shapes), output.pixels_per_point);
-        let frame = PanelFrame {
+        self.kept = Some(PanelFrame {
             primitives,
             textures: std::mem::take(&mut output.textures_delta),
             pixels_per_point: output.pixels_per_point,
-            platform_output: std::mem::take(&mut output.platform_output),
-        };
+        });
+        let repaint_delay = output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map_or(Duration::MAX, |viewport| viewport.repaint_delay);
+        self.ran(now, repaint_delay);
         metrics.record(UI, stopwatch.elapsed());
-        frame
+        std::mem::take(&mut output.platform_output)
     }
 
     /// [`run`](Self::run) up to egui's output, whose shapes still hold the
@@ -364,6 +446,10 @@ mod tests {
     use std::time::Duration;
 
     use hive_jobs::Jobs;
+    use hive_platform::window::winit::dpi::{PhysicalPosition, PhysicalSize};
+    use hive_platform::window::winit::event::{
+        DeviceId, ElementState, Ime, MouseButton, MouseScrollDelta, Touch, TouchPhase,
+    };
 
     use super::super::chunks::ChunkCache;
     use super::super::drawing::ChunkSettings;
@@ -377,23 +463,315 @@ mod tests {
     #[test]
     fn the_toggle_key_reaches_neither_egui_nor_the_game() {
         assert!(is_toggle_key(KeyCode::Backquote));
-        assert!(!key_to_egui(KeyCode::Backquote));
         for (down, focused) in [(true, false), (true, true), (false, false), (false, true)] {
+            assert!(!key_to_egui(KeyCode::Backquote, down, focused));
             assert!(!key_to_game(KeyCode::Backquote, down, focused));
         }
     }
 
     #[test]
-    fn tab_never_reaches_egui_and_other_keys_do() {
-        assert!(!key_to_egui(KeyCode::Tab));
+    fn tab_never_reaches_egui_and_other_keys_do_as_a_field_needs() {
+        for (down, focused) in [(true, false), (true, true), (false, false), (false, true)] {
+            assert!(!key_to_egui(KeyCode::Tab, down, focused));
+        }
         for code in [
             KeyCode::Space,
             KeyCode::KeyA,
             KeyCode::Enter,
             KeyCode::Escape,
         ] {
-            assert!(key_to_egui(code), "{code:?}");
+            assert!(key_to_egui(code, true, true), "{code:?}");
+            assert!(key_to_egui(code, false, true), "{code:?}");
+            assert!(key_to_egui(code, false, false), "{code:?}");
+            assert!(!key_to_egui(code, true, false), "{code:?}");
         }
+    }
+
+    /// Runs `panel` at `at` on a screen of 1280x720 with `events`, on a game
+    /// with no settings and no metrics.
+    fn run_at<P: Program>(
+        panel: &mut DebugPanel,
+        runner: &mut Runner<P>,
+        at: Instant,
+        events: Vec<egui::Event>,
+    ) {
+        let cache = ChunkCache::new(runner.world().inner().registry(), runner.jobs());
+        let history = FrameHistory::default();
+        let _ = panel.run(
+            at,
+            screen(events),
+            runner,
+            &mut Metrics::new(),
+            &mut [],
+            Shown {
+                history: &history,
+                failed: Failed::default(),
+                chunks: &cache,
+                game: None,
+                save: None,
+            },
+        );
+    }
+
+    /// A screen of 1280x720 with `events`.
+    fn screen(events: Vec<egui::Event>) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1280.0, 720.0),
+            )),
+            events,
+            ..egui::RawInput::default()
+        }
+    }
+
+    /// Runs `panel` until egui stops asking for more runs at once, as it does
+    /// for a window it only just laid out.
+    fn settle<P: Program>(panel: &mut DebugPanel, runner: &mut Runner<P>, at: Instant) {
+        for _ in 0..5 {
+            run_at(panel, runner, at, vec![]);
+            if !panel.due(at) {
+                return;
+            }
+        }
+        panic!("egui never stopped asking to run again");
+    }
+
+    #[test]
+    fn a_panel_is_due_when_never_run_touched_shown_or_old() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut panel = DebugPanel::new(TickRate::DEFAULT);
+        assert!(panel.due(start), "never run");
+        assert_eq!(REDRAW, ms(100), "the longest wait");
+
+        // Nothing asked for: after `REDRAW`.
+        panel.ran(start, Duration::MAX);
+        assert!(!panel.due(start));
+        assert!(!panel.due(start + ms(99)));
+        assert!(panel.due(start + REDRAW));
+        // Egui asked for sooner, and for later than `REDRAW`.
+        panel.ran(start, ms(30));
+        assert!(!panel.due(start + ms(29)));
+        assert!(panel.due(start + ms(30)));
+        panel.ran(start, ms(500));
+        assert!(panel.due(start + REDRAW));
+        panel.ran(start, Duration::ZERO);
+        assert!(panel.due(start));
+
+        panel.ran(start, Duration::MAX);
+        panel.touch();
+        assert!(panel.due(start), "touched");
+        for visible in [false, true] {
+            panel.ran(start, Duration::MAX);
+            panel.set_visible(visible);
+            assert!(panel.due(start), "visible {visible}");
+        }
+    }
+
+    #[test]
+    fn the_pointer_the_window_and_typing_touch_the_panel_and_a_redraw_does_not() {
+        let device_id = DeviceId::dummy();
+        let pointer_and_window = [
+            WindowEvent::CursorMoved {
+                device_id,
+                position: PhysicalPosition::new(1.0, 2.0),
+            },
+            WindowEvent::CursorLeft { device_id },
+            WindowEvent::MouseInput {
+                device_id,
+                state: ElementState::Released,
+                button: MouseButton::Left,
+            },
+            WindowEvent::MouseWheel {
+                device_id,
+                delta: MouseScrollDelta::LineDelta(0.0, 1.0),
+                phase: TouchPhase::Moved,
+            },
+            WindowEvent::Touch(Touch {
+                device_id,
+                phase: TouchPhase::Started,
+                location: PhysicalPosition::new(1.0, 2.0),
+                force: None,
+                id: 0,
+            }),
+            WindowEvent::Resized(PhysicalSize::new(800, 600)),
+            WindowEvent::Focused(true),
+            WindowEvent::Focused(false),
+        ];
+        let text = WindowEvent::Ime(Ime::Commit("a".to_owned()));
+        for focused in [false, true] {
+            for event in &pointer_and_window {
+                assert!(touches_panel(event, focused), "{event:?}");
+            }
+            assert_eq!(touches_panel(&text, focused), focused);
+            for event in [
+                WindowEvent::RedrawRequested,
+                WindowEvent::CloseRequested,
+                WindowEvent::Occluded(true),
+            ] {
+                assert!(!touches_panel(&event, focused), "{event:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_key_with_no_field_focused_leaves_the_panel_waiting() {
+        let mut runner = Runner::with_jobs(Terrain, TickRate::DEFAULT, Jobs::inline()).unwrap();
+        let mut panel = DebugPanel::new(TickRate::DEFAULT);
+        let start = Instant::now();
+        settle(&mut panel, &mut runner, start);
+        let press = egui::Event::Key {
+            key: egui::Key::W,
+            physical_key: None,
+            pressed: true,
+            repeat: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // What the loop gives egui of a repeat of a held W.
+        let given: Vec<_> = key_to_egui(KeyCode::KeyW, true, panel.text_field_focused())
+            .then(|| press.clone())
+            .into_iter()
+            .collect();
+        for _ in 0..3 {
+            run_at(&mut panel, &mut runner, start, given.clone());
+            assert!(!panel.due(start + Duration::from_millis(99)));
+            assert!(panel.due(start + REDRAW));
+        }
+        // Given to egui, it would be due at once.
+        run_at(&mut panel, &mut runner, start, vec![press]);
+        assert!(panel.due(start));
+    }
+
+    /// The vertices of `ui`'s meshes, and their clip rectangles.
+    fn triangles(ui: &UiFrame<'_>) -> Vec<(egui::Rect, Vec<egui::Pos2>, Vec<u32>)> {
+        ui.primitives
+            .iter()
+            .map(|clipped| {
+                let egui::epaint::Primitive::Mesh(mesh) = &clipped.primitive else {
+                    panic!("no callbacks");
+                };
+                let positions = mesh.vertices.iter().map(|vertex| vertex.pos).collect();
+                (clipped.clip_rect, positions, mesh.indices.clone())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_kept_frame_keeps_its_triangles_and_gives_its_textures_once() {
+        let mut runner = Runner::with_jobs(Terrain, TickRate::DEFAULT, Jobs::inline()).unwrap();
+        let mut panel = DebugPanel::new(TickRate::DEFAULT);
+        assert!(panel.ui().is_none());
+        let start = Instant::now();
+        run_at(&mut panel, &mut runner, start, vec![]);
+        let textures = panel.ui().expect("kept").textures;
+        assert!(!textures.set.is_empty(), "the font atlas");
+        panel.painted();
+        assert!(panel.ui().expect("still kept").textures.set.is_empty());
+
+        // The window draws from its second run.
+        run_at(&mut panel, &mut runner, start, vec![]);
+        let first = triangles(&panel.ui().expect("kept"));
+        assert!(!first.is_empty());
+        panel.painted();
+        let again = panel.ui().expect("kept");
+        assert_eq!(triangles(&again), first);
+        assert!(again.textures.set.is_empty() && again.textures.free.is_empty());
+
+        panel.set_visible(false);
+        assert!(panel.ui().is_none(), "nothing stale when shown again");
+    }
+
+    /// Declares a parameter and records its value at each tick.
+    #[derive(Default)]
+    struct Dial {
+        speed: Option<ParamId>,
+        seen: Vec<Option<f32>>,
+    }
+
+    impl Game for Dial {
+        fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
+            self.speed = Some(setup.param("test:speed", 0.0..=10.0, 5.0)?);
+            Ok(())
+        }
+
+        fn tick(&mut self, input: &TickInput, _: &mut World) {
+            self.seen.push(self.speed.and_then(|id| input.param(id)));
+        }
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+    }
+
+    /// Where `panel` draws the text of `wanted`, after a run that draws.
+    fn text_positions<P: Program>(
+        panel: &mut DebugPanel,
+        runner: &mut Runner<P>,
+    ) -> Vec<(String, egui::Pos2)> {
+        let cache = ChunkCache::new(runner.world().inner().registry(), runner.jobs());
+        let history = FrameHistory::default();
+        let mut output = panel.show(
+            screen(vec![]),
+            runner,
+            &Metrics::new(),
+            &mut [],
+            Shown {
+                history: &history,
+                failed: Failed::default(),
+                chunks: &cache,
+                game: None,
+                save: None,
+            },
+        );
+        output.textures_delta.clear();
+        std::mem::take(&mut output.shapes)
+            .into_iter()
+            .filter_map(|clipped| match clipped.shape {
+                egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_slider_changed_in_a_run_reaches_the_game_on_the_next_tick() {
+        let mut runner =
+            Runner::with_jobs(Dial::default(), TickRate::DEFAULT, Jobs::inline()).unwrap();
+        let speed = runner.simulation().game().speed.expect("declared");
+        let mut panel = DebugPanel::new(TickRate::DEFAULT);
+        let start = Instant::now();
+        settle(&mut panel, &mut runner, start);
+        runner.step();
+        let texts = text_positions(&mut panel, &mut runner);
+        let label = texts
+            .iter()
+            .find(|(text, _)| text == "test:speed")
+            .expect("the slider's label")
+            .1;
+        // The value's box is between the rail and the label, on their line.
+        let value = texts
+            .iter()
+            .filter(|(_, pos)| (pos.y - label.y).abs() < 2.0 && pos.x < label.x)
+            .map(|&(_, pos)| pos)
+            .next()
+            .expect("the slider's value");
+        // Well into the left part of the 100 point rail.
+        let at = egui::Pos2::new(value.x - 90.0, value.y + 6.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let press = vec![egui::Event::PointerMoved(at), button(true)];
+        run_at(&mut panel, &mut runner, start, press);
+        run_at(&mut panel, &mut runner, start, vec![button(false)]);
+        let chosen = runner.param_value(speed);
+        assert!(chosen < 5.0, "{chosen}");
+        let seen = runner.simulation().game().seen.len();
+        assert_eq!(runner.simulation().game().seen[seen - 1], Some(5.0));
+
+        runner.step();
+        assert_eq!(runner.simulation().game().seen[seen], Some(chosen));
     }
 
     #[test]

@@ -998,11 +998,23 @@ what they show on the panel they declare as plain data (parameters, ADR 0007).
 a function of egui and plain data (the `Metrics` of the last second, the last
 240 frame times, the settings structs of the crates, the game's parameters and
 their values), shared
-by the window and by `screenshot`. In the window, every event goes to
+by the window and by `screenshot`. Laying it out costs far more than painting
+it, so `DebugPanel` (`client/debug.rs`) keeps what it last drew and the window
+paints that again until the panel is due (`DebugPanel::due`): it was touched,
+the time egui asked for has passed, or 100 ms (`REDRAW`) have. What touches it
+is a pointer event egui is given (so none while the cursor is captured), a key
+or text while a text field has the focus, a change of the window's size, scale
+or focus, the panel being shown, and the cursor being captured or let go, not
+`egui_winit`'s `repaint`, which is true for every redraw request. Texture
+changes are applied by the first render alone. The metric `ui` is recorded only
+in frames that ran the panel, so its mean is the cost of a run; the screenshot
+runs it in every render. In the window, every event goes to
 `egui_winit::State` first while the panel is shown; what egui consumes does not
 reach the game, except button releases (the collector ignores those of buttons
 not held) and keys while no text field has the focus. Tab and the toggle key
-(`Backquote`, the key left of `1`) never reach egui, and the toggle key never
+(`Backquote`, the key left of `1`) never reach egui, nor does a key's press
+while no text field has the focus (egui asks for another run after any event,
+so a held key would lay the panel out every frame), and the toggle key never
 reaches the game. The settings structs it is given are under `Tuning`
 (`client/tuning.rs`), which lays the game's values and the player's over them.
 A changed parameter reaches the game through

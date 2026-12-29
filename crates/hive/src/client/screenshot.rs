@@ -20,14 +20,15 @@ use hive_platform::IS_WEB;
 use hive_platform::window::block_on;
 use hive_render::egui::{Pos2, RawInput, Rect, Vec2};
 use hive_render::{
-    CubeInstance, FrustumCulling, Offscreen, RenderError, RenderSettings, SceneBox, Wireframe,
+    CubeInstance, FrustumCulling, Offscreen, RenderError, RenderSettings, Scene, SceneBox,
+    Wireframe,
 };
 
 use super::audio::Audio;
 use super::bodies::{PhysicsSettings, outline_boxes};
 use super::chunks::ChunkCache;
 use super::debug::{
-    DebugPanel, Failed, FrameTimer, PanelFrame, Shown, record_chunks_generated, record_job_threads,
+    DebugPanel, Failed, FrameTimer, Shown, record_chunks_generated, record_job_threads,
     record_worldgen_time,
 };
 use super::drawing::{ChunkDrawing, ChunkSettings};
@@ -349,7 +350,9 @@ pub fn screenshot<P: Program>(game: P, spec: &Screenshot) -> Result<Image, Scree
             audio_settings,
             &mut metrics,
         );
-        let ui = panel.as_mut().map(|panel| {
+        // The window runs the panel only when it is due; a picture runs it in
+        // every render.
+        if let Some(panel) = &mut panel {
             // A second between runs, as a clock would give egui.
             let input = raw_input(width, height, max_texture_side, f64::from(render));
             run_panel(
@@ -366,8 +369,8 @@ pub fn screenshot<P: Program>(game: P, spec: &Screenshot) -> Result<Image, Scree
                 ],
                 &mut save_settings,
                 (spec, timer.history(), &chunk_cache),
-            )
-        });
+            );
+        }
         if !partial {
             chunk_cache.finish(runner.world(), chunk_settings, &mut metrics);
         }
@@ -381,7 +384,7 @@ pub fn screenshot<P: Program>(game: P, spec: &Screenshot) -> Result<Image, Scree
         );
         let scene = scene_of(&frame, &mut instances, &chunks, &boxes);
         let stopwatch = Stopwatch::start();
-        offscreen.render(&scene, ui.as_ref().map(PanelFrame::ui), &mut metrics)?;
+        render_with_panel(&mut offscreen, &scene, panel.as_mut(), &mut metrics)?;
         metrics.record(RENDER, stopwatch.elapsed());
         timer.end(&mut metrics, 0, true);
     }
@@ -389,6 +392,21 @@ pub fn screenshot<P: Program>(game: P, spec: &Screenshot) -> Result<Image, Scree
         return Err(fault.clone().into());
     }
     read_image(&offscreen, spec)
+}
+
+/// Renders `scene` with what `panel` kept over it, if there is a panel.
+fn render_with_panel(
+    offscreen: &mut Offscreen,
+    scene: &Scene<'_>,
+    panel: Option<&mut DebugPanel>,
+    metrics: &mut Metrics,
+) -> Result<(), ScreenshotError> {
+    let ui = panel.as_deref().and_then(DebugPanel::ui);
+    offscreen.render(scene, ui, metrics)?;
+    if let Some(panel) = panel {
+        panel.painted();
+    }
+    Ok(())
 }
 
 /// What was drawn last on `offscreen`, which has the size of `spec`.
@@ -411,7 +429,7 @@ fn run_panel<P: Program>(
     groups: [&mut dyn Settings; 5],
     save: &mut SaveSettings,
     (spec, history, chunks): (&Screenshot, &FrameHistory, &ChunkCache),
-) -> PanelFrame {
+) {
     let mut layered = groups.map(|group| tuning.over(group));
     let mut groups = layered.each_mut().map(|group| group as &mut dyn Settings);
     let mut save = tuning.over(save);
@@ -428,7 +446,8 @@ fn run_panel<P: Program>(
             paused: false,
         }),
     };
-    panel.run(input, runner, metrics, &mut groups, shown)
+    // The picture has no window to take egui's platform output.
+    let _ = panel.run(Instant::now(), input, runner, metrics, &mut groups, shown);
 }
 
 /// The runner of a picture of `game`, with its textures decoded.

@@ -189,12 +189,41 @@ Dependencies: none.
     A third of `ui`, the target of "Done when", is 0.51 ms.
 
 ## 2. perf(hive): lay the panel out ten times a second
-- Status: todo
+- Status: done
 - Changes: `debug.rs`, `app.rs`, `screenshot.rs`; ARCHITECTURE.md.
 - Tests: `due` for each of its reasons and for none (a redraw request), on instants the test makes;
   a real run of egui while a key is held with no field focused leaves the panel not due until 100
   ms; a kept frame has the same triangles and no texture change after a render took them; a slider
   changed in a run reaches the game on the next tick. The commit body has the numbers.
+- Decisions:
+  - `DebugPanel` owns the kept frame: `run` returns only egui's `PlatformOutput`, `ui()` lends
+    what was kept to `render`, and `painted()` clears its texture changes after it. A run replaces
+    what was kept, so its textures must be rendered first; the window and the screenshot render
+    after every run.
+  - The time of a run is an argument (`run(now, ...)`), as `due(now)`'s, so tests make their
+    instants. `due` is `now >= run + min(repaint_delay, REDRAW)`; `touch` and `set_visible` clear it.
+  - `set_visible`, on showing and on hiding, drops the kept frame and makes the panel due: by the
+    time it is shown again the picture is stale.
+  - Which window events touch the panel is `touches_panel` (`debug.rs`), a pure function so that a
+    redraw request can be tested. Pinch, pan and rotation count as the pointer (egui-winit gives
+    egui an event for each); `CursorEntered`, the double tap and `ModifiersChanged` do not (no
+    event, or one with nothing to show until the next run), nor do theme changes and dropped files.
+  - `release_cursor` touches the panel although it writes nothing to egui's input: the plan lists
+    the cursor being let go. It takes `&mut self` for that.
+  - A consequence of giving egui no press without a focused field: egui's own shortcuts that need
+    none (Ctrl and `+`/`-` zoom, Ctrl and `C` on selected label text) no longer do anything, and
+    Escape no longer closes an open choice box (egui 0.38.1 closes a popup on the press), which
+    stays open until a click. From the review: recorded, and Escape is not let through, as the
+    Design says.
+  - Desktop, `--benchmark --panel`, medians of three runs, on the machine of step 1: `ui` 0.0096 ms
+    averaged over all frames (0.986 before), 1.32 ms over the frames that ran the panel (857 of
+    117,843, 858 of 117,368, 852 of 117,191), `render.ui` 0.078 ms (0.090), `gpu.ui` 0.028
+    (0.038), `frame.work` 0.47 ms a frame (1.55), frame mean 0.51 ms (1.63), 99th percentile
+    1.11 ms (2.52).
+  - The page, `node scripts/web-benchmark.mjs benchmark panel`, medians of three: `ui` 0.188 ms
+    averaged over all frames (1.521 before; the target is 0.51), 1.80 ms over the frames that ran
+    it (104, 102 and 107 of 998), `render.ui` 0.274 ms (0.242), `gpu.ui` 0.122 (0.118),
+    `frame.work` 1.07 ms a frame (2.37).
 
 ## 3. feat(hive): keep the rows of the metrics in place
 - Status: todo

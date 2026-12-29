@@ -59,9 +59,9 @@ use super::buttons::{button_from_key, button_from_mouse};
 use super::capture::{CursorCapture, Grab, hidden_from_egui};
 use super::chunks::{CHANGE_TIME_PER_FRAME, ChunkCache};
 use super::debug::{
-    DebugPanel, Failed, FrameTimer, PanelFrame, Shown, is_toggle_key, key_to_egui, key_to_game,
-    mouse_to_game, record_chunks_generated, record_job_threads, record_message_time,
-    record_worldgen_time,
+    DebugPanel, Failed, FrameTimer, Shown, is_toggle_key, key_to_egui, key_to_game, mouse_to_game,
+    record_chunks_generated, record_job_threads, record_message_time, record_worldgen_time,
+    touches_panel,
 };
 use super::drawing::ChunkSettings;
 use super::history::FrameSettings;
@@ -687,12 +687,12 @@ impl<P: Program> App<P> {
 
         // No panel while the window is hidden (nobody sees it) or before the
         // renderer exists (nothing could draw it, and the first texture
-        // upload, sent once, must meet a renderer).
-        let panel = if self.panel.is_visible() && !self.hidden && self.renderer.is_some() {
-            self.run_panel()
-        } else {
-            None
-        };
+        // upload, sent once, must meet a renderer). It is laid out only when
+        // due; in between, what it kept is painted again.
+        let panel_shown = self.panel.is_visible() && !self.hidden && self.renderer.is_some();
+        if panel_shown && self.panel.due(now) {
+            self.run_panel(now);
+        }
         // After the panel too, for the same reason.
         self.outline_boxes();
         if let Some(renderer) = &mut self.renderer {
@@ -707,12 +707,10 @@ impl<P: Program> App<P> {
             let chunks = self.chunk_cache.scene_chunks();
             let scene = scene_of(&self.frame, &mut self.instances, &chunks, &self.boxes);
             let stopwatch = Stopwatch::start();
-            let result = renderer.render(
-                &scene,
-                panel.as_ref().map(PanelFrame::ui),
-                &mut self.metrics,
-            );
+            let ui = if panel_shown { self.panel.ui() } else { None };
+            let result = renderer.render(&scene, ui, &mut self.metrics);
             self.metrics.record(RENDER, stopwatch.elapsed());
+            self.panel.painted();
             match result {
                 Ok(presented) => {
                     self.hidden = presented == Presented::Occluded;
@@ -773,17 +771,19 @@ impl<P: Program> App<P> {
         );
     }
 
-    /// Runs the debug panel for one frame: egui's input from the window, the
-    /// panel on the loop's metrics, the settings and the game's parameters,
-    /// and what egui wants of the window (the cursor). `None` without a
-    /// window or an input state, which only a frame before `resumed` lacks.
+    /// Runs the debug panel for the frame at `now`: egui's input from the
+    /// window, the panel on the loop's metrics, the settings and the game's
+    /// parameters, and what egui wants of the window (the cursor). Nothing
+    /// without a window or an input state, which only a frame before `resumed`
+    /// lacks.
     ///
     /// A parameter the user changed is already on its way to the game (it
     /// reaches the next tick); a changed setting is in `render_settings`, for
     /// the caller to apply.
-    fn run_panel(&mut self) -> Option<PanelFrame> {
-        let window = self.window.as_ref()?;
-        let state = self.egui_state.as_mut()?;
+    fn run_panel(&mut self, now: Instant) {
+        let (Some(window), Some(state)) = (&self.window, &mut self.egui_state) else {
+            return;
+        };
         let input = state.take_egui_input(window);
         let status = self
             .saving
@@ -817,7 +817,8 @@ impl<P: Program> App<P> {
             }
             None => None,
         };
-        let mut frame = self.panel.run(
+        let platform_output = self.panel.run(
+            now,
             input,
             &mut self.runner,
             &mut self.metrics,
@@ -835,16 +836,16 @@ impl<P: Program> App<P> {
                 save,
             },
         );
-        state.handle_platform_output(window, std::mem::take(&mut frame.platform_output));
-        Some(frame)
+        state.handle_platform_output(window, platform_output);
     }
 
     /// Gives `event` to egui if the panel is shown, and says whether egui
     /// consumed it (the pointer is over the panel, or it is being dragged).
     ///
-    /// Tab and the toggle key are never given (see [`key_to_egui`]), and
-    /// while the cursor is captured neither are pointer events (see
-    /// [`hidden_from_egui`]).
+    /// Tab and the toggle key are never given, nor is a key's press while no
+    /// text field has the focus (see [`key_to_egui`]), and while the cursor is
+    /// captured neither are pointer events (see [`hidden_from_egui`]). What
+    /// egui is given may make the panel due ([`touches_panel`]).
     fn feed_panel(&mut self, event: &WindowEvent) -> bool {
         if !self.panel.is_visible() || self.renderer.is_none() {
             return false;
@@ -852,16 +853,21 @@ impl<P: Program> App<P> {
         if self.capture.is_captured() && hidden_from_egui(event) {
             return false;
         }
+        let focused = self.panel.text_field_focused();
         if let WindowEvent::KeyboardInput { event: key, .. } = event
             && let PhysicalKey::Code(code) = key.physical_key
-            && !key_to_egui(code)
+            && !key_to_egui(code, key.state == ElementState::Pressed, focused)
         {
             return false;
         }
-        match (&mut self.egui_state, &self.window) {
-            (Some(state), Some(window)) => state.on_window_event(window, event).consumed,
-            _ => false,
+        let (Some(state), Some(window)) = (&mut self.egui_state, &self.window) else {
+            return false;
+        };
+        let consumed = state.on_window_event(window, event).consumed;
+        if touches_panel(event, focused) {
+            self.panel.touch();
         }
+        consumed
     }
 
     /// Whether an egui text field is being typed into: the game then gets no
@@ -915,6 +921,7 @@ impl<P: Program> App<P> {
                 window.set_cursor_visible(false);
                 if let Some(state) = &mut self.egui_state {
                     state.egui_input_mut().events.push(egui::Event::PointerGone);
+                    self.panel.touch();
                 }
             }
             Err(error) => {
@@ -927,7 +934,8 @@ impl<P: Program> App<P> {
 
     /// Gives the cursor back: free and visible. Called after `capture` said it
     /// is no longer captured.
-    fn release_cursor(&self) {
+    fn release_cursor(&mut self) {
+        self.panel.touch();
         if let Some(window) = &self.window {
             // Releasing a grab that is already gone (the browser left pointer
             // lock by itself) fails or does nothing; either way the cursor is
@@ -1302,6 +1310,36 @@ mod tests {
         assert_eq!(app.render_settings.frustum_culling, FrustumCulling::Off);
         assert!(!app.render_settings.vsync);
         assert!(!app.job_settings.web_workers);
+    }
+
+    #[test]
+    fn letting_the_cursor_go_makes_the_panel_due() {
+        let mut app = measured_app(&measured_spec());
+        let now = Instant::now();
+        // A run of the panel would leave it waiting.
+        app.panel.set_visible(true);
+        let cache = ChunkCache::new(app.runner.world().inner().registry(), app.runner.jobs());
+        let history = FrameTimer::new();
+        for _ in 0..3 {
+            let _ = app.panel.run(
+                now,
+                egui::RawInput::default(),
+                &mut app.runner,
+                &mut app.metrics,
+                &mut [],
+                Shown {
+                    history: history.history(),
+                    failed: Failed::default(),
+                    chunks: &cache,
+                    game: None,
+                    save: None,
+                },
+            );
+            app.panel.painted();
+        }
+        assert!(!app.panel.due(now));
+        app.release_cursor();
+        assert!(app.panel.due(now));
     }
 
     #[test]
