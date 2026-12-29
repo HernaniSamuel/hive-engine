@@ -295,11 +295,35 @@ Dependencies:
     `web-benchmark.mjs --picture` in a Chromium browser.
 
 ## 4. fix(hive): offer only the drawings a world can draw
-- Status: todo
+- Status: done
 - Changes: `drawing.rs`, `app.rs`, `screenshot.rs`, `benchmark.rs`, `panel.rs`, `panel/settings.rs`;
   ARCHITECTURE.md. Closes #54.
 - Tests: what is listed in a small, a large and a streamed world; a pick replaced when the world grows
   large; `chunks.drawing=naive` ends a run of the terrain and not of the shapes.
+- Decisions:
+  - `WorldKind` (small, large, streamed) in `drawing.rs` is what a world can
+    draw; streamed wins over large. `ChunkSettings` keeps it in a private field
+    that only `offer` writes, so a kind is never set without replacing the pick.
+  - `culling` and `greedy` are the last two of `ChunkDrawing::NAMES`, so the
+    shorter list is a tail of it and the choice's index is counted from its
+    start.
+  - `offer` is called where the game's values are settled, after the frame's
+    ticks: by `App::settle` and by each render of a screenshot.
+  - The cache keeps `ChunkDrawing::in_large_world`: its tests and the
+    screenshot's meshing during the ticks hand it settings nobody offered.
+  - `drawing::check_given` reads the given texts rather than the structs, which
+    by then may have replaced the pick. `check_given`'s message is its own:
+    a field that is not listed would otherwise be "no value of that name".
+  - The window and the benchmark check after the first frame that ran a tick
+    (`App::check_values`), which may have run more than one; a screenshot after
+    its tick 0. With no tick there is no world to hold them against.
+  - The window checks after that frame was presented. Found by running it: on
+    Windows with Vulkan, ending the loop from the first redraw, before anything
+    was shown, killed the process (exit 125 or 127) instead of returning the
+    error; from the second on it returns it. Other errors of a first redraw go
+    the same way and were not touched.
+  - `PanelData` loses `large_world` and `streamed`: the list says it, so the
+    lines under the group and their tests go.
 
 ## 5. feat(hive): mark changed values and reset them
 - Status: todo

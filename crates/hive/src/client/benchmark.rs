@@ -79,7 +79,8 @@ pub struct Benchmark {
     /// it opens.
     pub panel: bool,
     /// Values to set before the first tick ([`Values`]), over what the fields
-    /// above set.
+    /// above set. A drawing the world cannot draw is refused after the first
+    /// tick, as for [`Config::values`](crate::Config::values).
     pub values: Values,
 }
 

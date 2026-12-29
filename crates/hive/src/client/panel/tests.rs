@@ -156,8 +156,6 @@ fn every_metric_and_gauge_it_is_given_is_listed() {
             params: &[],
             values: &mut [],
             tick_rate: TickRate::DEFAULT,
-            large_world: false,
-            streamed: false,
             shader_errors: &[],
             texture_errors: &[],
             game: None,
@@ -193,8 +191,6 @@ fn table_of(readings: &Readings) -> Vec<(String, Pos2, Color32)> {
             params: &[],
             values: &mut [],
             tick_rate: TickRate::DEFAULT,
-            large_world: false,
-            streamed: false,
             shader_errors: &[],
             texture_errors: &[],
             game: None,
@@ -298,8 +294,6 @@ fn frames_without_a_frame_time_say_so() {
             params: &[],
             values: &mut [],
             tick_rate: TickRate::DEFAULT,
-            large_world: false,
-            streamed: false,
             shader_errors: &[],
             texture_errors: &[],
             game: None,
@@ -328,8 +322,6 @@ fn a_slider_per_parameter_shows_its_name() {
             params: &params,
             values: &mut values,
             tick_rate: TickRate::DEFAULT,
-            large_world: false,
-            streamed: false,
             shader_errors: &[],
             texture_errors: &[],
             game: None,
@@ -359,8 +351,6 @@ fn settings_get_a_checkbox_the_five_levels_and_a_budget_field() {
             params: &[],
             values: &mut [],
             tick_rate: TickRate::DEFAULT,
-            large_world: false,
-            streamed: false,
             shader_errors: &[],
             texture_errors: &[],
             game: None,
@@ -402,8 +392,6 @@ fn settings_frame(
             params: &[],
             values: &mut [],
             tick_rate: TickRate::DEFAULT,
-            large_world: false,
-            streamed: false,
             shader_errors: &[],
             texture_errors: &[],
             game: None,
@@ -539,8 +527,6 @@ fn groups_output(
             params: &[],
             values: &mut [],
             tick_rate: TickRate::DEFAULT,
-            large_world: false,
-            streamed: false,
             shader_errors: &[],
             texture_errors: &[],
             game: None,
@@ -780,8 +766,6 @@ fn two_groups_with_the_same_label_keep_their_combo_boxes_apart() {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
-                large_world: false,
-                streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
                 game: None,
@@ -803,60 +787,6 @@ fn two_groups_with_the_same_label_keep_their_combo_boxes_apart() {
     // would open the second group's list too.
     assert_eq!(count("fast"), 2, "{texts:?}");
     assert_eq!(count("fine"), 2, "{texts:?}");
-}
-
-#[test]
-fn the_large_world_line_is_under_the_chunks_group_only_while_the_world_is_too_large() {
-    const LINE: &str = "over 8 chunks: cubes, naive drawn as greedy";
-    let metrics = Metrics::new();
-    for large_world in [false, true] {
-        let mut chunks = ChunkSettings::default();
-        let mut after = test_settings();
-        let ctx = egui::Context::default();
-        let output = frame(
-            &ctx,
-            vec![],
-            &mut PanelData {
-                readings: &read(&metrics),
-                map: None,
-                settings: &mut [&mut chunks, &mut after],
-                large_world,
-                streamed: false,
-                params: &[],
-                values: &mut [],
-                tick_rate: TickRate::DEFAULT,
-                shader_errors: &[],
-                texture_errors: &[],
-                game: None,
-                save: None,
-                tick: Tick(0),
-            },
-        );
-        let texts = drawn(&output);
-        let lines: Vec<f32> = texts
-            .iter()
-            .filter(|(text, ..)| text == LINE)
-            .map(|(_, pos, _)| pos.y)
-            .collect();
-        if !large_world {
-            assert!(lines.is_empty(), "{texts:?}");
-            continue;
-        }
-        let y = |wanted: &str| {
-            texts
-                .iter()
-                .find(|(text, ..)| text == wanted)
-                .unwrap_or_else(|| panic!("{wanted} is missing from {texts:?}"))
-                .1
-                .y
-        };
-        // Once, after the group's last field and before the next group.
-        assert_eq!(lines.len(), 1, "{texts:?}");
-        assert!(
-            y("remesh every frame") < lines[0] && lines[0] < y("shadows"),
-            "{texts:?}"
-        );
-    }
 }
 
 #[test]
@@ -882,8 +812,6 @@ fn a_metric_over_its_budget_is_red_and_one_within_is_not() {
             params: &[],
             values: &mut [],
             tick_rate: TickRate::DEFAULT,
-            large_world: false,
-            streamed: false,
             shader_errors: &[],
             texture_errors: &[],
             game: None,
@@ -910,8 +838,6 @@ fn a_metric_over_its_budget_is_red_and_one_within_is_not() {
             params: &[],
             values: &mut [],
             tick_rate: TickRate::DEFAULT,
-            large_world: false,
-            streamed: false,
             shader_errors: &[],
             texture_errors: &[],
             game: None,
@@ -1073,8 +999,6 @@ fn panel_of(
         params: &[],
         values: &mut [],
         tick_rate: TickRate::DEFAULT,
-        large_world: false,
-        streamed: false,
         shader_errors: &[],
         texture_errors: &[],
         game: None,
@@ -1636,8 +1560,6 @@ fn tall(count: usize, scroll: f32) -> (Rect, Vec<(String, Pos2, Color32)>) {
             params: &params,
             values: &mut values,
             tick_rate: TickRate::DEFAULT,
-            large_world: false,
-            streamed: false,
             shader_errors: &[],
             texture_errors: &[],
             game: None,
@@ -1706,8 +1628,6 @@ fn a_click_on_the_checkbox_changes_the_setting_and_nothing_else() {
                 params: &[],
                 values: &mut [],
                 tick_rate: TickRate::DEFAULT,
-                large_world: false,
-                streamed: false,
                 shader_errors: &[],
                 texture_errors: &[],
                 game: None,
@@ -1765,8 +1685,6 @@ fn an_untouched_budget_does_not_drift() {
                     params: &[],
                     values: &mut [],
                     tick_rate: TickRate::DEFAULT,
-                    large_world: false,
-                    streamed: false,
                     shader_errors: &[],
                     texture_errors: &[],
                     game: None,
@@ -1797,8 +1715,6 @@ fn with_failures(
             params: &[],
             values: &mut [],
             tick_rate: TickRate::DEFAULT,
-            large_world: false,
-            streamed: false,
             shader_errors: shaders.as_slice(),
             texture_errors: textures.as_slice(),
             game: None,
@@ -1822,8 +1738,6 @@ fn with_save(save: Option<SavePanel<'_, '_>>) -> Vec<(String, Pos2, Color32)> {
             params: &[],
             values: &mut [],
             tick_rate: TickRate::DEFAULT,
-            large_world: false,
-            streamed: false,
             shader_errors: &[],
             texture_errors: &[],
             game: None,
@@ -1849,8 +1763,6 @@ fn with_game(status: &GameStatus, paused: bool) -> Vec<(String, Pos2, Color32)> 
             params: &[],
             values: &mut [],
             tick_rate: TickRate::DEFAULT,
-            large_world: false,
-            streamed: false,
             shader_errors: &[],
             texture_errors: &[],
             game: Some(status),
@@ -2104,8 +2016,6 @@ impl Screen {
             params: &all.params,
             values: &mut all.values,
             tick_rate: TickRate::DEFAULT,
-            large_world: false,
-            streamed: true,
             shader_errors: all.shaders.as_slice(),
             texture_errors: &[],
             game: Some(&all.game),
@@ -2575,18 +2485,13 @@ fn a_search_keeps_the_fields_whose_label_or_group_holds_it_whatever_the_case() {
 }
 
 #[test]
-fn the_lines_of_chunks_and_save_show_whenever_their_group_does() {
-    const STREAMED: &str = "streamed world: no remesh every frame";
+fn the_line_of_save_shows_whenever_its_group_does() {
     const FAILED: &str = "the disk is full";
     let mut all = Everything::new();
     let mut screen = Screen::new(SEARCH_WIDTH, 2400.0);
-    for (search, wanted) in [
-        ("drawing", &[STREAMED][..]),
-        ("interval", &[FAILED][..]),
-        ("enabled", &[][..]),
-    ] {
+    for (search, wanted) in [("interval", &[FAILED][..]), ("enabled", &[][..])] {
         let column = searched(&mut screen, &mut all, search);
-        assert_eq!(says(&column, &[STREAMED, FAILED]), wanted, "{search}");
+        assert_eq!(says(&column, &[FAILED]), wanted, "{search}");
     }
 }
 
@@ -2608,8 +2513,6 @@ fn a_hidden_field_is_never_written_and_a_search_has_no_reset() {
             params: &[],
             values: &mut [],
             tick_rate: TickRate::DEFAULT,
-            large_world: false,
-            streamed: false,
             shader_errors: &[],
             texture_errors: &[],
             game: None,

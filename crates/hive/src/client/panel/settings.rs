@@ -11,7 +11,6 @@ use std::time::Duration;
 use hive_diagnostics::{Metric, Quality, Settings, SettingsVisitor, Slider};
 use hive_render::egui::{self, RichText};
 
-use super::super::drawing::{ChunkSettings, MAX_DEBUG_DRAWING_CHUNKS};
 use super::super::saving::{SaveSettings, SaveStatus};
 use super::super::values::{BUDGET_MAX_MS, budget_label};
 use super::{PanelData, SAVE_ERROR, SavePanel};
@@ -86,20 +85,8 @@ pub(super) fn show(ui: &mut egui::Ui, data: &mut PanelData<'_, '_, '_>, search: 
         if !has_match(&search, &mut **group) {
             continue;
         }
-        let name = group.name();
-        header(ui, name, &search, |ui| {
+        header(ui, group.name(), &search, |ui| {
             settings_group(ui, &mut **group, &search);
-            if name != ChunkSettings::NAME {
-                return;
-            }
-            if data.streamed {
-                ui.label("streamed world: cubes, naive drawn as greedy");
-                ui.label("streamed world: no remesh every frame");
-            } else if data.large_world {
-                ui.label(format!(
-                    "over {MAX_DEBUG_DRAWING_CHUNKS} chunks: cubes, naive drawn as greedy"
-                ));
-            }
         });
     }
     let all = search.finds(PARAMETERS_GROUP);

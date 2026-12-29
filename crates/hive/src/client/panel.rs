@@ -168,13 +168,6 @@ pub(super) struct PanelData<'a, 's, 'v> {
     /// The settings structs of every crate that has one, in display order.
     /// The panel changes them in place.
     pub(super) settings: &'a mut [&'s mut dyn Settings],
-    /// The world is too large for `cubes` and `naive`
-    /// ([`is_large`](super::drawing::is_large)): a line under the group
-    /// `chunks` says that they are drawn as `greedy`.
-    pub(super) large_world: bool,
-    /// Whether the world streams, so that its chunks are meshed by jobs,
-    /// `cubes` and `naive` as `greedy`: lines under the group `chunks` say so.
-    pub(super) streamed: bool,
     /// The game's parameters as declared.
     pub(super) params: &'a [ParamDef],
     /// The current value of each parameter, in the order of `params`. The

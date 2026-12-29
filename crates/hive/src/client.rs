@@ -60,7 +60,8 @@
 //!
 //! Every value has a name in text ([`values`], ADR 0047): [`Config::values`]
 //! and its counterparts set values by name before the first tick, and a wrong
-//! one ends the run before any window.
+//! one ends the run before any window; a drawing the world cannot draw is only
+//! known after the first tick, and ends it then ([`drawing`]).
 //!
 //! [`run_module`] is the same loop for a game hosted as a module, which takes
 //! new modules while it runs ([`modules`], ADR 0036): the swap, the textures
@@ -157,7 +158,9 @@ pub struct Config {
     /// Values to set before the first tick, by name ([`Values`]): over the
     /// parameters a save restored and, in a [`benchmark`](benchmark()), over
     /// what the benchmark sets. A setting a game may ask for is then held as one
-    /// moved by hand is. None by default.
+    /// moved by hand is. None by default. A drawing the world cannot draw
+    /// (`chunks.drawing`, `chunks.remesh_every_frame`) is refused only after
+    /// the first tick, which tells what kind of world it is.
     pub values: Values,
 }
 
@@ -365,8 +368,10 @@ pub fn show_fatal_error(message: &str) {
 ///
 /// [`RunError::Setup`] if the game's `init` fails, [`RunError::Texture`] if a
 /// texture it declared cannot be used, [`RunError::Sound`] if a sound cannot,
-/// [`RunError::Value`] if one of [`Config::values`] cannot be set
-/// (all before any window opens),
+/// (these before any window opens), [`RunError::Value`] if one of
+/// [`Config::values`] cannot be set: before any window opens, except a drawing
+/// the world cannot draw, found after the first tick, once the window has shown
+/// a frame (on the web it is reported in the page, after this has returned),
 /// [`RunError::Window`] if the event loop or the window cannot be made,
 /// [`RunError::Render`] if the GPU cannot be set up or is lost (native only: on
 /// the web the failure is reported in the page, after this has returned),

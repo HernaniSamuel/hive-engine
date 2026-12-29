@@ -451,10 +451,7 @@ mod tests {
         world.set_block(crate::WorldPos::new(0, 0, 0), red).unwrap();
         let mut metrics = Metrics::new();
         for drawing in MODES {
-            let settings = ChunkSettings {
-                drawing,
-                ..ChunkSettings::default()
-            };
+            let settings = ChunkSettings::drawing(drawing);
             assert_eq!(cache.update(&world, settings, &mut metrics), 1);
             world.reload(registry(1.0, true), 0);
             assert_eq!(cache.update(&world, settings, &mut metrics), 0);
@@ -1123,10 +1120,8 @@ mod tests {
                 .set_blocks(&[(at(1, 2, 3), red), (at(96, 0, 0), red)])
                 .unwrap();
             let mut cache = new_cache(&world);
-            let settings = ChunkSettings {
-                drawing,
-                remesh_every_frame: true,
-            };
+            let mut settings = ChunkSettings::drawing(drawing);
+            settings.remesh_every_frame = true;
             for _ in 0..3 {
                 assert_eq!(frame(&mut cache, &world, settings).0, 2, "{drawing:?}");
             }
@@ -1141,10 +1136,8 @@ mod tests {
             let (mut world, red, _) = world();
             world.set_block(at(1, 2, 3), red).unwrap();
             let mut cache = new_cache(&world);
-            let settings = ChunkSettings {
-                drawing,
-                remesh_every_frame: true,
-            };
+            let mut settings = ChunkSettings::drawing(drawing);
+            settings.remesh_every_frame = true;
             frame(&mut cache, &world, settings);
             let address = |cache: &ChunkCache| {
                 let chunks = cache.scene_chunks();
@@ -1180,10 +1173,8 @@ mod tests {
                 }
             }
         };
-        let remeshing = ChunkSettings {
-            remesh_every_frame: true,
-            ..ChunkSettings::default()
-        };
+        let mut remeshing = ChunkSettings::default();
+        remeshing.remesh_every_frame = true;
         for step in 0..4 {
             for settings in [
                 ChunkSettings::drawing(ChunkDrawing::Cubes),

@@ -63,7 +63,7 @@ use super::debug::{
     record_chunks_generated, record_job_threads, record_message_time, record_worldgen_time,
     touches_panel,
 };
-use super::drawing::ChunkSettings;
+use super::drawing::{self, ChunkSettings, WorldKind};
 use super::history::FrameSettings;
 use super::jobs::JobSettings;
 use super::modules::Hosting;
@@ -299,6 +299,9 @@ pub(super) struct App<P: Program> {
     render_settings: RenderSettings,
     /// How the chunks are drawn, which the panel edits and the cache reads.
     chunk_settings: ChunkSettings,
+    /// The values given at the start, until a tick has told what the world can
+    /// draw and they were held against it.
+    unchecked: Option<Values>,
     /// Whether collision boxes are drawn, which the panel edits.
     physics_settings: PhysicsSettings,
     /// Whether the web's workers take jobs, which the panel edits on the web.
@@ -375,6 +378,7 @@ impl<P: Program> App<P> {
             egui_state: None,
             render_settings: RenderSettings::default(),
             chunk_settings: ChunkSettings::default(),
+            unchecked: None,
             physics_settings: PhysicsSettings::default(),
             job_settings: JobSettings::default(),
             boxes: Vec::new(),
@@ -421,8 +425,11 @@ impl<P: Program> App<P> {
     ///
     /// # Errors
     ///
-    /// What is wrong with one of them ([`Tuning::set`]).
+    /// What is wrong with one of them ([`Tuning::set`]). Whether the world
+    /// offers the drawing given is known later
+    /// ([`check_values`](Self::check_values)).
     pub(super) fn set_values(&mut self, values: &Values) -> Result<(), String> {
+        self.unchecked = Some(values.clone());
         // Without a save the interval is still a name, and does nothing.
         let mut unsaved = SaveSettings::default();
         let save = self
@@ -443,6 +450,21 @@ impl<P: Program> App<P> {
             ],
             &mut self.runner,
         )
+    }
+
+    /// Holds the values given at the start against what the world can draw, in
+    /// the first frame that ran a tick, `ticks` being how many this one did.
+    ///
+    /// # Errors
+    ///
+    /// What [`drawing::check_given`] says.
+    fn check_values(&mut self, ticks: u32) -> Result<(), String> {
+        if ticks == 0 {
+            return Ok(());
+        }
+        self.unchecked.take().map_or(Ok(()), |values| {
+            drawing::check_given(&values, WorldKind::of(self.runner.world()))
+        })
     }
 
     /// Tells the sound and the save whether the game is in sight, after the
@@ -608,6 +630,9 @@ impl<P: Program> App<P> {
     fn settle(&mut self) -> RenderSettings {
         let before = self.render_settings;
         self.tuning.follow(self.runner.world());
+        // Before the panel and the cache read the settings.
+        self.chunk_settings
+            .offer(WorldKind::of(self.runner.world()));
         // Every group the panel shows, so that a setting placed later in any
         // of them needs nothing here. But `jobs`, which holds no `Setting`.
         self.tuning.settle(&mut [
@@ -753,6 +778,13 @@ impl<P: Program> App<P> {
                     return;
                 }
             }
+        }
+        // Only after the frame was presented: on Windows with Vulkan the
+        // process dies, instead of returning the error, if the loop ends from a
+        // redraw before the window showed anything.
+        if let Err(reason) = self.check_values(ticks) {
+            self.fail(event_loop, RunError::Value(reason.clone()), &reason);
+            return;
         }
         self.run_jobs();
         // Closes the metrics' frame, so the window of the last second moves
@@ -1297,14 +1329,14 @@ mod tests {
         fn present(&self, _: &PresentInput, _: &mut Frame) {}
     }
 
-    /// An app of [`Idle`] made into the benchmark `spec`.
-    fn measured_app(spec: &Benchmark) -> App<Idle> {
-        let runner = Runner::with_jobs(Idle, TickRate::DEFAULT, Jobs::inline()).unwrap();
+    /// An app of `game` in a window that was never made.
+    fn app_of<P: Program>(game: P) -> App<P> {
+        let runner = Runner::with_jobs(game, TickRate::DEFAULT, Jobs::inline()).unwrap();
         let assets = Assets {
             textures: textures::decode(&[]).unwrap(),
             sounds: Vec::new(),
         };
-        let mut app = App::new(
+        App::new(
             runner,
             assets,
             "test".to_owned(),
@@ -1312,7 +1344,12 @@ mod tests {
             Rc::default(),
             TickRate::DEFAULT,
             false,
-        );
+        )
+    }
+
+    /// An app of [`Idle`] made into the benchmark `spec`.
+    fn measured_app(spec: &Benchmark) -> App<Idle> {
+        let mut app = app_of(Idle);
         app.measure(Rc::new(RefCell::new(BenchmarkRun::new(spec))));
         app
     }
@@ -1362,6 +1399,67 @@ mod tests {
         assert_eq!(app.audio_settings.echo_level.to_bits(), 0.5_f32.to_bits());
         // What was not given is the benchmark's.
         assert!(!app.render_settings.vsync);
+    }
+
+    /// Writes a block into nine chunks from its third tick on.
+    struct Growing {
+        ticks: u32,
+    }
+
+    impl Game for Growing {
+        fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
+            setup.block(&crate::BlockDef::new("test:stone"))?;
+            Ok(())
+        }
+
+        fn tick(&mut self, _: &TickInput, world: &mut World) {
+            self.ticks += 1;
+            if self.ticks < 3 {
+                return;
+            }
+            let stone = crate::BlockId::new(1);
+            let edits: Vec<_> = (0..9)
+                .map(|i| (crate::WorldPos::new(i * 32, 0, 0), stone))
+                .collect();
+            world.set_blocks(&edits).expect("loaded everywhere");
+        }
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+    }
+
+    #[test]
+    fn a_pick_is_replaced_when_the_world_grows_large_and_no_run_ends() {
+        let mut app = app_of(Growing { ticks: 0 });
+        app.set_values(&"chunks.drawing=naive".parse().unwrap())
+            .unwrap();
+        app.runner.step();
+        assert_eq!(
+            app.check_values(1),
+            Ok(()),
+            "the first tick's world is small"
+        );
+        app.settle();
+        assert_eq!(app.chunk_settings.drawing, ChunkDrawing::NaiveMesh);
+        app.runner.step();
+        app.runner.step();
+        // Large only after the values were checked.
+        assert_eq!(app.check_values(2), Ok(()));
+        app.settle();
+        assert_eq!(app.chunk_settings.drawing, ChunkDrawing::GreedyMesh);
+    }
+
+    #[test]
+    fn a_value_is_held_against_the_world_in_the_first_frame_with_a_tick() {
+        let mut app = app_of(Growing { ticks: 2 });
+        app.set_values(&"chunks.drawing=naive".parse().unwrap())
+            .unwrap();
+        // A frame with no tick knows nothing of the world yet.
+        assert_eq!(app.check_values(0), Ok(()));
+        app.runner.step();
+        let error = app.check_values(1).unwrap_err();
+        assert!(error.contains("chunks.drawing=naive"), "{error}");
+        // Once only: the run ends with it.
+        assert_eq!(app.check_values(1), Ok(()));
     }
 
     #[test]

@@ -530,7 +530,8 @@ what the benchmark or the screenshot states and what a save restored: into the
 structs themselves, a setting with a `Setting` held, and parameters through
 `Runner::input_param`. Every struct is searched, shown on the panel or not. A
 wrong name or value, or the microphone, ends the run (`RunError::Value`,
-`ScreenshotError::Value`) before any window. The sandbox takes the list from
+`ScreenshotError::Value`) before any window; only a drawing the world cannot
+draw is found later, after the first tick. The sandbox takes the list from
 `--set` on desktop (the window, `--screenshot`, whose file then ends in
 `-changed`, and `--benchmark`) and from the word `set` of a page's address, read
 as written, with nothing percent-decoded. `--view <x,y,z,yaw,pitch>`, and the
@@ -732,16 +733,24 @@ the six face neighbours) the version of a neighbour's border that touches it
 changed, a neighbour appearing or disappearing with blocks there included (ADR
 0023). So one block rebuilds at most 4 chunks in the mesh modes, its own and,
 in a corner, three neighbours. In a world of more than
-`MAX_DEBUG_DRAWING_CHUNKS` (8) chunks it
-builds `cubes` and `naive` as `greedy` (`ChunkDrawing::in_large_world`), since
-those two draw every face and a large world would not fit in memory; the panel
-then says so under the group `chunks`, and the setting keeps the choice for a
-smaller world. A chunk built in another mode than before starts from an empty
-mesh, so that the old one's memory goes.
+`MAX_DEBUG_DRAWING_CHUNKS` (8) chunks, and
+in a streamed one, `cubes` and `naive` are not offered, since those two draw
+every face and a large world would not fit in memory, and a streamed one has no
+`remesh every frame`. The loop and a screenshot tell `ChunkSettings` each frame
+what the world can draw (`ChunkSettings::offer`, `WorldKind`): the panel lists
+only that, and a pick no longer offered is replaced for good, `cubes` and
+`naive` by `greedy` and the remeshing by off. A value of
+`Config::values`, `Benchmark::values` or `Screenshot::values` that the world
+does not offer is held against it after the first tick (`drawing::check_given`)
+and ends the run with `RunError::Value` or `ScreenshotError::Value`; `off` for
+the remeshing is accepted. A world that grows large later only replaces the
+pick. The cache still builds `cubes` and `naive` of a large world as `greedy`
+(`ChunkDrawing::in_large_world`), whoever hands it the settings. A chunk
+built in another mode than before starts from an empty mesh, so that the old
+one's memory goes.
 All of that is the *in place* way, on the frame's thread, for a world that does
 not stream. A streamed one (`client/chunks/streamed.rs`) is drawn as culling or
-greedy meshes, by the same rule, and `remesh every frame` does not apply to it
-(the panel says so). When the drawing changes, every chunk is listed again, as
+greedy meshes, by the same rule, and `remesh every frame` does not apply to it. When the drawing changes, every chunk is listed again, as
 after a changed look (ADR 0036), and drawn with its old mesh until the new one
 arrives; a chunk no longer surrounded keeps the old one until it is again. A job
 carries its drawing, and the result of another is dropped and its chunk looked

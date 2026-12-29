@@ -23,7 +23,6 @@ use hive_render::UiFrame;
 use hive_render::egui::{self, ClippedPrimitive, TexturesDelta};
 
 use super::chunks::ChunkCache;
-use super::drawing::is_large;
 use super::map::ChunkMap;
 use super::modules::GameStatus;
 use super::panel::{
@@ -414,8 +413,6 @@ impl DebugPanel {
             readings: shown.readings,
             map: map.as_ref(),
             settings,
-            large_world: is_large(runner.world().inner()),
-            streamed: runner.world().stream_center().is_some(),
             params: runner.simulation().params(),
             values: &mut self.after,
             tick_rate: self.tick_rate,
@@ -455,6 +452,7 @@ fn changed<'a>(before: &'a [f32], after: &'a [f32]) -> impl Iterator<Item = (usi
 
 #[cfg(test)]
 mod tests {
+    use super::super::drawing::WorldKind;
     use std::time::Duration;
 
     use hive_jobs::Jobs;
@@ -1026,32 +1024,20 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_is_told_from_the_world_that_it_is_large() {
+    fn a_world_of_nine_chunks_is_large_once_a_tick_has_built_it() {
         let mut runner = Runner::with_jobs(Large, TickRate::DEFAULT, Jobs::inline()).unwrap();
-        let mut panel = DebugPanel::new(TickRate::DEFAULT);
-        let line = "over 8 chunks";
-        assert!(!panel_says(&mut panel, &mut runner, line), "no chunks yet");
+        assert_eq!(WorldKind::of(runner.world()), WorldKind::Small);
         runner.step();
-        assert!(panel_says(&mut panel, &mut runner, line), "nine chunks");
+        assert_eq!(WorldKind::of(runner.world()), WorldKind::Large);
     }
 
     #[test]
-    fn the_panel_is_told_from_the_world_that_it_streams() {
+    fn a_world_is_streamed_as_soon_as_its_game_asks() {
         let mut runner = Runner::with_jobs(Terrain, TickRate::DEFAULT, Jobs::inline()).unwrap();
-        let mut panel = DebugPanel::new(TickRate::DEFAULT);
-        let lines = [
-            "streamed world: cubes, naive drawn as greedy",
-            "streamed world: no remesh every frame",
-        ];
-        for line in lines {
-            assert!(!panel_says(&mut panel, &mut runner, line), "no request yet");
-        }
-        // Said as soon as the game asks, before any chunk arrives.
+        assert_eq!(WorldKind::of(runner.world()), WorldKind::Small);
+        // Before any chunk arrives.
         runner.step();
-        for line in lines {
-            assert!(panel_says(&mut panel, &mut runner, line), "{line}");
-        }
-        assert!(!panel_says(&mut panel, &mut runner, "over 8 chunks"));
+        assert_eq!(WorldKind::of(runner.world()), WorldKind::Streamed);
     }
 
     #[test]

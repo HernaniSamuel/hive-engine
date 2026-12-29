@@ -4,12 +4,18 @@
 //! three meshers) and [`ChunkSettings`] is the group of the debug panel that
 //! changes it live (contract 4, ADR 0006). The cache in [`super::chunks`]
 //! reads both. A large world, one of more than [`MAX_DEBUG_DRAWING_CHUNKS`]
-//! chunks ([`is_large`]) or one that streams, draws `cubes` and `naive` as
-//! `greedy` ([`ChunkDrawing::in_large_world`]).
+//! chunks ([`is_large`]), and one that streams cannot draw everything, so the
+//! settings offer only what the world can ([`WorldKind`]): the panel lists no
+//! other, a pick no longer offered becomes the default
+//! ([`ChunkSettings::offer`]), and one given by name at the start is an error
+//! ([`check_given`]).
 
 use hive_diagnostics::{Settings, SettingsVisitor};
 use hive_mesh::{BinaryGreedyMesher, CullingMesher, Mesher, NaiveMesher};
 use hive_world::World;
+
+use super::values::{Values, field_name};
+use crate::WorldState;
 
 /// The most chunks a world may have for `cubes` and `naive` to draw it. They
 /// draw every face of every block, hidden ones included, and a full chunk is
@@ -23,6 +29,84 @@ pub(super) const MAX_DEBUG_DRAWING_CHUNKS: usize = 8;
 pub(super) fn is_large(world: &World) -> bool {
     // Stops after the ninth chunk, however many there are.
     world.chunks().nth(MAX_DEBUG_DRAWING_CHUNKS).is_some()
+}
+
+/// The label of the field of the drawing, which also names it in text.
+const DRAWING: &str = "drawing";
+
+/// The label of the field of the remeshing.
+const REMESH: &str = "remesh every frame";
+
+/// What of a world limits what it can draw.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum WorldKind {
+    /// Few enough chunks to be drawn in every way.
+    #[default]
+    Small,
+    /// More than [`MAX_DEBUG_DRAWING_CHUNKS`] chunks: no `cubes`, no `naive`.
+    Large,
+    /// A streamed world, meshed by jobs: no `cubes`, no `naive` and no
+    /// remeshing every frame.
+    Streamed,
+}
+
+impl WorldKind {
+    /// The kind of `world` as it is now. Known once the game has run a tick,
+    /// which is where a world is built or asked to stream.
+    pub(super) fn of(world: &WorldState) -> Self {
+        if world.stream_center().is_some() {
+            Self::Streamed
+        } else if is_large(world.inner()) {
+            Self::Large
+        } else {
+            Self::Small
+        }
+    }
+
+    /// Where the drawings this world offers start in [`ChunkDrawing::NAMES`]:
+    /// `culling` and `greedy` are its last two.
+    const fn first_drawing(self) -> usize {
+        match self {
+            Self::Small => 0,
+            Self::Large | Self::Streamed => ChunkDrawing::CullingMesh.index(),
+        }
+    }
+
+    /// Why a drawing or the remeshing is not offered, to start a message.
+    fn description(self) -> String {
+        match self {
+            Self::Small => "a small world".to_owned(),
+            Self::Large => format!("a world of more than {MAX_DEBUG_DRAWING_CHUNKS} chunks"),
+            Self::Streamed => "a streamed world".to_owned(),
+        }
+    }
+}
+
+/// Refuses a value of `values`, given before the world was known, that a world
+/// of `kind` does not offer. The remeshing's `off` is what a streamed world
+/// does anyway, so it is accepted.
+///
+/// # Errors
+///
+/// What is wrong, naming the value and saying what the world does.
+pub(super) fn check_given(values: &Values, kind: WorldKind) -> Result<(), String> {
+    let drawing = field_name(ChunkSettings::NAME, DRAWING);
+    let remesh = field_name(ChunkSettings::NAME, REMESH);
+    let offered = &ChunkDrawing::NAMES[kind.first_drawing()..];
+    for (name, text) in values.iter() {
+        let expected = if name == drawing && !offered.contains(&text) {
+            format!("draws only {}", offered.join(" or "))
+        } else if name == remesh && kind == WorldKind::Streamed && text != "off" {
+            "does not remesh every frame".to_owned()
+        } else {
+            continue;
+        };
+        return Err(format!(
+            "cannot set {name}={text}: {} {expected}",
+            kind.description()
+        ));
+    }
+    Ok(())
 }
 
 /// How the chunks of the world are drawn: M3's cubes and the three meshes,
@@ -107,11 +191,13 @@ pub(super) struct ChunkSettings {
     /// chunk, so that the `mesh` time and `render.chunk_uploads` show that cost
     /// steadily.
     pub(super) remesh_every_frame: bool,
+    /// What the world can draw, as last told ([`offer`](Self::offer)): what
+    /// the panel lists.
+    kind: WorldKind,
 }
 
 impl ChunkSettings {
-    /// The group's name, by which the panel finds where to say that the
-    /// world draws the choice as another ([`ChunkDrawing::in_large_world`]).
+    /// The group's name.
     pub(super) const NAME: &'static str = "chunks";
 
     /// The settings that draw chunks as `drawing` and rebuild only what changed.
@@ -119,6 +205,21 @@ impl ChunkSettings {
         Self {
             drawing,
             remesh_every_frame: false,
+            kind: WorldKind::Small,
+        }
+    }
+
+    /// Takes what the world can draw, before the panel shows the settings and
+    /// the cache reads them. A pick it does not offer is replaced for good by
+    /// the default: `cubes` and `naive` by `greedy`, the remeshing of a
+    /// streamed world by off.
+    pub(super) fn offer(&mut self, kind: WorldKind) {
+        self.kind = kind;
+        if kind != WorldKind::Small {
+            self.drawing = self.drawing.in_large_world();
+        }
+        if kind == WorldKind::Streamed {
+            self.remesh_every_frame = false;
         }
     }
 }
@@ -129,10 +230,14 @@ impl Settings for ChunkSettings {
     }
 
     fn visit(&mut self, visitor: &mut dyn SettingsVisitor) {
-        let mut selected = self.drawing.index();
-        visitor.choice("drawing", ChunkDrawing::NAMES, &mut selected);
-        self.drawing = ChunkDrawing::from_index(selected);
-        visitor.toggle("remesh every frame", &mut self.remesh_every_frame);
+        // The visitor counts among the offered options only.
+        let first = self.kind.first_drawing();
+        let mut selected = self.drawing.index().saturating_sub(first);
+        visitor.choice(DRAWING, &ChunkDrawing::NAMES[first..], &mut selected);
+        self.drawing = ChunkDrawing::from_index(selected.saturating_add(first));
+        if self.kind != WorldKind::Streamed {
+            visitor.toggle(REMESH, &mut self.remesh_every_frame);
+        }
     }
 }
 
@@ -262,6 +367,111 @@ mod tests {
             ..Fields::default()
         });
         assert_eq!(settings.drawing, ChunkDrawing::default());
+    }
+
+    /// What the group lists to a world of `kind`, as picked `drawing`.
+    fn listed(kind: WorldKind, write: Option<usize>) -> (ChunkSettings, Fields) {
+        let mut settings = ChunkSettings::default();
+        settings.offer(kind);
+        let mut fields = Fields {
+            write,
+            ..Fields::default()
+        };
+        settings.visit(&mut fields);
+        (settings, fields)
+    }
+
+    #[test]
+    fn a_small_world_is_offered_every_drawing_and_the_remeshing() {
+        let (_, fields) = listed(WorldKind::Small, None);
+        assert_eq!(fields.choices, [("drawing", ChunkDrawing::NAMES, 3)]);
+        assert_eq!(fields.toggles, [("remesh every frame", false)]);
+    }
+
+    #[test]
+    fn a_large_world_is_offered_culling_greedy_and_the_remeshing() {
+        let (_, fields) = listed(WorldKind::Large, None);
+        let offered: &[&str] = &["culling", "greedy"];
+        assert_eq!(fields.choices, [("drawing", offered, 1)]);
+        assert_eq!(fields.toggles, [("remesh every frame", false)]);
+    }
+
+    #[test]
+    fn a_streamed_world_is_offered_culling_and_greedy_only() {
+        let (_, fields) = listed(WorldKind::Streamed, None);
+        let offered: &[&str] = &["culling", "greedy"];
+        assert_eq!(fields.choices, [("drawing", offered, 1)]);
+        assert_eq!(fields.toggles, []);
+    }
+
+    #[test]
+    fn a_pick_among_the_offered_is_the_drawing_of_that_name() {
+        for kind in [WorldKind::Large, WorldKind::Streamed] {
+            for (index, drawing) in [ChunkDrawing::CullingMesh, ChunkDrawing::GreedyMesh]
+                .into_iter()
+                .enumerate()
+            {
+                assert_eq!(listed(kind, Some(index)).0.drawing, drawing);
+            }
+            for index in [2, usize::MAX] {
+                assert_eq!(
+                    listed(kind, Some(index)).0.drawing,
+                    ChunkDrawing::GreedyMesh
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_pick_no_longer_offered_is_replaced_for_good() {
+        for drawing in ALL {
+            for kind in [WorldKind::Small, WorldKind::Large, WorldKind::Streamed] {
+                let mut settings = ChunkSettings {
+                    remesh_every_frame: true,
+                    ..ChunkSettings::drawing(drawing)
+                };
+                settings.offer(kind);
+                let small = kind == WorldKind::Small;
+                let wanted = if small {
+                    drawing
+                } else {
+                    drawing.in_large_world()
+                };
+                assert_eq!(settings.drawing, wanted, "{kind:?}");
+                assert_eq!(settings.remesh_every_frame, kind != WorldKind::Streamed);
+                // A small world again does not bring the pick back.
+                settings.offer(WorldKind::Small);
+                assert_eq!(settings.drawing, wanted);
+                assert_eq!(settings.remesh_every_frame, kind != WorldKind::Streamed);
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_given_that_the_world_does_not_offer_is_refused_by_name() {
+        let check = |values: &str, kind| check_given(&values.parse().unwrap(), kind);
+        for values in [
+            "chunks.drawing=cubes",
+            "chunks.drawing=naive",
+            "chunks.remesh_every_frame=on",
+        ] {
+            assert_eq!(check(values, WorldKind::Small), Ok(()));
+            let error = check(values, WorldKind::Streamed).unwrap_err();
+            assert!(error.contains(values), "{error}");
+            assert!(error.contains("a streamed world"), "{error}");
+        }
+        let error = check("chunks.drawing=naive", WorldKind::Large).unwrap_err();
+        assert_eq!(
+            error,
+            "cannot set chunks.drawing=naive: a world of more than 8 chunks draws only \
+             culling or greedy"
+        );
+        assert_eq!(
+            check("chunks.remesh_every_frame=on", WorldKind::Large),
+            Ok(())
+        );
+        let fine = "render.textures=off,chunks.drawing=culling,chunks.remesh_every_frame=off";
+        assert_eq!(check(fine, WorldKind::Streamed), Ok(()));
     }
 
     #[test]
