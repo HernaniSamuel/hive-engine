@@ -264,7 +264,9 @@ maps read by the game, and paths found in bulk.
 Each item starts by recording the current number with the recorded flight
 or a benchmark, and is done when the new number beats it. Each shows its
 gain on the debug panel, and keeps the old implementation switchable for
-comparison.
+comparison. Items that bring something new instead of speed (biomes, the kinds
+of blocks, liquids) are here because later work builds on their formats; they
+measure what they cost the scenes that exist today.
 
 - [x] **M13 Frustum culling.** Chunks wholly outside the camera's view are not drawn.
   *You see:* the triangles and drawn chunks on the panel fall and rise as the camera turns, with the same picture; culling switched on and off live.
@@ -295,11 +297,15 @@ chosen:
   world's edits when an update changes a biome (today they stay with the old
   terrain, ADR 0031); for the map, its scale, its cost when the player moves
   fast, and how a river goes on from one region to the next in a world without
-  end. Plants, ores and caves are later stages: the first structure that crosses
-  the border of a chunk needs a rule of its own (ADR 0019), and caves wait for
-  palette-compressed storage (ADR 0025). Probably more than one milestone. *You
-  see:* fly from a desert over plains into mountains, with no seam between them,
-  follow a river down to the sea, and a debug map of the biomes and rivers
+  end. Plants, ores and caves are an item of their own, below. Probably more than
+  one milestone. *You see:* fly from a desert over plains into mountains, with no
+  seam between them, follow a river down to the sea, and a debug map of the
+  biomes and rivers
+- Palette-compressed chunk storage: a chunk keeps the list of the blocks it has
+  and, for each position, a short index into it. Before block states, which
+  multiply the ids, and before caves, which leave few chunks of a single block
+  (ADR 0025). *You see:* the same picture, with the memory of the chunks on the
+  panel smaller
 - Block states: a block is a finite state machine. The game declares its states
   as data (a grass that is green, dry, wet or burnt; a direction; a level), each
   with its look, and which events lead from one to another: fire burns it, water
@@ -310,19 +316,57 @@ chosen:
   blocks that something happened to act in a tick (an event, a neighbour that
   changed, a time that was set, a draw by lot), never all of them. Before
   liquids, whose level is a state. Its planner settles whether transitions are
-  data the engine carries out or code that answers events; how an id, a chunk and
-  a save hold a state, by name (ADR 0004), and whether palette-compressed storage
-  comes first, since states multiply the ids; how an order (ADR 0045) names a
+  data the engine carries out or code that answers events; how an id, a chunk
+  and a save hold a state, by name (ADR 0004); how an order (ADR 0045) names a
   block in any of its states, or a tag; an order that applies an event to a
-  region instead of writing a block, so that around a crater grass burns and wood
-  chars, each by its own rule, in one order; how the neighbours of a large edit
-  learn of it (water beside a new crater must flow), since an order tells the
-  game nothing of what it changed, and millions of blocks cannot be told one by
-  one; what is worked out from the place, such as the tint of a biome, instead of
-  stored; and what waits for a part of its own, such as the contents of a chest.
-  The behaviour of entities can follow the same idea later. *You see:* set fire
-  to a field and watch it spread, burn out and grow green again where it is
-  watered
+  region instead of writing a block, so that around a crater grass burns and
+  wood chars, each by its own rule, in one order; how the neighbours of a large
+  edit learn of it (water beside a new crater must flow), since an order tells
+  the game nothing of what it changed, and millions of blocks cannot be told one
+  by one; and what is worked out from the place, such as the tint of a biome,
+  instead of stored. What does not fit a short list of states, such as the
+  contents of a chest, is the item "Data kept with a block" below. The behaviour
+  of entities can follow the same idea later. *You see:* set fire to a field and
+  watch it spread, burn out and grow green again where it is watered
+- Block shapes: a block that is not a full cube, such as stairs, a slab, a
+  fence, a door, a torch, a flower or a rail. The game declares the shape as
+  data, for each state (ADR 0012), in up to three parts: what is drawn, what
+  stops a body (nothing, for a flower) and what a ray hits. Today every block
+  that is not air is a full solid cube to bodies and rays (ADR 0022, 0026), and
+  a mesh holds only rectangles of whole blocks (ADR 0042), so shapes need a mesh
+  format and a pipeline of their own beside it, and full cubes must not get
+  dearer. A body climbs a low step without jumping. After block states, since
+  stairs have a direction; before level of detail, occlusion culling and the
+  lighting and GPU voxels of phase 3, which would otherwise be built for cubes
+  alone. Its planner settles the form of a shape (boxes, or any quads), how it
+  hides the faces of its neighbours and they hide its own, shapes that depend on
+  the neighbours (a fence that joins the next one), those that reach outside
+  their block, and what distant terrain shows of them. Probably more than one
+  milestone. *You see:* climb a staircase into a house with a fence, a door that
+  opens and flowers you walk through
+- See-through and animated textures: today a picture with any transparent pixel
+  is refused. Two kinds, declared by the game: cut out, where each pixel is
+  there or not (leaves, tall grass, plain glass), and translucent, where what is
+  behind shows through (stained glass, ice, water), which must be drawn after
+  the rest and from far to near. A texture may also have several frames, played
+  in a loop. Before liquids, since water is translucent. Its planner settles the
+  order of translucent faces within a chunk and between chunks, and when it is
+  worked out again; whether faces between two equal blocks are drawn; how
+  cut-out pictures keep their coverage in the smaller mip levels; and the limit
+  of 256 textures of one size (ADR 0016), few for a large game and fewer still
+  with frames. *You see:* a forest with leaves you see through, and a room
+  behind stained glass
+- Data kept with a block: the contents of a chest, the text of a sign, the
+  progress of a furnace, the inside of a mod's machine. Today a game can keep
+  them only in its own state (ADR 0032), one run of bytes made again whole at
+  each save, which does not serve thousands of chests. The engine keeps bytes
+  that only the game reads beside the block, saved, unloaded and loaded with its
+  chunk, and lost or handed to the game when the block goes. Its planner settles
+  how a game reads and writes them in batches, whether a mod may read another's,
+  what an order (ADR 0045) that destroys a thousand chests tells the game, how a
+  machine works while its chunk is loaded and catches up after it was not, the
+  limit of size, and the new version of the save format (ADR 0030). *You see:*
+  fill a chest, fly far away, restart, come back and find everything in it
 - Liquids: a block can be a liquid, which does not stop a body, which a game can
   tell a body is in (to swim, to float, to burn), and which flows when its bank
   is broken. The engine finds and moves what flows, in the tick and the same on
@@ -335,6 +379,20 @@ chosen:
   happens where the flow meets a chunk that is not loaded. It draws them plainly;
   their look is phase 3's. *You see:* swim across a river, then break its bank
   and watch the water run out
+- Caves, ores, plants and structures: the stages of generation after the terrain
+  (ADR 0019). The engine ships the tools and the game declares the content as
+  data (ADR 0012): how caves are carved, which ore lies in which rock at which
+  depths and in what veins, which trees and plants grow in which biome and how
+  densely. The centre is the rule for what crosses the border of a chunk, a tree
+  or a building, since today a stage writes only its own chunk: the result must
+  be the same whatever the order the chunks are made in. After biomes,
+  palette-compressed storage and see-through textures (leaves). Its planner
+  settles that rule, on which the building templates and the stages written by
+  mods ("Mods and entities") also stand; how large a structure may be; what
+  water does where a cave opens under a river; how distant terrain shows a
+  forest; and what it costs to generate, mesh and draw caves, which today's open
+  hills do not show. Probably more than one milestone. *You see:* walk through a
+  forest into the mouth of a cave, and find ore in its walls
 - Large distances from the origin, the way out ADR 0010 names, in two parts that
   may be two milestones. Drawing relative to the camera: the CPU subtracts
   its position from each chunk's origin before the shader gets it, so that
@@ -370,7 +428,6 @@ chosen:
   of detail, without which such a crater cannot be seen whole. *You see:* a
   crater kilometres wide from its rim, there after a restart, with a save that
   hardly grew
-- Palette-compressed chunk storage
 - Occlusion culling: chunks hidden behind a mountain or a wall are not drawn,
   and the others are drawn nearest first (today in the order of their position).
   Little to gain on today's open hills, much in caves and cities, so it is
@@ -398,7 +455,12 @@ only, ...) and its quality levels to the panel.
 - Deferred rendering, PBR materials
 - Render graph (contract 3)
 - Sun shadows
-- Block light and skylight propagation (`hive-lighting`)
+- Block light and skylight propagation (`hive-lighting`). The game reads the
+  light of a place in its tick, for monsters that appear in the dark and plants
+  that grow in the light, so it is worked out on the CPU, without a GPU, on a
+  headless server too, and the answer does not depend on the speed of the
+  machine (ADR 0004). Its planner settles what the game gets while the light of
+  an edit is still spreading
 - Sky and atmosphere, fog
 - World as a GPU voxel structure. Its planner weighs NAADF ([Ulschmid et al.,
   2026](https://www.cg.tuwien.ac.at/research/publications/2026/ulschmid-2026-naadf/ulschmid-2026-naadf-paper.pdf)):
@@ -439,6 +501,28 @@ run. It has no number, so that what already says "phase 4" stays right.
   and mods build their menus, inventories and HUD with them, in their own style.
   The debug panel stays the engine's (ADR 0006). *You see:* a start menu, a
   pause menu and a hotbar, all made by the sandbox's own code
+- Typing, keys and touch, with the game UI: text typed by the player (a chat, a
+  sign, the name of a world), with accents, the input methods of other languages
+  and the clipboard; actions given other keys by the player, kept between runs
+  (ADR 0005 leaves room for it); and touch, so that a page can be played on a
+  phone, with sticks and buttons drawn by the game. Its planner settles which
+  part is the engine's and how a typed text reaches the tick. *You see:* name a
+  world with an accent, move jump to another key, and walk around on a phone
+- Several worlds: a menu made by the game lists the worlds of the player,
+  creates, opens, copies, renames and deletes them, and exports one as a file to
+  open on another computer, on desktop and web. Today a game names one save
+  before its window opens (ADR 0032). What is of the player and not of a world,
+  such as the keys, is kept apart. Its planner settles what a module may do to
+  saves, since a mod must not be able to delete the player's worlds. *You see:*
+  leave one world for another without closing the game, and open in the browser
+  a world made on the desktop
+- Several loaded areas: the loaded world is the union of the surroundings of
+  many centres, not of one (ADR 0025 foresees it), so that a farm goes on
+  working while the player is far away, a camera films elsewhere, and in phase 4
+  each player has terrain around them. Portals and dimensions need it too. Its
+  planner settles the limit of areas and of memory, how the work is shared among
+  them, and which are only simulated and need no mesh. *You see:* two areas far
+  apart on the debug map, and a machine that kept working in the one you left
 - Several modules at once: a list of mods, their load order and dependencies
 - Conflicts: what adds up, what has one owner, and the same result every time
   when two mods change the same block
@@ -468,6 +552,13 @@ run. It has no number, so that what already says "phase 4" stays right.
   (ADR 0034), how long an old ABI version is supported (ADR 0033)
 - Entities: kinds declared by mods (ADR 0012), stored, moved and drawn by the
   engine; then NPCs, many at once
+- Animated models: an entity has a model with parts or a skeleton, and
+  animations that the game starts, blends and stops (walk, turn the head,
+  strike). Also what hangs on it: an item in a hand, also the player's own in
+  first person, armour, and a name above the head. The engine draws many of them
+  at once. Its planner settles the file format, which must be one that artists'
+  tools write, and how a hit finds a part of the body. *You see:* an animal that
+  walks, looks at you and carries something
 - Entities placed by generation: a stage says that a villager lives here or a
   car is parked there, and the engine hands it to the game once, not each time
   the chunk loads again. Its planner settles how a save remembers it, and what
@@ -481,6 +572,14 @@ run. It has no number, so that what already says "phase 4" stays right.
 - Each sound declares its own reach, 48 m by default: thunder carries hundreds of
   metres, a footstep a few. Today one constant in `hive-audio` sets it for every
   sound, and the fall of volume with distance depends on it
+- Sounds that last: a game stops, moves, repeats and fades a sound it started,
+  for an engine, a waterfall, the rain or music, and music is heard without a
+  place in the world. Today a sound is played once and cannot be reached again
+  (ADR 0027). Long ones need a compressed format, decoded as they play, and
+  larger files go to Git LFS (ADR 0017). Its planner settles how a sound is
+  named across the module boundary, and what a sound does whose source leaves
+  the loaded world. *You hear:* music that fades as you enter a cave, and a
+  machine that hums as it moves
 - Showcases of scale that set the targets: a full stadium (a crowd driven in
   batches, not one call per NPC) and an orchestra of NPCs (notes that start at an
   exact time, not at the next tick)
@@ -508,7 +607,8 @@ Built on the rules of ADR 0004, followed since M0.
 - Headless dedicated server
 - Transports: WebSocket or WebTransport on the web, UDP-based on native
 - Connection: protocol version, block name table, seed
-- Replication: player changes over seed-generated terrain, chunk diffs
+- Replication: player changes over seed-generated terrain, chunk diffs, for the
+  loaded area of each player ("Several loaded areas", above)
 - Client-side prediction and reconciliation for the player
 - Interpolation of other players and entities
 
