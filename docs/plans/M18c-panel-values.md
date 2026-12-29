@@ -227,11 +227,37 @@ Dependencies:
     accessor, since a launcher only parses and displays it.
 
 ## 2. feat(sandbox): take values from the command line and the address
-- Status: todo
+- Status: done
 - Changes: `desktop.rs`, `page.rs`, `main.rs`, `web-benchmark.mjs`, README, CLAUDE.md
   (Screenshots), ARCHITECTURE.md.
 - Tests: `--set` in each command and place, twice, missing its text, and with `--record`; the file's
   name; the heading; the page's word with and without `benchmark`.
+- Decisions:
+  - `parse_command` returns the command and the `Values` beside it, empty
+    without `--set`, so the variants of `Command` do not change; the old reading
+    is `parse_without_values`. `--record` is refused after it is read.
+  - `take_option` takes a flag and its text out of the line, for `--view` to
+    use too. A text that starts with `--` is the next option, so the flag is
+    missing its text. It is taken out before the rest is read, so `--save --set
+    a=1 name` reads as `--save name`.
+  - "Values were given" is `values != Values::default()`, for the file's name
+    and the heading: a given text is never empty.
+  - The address is not percent-decoded, and no decoding was added. A browser
+    leaves the `%`, `:`, `,` and `=` of a query as typed, so
+    `set=audio.volume=25%` arrives whole (checked with the built page in a
+    Chromium browser, `audio.microphone_gain=200%` too). An address that writes
+    `25%25` is refused, naming it. The script passes `set=` on as typed.
+  - `hive::show_fatal_error` is new, over `hive_platform`'s: the plan does not
+    say how the page shows a `set` that does not parse, the engine never sees
+    it, a page shows nothing of what `main` returns, and a launcher may not use
+    `hive-platform`. A wrong name or value is shown by the engine, as before.
+    The owner accepted it as part of the public API. From the review: it calls
+    `init_logging` first, which only the `run` functions did, so that the
+    message reaches the log (the browser's console) too.
+  - The page's `asked` reads the address into a measured or a played run, so
+    that the tests cover the word both ways; `measured` is unchanged and its
+    values are written after it.
+  - CLAUDE.md no longer says that `--screenshot` is alone on the line.
 
 ## 3. feat(sandbox): start from a given view
 - Status: todo

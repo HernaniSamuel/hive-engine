@@ -142,7 +142,8 @@
 //!   follows the build file beside it, which announces new builds (ADR 0037).
 //!   [`benchmark_served`] (web only) is `benchmark` for such a page: it fetches
 //!   the module, plays it measured and writes the report in the page;
-//!   [`page_query`] reads the words of the page's address that ask for it.
+//!   [`page_query`] reads the words of the page's address that ask for it, and
+//!   [`show_fatal_error`] tells the user what a launcher refuses of them.
 //!
 //! # What it deliberately does not do
 //!
@@ -197,7 +198,7 @@ pub use client::{
     Benchmark, BenchmarkReport, ChunkDrawing, Config, FrustumCulling, GameStatus, GpuAverage,
     Image, LongestTime, ModuleUpdate, RunError, SaveStatus, Screenshot, ScreenshotError, Served,
     SlowFrame, TimeSpread, Values, ValuesError, Wireframe, benchmark, benchmark_served, page_query,
-    run, run_module, run_served, screenshot,
+    run, run_module, run_served, screenshot, show_fatal_error,
 };
 pub use clock::FixedClock;
 pub use collector::InputCollector;

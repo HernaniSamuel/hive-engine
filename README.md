@@ -144,6 +144,23 @@ cargo run -p sandbox -- --save castle   # another world, saved as terrain-castle
 cargo run -p sandbox -- --no-save       # a new world, never saved
 ```
 
+`--set` gives values to start with, as `name=value` joined by commas with no
+spaces. A game's slider goes by its own name, a setting of the engine by
+`<group>.<label>`, the label as the panel draws it, in lowercase, without a unit
+in parentheses, with `_` for each space. A toggle is `on` or `off`, a choice the
+name of its option. The microphone cannot be set, and a wrong name or value ends
+the program with a message that names it.
+
+```sh
+cargo run -p sandbox -- --no-save --set sandbox:gravity=20,render.textures=off,audio.echo_level=2
+```
+
+On a window with a save the values act as a hand on the sliders: the game's
+sliders are saved with them. `--no-save` keeps the save as it was.
+`--screenshot` and `--benchmark` take `--set` too: a screenshot with it is
+written to `<scene>-changed.png` (`<scene>-hosted-changed.png` with `--hosted`),
+and a report's first line ends in `, set <values>`.
+
 On desktop the game's own code runs as a WebAssembly module, which `cargo run`
 builds before it opens the window. Save a file of `examples/sandbox-game/`
 (`src/`, `assets/` or `Cargo.toml`) while the game is open, and in a few seconds
@@ -167,7 +184,7 @@ minute long and repeating, and stops it, leaving the camera where it is, and
 you flying. While
 it plays, the movement keys and the mouse do nothing, and there is no editing,
 outline, crosshair or cube. These are desktop
-only, each alone on the command line:
+only, each alone on the command line but for `--set`, which `--record` refuses:
 
 ```sh
 cargo run --release -p sandbox -- --benchmark             # fly it, print the frame times
@@ -212,6 +229,12 @@ distance and the octaves to their maxima (16 and 8), `&panel` shows the debug
 panel, and `&ticks=1800` flies the whole flight, in over a minute. The canvas is
 1920×1080 whatever the page's size, and the run uses no save.
 
+`?set=<values>` is desktop's `--set`, with `benchmark` or without, such as
+`?set=sandbox:gravity=20,audio.volume=25%`. The address is read as written,
+nothing percent-decoded: type the values as they are (a browser leaves their
+`%`, `:`, `,` and `=` alone). Without `benchmark` the page plays over its save,
+so the game's sliders set this way are saved.
+
 `scripts/web-benchmark.mjs` does that without a window, to compare numbers: it
 serves the page that `trunk build` made, opens it in an installed Chromium
 browser (Brave, Chrome or Edge, or the program that `BROWSER` names) with a
@@ -227,6 +250,7 @@ trunk -C examples/sandbox build --release
 node scripts/web-benchmark.mjs benchmark              # as is
 node scripts/web-benchmark.mjs benchmark blasts       # blowing holes
 node scripts/web-benchmark.mjs benchmark panel        # with the debug panel shown
+node scripts/web-benchmark.mjs benchmark set=render.textures=off  # with values set
 node scripts/web-benchmark.mjs benchmark --slowed 4   # the page's thread 4 times slower
 node scripts/web-benchmark.mjs benchmark heavy        # view distance 16, 8 octaves
 node scripts/web-benchmark.mjs benchmark heavy --slowed 4
@@ -234,7 +258,8 @@ node scripts/web-benchmark.mjs --picture page.png     # the page after 10 s, wit
 ```
 
 The words after the script are those of the address (`benchmark`, `blasts`, `heavy`,
-`panel`, `ticks=<n>`, `workers=0`, which keeps every job on the page's thread).
+`panel`, `ticks=<n>`, `workers=0`, which keeps every job on the page's thread,
+and `set=<values>`).
 `--slowed <n>` is the browser's throttling of the page's thread,
 `--forbid-workers` serves the page with `Content-Security-Policy: worker-src
 'none'`, and `--picture <file>` takes the page as it is 10 s after it opens,

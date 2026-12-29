@@ -530,7 +530,10 @@ what the benchmark or the screenshot states and what a save restored: into the
 structs themselves, a setting with a `Setting` held, and parameters through
 `Runner::input_param`. Every struct is searched, shown on the panel or not. A
 wrong name or value, or the microphone, ends the run (`RunError::Value`,
-`ScreenshotError::Value`) before any window.
+`ScreenshotError::Value`) before any window. The sandbox takes the list from
+`--set` on desktop (the window, `--screenshot`, whose file then ends in
+`-changed`, and `--benchmark`) and from the word `set` of a page's address, read
+as written, with nothing percent-decoded.
 
 With `collision boxes` on (the panel's `physics` settings group,
 `PhysicsSettings`, the app's like `chunks`; off by default, ADR 0026) the
@@ -1155,7 +1158,8 @@ A page is measured with `hive::benchmark_served(served, options, &Benchmark)`
 as above. It returns at once; when the run ends the report goes to the log and
 to a `<pre id="hive-report">`, and failures are shown in the page. A launcher
 reads what to measure from the address with `hive::page_query(name)` (`None` on
-desktop). The sandbox's page does it for `?benchmark` (with `blasts`, `heavy`,
+desktop), and shows what it refuses of it with `hive::show_fatal_error(message)`.
+The sandbox's page does it for `?benchmark` (with `blasts`, `heavy`,
 `panel`, `ticks=<n>` and `workers=0`), and `scripts/web-benchmark.mjs` serves
 the built page, opens it in a Chromium browser without a window and prints the report. It is no gate: it
 needs a GPU, a browser and Node 22.

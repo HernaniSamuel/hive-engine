@@ -13,6 +13,11 @@
 //! every 2 s as `--benchmark blasts` does, `ticks=<n>`, the ticks flown after
 //! the hold, `workers=0`, which keeps every job on the page's thread, and
 //! `panel`, which shows the debug panel.
+//!
+//! `set=<values>`, with `benchmark` or without, is desktop's `--set`. It is read
+//! as the address has it, with nothing percent-decoded: a browser leaves the
+//! `%`, `:`, `,` and `=` of a query as typed, so `set=audio.volume=25%` arrives
+//! whole, and an address that encodes them is refused.
 
 use std::time::Duration;
 
@@ -50,6 +55,36 @@ const HEAVY_VIEW_DISTANCE: &str = "16";
 struct Measured {
     options: Options,
     benchmark: Benchmark,
+}
+
+/// What the address asked for.
+enum Asked {
+    /// To be measured (`benchmark`).
+    Measure(Box<Measured>),
+    /// To be played, as this says.
+    Play(Config),
+}
+
+/// The run that the words of the address ask for, which `word` reads, with the
+/// values of `set`.
+///
+/// # Errors
+///
+/// The message for a `set` whose text is no list of values.
+fn asked(word: impl Fn(&str) -> Option<String>) -> Result<Asked, String> {
+    let values = match word("set") {
+        Some(text) => text
+            .parse::<Values>()
+            .map_err(|error| format!("set: {error}"))?,
+        None => Values::default(),
+    };
+    Ok(match measured(word) {
+        Some(mut measured) => {
+            measured.benchmark.values = values;
+            Asked::Measure(Box::new(measured))
+        }
+        None => Asked::Play(config(values)),
+    })
 }
 
 /// The measured run that the words of the address ask for, which `word` reads;
@@ -94,12 +129,13 @@ fn options() -> Options {
 }
 
 /// The window, over the save `terrain` of the sandbox: the one desktop opens,
-/// and the one a page had when the game was linked into it.
-fn config() -> Config {
+/// and the one a page had when the game was linked into it, with `values` set.
+fn config(values: Values) -> Config {
     Config {
         title: "HIVE sandbox".to_owned(),
         tick_rate: TickRate::DEFAULT,
         save: Some(SaveName::new("sandbox", "terrain").expect("`terrain` can name a save")),
+        values,
         ..Config::default()
     }
 }
@@ -108,18 +144,23 @@ fn config() -> Config {
 ///
 /// # Errors
 ///
-/// Those of [`hive::run_served`] and [`hive::benchmark_served`]; later
-/// failures are shown in the page.
+/// A [`RunError::Value`] for a `set` that is no list of values, shown in the
+/// page; else those of [`hive::run_served`] and [`hive::benchmark_served`];
+/// later failures are shown in the page.
 pub(crate) fn run() -> Result<(), RunError> {
     let served = Served {
         module: MODULE.to_owned(),
         build: BUILD_FILE.to_owned(),
     };
-    match measured(hive::page_query) {
-        Some(Measured { options, benchmark }) => {
-            hive::benchmark_served(served, options, &benchmark)
+    let asked = asked(hive::page_query).map_err(|message| {
+        hive::show_fatal_error(&message);
+        RunError::Value(message)
+    })?;
+    match asked {
+        Asked::Measure(measured) => {
+            hive::benchmark_served(served, measured.options, &measured.benchmark)
         }
-        None => hive::run_served(served, options(), config()),
+        Asked::Play(config) => hive::run_served(served, options(), config),
     }
 }
 
@@ -189,6 +230,50 @@ mod tests {
         assert!(measured(address(&[("panel", "")])).is_none());
     }
 
+    /// The values the address sets, in the run it asks for.
+    fn set(words: &[(&str, &str)]) -> Values {
+        match asked(address(words)).expect("the address is well formed") {
+            Asked::Measure(measured) => measured.benchmark.values,
+            Asked::Play(config) => config.values,
+        }
+    }
+
+    #[test]
+    fn set_is_read_with_and_without_benchmark() {
+        // A `%` as a browser leaves it.
+        let text = "sandbox:gravity=20,audio.volume=25%";
+        let values: Values = text.parse().unwrap();
+        assert_eq!(set(&[("set", text)]), values);
+        assert_eq!(set(&[("benchmark", ""), ("set", text)]), values);
+        assert_eq!(set(&[]), Values::default());
+        assert_eq!(set(&[("benchmark", "")]), Values::default());
+        // `set` alone plays, over the save of the window.
+        let played = asked(address(&[("set", text)])).unwrap();
+        assert!(matches!(
+            played,
+            Asked::Play(played) if played == config(values)
+        ));
+    }
+
+    #[test]
+    fn a_set_that_is_no_list_of_values_is_refused_and_named() {
+        for (text, want) in [
+            ("", "got \"\""),
+            ("render.textures", "got \"render.textures\""),
+            ("a=1,a=2", "\"a\" is given twice"),
+        ] {
+            for words in [&[("set", text)][..], &[("benchmark", ""), ("set", text)]] {
+                let Err(message) = asked(address(words)) else {
+                    panic!("{words:?} was taken");
+                };
+                assert!(
+                    message.starts_with("set: ") && message.contains(want),
+                    "{words:?}: {message}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_pages_benchmark_is_the_desktops_with_fewer_ticks() {
         let flight = Flight::embedded();
@@ -240,7 +325,7 @@ mod tests {
         let (rate, world, save) = parse_window([]).unwrap();
         assert_eq!(world, WorldKind::Terrain);
         assert_eq!(options(), sandbox_game::options(world, Opening::Window));
-        assert_eq!(config(), window(rate, save));
+        assert_eq!(config(Values::default()), window(rate, save));
     }
 
     /// Desktop has no page: the launcher builds the module there.

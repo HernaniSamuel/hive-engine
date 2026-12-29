@@ -111,7 +111,7 @@ use hive_assets::{SoundError, TextureError};
 use hive_platform::IS_WEB;
 use hive_platform::storage::SaveName;
 use hive_platform::window::winit::event_loop::{ControlFlow, EventLoop, EventLoopProxy};
-use hive_platform::window::{block_on, run_event_loop, show_fatal_error, spawn};
+use hive_platform::window::{block_on, run_event_loop, spawn};
 use hive_render::{RenderError, Renderer};
 
 pub use benchmark::{
@@ -319,6 +319,17 @@ type SendEvent = Rc<dyn Fn(UserEvent)>;
 /// The value is given as the address has it: nothing is percent-decoded.
 pub fn page_query(name: &str) -> Option<String> {
     hive_platform::window::page_query(name)
+}
+
+/// Tells the user that the program cannot go on: in the log and, in a page,
+/// over the canvas. The `run` functions do so with their own errors; this is for
+/// a launcher that refuses something before it calls one, such as a word of
+/// [`page_query`], since a page shows nothing of what `main` returns.
+pub fn show_fatal_error(message: &str) {
+    // A launcher may call this before any `run` function has set logging up,
+    // and the record would be dropped.
+    hive_platform::init_logging();
+    hive_platform::window::show_fatal_error(message);
 }
 
 /// Runs `game` in a window until it is closed.

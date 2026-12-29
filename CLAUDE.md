@@ -60,7 +60,7 @@ tools below arrive with the milestones named; until then, the rule that
 uses them does not apply.
 
 - **Screenshots (M1).** The sandbox renders a named scene, saves a PNG and
-  exits: `cargo run -p sandbox -- --screenshot <scene>` (alone, no window,
+  exits: `cargo run -p sandbox -- --screenshot <scene>` (no window,
   desktop only) writes `target/screenshots/<scene>.png` and prints the path.
   Scenes: `chunk` (the chunk of textured test shapes from the start view,
   borders on, no panel), `panel` (the same with the debug panel, at 1280×1360,
@@ -83,7 +83,9 @@ uses them does not apply.
   from inside, with the panel, at the size of `panel`, borders off). Every scene
   has the crosshair and the cube of the chosen block.
   `--hosted` after the scene plays the game as a WebAssembly module and writes
-  `target/screenshots/<scene>-hosted.png`.
+  `target/screenshots/<scene>-hosted.png`. `--set <name=value,...>`, in any
+  place, sets values first (README) and writes `<scene>-changed.png`
+  (`<scene>-hosted-changed.png`).
   Agents use it whenever a step changes what is drawn, and open the image
   to look at it; they check `terrain` and `editing` with `--hosted` too.
   Screenshots go to `target/screenshots/`: never committed.
