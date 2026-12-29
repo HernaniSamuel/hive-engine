@@ -265,9 +265,9 @@ maps read by the game, and paths found in bulk.
 Each item starts by recording the current number with the recorded flight
 or a benchmark, and is done when the new number beats it. Each shows its
 gain on the debug panel, and keeps the old implementation switchable for
-comparison. Items that bring something new instead of speed (the sky, biomes,
-the kinds of blocks, liquids) are here because later work builds on them; they
-measure what they cost the scenes that exist today.
+comparison. Items that bring something new instead of speed (the debug panel,
+the sky, biomes, the kinds of blocks, liquids) are here because later work
+builds on them; they measure what they cost the scenes that exist today.
 
 - [x] **M13 Frustum culling.** Chunks wholly outside the camera's view are not drawn.
   *You see:* the triangles and drawn chunks on the panel fall and rise as the camera turns, with the same picture; culling switched on and off live.
@@ -281,6 +281,14 @@ measure what they cost the scenes that exist today.
   *You see:* the recorded flight in a slowed browser without the tall bars at each new chunk
 - [x] **M18 Mass edits.** A game or mod changes a whole region with one small order through the Game API (a box or a ball, the block to write, which blocks to spare) instead of a list of blocks, and the engine carries it out, also where the world is not loaded yet (ADR 0045): a nuclear bomb as easy to ask for as TNT, but also filling, replacing one block with another, or clearing land. The result appears at once, without gaps while its chunks are remeshed (ADR 0046). Before level of detail, since distant terrain must show the result too.
   *You see:* a key blows a crater with a burnt rim where you look, near or far, and another fills a ball with the chosen block; a slider sets the radius, up to 128 blocks.
+- [ ] **M18b Debug panel.** The panel, which grew a line at a time since M1, is designed as a whole, still with egui (ADR 0006). Today the metrics stand above the settings in one column, and a metric not recorded for a second leaves the table, so moving a slider that remakes chunks makes rows come and go and pushes the slider away from under the mouse. The metrics and the settings get a place each, with a scroll of its own. Metrics: rows that stay, grey while idle, grouped by system; numbers that change a few times a second, slow enough to read; a small graph on each row, which opens large with the budget, the mean and the worst frames; and a button that freezes it all. Settings: groups that fold, a search, a mark on every value that was changed, and undo; a reset for one value, for a group and for everything, which today reaches only sliders, and never the game's parameters. Two sets of values can be kept and switched between, to compare their numbers. For agents, to whom a graph says little, a button copies the state as text (what was changed, the metrics, the scene), and the sandbox's command line takes the same values, for the window, screenshots and the benchmark, so that what the owner saw can be reproduced. Before the sky and the biomes, which bring many sliders.
+  *You see:* drag a slider of the terrain while it regenerates, and nothing on the panel moves but the numbers and the graphs; change ten values, see which, and put them back with one button.
+  *Risks for the planner:*
+  - Its own cost, measured before and after (`ui`, `render.ui`, `gpu.ui`): a panel must not weigh on what it measures, least of all in a browser.
+  - Graphs: the `egui_plot` crate against drawing our own, as the frame graph is.
+  - Resets and undo when a game asks for a value (ADR 0038): a reset gives back the game's value, not the engine's. The game's parameters go through ticks (ADR 0007).
+  - The view of the game between two panels, on a small window and at the size of the screenshot scenes that show the panel.
+  - Tracy, a profiler outside the engine, desktop only, as a complement for finding what one slow frame did: in this milestone, later or never.
 - [ ] **M19 Sky.** A sky behind the world instead of one flat color: a gradient from the horizon to the zenith, a layer of clouds made of noise that the wind moves, and one body in the sky, a sun or a black hole, a dark disc with a bright ring that bends the sky and the clouds seen near it. A shader paints it only where no block is drawn, so the bend is a change of direction worked out before the color, with no second picture to read. The engine offers the sky and the game chooses its values while it runs (colors, how much cloud, wind, where the body is and which kind); the sandbox chooses blue, some clouds and a black hole. The sky and the clouds of phase 3 replace the shader, not those values. The scenes that screenshots, reference images and benchmarks use today keep their flat background, so that their numbers stay comparable.
   *You see:* a blue sky with drifting clouds, and a black hole in the place of the sun, with the sky bent around it; its values on sliders, on desktop and web.
   *Risks for the planner:*
