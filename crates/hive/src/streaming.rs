@@ -898,8 +898,10 @@ impl Streaming {
     /// Writes `orders` into a result its chunk was owed them for. One they
     /// changed is an edit: it comes into the world, unsaved, if its terrain is
     /// still the one requested and it is wanted, and otherwise goes into
-    /// `save` and never into the world. One they did not change is as if it
-    /// had never been owed.
+    /// `save` and never into the world. One they did not change is not saved,
+    /// and comes into the world only if its terrain is still the one
+    /// requested: its job may have been submitted after the request changed,
+    /// so however old its revision, nothing of it is to be shown.
     fn complete(
         &mut self,
         world: &mut hive_world::World,
@@ -912,15 +914,17 @@ impl Streaming {
         for fill in orders {
             changed |= fill.apply(pos, &mut generated.blocks);
         }
-        if !changed {
-            self.store(world, save, &generated);
-            return;
-        }
-        generated.edited = true;
         let requested = self
             .request
             .as_ref()
             .is_some_and(|request| request.terrain == generated.terrain);
+        if !changed {
+            if requested {
+                self.store(world, save, &generated);
+            }
+            return;
+        }
+        generated.edited = true;
         if requested && self.wanted(pos) {
             let stored = self.store(world, save, &generated);
             debug_assert!(stored, "wanted and of the requested terrain");
@@ -2863,6 +2867,36 @@ mod tests {
         f.load(stone, area);
         assert_eq!(f.world.block(at), BlockId::AIR);
         assert_eq!(f.world.block(WorldPos::new(9, 5, 5)), stone);
+    }
+
+    #[test]
+    fn an_unchanged_owed_chunk_of_an_old_terrain_is_not_stored() {
+        let mut f = Fixture::new();
+        let [grass, dirt, stone] = f.ids;
+        f.load(stone, around(0, 0, 0, 0));
+        // Within one chunk, ball and all.
+        let at = WorldPos::new(20 * SIZE + 5, 5, 5);
+        // It spares all there is in the chunk, and the request changes before
+        // the owed job is submitted, with nothing loaded where it goes.
+        let spares = Fill {
+            over: Over::Only(vec![grass]),
+            ..ball_of(at, 2, BlockId::AIR)
+        };
+        f.tick(|world| {
+            world.fill(&spares).expect("a valid order");
+            world.stream(&solid(dirt), &around(20, 0, 0, 0))
+        })
+        .expect("valid");
+        assert!(f.jobs.run_one(), "the owed job is the first");
+        f.tick(|_| ());
+        assert!(f.world.streaming().owed.is_empty());
+        assert!(!f.world.is_loaded(at), "a chunk of the old terrain");
+
+        // So an order given now is owed in the terrain asked for.
+        give(&mut f, &ball_of(at, 2, grass));
+        f.world.finish_loading();
+        assert_eq!(f.world.block(at), grass);
+        assert_eq!(f.world.block(WorldPos::new(at.x + 8, at.y, at.z)), dirt);
     }
 
     #[test]

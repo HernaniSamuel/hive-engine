@@ -580,7 +580,9 @@ owed chunks get jobs, at most 128 in flight, half of the 256, one a position
 whatever the terrain; wanted or not. A result whose terrain and chunk are owed
 gets the orders, oldest first: if they changed it, it comes into the world,
 edited and unsaved, when its terrain is still the one asked for and it is
-wanted, and otherwise goes into the `Save` and never into the world. It counts
+wanted, and otherwise goes into the `Save` and never into the world; if they
+did not, it comes into the world only when its terrain is still the one asked
+for, and is not saved. It counts
 as 4 of the 64 mixed chunks a tick takes. No chunk loaded with a terrain is
 owed an order in it. A request is refused, leaving the previous
 one, when it names an unknown block or its radius is above 16 (`StreamError`). A

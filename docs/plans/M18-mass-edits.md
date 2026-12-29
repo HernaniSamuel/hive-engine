@@ -255,6 +255,13 @@ Dependencies: none new (`criterion`, already in the workspace, for a bench in `h
     one: without the rule, `newer` would store the owed result over it.
   - The step 2 test of an order over a stream now expects the far chunk to get the order, and
     was renamed.
+  - (From the whole review.) An owed result that its orders did not change is stored only if
+    its terrain is still the requested one, not also if `newer`: the owed pass submits jobs for
+    terrains no longer requested, and with nothing loaded there `store` took them for newer, so
+    old terrain showed in the new world and took the orders given while it did. It also drops
+    the unchanged result of a walk job that was in flight when the definition changed, which
+    would have shown for a while: the walk starts over and asks again. It narrows the plan's
+    "as if never owed".
 
 ## 4. feat(sandbox): blow craters and fill balls
 - Status: done
