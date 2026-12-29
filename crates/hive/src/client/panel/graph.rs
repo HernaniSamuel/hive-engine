@@ -89,8 +89,9 @@ impl Of<'_> {
 
 /// The large graph of `of`, the newest frame at the right edge: a bar per frame
 /// of the history, the mean of the last second and the budget as lines. The bar
-/// of the frame `picked` is [`PICKED`]. Without `of` (the chosen metric has no
-/// row) only the background is drawn. Senses the pointer.
+/// of the frame `picked` is [`PICKED`], unless the row's values are not of the
+/// frames they stand at. Without `of` (the chosen metric has no row) only the
+/// background is drawn. Senses the pointer.
 pub(super) fn large(ui: &mut egui::Ui, of: Option<Of<'_>>, picked: Option<u64>) -> Response {
     let (area, response) = ui.allocate_exact_size(vec2(WIDTH, HEIGHT), Sense::click());
     if !ui.is_rect_visible(area) {
@@ -99,6 +100,8 @@ pub(super) fn large(ui: &mut egui::Ui, of: Option<Of<'_>>, picked: Option<u64>) 
     let mut mesh = Mesh::default();
     mesh.add_colored_rect(area, BACKGROUND);
     if let Some(of) = of {
+        // A late value at the picked frame's column is not that frame's.
+        let picked = picked.filter(|_| of.row.is_of_its_frame());
         for column in 0..HISTORY {
             let Some(number) = frame_at(of.readings, column) else {
                 continue;

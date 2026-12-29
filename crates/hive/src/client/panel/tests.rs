@@ -1367,6 +1367,25 @@ fn a_press_on_the_gpus_bars_or_worst_picks_no_frame() {
 }
 
 #[test]
+fn a_picked_frame_is_not_highlighted_on_a_gpu_graph() {
+    let mut live = Live::new();
+    live.run_to(100);
+    let mut all = Everything::new();
+    let mut screen = Screen::new(1280.0, 720.0);
+    screen.state.metrics.frozen = true;
+    screen.state.metrics.picked = Some(60);
+    // Frame 60 has a bar in both graphs; the GPU's is not of that frame.
+    for (chosen, highlighted) in [(SIM, 1), (GPU_SCENE, 0)] {
+        screen.state.metrics.chosen = (chosen, Kind::Timing);
+        let output = screen.settled(&mut all, &live.readings, None);
+        let bars = large(&output).bars;
+        assert_eq!(bars.len(), 100);
+        let picked = bars.iter().filter(|&&(_, color)| color == PICKED).count();
+        assert_eq!(picked, highlighted, "{chosen:?}");
+    }
+}
+
+#[test]
 fn a_picked_frames_values_are_in_the_columns_with_a_dash_where_it_has_none() {
     let mut live = Live::new();
     live.run_to(100);
