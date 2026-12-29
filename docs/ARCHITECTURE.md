@@ -745,27 +745,47 @@ meshed, by a job or in the frame, since a neighbour may have left unread; its
 return lists the chunk again. The cache looks at every chunk only the first
 time and when a log no longer reaches back that far (the first `stream` resets
 both, having emptied the world). A buried chunk
-(`ChunkView::is_buried`) gets its empty mesh during the recheck: it takes no job
-and does not count in `mesh.chunks`. The renderer is given no empty mesh of a
+(`ChunkView::is_buried`) gets its empty mesh during the recheck, unless a
+game's write is what buried it, which waits for the other chunks of that write
+(below): it takes no job and does not count in `mesh.chunks`. The renderer is given no empty mesh of a
 streamed world, so such a chunk has no border lines either. At most 64 jobs are
 in flight, one a chunk, and a chunk that changed meanwhile is submitted again
-after its result, the older mesh being drawn until then. A late result
+after its result, the older mesh being drawn until then (the jobs of a swap,
+below, are not among them). A late result
 is dropped when the mesh drawn already shows the world as it is, which a
-neighbour that came and went can leave. Before submitting, the frame meshes on
-its own thread the listed chunks a game's write put out of date, nearest first,
-at most 8 (ADR 0023), so that an edit is drawn by the first frame after its
-tick: a chunk with a mesh, if some version differs from the one it shows and is
+neighbour that came and went can leave. Before submitting, the frame takes off
+the list the chunks a game's write put out of date: a chunk with a mesh, if some version differs from the one it shows and is
 above the world's version when the chunk it comes from arrived
 (`WorldState::arrived`, inside `hive`); one without, only if its own is. A job in
-flight for such a chunk does not hold it back, and its result is dropped. The
-others go to the jobs, what streaming brought included. A frame takes
+flight for such a chunk does not hold it back, and its result is dropped. If
+at most 8 of them need meshing (buried ones do not), the frame meshes them on
+its own thread, nearest first, so that an edit is drawn by the first frame
+after its tick (ADR 0023). More become a **swap** (ADR 0046,
+`client/chunks/swap.rs`): the frame takes a snapshot of them all and submits a
+job for each, with no limit, before the other chunks' (air and buried ones have
+none, their empty mesh being ready), the old meshes are drawn, and the frame
+that takes the last result replaces them all, leaving out chunks the world no
+longer holds. There is one swap at a time, and its results do not count towards
+the bytes a frame takes. While it runs, a write waits if one of the 7 chunks it
+can put out of date is in the swap or among the 7 of a write that waits, and so
+do writes elsewhere that together need more than 8 meshes. The chunks of the
+swap and those around a waiting write are not looked at, and are taken off the
+list (a job already in flight for one that a late write holds is dropped): they
+are looked at when the swap
+ends, with the writes that waited, which may start the next one. A reload that
+changes no look drops the swap and reads its writes again, in the same frame; a
+changed look, a changed drawing or a log overrun forgets the swap and what
+waits. `finish` goes on until no swap is left. The other chunks go to the jobs,
+what streaming brought included. A frame takes
 results until their records reach 3 MiB (always at least one), so
 uploading does not make a frame late; the meshes it made itself do not count.
 In this way `mesh.chunks` is the meshes that came in the frame, `mesh` the time
 the jobs of those taken ran and `mesh.edits` the time the frame spent meshing,
-in the frames that did. In both ways `chunks` is
+in the frames that did, and `mesh.swap` the time from the frame that started a
+swap to the one that ended it, in the latter. In both ways `chunks` is
 the time the cache's update took, and in the streamed one the gauge
-`jobs.in_flight` counts the generation and meshing jobs not yet taken and
+`jobs.in_flight` counts the generation and meshing jobs, a swap's included, not
+yet taken and
 `chunks.waiting` the chunks that wait to be unloaded and those owed an order,
 plus the entries of the
 log of arrived and left chunks the cache has not read. The

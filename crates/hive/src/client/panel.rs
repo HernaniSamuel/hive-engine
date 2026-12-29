@@ -79,6 +79,10 @@ pub(super) const JOBS_MESSAGES: Metric = Metric::new("jobs.messages");
 /// (ADR 0023), in the frames that did any. The jobs' time is `mesh`.
 pub(super) const MESH_EDITS: Metric = Metric::new("mesh.edits");
 
+/// A timing: from the frame that started a swap of the meshes of a large edit
+/// to the one that drew it (ADR 0046), in the latter. Not time of the frame.
+pub(super) const MESH_SWAP: Metric = Metric::new("mesh.swap");
+
 /// A gauge: the generation and meshing jobs submitted whose results are not
 /// taken yet.
 pub(super) const JOBS_IN_FLIGHT: Metric = Metric::new("jobs.in_flight");

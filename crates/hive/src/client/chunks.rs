@@ -12,10 +12,12 @@
 //! A world that streams ([`WorldState::stream`](crate::WorldState::stream)) is meshed
 //! another way, by jobs ([`streamed`]), except that the chunks a write of the
 //! game's put out of date are meshed on the frame's thread, a few a frame (ADR
-//! 0023). Everything else is built in place, on the frame's thread.
+//! 0023), and more are drawn in one frame once jobs have meshed them all
+//! ([`swap`], ADR 0046). Everything else is built in place, on the frame's thread.
 
 mod entries;
 mod streamed;
+mod swap;
 
 use std::mem;
 use std::sync::Arc;

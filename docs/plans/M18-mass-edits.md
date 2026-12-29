@@ -335,7 +335,7 @@ Dependencies: none new (`criterion`, already in the workspace, for a bench in `h
     The longest `sim`, which holds the writing of an order: 5.08, 11.2 and 38.6 ms.
 
 ## 6. perf(hive): show a large edit in one frame
-- Status: todo
+- Status: done
 - Changes: `client/chunks/streamed.rs`, `swap.rs`, `client/panel.rs` (`mesh.swap`);
   ARCHITECTURE.md.
 - Tests: after every pass, from an order to its end, the meshes drawn are all those of the world
@@ -347,3 +347,47 @@ Dependencies: none new (`criterion`, already in the workspace, for a bench in `h
   drawing and a reload leave no old mesh; a neighbour that streams in meanwhile is right after
   the end; a fill that buries chunks shows no gap. The commit body has step 5's numbers and the
   new ones.
+- Decisions:
+  - `swap.rs` holds `Swaps` (the swap, the writes that wait, the chunks held and those passed
+    over) and the three parts of the pass that are about swaps (`end_swap`, `take_edits`,
+    `draw_edits`), as a sibling of `streamed.rs`, whose items it uses became `pub(super)`.
+    `mesh_edits` and `mesh_edit` are gone; `changed_by_writes` is the predicate they had, now
+    also asked by `check`.
+  - A buried chunk that a write changed is listed instead of getting its empty mesh in the
+    recheck, so that it changes with the others. It does not count towards the 8, as before;
+    a chunk of air does, as before. Air and buried have no job in a swap only: a chunk that
+    streaming brings is meshed as before. A swap with no job at all (9 chunks emptied, their
+    borders unchanged) is drawn in the pass that finds it, and records no `mesh.swap`.
+  - The writes a swap or a waiting edit "came from" are worked out from the chunks collected
+    (the sources whose version the chunk's entry lacks), not from the entries of the log:
+    a listed chunk that was surrounded only later has no write in that pass. Writes are chunk
+    positions.
+  - A chunk that becomes held is taken off the list, whether its write waits for overlapping
+    (after `admit`) or for making more than 8 (`draw_edits`), so that neither the frame nor a
+    job draws the waiting write; it goes to those passed over. From the review: at first only
+    the second did.
+  - A job in flight for a chunk held by an overlapping write is kept: writes are read before
+    jobs are submitted, so it shows the world from before. For more than 8 it is dropped, since
+    a write whose chunk was surrounded only now was read before, and the job may show it (from
+    the review).
+  - A write waits if any of the 7 chunks around it is held, whether or not it puts that one out
+    of date, as the plan's Design says; ADR 0046 speaks of a shared out-of-date chunk. The
+    wider rule needs no look at the blocks and can only delay an edit, never show a half.
+  - The swap keeps the registry number of its snapshots, and the pass that finds another one
+    drops it: that is how a reload with the same looks is seen. A changed look or drawing
+    forgets it in `look_at_everything`, a log overrun in `refresh`.
+  - `jobs.in_flight` includes the swap's missing results, or the benchmark would take a world
+    with a swap under way as loaded. The results of a dropped swap are not counted.
+  - `mesh.chunks` counts every chunk a swap replaces, air and buried included.
+  - The step 2 test of the nearest 8 of a large edit became the test of 8 against 9. The new
+    tests are in `swap.rs` and use the fixture of `streamed.rs`, made visible to them; they
+    run one job between passes, so that each state on screen is looked at.
+  - On the development machine (RTX 3060, 1920x1080, nothing else running), medians of three
+    runs, `work maximum` and longest `mesh.swap`.
+    Desktop, `--benchmark blasts`: 7.96 ms and 1.87 ms (before: 7.95 ms; target 12 and 50).
+    Page, `benchmark blasts`: 15.4 ms and 14.0 ms (before: 13.6 ms; target 16.7 and 250).
+    Page, `--slowed 4`: 55.7 ms and 32.8 ms (before: 50.2 ms; no target).
+    The longest `mesh`: 10.07, 12.8 and 5.6 ms (before 5.56, 7.2 and 4.6: the jobs of a swap
+    are now taken together). The longest `sim`: 5.07, 11.5 and 38.9 ms. The page's slowest
+    frames also hold `jobs` (2.3 ms, 9.8 ms slowed), which sends the workers their jobs: all
+    of a swap's at once.
