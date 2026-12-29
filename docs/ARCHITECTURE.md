@@ -1240,7 +1240,8 @@ run their tests under Miri.
   settings, and what the player holds, reach the crates' settings structs.
 - The debug panel (`crates/hive/src/client/panel.rs`, run by `debug.rs`): what
   the window and `hive::screenshot` show of `hive_diagnostics::Metrics`, the
-  crates' settings and the game's parameters.
+  crates' settings and the game's parameters. The rows of the metrics and their
+  histories are `client/readings.rs`.
 - `hive_diagnostics::Metrics` (`crates/hive-diagnostics/src/metrics.rs`): how a
   crate reports its time per frame (contract 5).
 - `hive_jobs::Jobs` (`crates/hive-jobs/src/pool.rs`): the pool that runs

@@ -95,9 +95,10 @@ The key left of `1` hides and shows the debug panel: the metrics at the left and
 the settings, with the game's sliders, at the right. In each, the rows or groups
 scroll when they are taller than the window. A click on a group's name folds it.
 The field over the groups searches them: only the settings whose name or group
-holds the text are left, whatever the case, and `clear` shows all again. Under 1000 points of width the two
-are tabs, `metrics` and `settings`, of one column. A failed reload and the state
-of the game's module are at the top of the left column.
+holds the text are left, whatever the case, and `clear` shows all again. Under
+1000 points of width the two are tabs, `metrics` and `settings`, of one column.
+A failed reload and the state of the game's module are at the top of the left
+column.
 
 Each metric's row has a small graph of its last 240 frames; a click on the row
 shows it large on top, with the mean of the last second, the frame's budget and
