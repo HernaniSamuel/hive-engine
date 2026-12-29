@@ -300,6 +300,24 @@ chosen:
   palette-compressed storage (ADR 0025). Probably more than one milestone. *You
   see:* fly from a desert over plains into mountains, with no seam between them,
   follow a river down to the sea, and a debug map of the biomes and rivers
+- Block states: a block is a finite state machine. The game declares its states
+  as data (a grass that is green, dry, wet or burnt; a direction; a level), each
+  with its look, and which events lead from one to another: fire burns it, water
+  wets it, manure makes it green. The engine stores, draws and saves the states;
+  the rules are the game's or a mod's (ADR 0012). Today each state is a block of
+  its own, and the engine does not know that they are all grass. Tags ("burns")
+  let a mod's fire act on the blocks of another mod it has never heard of. Only
+  blocks that something happened to act in a tick (an event, a neighbour that
+  changed, a time that was set, a draw by lot), never all of them. Before
+  liquids, whose level is a state. Its planner settles whether transitions are
+  data the engine carries out or code that answers events; how an id, a chunk and
+  a save hold a state, by name (ADR 0004), and whether palette-compressed storage
+  comes first, since states multiply the ids; how an order (ADR 0045) names a
+  block in any of its states, or a tag; what is worked out from the place, such
+  as the tint of a biome, instead of stored; and what waits for a part of its
+  own, such as the contents of a chest. The behaviour of entities can follow the
+  same idea later. *You see:* set fire to a field and watch it spread, burn out
+  and grow green again where it is watered
 - Liquids: a block can be a liquid, which does not stop a body, which a game can
   tell a body is in (to swim, to float, to burn), and which flows when its bank
   is broken. The engine finds and moves what flows, in the tick and the same on
