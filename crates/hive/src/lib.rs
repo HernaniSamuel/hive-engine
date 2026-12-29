@@ -70,6 +70,11 @@
 //!   [`Runner::finish_loading`] waits for all of them. A tick unloads only a
 //!   share of the chunks that are too far (ADR 0044), and
 //!   [`Runner::finish_loading`] all of them.
+//! - **Orders** (ADR 0045): [`World::fill`] writes a whole region. What it
+//!   reaches that is not loaded is owed the order, which a job applies before
+//!   the chunk comes in or goes into the save. Owed orders are not saved:
+//!   [`Runner::finish_orders`] completes them before a last
+//!   [`Runner::save`].
 //! - **Saves** (ADR 0030, 0031, 0032): [`Runner::open`] starts a game over
 //!   the files of a save and [`Runner::save`] gives the ones that changed
 //!   ([`SaveFile`]); storing them is the caller's, or the window's: a game
@@ -190,19 +195,19 @@ mod world;
 #[cfg(feature = "client")]
 pub use client::{
     Benchmark, BenchmarkReport, ChunkDrawing, Config, FrustumCulling, GameStatus, GpuAverage,
-    Image, ModuleUpdate, RunError, SaveStatus, Screenshot, ScreenshotError, Served, SlowFrame,
-    TimeSpread, Wireframe, benchmark, benchmark_served, page_query, run, run_module, run_served,
-    screenshot,
+    Image, LongestTime, ModuleUpdate, RunError, SaveStatus, Screenshot, ScreenshotError, Served,
+    SlowFrame, TimeSpread, Wireframe, benchmark, benchmark_served, page_query, run, run_module,
+    run_served, screenshot,
 };
 pub use clock::FixedClock;
 pub use collector::InputCollector;
 pub use hive_api::{
     ActionDef, ActionId, ActionSet, BlockDef, BlockId, BlockTextures, BoxMove, Button, CHUNK_SIZE,
-    Camera, ChunkPos, Color, Cube, EditError, Frame, Game, Host, LocalPos, Look, Loudness,
-    MoveStart, Moved, Options, ParamChanges, ParamDef, ParamId, PlayError, PresentInput, Ray,
-    RayHit, RestoreError, Setting, SettingError, Setup, SetupError, SoundDef, SoundId, SoundPlay,
-    StreamArea, StreamError, Target, TerrainDef, TextureDef, TextureId, Tick, TickInput, TickRate,
-    World, WorldGenDef, WorldPos, math, sound, texture,
+    Camera, ChunkPos, Color, Cube, EditError, Fill, FillError, Frame, Game, Host, LocalPos, Look,
+    Loudness, MoveStart, Moved, Options, Over, ParamChanges, ParamDef, ParamId, PlayError,
+    PresentInput, Ray, RayHit, RestoreError, Setting, SettingError, Setup, SetupError, Shape,
+    SoundDef, SoundId, SoundPlay, StreamArea, StreamError, Target, TerrainDef, TextureDef,
+    TextureId, Tick, TickInput, TickRate, World, WorldGenDef, WorldPos, math, sound, texture,
 };
 #[cfg(feature = "client")]
 pub use hive_assets::{SoundError, TextureError};

@@ -1602,6 +1602,7 @@ dependencies = [
 name = "hive-world"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "glam",
 ]
 

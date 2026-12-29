@@ -9,8 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hive_api::{
-    BlockDef, BlockId, BlockTextures, BoxMove, KnownNames, MoveStart, Moved, Ray, RayHit,
-    SetupError, TerrainDef, TextureDef, WorldGenDef, WorldPos,
+    BlockDef, BlockId, BlockTextures, BoxMove, Fill, FillError, KnownNames, MAX_FILL_RADIUS,
+    MoveStart, Moved, Over, Ray, RayHit, SetupError, Shape, TerrainDef, TextureDef, WorldGenDef,
+    WorldPos,
 };
 use hive_persistence::SaveError;
 use hive_world::{BlockProperties, BlockRegistry, RegistryBuilder, RegistryError};
@@ -37,6 +38,54 @@ pub(crate) fn engine_block(
     id: BlockId,
 ) -> Result<hive_world::BlockId, BlockId> {
     registry.id_at(id.index()).ok_or(id)
+}
+
+/// The engine's order for `fill`, or why it is refused: a block that
+/// `registry` does not have, the one to write first, then those of `over`, or
+/// else a shape above the limit.
+pub(crate) fn engine_fill(
+    registry: &BlockRegistry,
+    fill: &Fill,
+) -> Result<hive_world::Fill, FillError> {
+    let block = engine_block(registry, fill.block).map_err(FillError::UnknownBlock)?;
+    // A table by id, so that each block written costs one lookup.
+    let table = |blocks: &[BlockId]| {
+        let mut table = vec![false; registry.len()];
+        for &id in blocks {
+            let id = engine_block(registry, id).map_err(FillError::UnknownBlock)?;
+            table[id.index()] = true;
+        }
+        Ok(table)
+    };
+    let over = match &fill.over {
+        Over::Any => hive_world::Over::Any,
+        Over::Only(blocks) => hive_world::Over::Only(table(blocks)?),
+        Over::Except(blocks) => hive_world::Over::Except(table(blocks)?),
+    };
+    let shape = match fill.shape {
+        Shape::Box { from, to } => {
+            // Between two blocks of one side, one less than its length.
+            let span = u64::from(2 * MAX_FILL_RADIUS);
+            let spans = [(from.x, to.x), (from.y, to.y), (from.z, to.z)];
+            if spans.iter().any(|&(a, b)| a.abs_diff(b) > span) {
+                return Err(FillError::TooLarge);
+            }
+            hive_world::Shape::Box {
+                from: engine_pos(from),
+                to: engine_pos(to),
+            }
+        }
+        Shape::Ball { center, radius } => {
+            if radius > MAX_FILL_RADIUS {
+                return Err(FillError::TooLarge);
+            }
+            hive_world::Shape::Ball {
+                center: engine_pos(center),
+                radius,
+            }
+        }
+    };
+    Ok(hive_world::Fill { shape, block, over })
 }
 
 /// The engine's definition of the terrain of `def`, or the first of its blocks

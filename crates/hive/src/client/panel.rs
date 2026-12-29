@@ -46,9 +46,10 @@ pub(super) const WORLDGEN: Metric = Metric::new("worldgen");
 pub(super) const CHUNKS: Metric = Metric::new("chunks");
 
 /// A gauge: what streaming has left to do in a streamed world besides its
-/// jobs (ADR 0044): the loaded chunks that wait to be unloaded, plus the
-/// entries of the log of streamed chunks the meshes have not looked at. Zero
-/// with no job in flight means that nothing is left to do.
+/// jobs (ADR 0044): the loaded chunks that wait to be unloaded and those owed
+/// an order (ADR 0045), plus the entries of the log of streamed chunks the
+/// meshes have not looked at. Zero with no job in flight means that nothing is
+/// left to do.
 pub(super) const CHUNKS_WAITING: Metric = Metric::new("chunks.waiting");
 
 /// A gauge: the KiB, rounded up, of the blocks of the world's chunks on the
@@ -77,6 +78,10 @@ pub(super) const JOBS_MESSAGES: Metric = Metric::new("jobs.messages");
 /// A timing: the meshing of edited chunks of a streamed world on this thread
 /// (ADR 0023), in the frames that did any. The jobs' time is `mesh`.
 pub(super) const MESH_EDITS: Metric = Metric::new("mesh.edits");
+
+/// A timing: from the frame that started a swap of the meshes of a large edit
+/// to the one that drew it (ADR 0046), in the latter. Not time of the frame.
+pub(super) const MESH_SWAP: Metric = Metric::new("mesh.swap");
 
 /// A gauge: the generation and meshing jobs submitted whose results are not
 /// taken yet.

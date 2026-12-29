@@ -70,8 +70,13 @@ The interfaces that stay stable while implementations behind them change.
 Each is defined (in code, with docs) by the milestone listed.
 
 1. **World access** (`hive-world`, M3). `World` reads and writes blocks by
-   `WorldPos` (one at a time or in batches), `Chunk` lets a reader get a block
-   or iterate all of them; a whole chunk is written at once from a
+   `WorldPos` (one at a time or in batches), or a whole region by an order
+   (`World::fill` with a `Fill`: a box or a ball, the block to write and over
+   which blocks; M18, ADR 0045): its part in the chunks named is one change
+   with one version, and `Fill::apply` writes blocks that are in no world.
+   `Chunk` lets a reader get a block
+   or iterate all of them, or take its blocks without the versions
+   (`Chunk::content`); a whole chunk is written at once from a
    `ChunkBlocks`, the blocks without a version that other crates may fill
    (`World::replace_chunk`, M6: equal blocks are no change, and all air removes
    a chunk that has non-air blocks, while one already emptied stays). Every
@@ -169,6 +174,17 @@ Each is defined (in code, with docs) by the milestone listed.
    takes it back in `Game::restore` (both optional, ADR 0032). These rules hold for everything
    `hive` offers games from M0 on, so that moving games into hot-reloadable
    modules at M12 changes no engine system.
+
+   A game **edits a whole region with one order** (M18, ADR 0045): in `tick`,
+   `World::fill` with a `Fill`, a `Shape` (a box of at most 257 blocks a side or
+   a ball of radius at most `MAX_FILL_RADIUS`, 128), the block to write and
+   `Over` which blocks (any, those listed or all but those); `FillError` for an
+   unknown block or a shape too large, and then nothing is written. The order
+   does what it would do if all it reaches were loaded: a loaded chunk changes
+   at once, and one that is not is *owed* the order, in the terrain asked for,
+   and gets it before it is loaded or, out of reach, in the save; until then it
+   reads as not loaded. It crosses the module boundary as the import `fill`, a
+   new one, so `wire::ABI` stays 1.
 
    A game also **asks for the engine's values** (ADR 0038): in `tick`,
    `World::set_setting` or `set_settings` (a batch, checked whole first) with a
@@ -368,7 +384,9 @@ The window does both for a game that names a save in `Config::save`
 task that then starts the rest, and goes through `Runner::open`. After the ticks
 of a frame it saves once the interval of the panel's group `save` has passed (5 s
 by default, 1 to 60, which a game may ask for, `Setting::SaveInterval`); it saves too when the loop falls asleep or the window is
-hidden, and as the loop ends, where native waits for the storage. A write that
+hidden, and as the loop ends, where native waits for the storage; before these
+saves, not the periodic one, it completes the owed orders
+(`Runner::finish_orders`). A write that
 fails stays on the panel in red and is tried again at the next save. With
 nowhere to store saves (`StorageError::Unavailable`) the game runs unsaved and
 says so; a save that is held, cannot be read or that the game cannot open ends
@@ -444,7 +462,8 @@ checks and keeps the declarations (`Declarations`); `hive` builds the registry
 of `hive-world` from them. `hive::World`, of `hive-api`, is the Game API's face
 of the world: `block`, `set_block` and `set_blocks` (a batch, applied in order,
 checked whole first; `EditError` for an unknown block or a position not
-loaded), usable only in `tick`, and a thin type over the trait `Host`.
+loaded) and `fill` (a whole region by an order, contract 6), usable only in
+`tick`, and a thin type over the trait `Host`.
 `hive::WorldState` implements `Host` over `hive-world`; chunks, registry and
 versions stay inside it for engine systems, which `hive` reaches through a
 `pub(crate)` accessor. `Simulation::world()` and `Runner::world()` return it,
@@ -554,13 +573,26 @@ wanted again its job decodes it
 instead of generating it. A different definition
 regenerates everything from the centre outwards, the old chunks staying until
 replaced; a write to one of them belongs to the old terrain, and asking for that
-definition again brings its edits back. A request is refused, leaving the previous
+definition again brings its edits back. An order (contract 6) that reaches
+chunks that are not loaded leaves each owed it, under the requested terrain,
+with the definition it was given under (M18, ADR 0045). Before the walk, the
+owed chunks get jobs, at most 128 in flight, half of the 256, one a position
+whatever the terrain; wanted or not. A result whose terrain and chunk are owed
+gets the orders, oldest first: if they changed it, it comes into the world,
+edited and unsaved, when its terrain is still the one asked for and it is
+wanted, and otherwise goes into the `Save` and never into the world; if they
+did not, it comes into the world only when its terrain is still the one asked
+for, and is not saved. It counts
+as 4 of the 64 mixed chunks a tick takes. No chunk loaded with a terrain is
+owed an order in it. A request is refused, leaving the previous
 one, when it names an unknown block or its radius is above 16 (`StreamError`). A
 world that never calls `stream` is loaded everywhere. `Runner::run_jobs` runs
 the jobs where there are no threads (the window calls it each frame), on the
 web after sending the workers those that can leave, and
-`Runner::finish_loading` waits for all of them and unloads all that waits
-(screenshots, tests). The client
+`Runner::finish_loading` waits for all of them, owed chunks included, and
+unloads all that waits (screenshots, tests); `Runner::finish_orders` waits
+for the owed ones alone, and is for the last save, since owed orders are not
+saved. The client
 shows the gauge `worldgen.chunks`, the chunks of the results taken in the frame,
 once there are any, and the timing `worldgen`, the time their jobs ran (not time
 of the frame); a chunk decoded from a saved edit counts in both.
@@ -715,28 +747,49 @@ meshed, by a job or in the frame, since a neighbour may have left unread; its
 return lists the chunk again. The cache looks at every chunk only the first
 time and when a log no longer reaches back that far (the first `stream` resets
 both, having emptied the world). A buried chunk
-(`ChunkView::is_buried`) gets its empty mesh during the recheck: it takes no job
-and does not count in `mesh.chunks`. The renderer is given no empty mesh of a
+(`ChunkView::is_buried`) gets its empty mesh during the recheck, unless a
+game's write is what buried it, which waits for the other chunks of that write
+(below): it takes no job and does not count in `mesh.chunks`. The renderer is given no empty mesh of a
 streamed world, so such a chunk has no border lines either. At most 64 jobs are
 in flight, one a chunk, and a chunk that changed meanwhile is submitted again
-after its result, the older mesh being drawn until then. A late result
+after its result, the older mesh being drawn until then (the jobs of a swap,
+below, are not among them). A late result
 is dropped when the mesh drawn already shows the world as it is, which a
-neighbour that came and went can leave. Before submitting, the frame meshes on
-its own thread the listed chunks a game's write put out of date, nearest first,
-at most 8 (ADR 0023), so that an edit is drawn by the first frame after its
-tick: a chunk with a mesh, if some version differs from the one it shows and is
+neighbour that came and went can leave. Before submitting, the frame takes off
+the list the chunks a game's write put out of date: a chunk with a mesh, if some version differs from the one it shows and is
 above the world's version when the chunk it comes from arrived
 (`WorldState::arrived`, inside `hive`); one without, only if its own is. A job in
-flight for such a chunk does not hold it back, and its result is dropped. The
-others go to the jobs, what streaming brought included. A frame takes
+flight for such a chunk does not hold it back, and its result is dropped. If
+at most 8 of them need meshing (buried ones do not), the frame meshes them on
+its own thread, nearest first, so that an edit is drawn by the first frame
+after its tick (ADR 0023). More become a **swap** (ADR 0046,
+`client/chunks/swap.rs`): the frame takes a snapshot of them all and submits a
+job for each, with no limit, before the other chunks' (air and buried ones have
+none, their empty mesh being ready), the old meshes are drawn, and the frame
+that takes the last result replaces them all, leaving out chunks the world no
+longer holds. There is one swap at a time, and its results do not count towards
+the bytes a frame takes. While it runs, a write waits if one of the 7 chunks it
+can put out of date is in the swap or among the 7 of a write that waits, and so
+do writes elsewhere that together need more than 8 meshes. The chunks of the
+swap and those around a waiting write are not looked at, and are taken off the
+list (a job already in flight for one that a late write holds is dropped): they
+are looked at when the swap
+ends, with the writes that waited, which may start the next one. A reload that
+changes no look drops the swap and reads its writes again, in the same frame; a
+changed look, a changed drawing or a log overrun forgets the swap and what
+waits. `finish` goes on until no swap is left. The other chunks go to the jobs,
+what streaming brought included. A frame takes
 results until their records reach 3 MiB (always at least one), so
 uploading does not make a frame late; the meshes it made itself do not count.
 In this way `mesh.chunks` is the meshes that came in the frame, `mesh` the time
 the jobs of those taken ran and `mesh.edits` the time the frame spent meshing,
-in the frames that did. In both ways `chunks` is
+in the frames that did, and `mesh.swap` the time from the frame that started a
+swap to the one that ended it, in the latter. In both ways `chunks` is
 the time the cache's update took, and in the streamed one the gauge
-`jobs.in_flight` counts the generation and meshing jobs not yet taken and
-`chunks.waiting` the chunks that wait to be unloaded plus the entries of the
+`jobs.in_flight` counts the generation and meshing jobs, a swap's included, not
+yet taken and
+`chunks.waiting` the chunks that wait to be unloaded and those owed an order,
+plus the entries of the
 log of arrived and left chunks the cache has not read. The
 window then runs `Runner::run_jobs` for 4 ms, the timing `jobs`, which does
 something only without threads. The web workers' answers arrive between
@@ -998,7 +1051,9 @@ native it equals the work), how long the world took to load
 ones included, to that of the first with `jobs.in_flight` and `chunks.waiting`
 zero after one with a job in flight; absent if none had one or the run ended
 loading), the average per frame of every timing and gauge recorded (a frame
-without one counts as zero; `frame` itself is left out) and the five slowest
+without one counts as zero; `frame` itself is left out), the longest each
+timing got and in how many counted frames it was recorded (`LongestTime`, for
+what is rare, as a large edit's times are) and the five slowest
 with their tick and the timing metrics recorded in them. The GPU's times
 (`gpu.*`) are in neither of the two: they arrive some frames late, so
 `BenchmarkReport::gpu` gives the mean of each over the counted frames that
@@ -1014,8 +1069,8 @@ A page is measured with `hive::benchmark_served(served, options, &Benchmark)`
 as above. It returns at once; when the run ends the report goes to the log and
 to a `<pre id="hive-report">`, and failures are shown in the page. A launcher
 reads what to measure from the address with `hive::page_query(name)` (`None` on
-desktop). The sandbox's page does it for `?benchmark` (with `heavy` and
-`ticks=<n>`), and `scripts/web-benchmark.mjs` serves the built page, opens it
+desktop). The sandbox's page does it for `?benchmark` (with `blasts`, `heavy`
+and `ticks=<n>`), and `scripts/web-benchmark.mjs` serves the built page, opens it
 in a Chromium browser without a window and prints the report. It is no gate: it
 needs a GPU, a browser and Node 22.
 
@@ -1187,7 +1242,7 @@ run their tests under Miri.
   `cargo bench` times it.
 - `examples/sandbox-game` (`examples/sandbox-game/src/lib.rs`): the smallest
   game, and the model for the next ones, made from the launcher's `Options` by
-  `create`; it declares four blocks and their five textures
+  `create`; it declares five blocks and their six textures
   (`examples/sandbox-game/assets/textures/`) and has three worlds. The
   default, `terrain.rs`, asks the engine to stream hills around the camera,
   shaped by five sliders (`--screenshot terrain`, and `mountains` with tall
@@ -1198,10 +1253,13 @@ run their tests under Miri.
   joined by a corridor, `rooms.rs` (`--screenshot rooms`).
   `editing.rs` breaks and places blocks in every world:
   the buttons and their repeat, the shout that breaks (`TickInput::voice`), the chosen block, the outline, crosshair and
-  cube a frame gets, and the fixed edits of `--screenshot editing`.
+  cube a frame gets, and the fixed edits of `--screenshot editing`; its B and
+  N give the large edits, a crater and a ball as orders of `World::fill`
+  (`--screenshot blast`, the terrain with both ordered before it loaded).
   `sounds.rs` declares its sounds (`assets/sounds/`, written by
   `scripts/make-sounds.mjs`) and asks for them: the steps and landings of the
-  walking player, the blocks broken and placed, and the beacon of T.
+  walking player, the blocks broken and placed, the blast of B, and the beacon
+  of T.
   `echo.rs` casts six rays from the camera on every tick and asks for the echo
   by the material they hit (`World::set_settings`, ADR 0038).
   `player.rs` walks and jumps the player's body with `World::move_box`
@@ -1218,6 +1276,9 @@ run their tests under Miri.
   one computed there, down through the ground and up into the sky; `--no-culling`
   after either measures the same flight with every chunk drawn, and
   `--mesher culling`, last, with the culling mesher instead of the greedy one.
+  `--benchmark blasts` flies the recorded flight with the game's option
+  `blasts`, under which it orders a ball of air every 2 s (`blasts.rs`, ADR
+  0045): what large edits cost the frames.
 - `examples/sandbox` (`examples/sandbox/src/main.rs`): its launcher, the
   program, which plays the game as a module. `main.rs` picks `desktop.rs` or,
   on the web, `page.rs`, which fetches the module beside the page

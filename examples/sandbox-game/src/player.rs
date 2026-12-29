@@ -204,7 +204,7 @@ pub(super) fn fit(camera: Vec3, world: &World) -> Body {
 /// The blocks that the body with its feet at `position` overlaps, per axis.
 /// The edges are computed in `f64`, as the engine does (ADR 0026), so touching
 /// a block is not overlapping it.
-fn cells(position: Vec3) -> [RangeInclusive<i64>; 3] {
+pub(super) fn cells(position: Vec3) -> [RangeInclusive<i64>; 3] {
     let p = position.as_dvec3();
     let s = SIZE.as_dvec3();
     let span = |min: f64, max: f64| (min.floor() as i64)..=(max.ceil() as i64 - 1);

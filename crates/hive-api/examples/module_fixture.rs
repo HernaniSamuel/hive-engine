@@ -17,6 +17,7 @@
 //! | `at` | the number of ticks run before `tick`, `present` and `save` panic |
 //! | `refuse` | `init` or `restore`: an error of the game's, not a fault |
 //! | `bad_ids` | any: each tick also gives the engine ids it did not declare |
+//! | `fill` | any: each tick also gives an order of the last block around the block it writes, and two the engine refuses, counted with the ids refused |
 //! | `echo` | a number: the ticks `0`, `2`, `4`, ... ask for it as the echo level, and for what they read back of that level as the shortest echo |
 //!
 //! The calls of a tick go round writing a block, reading it back, a ray, a box,
@@ -29,9 +30,10 @@
 
 use hive_api::math::Vec3;
 use hive_api::{
-    ActionId, BlockDef, BlockId, BlockTextures, BoxMove, Button, Cube, Frame, Game, Options,
-    ParamId, PresentInput, Ray, RestoreError, Setting, Setup, SetupError, SoundDef, SoundId,
-    SoundPlay, StreamArea, TerrainDef, TextureDef, TickInput, World, WorldGenDef, WorldPos,
+    ActionId, BlockDef, BlockId, BlockTextures, BoxMove, Button, Cube, Fill, Frame, Game, Options,
+    Over, ParamId, PresentInput, Ray, RestoreError, Setting, Setup, SetupError, Shape, SoundDef,
+    SoundId, SoundPlay, StreamArea, TerrainDef, TextureDef, TickInput, World, WorldGenDef,
+    WorldPos,
 };
 
 /// The fixture game.
@@ -113,6 +115,31 @@ impl Fixture {
             .and_then(|index| self.blocks.get(index))
             .or(self.blocks.first())
             .copied()
+    }
+
+    /// An order over the air around the block this tick writes, then one with
+    /// a block the game did not declare and one too large, which count as
+    /// refused.
+    fn order(&mut self, world: &mut World) {
+        let at = WorldPos::new((self.ticks % 1024) as i64, 0, 0);
+        let mut fill = Fill {
+            shape: Shape::Ball {
+                center: at,
+                radius: 2,
+            },
+            block: self.blocks.last().copied().unwrap_or(BlockId::AIR),
+            over: Over::Only(vec![BlockId::AIR]),
+        };
+        // Before the stream has loaded them, nothing is written.
+        let _ = world.fill(&fill);
+        fill.over = Over::Except(vec![BlockId::new(999)]);
+        self.refused += u64::from(world.fill(&fill).is_err());
+        fill.over = Over::Any;
+        fill.shape = Shape::Ball {
+            center: at,
+            radius: u32::MAX,
+        };
+        self.refused += u64::from(world.fill(&fill).is_err());
     }
 
     /// The `call`th call to the engine of a tick.
@@ -217,6 +244,9 @@ impl Game for Fixture {
         }
         for call in 0..self.calls {
             self.call(call, world);
+        }
+        if self.options.get("fill").is_some() {
+            self.order(world);
         }
         if let Some(name) = self.options.get("terrain")
             && let Some(stone) = self.named(name)

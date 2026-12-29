@@ -9,10 +9,10 @@ use super::Remote;
 use crate::wire::Wire;
 use crate::{
     ActionId, BlockDef, BlockId, BlockTextures, BoxMove, Button, Color, Cube, Declarations,
-    EditError, Frame, Game, Host, KnownNames, Look, MoveStart, Moved, Op, Options, ParamId,
-    PlayError, PresentInput, Ray, RayHit, RestoreError, Setting, SettingError, Setup, SetupError,
-    SoundDef, SoundId, SoundPlay, StreamArea, StreamError, Target, TerrainDef, TextureDef, Tick,
-    TickInput, TickRate, World, WorldGenDef, WorldPos, dispatch,
+    EditError, Fill, FillError, Frame, Game, Host, KnownNames, Look, MoveStart, Moved, Op, Options,
+    Over, ParamId, PlayError, PresentInput, Ray, RayHit, RestoreError, Setting, SettingError,
+    Setup, SetupError, Shape, SoundDef, SoundId, SoundPlay, StreamArea, StreamError, Target,
+    TerrainDef, TextureDef, Tick, TickInput, TickRate, World, WorldGenDef, WorldPos, dispatch,
 };
 
 /// An engine of a few rules: ground below 0, chunks loaded within 64 blocks of
@@ -22,6 +22,8 @@ struct Toy {
     blocks: BTreeMap<(i64, i64, i64), BlockId>,
     declared_blocks: usize,
     declared_sounds: usize,
+    /// The orders taken, in their order.
+    orders: Vec<Fill>,
     streamed: Vec<(u64, u32)>,
     sounds: Vec<(usize, [u32; 3])>,
     /// The bits of the values asked for.
@@ -61,6 +63,23 @@ impl Host for Toy {
         for &(pos, id) in edits {
             self.blocks.insert((pos.x, pos.y, pos.z), id);
         }
+        Ok(())
+    }
+
+    fn fill(&mut self, fill: &Fill) -> Result<(), FillError> {
+        let listed = match &fill.over {
+            Over::Any => &[][..],
+            Over::Only(blocks) | Over::Except(blocks) => blocks,
+        };
+        for &id in listed.iter().chain([&fill.block]) {
+            if id.index() >= self.declared_blocks {
+                return Err(FillError::UnknownBlock(id));
+            }
+        }
+        if matches!(fill.shape, Shape::Ball { radius, .. } if radius > 128) {
+            return Err(FillError::TooLarge);
+        }
+        self.orders.push(fill.clone());
         Ok(())
     }
 
@@ -188,6 +207,34 @@ impl Walker {
         }
     }
 
+    /// Orders around `feet`: one taken and two refused.
+    fn order(&mut self, feet: WorldPos, world: &mut World) {
+        let order = Fill {
+            shape: Shape::Ball {
+                center: feet,
+                radius: 3,
+            },
+            block: BlockId::AIR,
+            over: Over::Except(vec![BlockId::AIR, self.stone]),
+        };
+        self.answer(world.fill(&order));
+        self.answer(world.fill(&Fill {
+            shape: Shape::Box {
+                from: feet,
+                to: WorldPos::new(i64::MIN, 0, i64::MAX),
+            },
+            block: self.stone,
+            over: Over::Only(vec![BlockId::new(600)]),
+        }));
+        self.answer(world.fill(&Fill {
+            shape: Shape::Ball {
+                center: feet,
+                radius: 129,
+            },
+            ..order
+        }));
+    }
+
     fn answer(&mut self, what: impl std::fmt::Debug) {
         self.answers.push(format!("{what:?}"));
     }
@@ -251,6 +298,8 @@ impl Game for Walker {
             size: Vec3::ONE,
             motion: Vec3::ZERO,
         }));
+
+        self.order(feet, world);
 
         let terrain = TerrainDef {
             base_height: 1.0,
@@ -440,6 +489,8 @@ fn a_game_played_through_dispatch_matches_the_linked_one() {
         "NotLoaded",
         "RadiusTooLarge",
         "UnknownBlock(BlockId(500))",
+        "UnknownBlock(BlockId(600))",
+        "TooLarge",
         "UnknownSound",
         "NotFinite",
         "NotFinite(EchoShortest)",
@@ -451,6 +502,7 @@ fn a_game_played_through_dispatch_matches_the_linked_one() {
         );
     }
     assert!(!linked_engine.sounds.is_empty() && !linked_engine.blocks.is_empty());
+    assert!(!linked_engine.orders.is_empty());
 
     // The state crosses as the bytes it is, and the result of taking it back.
     let mut state = Vec::new();
@@ -504,7 +556,8 @@ fn the_imports_have_these_names_and_numbers() {
             "stream",
             "play_sound",
             "setting",
-            "set_settings"
+            "set_settings",
+            "fill"
         ]
     );
     for (number, op) in Op::ALL.into_iter().enumerate() {
@@ -544,6 +597,7 @@ fn the_largest_reply_of_each_operation_is_its_maximum() {
         len(&Err::<(), _>(SettingError::NotFinite(
             Setting::SaveInterval,
         ))),
+        len(&Err::<(), _>(FillError::UnknownBlock(id))),
     ];
     assert_eq!(largest, Op::ALL.map(Op::max_reply));
 }

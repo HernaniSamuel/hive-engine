@@ -2,7 +2,7 @@
 //! decoded, the operation of [`Host`] runs and its result is encoded.
 
 use crate::wire::{Wire, WireError};
-use crate::{BoxMove, Host, Ray, Setting, SoundPlay, StreamArea, WorldGenDef, WorldPos};
+use crate::{BoxMove, Fill, Host, Ray, Setting, SoundPlay, StreamArea, WorldGenDef, WorldPos};
 
 /// The operations of [`Host`], one per import of a module.
 ///
@@ -29,11 +29,13 @@ pub enum Op {
     Setting,
     /// [`Host::set_settings`].
     SetSettings,
+    /// [`Host::fill`].
+    Fill,
 }
 
 impl Op {
     /// Every operation, each at the position of its number.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Block,
         Self::SetBlocks,
         Self::IsLoaded,
@@ -43,6 +45,7 @@ impl Op {
         Self::PlaySound,
         Self::Setting,
         Self::SetSettings,
+        Self::Fill,
     ];
 
     /// The name of the import, in the module `hive`.
@@ -57,6 +60,7 @@ impl Op {
             Self::PlaySound => "play_sound",
             Self::Setting => "setting",
             Self::SetSettings => "set_settings",
+            Self::Fill => "fill",
         }
     }
 
@@ -73,7 +77,7 @@ impl Op {
             Self::SetSettings => 3,
             // An `f32`, or a result whose error is a tag and a block or sound
             // id.
-            Self::Setting | Self::Stream | Self::PlaySound => 4,
+            Self::Setting | Self::Stream | Self::PlaySound | Self::Fill => 4,
             // A position, four flags and how the box started.
             Self::MoveBox => 17,
             // A result whose error is a tag and a position.
@@ -119,6 +123,7 @@ pub fn dispatch(
         Op::PlaySound => host.play_sound(&SoundPlay::decode(request)?).encode(reply),
         Op::Setting => host.setting(Setting::decode(request)?).encode(reply),
         Op::SetSettings => host.set_settings(&Vec::decode(request)?).encode(reply),
+        Op::Fill => host.fill(&Fill::decode(request)?).encode(reply),
     }
     Ok(())
 }

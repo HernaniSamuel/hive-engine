@@ -1,19 +1,23 @@
 //! Breaking and placing blocks (ADR 0022): the buttons and their repeat, the
 //! shout that breaks (ADR 0029), the chosen block, what a frame shows of them,
-//! and the fixed edits of the scene `editing`.
+//! and the fixed edits of the scene `editing`. Also the large edits, one order
+//! each (ADR 0045): B blows a crater, N fills a ball, and the scene `blast`
+//! orders one of each.
 //!
 //! An edit is made in `tick`, along the view the camera has after it has moved,
 //! with a raycast of its own. The outline `present` asks for is found by the
 //! engine along the view of the frame, so it can be up to a tick ahead of what
 //! a click changes.
 
+use std::ops::RangeInclusive;
+
 use hive_api::math::Vec3;
 use hive_api::{
-    ActionId, BlockId, Button, Color, Cube, Frame, ParamId, Ray, RayHit, Setup, SetupError, Target,
-    TickInput, World, WorldPos,
+    ActionId, BlockId, Button, Color, Cube, Fill, Frame, Over, ParamId, Ray, RayHit, Setup,
+    SetupError, Shape, SoundId, Target, TickInput, World, WorldPos,
 };
 
-use super::sounds::Materials;
+use super::sounds::{self, Materials};
 use super::{Blocks, player};
 
 /// How far from the camera a block can be broken, copied or built on, in blocks
@@ -28,6 +32,22 @@ const REPEATS_PER_SECOND: u32 = 5;
 /// breaks the targeted block, in percent as the metric `audio.voice` shows it
 /// (the M10b plan's values).
 const SHOUT: (f32, f32, f32) = (1.0, 100.0, 20.0);
+
+/// The range and default of `sandbox:blast`, the radius in blocks of the balls
+/// of B and of N, rounded: the range is the M18 plan's, up to the largest the
+/// engine takes (`hive_api::MAX_FILL_RADIUS`); the default, a crater 33 blocks
+/// across, was chosen by eye.
+const BLAST: (f32, f32, f32) = (2.0, 128.0, 16.0);
+
+/// How far from the camera B and N aim: the longest ray the engine casts, so
+/// that they reach as far as the terrain is loaded.
+const BLAST_REACH: f32 = 1024.0;
+
+/// What the scene `blast` orders: a crater on the hills ahead of the start view
+/// of the terrain, and a ball of brick beside it. The radii are the M18 plan's;
+/// the places were chosen by looking at the picture.
+const SCENE_CRATER: (WorldPos, u32) = (WorldPos::new(-30, 70, 20), 40);
+const SCENE_BALL: (WorldPos, u32) = (WorldPos::new(34, 72, 30), 12);
 
 /// The colors of the outline and of the crosshair (the M8 plan's: black, and
 /// white with the dark edge the renderer gives it).
@@ -63,6 +83,10 @@ enum Act {
     Break,
     /// Places the chosen block against the targeted one.
     Place,
+    /// Blows a crater around the targeted block.
+    Blow,
+    /// Fills a ball of the chosen block around the targeted one.
+    Ball,
 }
 
 /// A block the number keys choose.
@@ -86,7 +110,7 @@ impl Choice {
 }
 
 /// How many actions there are.
-const ACTS: usize = 7;
+const ACTS: usize = 9;
 
 /// Every action with its name and its button, in the order a tick applies them:
 /// what chooses a block comes before what places it, and breaking before
@@ -115,6 +139,8 @@ const BINDINGS: [(&str, Button, Act); ACTS] = [
     ("sandbox:pick", Button::MouseMiddle, Act::Pick),
     ("sandbox:break", Button::MouseLeft, Act::Break),
     ("sandbox:place", Button::MouseRight, Act::Place),
+    ("sandbox:blow", Button::B, Act::Blow),
+    ("sandbox:ball", Button::N, Act::Ball),
 ];
 
 /// The block the player looks at from `eye` along `forward`, within reach.
@@ -144,6 +170,12 @@ pub(super) struct Editing {
     /// The loudness that counts as a shout, in percent: the last value of
     /// `shout_param`.
     shout: f32,
+    /// The parameter `sandbox:blast`.
+    blast_param: ParamId,
+    /// The radius of B and of N: the last value of `blast_param`.
+    blast: f32,
+    /// What B sounds like.
+    blast_sound: SoundId,
     /// The ticks of quiet still owed before the next shout counts; 0 when a
     /// shout would break.
     hush: u32,
@@ -153,11 +185,12 @@ pub(super) struct Editing {
 }
 
 impl Editing {
-    /// Declares the buttons and `sandbox:shout`, with stone chosen.
+    /// Declares the buttons, `sandbox:shout`, `sandbox:blast` and the sound of
+    /// a blast, with stone chosen.
     ///
     /// # Errors
     ///
-    /// Those of [`Setup::action`] and [`Setup::param`].
+    /// Those of [`Setup::action`], [`Setup::param`] and [`Setup::sound`].
     pub(super) fn declare(
         setup: &mut Setup,
         blocks: Blocks,
@@ -177,6 +210,9 @@ impl Editing {
             period: (setup.tick_rate().hz() / REPEATS_PER_SECOND).max(1),
             shout_param: setup.param("sandbox:shout", SHOUT.0..=SHOUT.1, SHOUT.2)?,
             shout: SHOUT.2,
+            blast_param: setup.param("sandbox:blast", BLAST.0..=BLAST.1, BLAST.2)?,
+            blast: BLAST.2,
+            blast_sound: sounds::declare_blast(setup)?,
             hush: 0,
             wait: [0; ACTS],
         })
@@ -192,11 +228,14 @@ impl Editing {
         self.chosen = block;
     }
 
-    /// Takes `sandbox:shout` if it changed. For every tick, also those in
+    /// Takes `sandbox:shout` and `sandbox:blast` if they changed. For every tick, also those in
     /// which nothing is edited: a change is given only once.
     pub(super) fn read_params(&mut self, input: &TickInput) {
         if let Some(shout) = input.param(self.shout_param) {
             self.shout = shout;
+        }
+        if let Some(blast) = input.param(self.blast_param) {
+            self.blast = blast;
         }
     }
 
@@ -260,8 +299,32 @@ impl Editing {
         }
     }
 
+    /// The radius of the balls of B and of N.
+    fn radius(&self) -> u32 {
+        // The engine keeps a slider within its range, so the cast of the
+        // rounded value is exact.
+        self.blast.round() as u32
+    }
+
+    /// Orders a crater of `radius` around `center`, heard from `eye`.
+    fn blow(&self, center: WorldPos, radius: u32, eye: Vec3, world: &mut World) {
+        for fill in crater(center, radius, self.blocks.scorched) {
+            order(world, &fill);
+        }
+        sounds::blast(self.blast_sound, eye, center, world);
+    }
+
+    /// The orders of the scene `blast`, seen from `eye`.
+    pub(super) fn scene_blast(&self, eye: Vec3, world: &mut World) {
+        let (center, radius) = SCENE_CRATER;
+        self.blow(center, radius, eye, world);
+        let (center, radius) = SCENE_BALL;
+        order(world, &ball(center, radius, self.blocks.brick));
+    }
+
     /// One action, seen from `eye` along `forward`. Nothing happens if it needs
-    /// a block and none is within reach.
+    /// a block and none is within reach: of the hand, or for B and N as far as
+    /// the world is loaded.
     fn apply(&mut self, act: Act, eye: Vec3, forward: Vec3, body: Option<Vec3>, world: &mut World) {
         let target = || target(world, eye, forward);
         let edit = match act {
@@ -288,6 +351,20 @@ impl Editing {
                         None => cell != camera,
                     })
                     .map(|cell| (cell, self.chosen))
+            }
+            Act::Blow => {
+                if let Some(hit) = aim(world, eye, forward) {
+                    self.blow(hit.block, self.radius(), eye, world);
+                }
+                None
+            }
+            Act::Ball => {
+                if let Some(hit) = aim(world, eye, forward)
+                    && !reaches_player(hit.block, self.radius(), eye, body)
+                {
+                    order(world, &ball(hit.block, self.radius(), self.chosen));
+                }
+                None
             }
         };
         if let Some((pos, block)) = edit {
@@ -325,6 +402,71 @@ impl Editing {
             color: self.blocks.color(self.chosen),
         });
     }
+}
+
+/// The block B and N aim at from `eye` along `forward`.
+fn aim(world: &World, eye: Vec3, forward: Vec3) -> Option<RayHit> {
+    world.raycast(&Ray {
+        origin: eye,
+        direction: forward,
+        reach: BLAST_REACH,
+    })
+}
+
+/// The two orders of a crater, in this order: a ball of `scorched` over all but
+/// air, and inside it a smaller one of air, which leaves the burnt rim, one
+/// block thick for every 16 of the radius and at least one.
+fn crater(center: WorldPos, radius: u32, scorched: BlockId) -> [Fill; 2] {
+    let rim = (radius / 16).max(1);
+    [
+        Fill {
+            shape: Shape::Ball { center, radius },
+            block: scorched,
+            over: Over::Except(vec![BlockId::AIR]),
+        },
+        ball(center, radius.saturating_sub(rim), BlockId::AIR),
+    ]
+}
+
+/// The order of a ball of `block`, over whatever is there.
+fn ball(center: WorldPos, radius: u32, block: BlockId) -> Fill {
+    Fill {
+        shape: Shape::Ball { center, radius },
+        block,
+        over: Over::Any,
+    }
+}
+
+/// Gives the engine one order.
+pub(super) fn order(world: &mut World, fill: &Fill) {
+    let ordered = world.fill(fill);
+    // Every block named is one `init` declared, and no radius is above the
+    // largest of the slider.
+    debug_assert!(ordered.is_ok(), "{ordered:?}");
+}
+
+/// Whether the ball of `radius` around `center` holds a cell of the player: of
+/// the body with its feet at `body`, or without one the cell of `eye`.
+fn reaches_player(center: WorldPos, radius: u32, eye: Vec3, body: Option<Vec3>) -> bool {
+    // The engine's own rule for a ball (`Shape::Ball`): r² + r.
+    let limit = u128::from(radius) * u128::from(radius) + u128::from(radius);
+    let [xs, ys, zs] = body.map_or_else(
+        || {
+            let cell = eye.floor().as_i64vec3();
+            [cell.x..=cell.x, cell.y..=cell.y, cell.z..=cell.z]
+        },
+        player::cells,
+    );
+    // The cell of the box nearest to the centre is in the ball if any is.
+    let away = |cells: RangeInclusive<i64>, center: i64| {
+        let nearest = center.clamp(*cells.start(), *cells.end());
+        u128::from(nearest.abs_diff(center)).pow(2)
+    };
+    // Saturating: the squares of the farthest corners of the world.
+    away(xs, center.x)
+        .saturating_add(away(ys, center.y))
+        .saturating_add(away(zs, center.z))
+        <= limit
 }
 
 /// One tick of the scene `editing`: the camera goes to `eye`, looking at `at`,
@@ -395,6 +537,7 @@ pub(super) const SCENE_STEPS: [Step; 12] = [
 pub(crate) mod tests {
     use hive::math::Vec2;
     use hive::{Loudness, PresentInput, Runner, TickRate};
+    use hive_api::{BlockDef, Game};
 
     use super::*;
     use crate::flight::Flight;
@@ -649,6 +792,203 @@ pub(crate) mod tests {
         assert_eq!(r.world().block(FLOOR), BlockId::AIR);
     }
 
+    /// Where the lines of [`Ordering`] start: far apart, one for each radius.
+    fn line_start(radius: u32) -> WorldPos {
+        WorldPos::new(0, 1000 * i64::from(radius), 0)
+    }
+
+    /// A game whose first tick gives, for every radius of the slider, the
+    /// orders of B over a line of stone and those of N over a line of air, both
+    /// from the centre of the ball to one block past it.
+    struct Ordering {
+        blocks: Option<Blocks>,
+    }
+
+    impl Game for Ordering {
+        fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
+            let mut block = |name: &str| {
+                setup.block(&BlockDef {
+                    name: name.to_owned(),
+                    color: Color::default(),
+                    opaque: true,
+                    textures: None,
+                })
+            };
+            self.blocks = Some(Blocks {
+                stone: block("test:stone")?,
+                dirt: block("test:dirt")?,
+                brick: block("test:brick")?,
+                grass: block("test:grass")?,
+                scorched: block("test:scorched")?,
+            });
+            Ok(())
+        }
+
+        fn tick(&mut self, _: &TickInput, world: &mut World) {
+            let Some(blocks) = self.blocks else {
+                return;
+            };
+            for radius in 2..=128 {
+                let start = line_start(radius);
+                // One past the ball.
+                let end = start.x + i64::from(radius) + 1;
+                order(
+                    world,
+                    &Fill {
+                        shape: Shape::Box {
+                            from: start,
+                            to: WorldPos::new(end, start.y, start.z),
+                        },
+                        block: blocks.stone,
+                        over: Over::Any,
+                    },
+                );
+                for fill in crater(start, radius, blocks.scorched) {
+                    order(world, &fill);
+                }
+                let beside = WorldPos::new(start.x, start.y + 500, start.z);
+                order(world, &ball(beside, radius, blocks.brick));
+            }
+        }
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+    }
+
+    /// At every radius of the slider, B leaves air, then a rim of scorched of
+    /// one block for every 16 of the radius (at least one), then what was
+    /// there; N fills the ball and no more.
+    #[test]
+    fn the_orders_of_b_and_n_reach_their_radius_at_every_radius() {
+        let mut r = Runner::new(Ordering { blocks: None }, TickRate::DEFAULT).unwrap();
+        r.step();
+        let blocks = r.simulation().game().blocks.unwrap();
+        for radius in 2..=128_u32 {
+            let start = line_start(radius);
+            let inner = radius - (radius / 16).max(1);
+            let block = |x: u32, y: i64| {
+                r.world()
+                    .block(WorldPos::new(i64::from(x), start.y + y, start.z))
+            };
+            for (x, want) in [
+                (0, BlockId::AIR),
+                (inner, BlockId::AIR),
+                (inner + 1, blocks.scorched),
+                (radius, blocks.scorched),
+                (radius + 1, blocks.stone),
+            ] {
+                assert_eq!(block(x, 0), want, "B, radius {radius}, {x} out");
+            }
+            assert_eq!(block(radius, 500), blocks.brick, "N, radius {radius}");
+            assert_eq!(block(radius + 1, 500), BlockId::AIR, "N, radius {radius}");
+        }
+        // The rim at both ends of the slider and where it first grows.
+        for (radius, rim) in [(2, 1), (31, 1), (32, 2), (128, 8)] {
+            let [_, hole] = crater(line_start(radius), radius, blocks.scorched);
+            let Shape::Ball { radius: inner, .. } = hole.shape else {
+                panic!("{hole:?}");
+            };
+            assert_eq!(radius - inner, rim, "radius {radius}");
+        }
+    }
+
+    /// Sets `sandbox:blast` to `radius`, on a tick of its own.
+    fn set_blast(r: &mut Runner<Sandbox>, radius: f32) {
+        let param = r.simulation().game().editing.as_ref().unwrap().blast_param;
+        r.input_param(param, radius);
+        r.step();
+    }
+
+    /// The sounds asked for since the last call, as their names and places.
+    fn blasts(r: &mut Runner<Sandbox>) -> Vec<(String, Vec3)> {
+        let mut plays = Vec::new();
+        r.take_sounds(&mut plays);
+        plays
+            .iter()
+            .map(|play| {
+                let name = &r.simulation().sounds()[play.sound.index()].name;
+                (name.clone(), play.position)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn b_blows_a_crater_with_a_burnt_rim_around_the_targeted_block() {
+        // The floor is 24 blocks below: farther than the hand reaches.
+        let eye = Vec3::new(4.5, 25.0, 16.5);
+        let mut r = runner_at(30, eye, TOP);
+        let blocks = blocks(&r);
+        let floor = |r: &Runner<Sandbox>, out: i64| r.world().block(WorldPos::new(4 + out, 0, 16));
+        set_blast(&mut r, 4.0);
+        blasts(&mut r);
+        tap(&mut r, Button::B);
+        for out in 0..=3 {
+            assert_eq!(floor(&r, out), BlockId::AIR, "{out} out");
+        }
+        assert_eq!(floor(&r, 4), blocks.scorched);
+        assert_ne!(floor(&r, 5), blocks.scorched);
+        assert_ne!(floor(&r, 5), BlockId::AIR);
+        // Over all but air: the rim is not drawn over the air above.
+        assert_eq!(r.world().block(WorldPos::new(4, 4, 16)), BlockId::AIR);
+        let [(name, at)] = <[_; 1]>::try_from(blasts(&mut r)).unwrap();
+        assert_eq!(name, "sandbox:blast");
+        assert_eq!(at, Vec3::new(4.5, 0.5, 16.5), "near enough to be there");
+    }
+
+    #[test]
+    fn a_far_blast_is_heard_from_30_metres_towards_it() {
+        let eye = Vec3::new(4.5, 101.0, 16.5);
+        let mut r = runner_at(30, eye, TOP);
+        blasts(&mut r);
+        tap(&mut r, Button::B);
+        assert_eq!(r.world().block(FLOOR), BlockId::AIR);
+        let [(_, at)] = <[_; 1]>::try_from(blasts(&mut r)).unwrap();
+        assert!((at.distance(eye) - 30.0).abs() < 1e-3, "{at}");
+        assert!(at.y < eye.y && (at.x - eye.x).abs() < 1e-3, "{at}");
+    }
+
+    #[test]
+    fn n_fills_a_ball_of_the_chosen_block_unless_it_would_reach_the_player() {
+        // The camera's cell is (4, 4, 18): 4² + 2² = 20 from `FLOOR`, which is
+        // r² + r at radius 4.
+        let eye = Vec3::new(4.5, 4.0, 18.0);
+        let mut r = runner_at(30, eye, TOP);
+        let brick = blocks(&r).brick;
+        tap(&mut r, Button::Digit3);
+        let before = r.world().block(ABOVE);
+        set_blast(&mut r, 4.0);
+        blasts(&mut r);
+        tap(&mut r, Button::N);
+        assert_eq!(r.world().block(ABOVE), before, "spared the player");
+        set_blast(&mut r, 3.0);
+        tap(&mut r, Button::N);
+        for (cell, want) in [
+            (FLOOR, brick),
+            (WorldPos::new(4, 3, 16), brick),
+            (WorldPos::new(4, 4, 16), BlockId::AIR),
+        ] {
+            assert_eq!(r.world().block(cell), want, "{cell:?}");
+        }
+        assert_eq!(blasts(&mut r), [], "N is silent");
+    }
+
+    #[test]
+    fn a_ball_reaches_a_body_by_any_of_its_cells() {
+        // A body over (0, 0, 0) and (0, 1, 0), with the camera far away.
+        let feet = Some(Vec3::new(0.5, 0.0, 0.5));
+        let far = Vec3::splat(100.0);
+        // Its head is 3 below a centre at (0, 4, 0): r² + r is 6 at radius 2
+        // and 12 at radius 3.
+        let above = WorldPos::new(0, 4, 0);
+        assert!(!reaches_player(above, 2, far, feet));
+        assert!(reaches_player(above, 3, far, feet));
+        // Without a body, the camera's cell.
+        assert!(!reaches_player(above, 3, far, None));
+        assert!(reaches_player(above, 0, Vec3::new(0.5, 4.5, 0.5), None));
+        // The farthest centre there is does not overflow.
+        let end = WorldPos::new(i64::MIN, i64::MIN, i64::MIN);
+        assert!(!reaches_player(end, 128, far, feet));
+    }
+
     /// Runs `ticks` ticks with the voice at `percent`.
     fn say(r: &mut Runner<Sandbox>, percent: f32, ticks: u32) {
         r.input_voice(Loudness::new(percent / 100.0));
@@ -761,10 +1101,19 @@ pub(crate) mod tests {
         let shown = frame_of(&r);
         assert!(shown.target.is_some() && shown.crosshair.is_some());
         assert_eq!(shown.cubes.len(), 1);
+        // For N to have something to write if it acted: a ball of dirt small
+        // enough to spare the camera, which reaches `cell`, above the floor.
+        let dirt = blocks(&r).dirt;
+        let cell = WorldPos::new(4, 3, 16);
+        tap(&mut r, Button::Digit2);
+        set_blast(&mut r, 3.0);
+        assert_eq!(r.world().block(cell), BlockId::AIR);
 
         tap(&mut r, Button::F);
         r.input_button(Button::MouseLeft, true, false);
         r.input_button(Button::Digit3, true, false);
+        r.input_button(Button::B, true, false);
+        r.input_button(Button::N, true, false);
         // A slider moved while the flight plays is kept; a shout does nothing.
         let shout = r.simulation().game().editing.as_ref().unwrap().shout_param;
         r.input_param(shout, 90.0);
@@ -772,8 +1121,9 @@ pub(crate) mod tests {
         for _ in 0..13 {
             r.step();
         }
-        assert_eq!(r.world().block(FLOOR), stone);
-        assert_eq!(chosen(&r), stone);
+        assert_eq!(r.world().block(FLOOR), stone, "neither broken nor blown");
+        assert_eq!(r.world().block(cell), BlockId::AIR, "not filled");
+        assert_eq!(chosen(&r), dirt);
         let kept = r.simulation().game().editing.as_ref().unwrap().shout;
         assert_eq!(kept.to_bits(), 90.0_f32.to_bits());
         r.input_voice(Loudness::ZERO);
@@ -783,6 +1133,8 @@ pub(crate) mod tests {
 
         // Once it stops, the player edits again.
         r.input_button(Button::MouseLeft, false, false);
+        r.input_button(Button::B, false, false);
+        r.input_button(Button::N, false, false);
         tap(&mut r, Button::F);
         tap(&mut r, Button::MouseLeft);
         assert_eq!(r.world().block(FLOOR), BlockId::AIR);

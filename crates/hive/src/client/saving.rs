@@ -4,7 +4,9 @@
 //! [`open`] takes hold of the save a game names and starts the game over it.
 //! [`Saving`] writes every `interval (s)` of the panel's group `save`, which a
 //! game may ask for ([`tuning`](super::tuning)), when the
-//! loop falls asleep or the window becomes hidden, and when it closes. Between
+//! loop falls asleep or the window becomes hidden, and when it closes; before
+//! those last two it completes the orders still owed to chunks that are not
+//! loaded (ADR 0045), which the periodic save leaves to the next one. Between
 //! the ticks only: the loop calls it outside them. It reaches the storage
 //! through [`Store`], so that the tests can fake it.
 
@@ -168,7 +170,7 @@ impl Saving {
     ) {
         let awake = !asleep && !hidden;
         if self.awake && !awake {
-            self.save(now, runner);
+            self.last_save(now, runner);
         }
         self.awake = awake;
     }
@@ -186,7 +188,7 @@ impl Saving {
     ) -> Result<(), String> {
         // A failure that arrived since the last frame makes this save try again.
         self.poll(now);
-        self.save(now, runner);
+        self.last_save(now, runner);
         let Some(store) = self.store.take() else {
             return Ok(());
         };
@@ -219,6 +221,15 @@ impl Saving {
             status,
             generator: self.generator,
         }
+    }
+
+    /// A save that may be the last one: completes the owed orders first, which
+    /// are not saved, then saves. A game that runs unsaved waits for nothing.
+    fn last_save<P: Program>(&mut self, now: Instant, runner: &mut Runner<P>) {
+        if self.store.is_some() {
+            runner.finish_orders();
+        }
+        self.save(now, runner);
     }
 
     /// Writes what changed since the last save, and after a failure asks the
@@ -328,8 +339,8 @@ mod tests {
     use crate::Setting;
     use crate::streaming::terrain_record;
     use crate::{
-        BlockDef, BlockId, Frame, PresentInput, RestoreError, Setup, SetupError, StreamArea,
-        TerrainDef, TickInput, World, WorldGenDef, WorldPos,
+        BlockDef, BlockId, Fill, Frame, Over, PresentInput, RestoreError, Setup, SetupError, Shape,
+        StreamArea, TerrainDef, TickInput, World, WorldGenDef, WorldPos,
     };
 
     /// What the fake storage was asked to do, and what it answers.
@@ -640,6 +651,72 @@ mod tests {
         }
 
         fn present(&self, _: &PresentInput, _: &mut Frame) {}
+    }
+
+    /// Streams around the origin, and on its first tick orders a box far out
+    /// of reach, which is then owed.
+    #[derive(Default)]
+    struct Blasting {
+        streamed: Option<Streamed>,
+        ordered: bool,
+    }
+
+    impl Game for Blasting {
+        fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
+            let mut streamed = Streamed {
+                seed: Rc::new(RefCell::new(1)),
+                stone: BlockId::AIR,
+            };
+            streamed.init(setup)?;
+            self.streamed = Some(streamed);
+            Ok(())
+        }
+
+        fn tick(&mut self, input: &TickInput, world: &mut World) {
+            let streamed = self.streamed.as_mut().expect("init ran");
+            streamed.tick(input, world);
+            if !std::mem::replace(&mut self.ordered, true) {
+                let at = WorldPos::new(4000, 0, 0);
+                let order = Fill {
+                    shape: Shape::Ball {
+                        center: at,
+                        radius: 40,
+                    },
+                    block: streamed.stone,
+                    over: Over::Any,
+                };
+                world.fill(&order).expect("a valid order");
+            }
+        }
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+    }
+
+    #[test]
+    fn the_window_completes_orders_before_a_last_save_and_not_before_a_periodic_one() {
+        for exit in [false, true] {
+            let desk = Rc::default();
+            let start = Instant::now();
+            let mut saving = Saving::new(Some(fake(&desk)), None, start);
+            let mut runner = Runner::new(Blasting::default(), TickRate::DEFAULT).unwrap();
+            runner.step();
+            let owed = runner.world().waiting();
+            assert!(owed > 0);
+
+            let later = start + Duration::from_secs(5);
+            assert!(saving.frame(later, &mut runner).is_some(), "periodic");
+            assert_eq!(runner.world().waiting(), owed);
+            assert_eq!(desk.borrow().writes.len(), 1);
+
+            if exit {
+                saving.exit(later, &mut runner).unwrap();
+            } else {
+                saving.activity(false, true, later, &mut runner);
+            }
+            assert_eq!(runner.world().waiting(), 0, "{exit}");
+            // With the edits the orders made.
+            assert_eq!(desk.borrow().writes.len(), 2, "{exit}");
+        }
     }
 
     #[test]

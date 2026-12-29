@@ -7,7 +7,8 @@
 //! or a test keeps the paths it had. It does not re-export what hosting a game
 //! takes ([`Declarations`], [`KnownNames`], [`wire`], [`Op`], [`dispatch`] and
 //! [`PANIC_IMPORT`]), nor [`module!`] and the limits [`MAX_ACTIONS`],
-//! [`MAX_PARAMS`], [`MAX_SOUNDS`] and [`MAX_STREAM_RADIUS`].
+//! [`MAX_FILL_RADIUS`], [`MAX_PARAMS`], [`MAX_SOUNDS`] and
+//! [`MAX_STREAM_RADIUS`].
 //!
 //! # What it holds
 //!
@@ -19,6 +20,8 @@
 //! - [`World`], the blocks the engine owns, and [`Host`], the trait behind it
 //!   that the engine implements (ADR 0035), with [`EditError`],
 //!   [`StreamArea`] and [`StreamError`];
+//! - orders that write a whole region: [`Fill`], [`Shape`], [`Over`] and
+//!   [`FillError`] (ADR 0045);
 //! - blocks and coordinates: [`BlockDef`], [`BlockId`], [`TextureId`],
 //!   [`BlockTextures`], [`WorldPos`], [`ChunkPos`], [`LocalPos`] and
 //!   [`CHUNK_SIZE`];
@@ -104,7 +107,10 @@ pub use setup::{ActionDef, BlockDef, Declarations, KnownNames, Setup, SetupError
 pub use sound::{MAX_SOUNDS, PlayError, SoundDef, SoundId, SoundPlay};
 pub use terrain::{TerrainDef, WorldGenDef};
 pub use tick_rate::TickRate;
-pub use world::{EditError, Host, MAX_STREAM_RADIUS, StreamArea, StreamError, World};
+pub use world::{
+    EditError, Fill, FillError, Host, MAX_FILL_RADIUS, MAX_STREAM_RADIUS, Over, Shape, StreamArea,
+    StreamError, World,
+};
 
 /// Makes a game a WebAssembly module the engine can host (ADR 0033, 0035):
 /// defines the exports `hive_abi`, `hive_buffer`, `hive_init`, `hive_tick`,

@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::chunk::{Chunk, ChunkBlocks};
 use crate::coords::{ChunkPos, WorldPos};
+use crate::fill::Fill;
 use crate::registry::{BlockId, BlockRegistry};
 
 /// Why a write was refused.
@@ -54,7 +55,9 @@ impl std::error::Error for WorldError {}
 ///
 /// Each border of a chunk has a version too
 /// ([`Chunk::border_version`]): [`World::set_blocks`] stamps those of the
-/// blocks it changed, and [`World::replace_chunk`] all six.
+/// blocks it changed, [`World::fill`] those that the box around the blocks it
+/// changed in the chunk reaches, which are the same ones, and
+/// [`World::replace_chunk`] all six.
 ///
 /// # Sharing
 ///
@@ -194,6 +197,57 @@ impl World {
             self.version = stamp;
         }
         Ok(())
+    }
+
+    /// Writes the part of a shape that lies in `chunks`, as one change with one
+    /// version (see [`World`]), and gives the chunks of those that changed, in
+    /// the order of `chunks`. [`Fill::chunks`] names all that the shape
+    /// touches; one it does not touch is left alone.
+    ///
+    /// A missing chunk is made if a block in it changes, so writing air over one
+    /// makes none. A chunk that would not change is not copied, even if someone
+    /// else holds it. One whose blocks end all equal is stored as one id; one
+    /// emptied stays, as after [`set_blocks`](Self::set_blocks).
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownBlock`] if the block to write is not in this
+    /// world's registry; nothing is written.
+    pub fn fill(&mut self, fill: &Fill, chunks: &[ChunkPos]) -> Result<Vec<ChunkPos>, WorldError> {
+        if fill.block.index() >= self.registry.len() {
+            return Err(WorldError::UnknownBlock(fill.block));
+        }
+
+        let stamp = self.version + 1;
+        let mut changed = Vec::new();
+        for &pos in chunks {
+            if let Some(chunk) = self.chunks.get_mut(&pos) {
+                if !fill.would_change(pos, chunk.content()) {
+                    continue;
+                }
+                let before = chunk.heap_bytes();
+                // Copies the chunk first if someone else holds it.
+                let chunk = Arc::make_mut(chunk);
+                if let Some(written) = fill.write(pos, chunk.content_mut()) {
+                    chunk.stamp_changed(written, stamp);
+                    self.heap_bytes = self.heap_bytes - before + chunk.heap_bytes();
+                    changed.push(pos);
+                }
+            } else {
+                // Air, which takes no allocation until something is written.
+                let mut chunk = Chunk::new();
+                if let Some(written) = fill.write(pos, chunk.content_mut()) {
+                    chunk.stamp_changed(written, stamp);
+                    self.heap_bytes += chunk.heap_bytes();
+                    self.chunks.insert(pos, Arc::new(chunk));
+                    changed.push(pos);
+                }
+            }
+        }
+        if !changed.is_empty() {
+            self.version = stamp;
+        }
+        Ok(changed)
     }
 
     /// Makes the whole chunk at `pos` hold a copy of `blocks`, and says

@@ -276,19 +276,12 @@ comparison.
   *You see:* the terrain fills in sooner in a browser, and flying costs a frame less, most of all on a slow computer; the workers switched off and on live; the benchmark's report in the page.
 - [x] **M17 Arriving chunks.** Chunks that arrive or leave cost the frame less: what was done all at once when the camera entered another chunk (finding, unloading and looking at chunks) is spread over frames (ADR 0044) and made cheaper. In a browser slowed 4 times it held the slowest frames, 12.5 ms of work at the 99th percentile and 23.4 ms at view distance 16. The old way is not kept to compare with: it is bookkeeping, not an algorithm behind a trait.
   *You see:* the recorded flight in a slowed browser without the tall bars at each new chunk
+- [x] **M18 Mass edits.** A game or mod changes a whole region with one small order through the Game API (a box or a ball, the block to write, which blocks to spare) instead of a list of blocks, and the engine carries it out, also where the world is not loaded yet (ADR 0045): a nuclear bomb as easy to ask for as TNT, but also filling, replacing one block with another, or clearing land. The result appears at once, without gaps while its chunks are remeshed (ADR 0046). Before level of detail, since distant terrain must show the result too.
+  *You see:* a key blows a crater with a burnt rim where you look, near or far, and another fills a ball with the chosen block; a slider sets the radius, up to 128 blocks.
 
 Not numbered yet, in the order suggested today; each gets its number when it is
 chosen:
 
-- Mass edits: a game or mod changes a whole region with one small order through
-  the Game API (a shape, what to write, which blocks to spare) instead of a list
-  of blocks, and the engine carries it out: a nuclear bomb as easy to ask for as
-  TNT, but also filling, replacing one block with another, or clearing land.
-  Chunks wholly inside cost next to nothing, and the result appears at once,
-  without gaps while its chunks are remeshed (ADR 0023 lets a large edit show
-  them). Its planner settles which shapes and rules an order has, and what
-  becomes of the part that is not loaded, which `set_blocks` refuses today.
-  Before level of detail, since distant terrain must show the result too
 - Biomes as data: a game declares a list of biomes, each with its climate
   (temperature, humidity), the shape of its land and its blocks, and for the
   world a sea level and its rivers; the engine chooses the biome of each place
@@ -307,6 +300,24 @@ chosen:
   palette-compressed storage (ADR 0025). Probably more than one milestone. *You
   see:* fly from a desert over plains into mountains, with no seam between them,
   follow a river down to the sea, and a debug map of the biomes and rivers
+- Block states: a block is a finite state machine. The game declares its states
+  as data (a grass that is green, dry, wet or burnt; a direction; a level), each
+  with its look, and which events lead from one to another: fire burns it, water
+  wets it, manure makes it green. The engine stores, draws and saves the states;
+  the rules are the game's or a mod's (ADR 0012). Today each state is a block of
+  its own, and the engine does not know that they are all grass. Tags ("burns")
+  let a mod's fire act on the blocks of another mod it has never heard of. Only
+  blocks that something happened to act in a tick (an event, a neighbour that
+  changed, a time that was set, a draw by lot), never all of them. Before
+  liquids, whose level is a state. Its planner settles whether transitions are
+  data the engine carries out or code that answers events; how an id, a chunk and
+  a save hold a state, by name (ADR 0004), and whether palette-compressed storage
+  comes first, since states multiply the ids; how an order (ADR 0045) names a
+  block in any of its states, or a tag; what is worked out from the place, such
+  as the tint of a biome, instead of stored; and what waits for a part of its
+  own, such as the contents of a chest. The behaviour of entities can follow the
+  same idea later. *You see:* set fire to a field and watch it spread, burn out
+  and grow green again where it is watered
 - Liquids: a block can be a liquid, which does not stop a body, which a game can
   tell a body is in (to swim, to float, to burn), and which flows when its bank
   is broken. The engine finds and moves what flows, in the tick and the same on

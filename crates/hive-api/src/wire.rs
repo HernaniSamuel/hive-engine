@@ -24,10 +24,11 @@ use glam::{Quat, Vec2, Vec3};
 
 use crate::{
     ActionDef, ActionSet, BlockDef, BlockId, BlockTextures, BoxMove, Button, Camera, Color, Cube,
-    Declarations, EditError, Frame, KnownNames, Look, Loudness, MAX_PARAMS, MoveStart, Moved,
-    Options, ParamChanges, ParamDef, ParamId, PlayError, PresentInput, Ray, RayHit, RestoreError,
-    Setting, SettingError, SetupError, SoundDef, SoundId, SoundPlay, StreamArea, StreamError,
-    Target, TerrainDef, TextureDef, TextureId, Tick, TickInput, TickRate, WorldGenDef, WorldPos,
+    Declarations, EditError, Fill, FillError, Frame, KnownNames, Look, Loudness, MAX_PARAMS,
+    MoveStart, Moved, Options, Over, ParamChanges, ParamDef, ParamId, PlayError, PresentInput, Ray,
+    RayHit, RestoreError, Setting, SettingError, SetupError, Shape, SoundDef, SoundId, SoundPlay,
+    StreamArea, StreamError, Target, TerrainDef, TextureDef, TextureId, Tick, TickInput, TickRate,
+    WorldGenDef, WorldPos,
 };
 
 /// The number of the module's ABI (ADR 0033): the engine refuses a module with
@@ -372,6 +373,7 @@ struct_wire!(TerrainDef {
     rock
 });
 struct_wire!(StreamArea { center, radius });
+struct_wire!(Fill { shape, block, over });
 struct_wire!(SoundPlay {
     sound,
     position,
@@ -751,6 +753,82 @@ impl Wire for EditError {
         match input.value::<u8>()? {
             0 => Ok(Self::UnknownBlock(input.value()?)),
             1 => Ok(Self::NotLoaded(input.value()?)),
+            _ => Err(WireError::BadTag),
+        }
+    }
+}
+
+impl Wire for Shape {
+    fn encode(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Box { from, to } => {
+                0_u8.encode(out);
+                from.encode(out);
+                to.encode(out);
+            }
+            Self::Ball { center, radius } => {
+                1_u8.encode(out);
+                center.encode(out);
+                radius.encode(out);
+            }
+        }
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        match input.value::<u8>()? {
+            0 => Ok(Self::Box {
+                from: input.value()?,
+                to: input.value()?,
+            }),
+            1 => Ok(Self::Ball {
+                center: input.value()?,
+                radius: input.value()?,
+            }),
+            _ => Err(WireError::BadTag),
+        }
+    }
+}
+
+impl Wire for Over {
+    fn encode(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Any => 0_u8.encode(out),
+            Self::Only(blocks) => {
+                1_u8.encode(out);
+                blocks.encode(out);
+            }
+            Self::Except(blocks) => {
+                2_u8.encode(out);
+                blocks.encode(out);
+            }
+        }
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        match input.value::<u8>()? {
+            0 => Ok(Self::Any),
+            1 => Ok(Self::Only(input.value()?)),
+            2 => Ok(Self::Except(input.value()?)),
+            _ => Err(WireError::BadTag),
+        }
+    }
+}
+
+impl Wire for FillError {
+    fn encode(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::UnknownBlock(id) => {
+                0_u8.encode(out);
+                id.encode(out);
+            }
+            Self::TooLarge => 1_u8.encode(out),
+        }
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        match input.value::<u8>()? {
+            0 => Ok(Self::UnknownBlock(input.value()?)),
+            1 => Ok(Self::TooLarge),
             _ => Err(WireError::BadTag),
         }
     }

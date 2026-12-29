@@ -12,7 +12,7 @@ use super::{Blocks, Start};
 
 /// The height the noise swings around, in blocks: with the default 56 blocks of
 /// amplitude the ground is between y = 8 and 120.
-const BASE_HEIGHT: f32 = 64.0;
+pub(super) const BASE_HEIGHT: f32 = 64.0;
 
 /// Blocks of dirt under the grass.
 const SOIL_DEPTH: u8 = 3;
@@ -73,6 +73,8 @@ pub(super) struct TerrainWorld {
     view_distance: f32,
     /// Declared by `declare`; `None` before it.
     params: Option<Params>,
+    /// Set in the scene `blast` until the first tick has given its orders.
+    pub(super) blast: bool,
 }
 
 impl TerrainWorld {
@@ -86,6 +88,7 @@ impl TerrainWorld {
             roughness: ROUGHNESS.2,
             view_distance: VIEW_DISTANCE.2,
             params: None,
+            blast: false,
         }
     }
 
@@ -316,7 +319,7 @@ pub(crate) mod tests {
     fn the_terrain_world_declares_its_parameters_after_the_others() {
         let r = runner();
         let params = r.simulation().params();
-        assert_eq!(params.len(), 14);
+        assert_eq!(params.len(), 15);
         for (def, (name, min, max, default)) in params.iter().zip([
             ("sandbox:saturation", 0.0, 1.0, 0.6),
             ("sandbox:value", 0.0, 1.0, 0.8),
@@ -332,6 +335,7 @@ pub(crate) mod tests {
             ("sandbox:roughness", 0.0, 1.0, 0.5),
             ("sandbox:view_distance", 4.0, 16.0, 12.0),
             ("sandbox:shout", 1.0, 100.0, 20.0),
+            ("sandbox:blast", 2.0, 128.0, 16.0),
         ]) {
             assert_eq!(def.name, name);
             assert_eq!((def.min, def.max, def.default), (min, max, default));

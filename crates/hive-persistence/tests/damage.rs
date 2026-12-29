@@ -58,7 +58,12 @@ fn the_hand_written_files_are_the_ones_the_crate_writes() {
     let mut save = Save::new();
     let written = hive_persistence::TerrainId::WRITTEN;
     let stone = common::chunk(&registry, |_, _, _| "game:stone");
-    save.set_chunk(written, common::pos(17, 0, 0), Some(&stone), &registry);
+    save.set_chunk(
+        written,
+        common::pos(17, 0, 0),
+        Some(stone.content()),
+        &registry,
+    );
     save.set_state(vec![7], vec![("game:a".to_owned(), 1.5)]);
     let changes = save.take_changes();
     let made = files(&changes);

@@ -78,7 +78,8 @@ uses them does not apply.
   leaves only a corner of the cube of the chosen block), `saving` (the scene
   `sound` with the panel's group `save` and a failed save), `reload` (the
   scene `panel`, at its size, with the panel's group `game` and a failed build
-  of the game's module) and `rooms` (the brick room of the world of two rooms
+  of the game's module), `blast` (the view of `terrain` after a crater and a
+  ball of brick were ordered before the terrain had loaded) and `rooms` (the brick room of the world of two rooms
   from inside, with the panel, at the size of `sound`, borders off). Every scene
   has the crosshair and the cube of the chosen block, but `rooms`, whose narrow
   level view leaves the cube out.

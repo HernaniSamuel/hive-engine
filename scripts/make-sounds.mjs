@@ -1,6 +1,7 @@
 // Writes the sounds of the sandbox, examples/sandbox-game/assets/sounds/: for each
 // material two footsteps and the sound of a block breaking (also played, higher,
-// when one is placed). They are made of filtered noise and short decaying tones,
+// when one is placed), and the sound of a blast. They are made of filtered noise
+// and short decaying tones,
 // with a fixed seed per file, so running it again writes the same bytes.
 //
 // Usage: node scripts/make-sounds.mjs
@@ -10,6 +11,8 @@ import { fileURLToPath } from 'node:url';
 const RATE = 44100; // Hz
 const STEP_SECONDS = 0.2;
 const BREAK_SECONDS = 0.35;
+// As long as a file under 64 KB (ADR 0017) can be at this rate.
+const BLAST_SECONDS = 0.7;
 // The end of every file fades to zero over this long, so that it ends without
 // a click.
 const FADE_SECONDS = 0.01;
@@ -26,9 +29,13 @@ const MATERIALS = {
   grass: { low: 1500, high: 7000, attack: 0.012, decay: 0.05, tone: 70, toneDecay: 0.03, level: 0.25, grains: 9 },
 };
 
+// The blast: a deep thud with a long rumble, then rubble falling.
+const BLAST = { low: 30, high: 600, attack: 0.003, decay: 0.16, tone: 55, toneDecay: 0.18, level: 0.9, grains: 14 };
+
 // The loudest sample of a file, of full scale.
 const STEP_PEAK = 0.6;
 const BREAK_PEAK = 0.8;
+const BLAST_PEAK = 0.9;
 
 // mulberry32: a small seeded generator of numbers in [0, 1).
 const random = (seed) => () => {
@@ -96,6 +103,18 @@ const broken = (material, seed) => {
   return finish(out, BREAK_PEAK);
 };
 
+const blast = (seed) => {
+  const next = random(seed);
+  const out = new Array(Math.round(BLAST_SECONDS * RATE)).fill(0);
+  addTone(out, BLAST, 1);
+  addGrain(out, BLAST, 0, 1, next);
+  for (let grain = 0; grain < BLAST.grains; grain += 1) {
+    const rubble = { ...BLAST, low: 100, high: 1500, decay: 0.04 };
+    addGrain(out, rubble, 0.08 + 0.4 * next(), 0.15 + 0.25 * next(), next);
+  }
+  return finish(out, BLAST_PEAK);
+};
+
 // A WAV file of 16-bit PCM with one channel.
 const wav = (samples) => {
   const data = samples.length * 2;
@@ -125,3 +144,4 @@ Object.entries(MATERIALS).forEach(([name, material], index) => {
   writeFileSync(`${directory}${name}_step2.wav`, wav(step(material, seed + 2)));
   writeFileSync(`${directory}${name}_break.wav`, wav(broken(material, seed + 3)));
 });
+writeFileSync(`${directory}blast.wav`, wav(blast(1000)));

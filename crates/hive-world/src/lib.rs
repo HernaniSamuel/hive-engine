@@ -7,8 +7,9 @@
 //! [`RegistryBuilder`], make a [`World`] from it, and write and read blocks by
 //! [`WorldPos`]; readers that work per chunk use [`World::chunks`] and
 //! [`Chunk::version`], code that makes whole chunks fills a [`ChunkBlocks`]
-//! for [`World::replace_chunk`], and code that works on chunks elsewhere takes
-//! them with [`World::share_chunk`].
+//! for [`World::replace_chunk`], a whole region is written with a [`Fill`]
+//! through [`World::fill`], and code that works on chunks elsewhere takes them
+//! with [`World::share_chunk`].
 //!
 //! # What it does
 //!
@@ -45,6 +46,10 @@
 //!   versions the changes: each call that changes a block stamps the chunks it
 //!   changed, so a reader finds what changed since it last looked by comparing
 //!   versions (ADR 0013). Single-block change events are not here yet.
+//! - Regions (ADR 0045): a [`Fill`] is a [`Shape`] (a box or a ball), the block
+//!   to write and [`Over`] which blocks. [`Fill::chunks`] names the chunks it
+//!   touches, [`World::fill`] writes its part in the chunks given as one
+//!   change, and [`Fill::apply`] does so to blocks that are in no world.
 //! - Chunks move out whole: [`World::share_chunk`] gives one without copying
 //!   and [`World::remove_chunk`] takes one out.
 //!
@@ -87,6 +92,7 @@
 mod chunk;
 mod coords;
 mod face;
+mod fill;
 mod name;
 mod registry;
 mod world;
@@ -94,6 +100,7 @@ mod world;
 pub use chunk::{Chunk, ChunkBlocks};
 pub use coords::{CHUNK_SIZE, ChunkPos, LocalPos, WorldPos};
 pub use face::Face;
+pub use fill::{Fill, Over, Shape};
 pub use name::is_valid_name;
 pub use registry::{
     BlockId, BlockProperties, BlockRegistry, BlockTextures, MAX_TEXTURES, RegistryBuilder,

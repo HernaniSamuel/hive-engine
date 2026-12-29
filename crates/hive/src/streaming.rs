@@ -8,6 +8,13 @@
 //! until it is encoded into the `Save` under the terrain it was loaded with:
 //! when it unloads, when a result replaces it, and when the world is saved.
 //!
+//! An order (ADR 0045) that reaches chunks that are not loaded leaves them
+//! *owed* it, under the requested terrain. Such a chunk has a job like any
+//! other, wanted or not, and gets the orders when its result is taken: it then
+//! comes into the world or, if it is out of reach or of a terrain no longer
+//! requested, goes straight into the `Save`. No chunk loaded with a terrain is
+//! owed an order in it.
+//!
 //! Nothing here reads a clock. *What* a chunk holds depends only on the
 //! request and on the edits; *when* it arrives depends on the machine, since it
 //! arrives when its job is done.
@@ -20,7 +27,7 @@ use std::time::Duration;
 use hive_api::{MAX_STREAM_RADIUS, StreamArea, StreamError};
 use hive_jobs::{Finished, JobGroup, Jobs, PortableJob};
 use hive_persistence::{Save, Setting, TerrainId, TerrainRecord};
-use hive_world::{BlockId, BlockRegistry, ChunkBlocks, ChunkPos};
+use hive_world::{BlockId, BlockRegistry, Chunk, ChunkBlocks, ChunkPos, Fill};
 use hive_worldgen::{GENERATOR_VERSION, Generator, TerrainDef, WorldGenDef};
 
 use crate::convert;
@@ -40,6 +47,16 @@ const MIXED_CHUNKS_PER_TICK: usize = 64;
 /// the 9200 of view distance 12 then load in at least 36 ticks on native. A
 /// change of request costs at most these.
 const MAX_GENERATING: usize = 256;
+
+/// The owed chunks being generated, at most: half of [`MAX_GENERATING`], so
+/// that the terrain around the player goes on arriving whatever is owed (ADR
+/// 0045).
+const MAX_OWED_GENERATING: usize = MAX_GENERATING / 2;
+
+/// What a result of an owed chunk counts, stored or not, towards the
+/// [`MIXED_CHUNKS_PER_TICK`]: applying its orders costs about 80 µs, against
+/// 21 to store a chunk (the M18 plan's prototype).
+const OWED_COST: usize = 4;
 
 /// The chunks a tick unloads, at least, of those that wait to leave (ADR
 /// 0044): a step of the centre at view distance 12 makes some 500 wait, so it
@@ -273,6 +290,16 @@ struct Loaded {
     arrived: u64,
 }
 
+/// The orders a chunk that is not loaded is owed in one terrain, and what
+/// its job needs, kept here since the request may change.
+struct Owed {
+    def: WorldGenDef,
+    revision: u64,
+    generator: Arc<Generator>,
+    /// Oldest first. An order is shared by all the chunks it is owed to.
+    orders: Vec<Arc<Fill>>,
+}
+
 /// The job that generates one chunk, portable (ADR 0043). A saved edit is
 /// decoded by a closure instead, since that needs the names of the blocks.
 struct GenerateChunk {
@@ -332,6 +359,41 @@ struct Generated {
     /// Whether `blocks` is a saved edit, decoded, rather than the generator's.
     edited: bool,
     blocks: ChunkBlocks,
+}
+
+/// Submits the job that makes the chunk at `pos` of `terrain`: decoding its
+/// edit in `save` if there is one, generating it otherwise.
+#[expect(clippy::too_many_arguments, reason = "the fields of a job, by parts")]
+fn submit_chunk(
+    group: &mut JobGroup<Generated>,
+    registry: &Arc<BlockRegistry>,
+    save: &Save,
+    pos: ChunkPos,
+    terrain: TerrainId,
+    revision: u64,
+    def: WorldGenDef,
+    generator: &Arc<Generator>,
+) {
+    // What the job's blocks become, whichever job makes them.
+    let generated = move |edited, blocks| Generated {
+        pos,
+        revision,
+        terrain,
+        edited,
+        blocks,
+    };
+    // Not stale by the time it arrives: see `Streaming::store`.
+    if let Some(edit) = save.chunk(terrain, pos) {
+        let registry = Arc::clone(registry);
+        group.submit(move || generated(true, edit.decode(&registry)));
+    } else {
+        let job = GenerateChunk {
+            def,
+            pos,
+            generator: Arc::clone(generator),
+        };
+        group.submit_portable(job, move |blocks| generated(false, blocks));
+    }
 }
 
 /// What a save calls the terrain of `def`, which must be clamped and hold only
@@ -425,6 +487,11 @@ pub(crate) struct Streaming {
     /// The chunks with a job whose result has not been taken: at most one job
     /// each.
     generating: BTreeSet<ChunkPos>,
+    /// The chunks of `generating` whose job was submitted because they are
+    /// owed: at most [`MAX_OWED_GENERATING`].
+    owed_generating: BTreeSet<ChunkPos>,
+    /// The chunks that are owed orders, by the terrain they are owed in.
+    owed: BTreeMap<(TerrainId, ChunkPos), Owed>,
     /// The loaded chunks that wait to leave, the first queued first. After
     /// [`update`](Self::update), every loaded chunk that
     /// [`leaves`](Request::leaves) is here; one may be here that no longer
@@ -457,6 +524,8 @@ impl Streaming {
             unsaved: BTreeSet::new(),
             registry,
             generating: BTreeSet::new(),
+            owed_generating: BTreeSet::new(),
+            owed: BTreeMap::new(),
             leaving: VecDeque::new(),
             queued: BTreeSet::new(),
             collected: None,
@@ -650,7 +719,8 @@ impl Streaming {
         terrain: TerrainId,
     ) {
         if self.unsaved.remove(&pos) {
-            save.set_chunk(terrain, pos, world.chunk(pos), world.registry());
+            let chunk = world.chunk(pos).map(Chunk::content);
+            save.set_chunk(terrain, pos, chunk, world.registry());
         }
     }
 
@@ -666,27 +736,61 @@ impl Streaming {
                     .expect("an unsaved chunk is loaded: it is saved as it leaves")
                     .terrain
             };
-            save.set_chunk(terrain, pos, world.chunk(pos), world.registry());
+            let chunk = world.chunk(pos).map(Chunk::content);
+            save.set_chunk(terrain, pos, chunk, world.registry());
+        }
+    }
+
+    /// Leaves each of `chunks`, which are not loaded, owed `fill` in the
+    /// requested terrain, after what it is already owed there. Without a
+    /// request every chunk is loaded, so there is none to give.
+    pub(crate) fn owe(&mut self, fill: &Arc<Fill>, chunks: &[ChunkPos]) {
+        let Some(request) = &self.request else {
+            debug_assert!(chunks.is_empty(), "every chunk is loaded");
+            return;
+        };
+        for &pos in chunks {
+            debug_assert!(
+                self.loaded
+                    .get(&pos)
+                    .is_none_or(|loaded| loaded.terrain != request.terrain),
+                "a loaded chunk is written, not owed"
+            );
+            let owed = self
+                .owed
+                .entry((request.terrain, pos))
+                .or_insert_with(|| Owed {
+                    def: request.def,
+                    revision: request.revision,
+                    generator: Arc::clone(&request.generator),
+                    orders: Vec::new(),
+                });
+            // The same terrain, maybe asked for again since.
+            owed.def = request.def;
+            owed.revision = request.revision;
+            owed.generator = Arc::clone(&request.generator);
+            owed.orders.push(Arc::clone(fill));
         }
     }
 
     /// Takes the chunks that are ready into `world`, until it has stored
-    /// [`MIXED_CHUNKS_PER_TICK`] that are not of a single block. Nothing else
-    /// limits it, but at most [`MAX_GENERATING`] results can be waiting.
+    /// [`MIXED_CHUNKS_PER_TICK`] that are not of a single block, an owed one
+    /// counting as [`OWED_COST`] of them. Nothing else limits it, but at most
+    /// [`MAX_GENERATING`] results can be waiting.
     pub(crate) fn receive(&mut self, world: &mut hive_world::World, save: &mut Save) {
-        let mut mixed = 0;
-        while mixed < MIXED_CHUNKS_PER_TICK {
+        let mut taken = 0;
+        while taken < MIXED_CHUNKS_PER_TICK {
             let Some(finished) = self.group.try_next() else {
                 break;
             };
-            mixed += usize::from(self.accept(world, save, finished));
+            taken += self.accept(world, save, finished);
         }
     }
 
     /// Unloads a share of the chunks that are too far from the centre
     /// ([`LEAVING_PER_TICK`] or, if more, one in [`LEAVING_SHARE`] of those
-    /// that wait) and submits jobs for the nearest wanted ones, up to
-    /// [`MAX_GENERATING`] in flight.
+    /// that wait) and submits jobs for owed chunks and then for the nearest
+    /// wanted ones, up to [`MAX_GENERATING`] in flight.
     pub(crate) fn update(&mut self, world: &mut hive_world::World, save: &mut Save) {
         self.collect();
         let share = LEAVING_PER_TICK.max(self.leaving.len() / LEAVING_SHARE);
@@ -694,7 +798,7 @@ impl Streaming {
         self.submit(save);
     }
 
-    /// Submits and takes until no chunk is wanted or being generated,
+    /// Submits and takes until no chunk is wanted, owed or being generated,
     /// waiting for the jobs, and unloads all that is too far, with no share.
     pub(crate) fn finish(&mut self, world: &mut hive_world::World, save: &mut Save) {
         loop {
@@ -708,11 +812,26 @@ impl Streaming {
         }
     }
 
-    /// The loaded chunks that wait to leave.
+    /// Submits and takes until no chunk is owed an order, waiting for the
+    /// jobs, with no share of a tick. Other results that come first are taken
+    /// as in any tick; nothing else is submitted or unloaded.
+    pub(crate) fn finish_orders(&mut self, world: &mut hive_world::World, save: &mut Save) {
+        while !self.owed.is_empty() {
+            self.submit_owed(save);
+            let finished = self
+                .group
+                .wait_next()
+                .expect("an owed chunk has a job, or waits for one of its position");
+            self.accept(world, save, finished);
+        }
+    }
+
+    /// The loaded chunks that wait to leave and the chunks that are owed an
+    /// order.
     // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn waiting(&self) -> usize {
-        self.leaving.len()
+        self.leaving.len() + self.owed.len()
     }
 
     /// The chunks generated or decoded since the world was made, whether or not
@@ -742,20 +861,30 @@ impl Streaming {
         })
     }
 
-    /// Takes one result, and says whether it put a mixed chunk into the world.
+    /// Takes one result, and says what it counts towards the
+    /// [`MIXED_CHUNKS_PER_TICK`] of a tick.
     fn accept(
         &mut self,
         world: &mut hive_world::World,
         save: &mut Save,
         finished: Finished<Generated>,
-    ) -> bool {
+    ) -> usize {
         let generated = finished.value;
         let pos = generated.pos;
         self.job_time += finished.time;
         self.chunks += 1;
         let submitted = self.generating.remove(&pos);
         debug_assert!(submitted, "one job a chunk");
-        let stored = self.store(world, save, &generated);
+        self.owed_generating.remove(&pos);
+        let cost = if let Some(owed) = self.owed.remove(&(generated.terrain, pos)) {
+            self.complete(world, save, generated, &owed.orders);
+            OWED_COST
+        } else {
+            let stored = self.store(world, save, &generated);
+            // Air is no chunk of the world, and a chunk of one block is stored
+            // as that: neither costs a tick anything to speak of.
+            usize::from(stored && world.chunk(pos).is_some_and(|c| c.uniform().is_none()))
+        };
         // Still wanted (made for an old definition): the walk may have passed
         // it, so it starts over.
         if self.wanted(pos)
@@ -763,9 +892,49 @@ impl Streaming {
         {
             request.cursor = 0;
         }
-        // Air is no chunk of the world, and a chunk of one block is stored as
-        // that: neither costs a tick anything to speak of.
-        stored && world.chunk(pos).is_some_and(|c| c.uniform().is_none())
+        cost
+    }
+
+    /// Writes `orders` into a result its chunk was owed them for. One they
+    /// changed is an edit: it comes into the world, unsaved, if its terrain is
+    /// still the one requested and it is wanted, and otherwise goes into
+    /// `save` and never into the world. One they did not change is not saved,
+    /// and comes into the world only if its terrain is still the one
+    /// requested: its job may have been submitted after the request changed,
+    /// so however old its revision, nothing of it is to be shown.
+    fn complete(
+        &mut self,
+        world: &mut hive_world::World,
+        save: &mut Save,
+        mut generated: Generated,
+        orders: &[Arc<Fill>],
+    ) {
+        let pos = generated.pos;
+        let mut changed = false;
+        for fill in orders {
+            changed |= fill.apply(pos, &mut generated.blocks);
+        }
+        let requested = self
+            .request
+            .as_ref()
+            .is_some_and(|request| request.terrain == generated.terrain);
+        if !changed {
+            if requested {
+                self.store(world, save, &generated);
+            }
+            return;
+        }
+        generated.edited = true;
+        if requested && self.wanted(pos) {
+            let stored = self.store(world, save, &generated);
+            debug_assert!(stored, "wanted and of the requested terrain");
+            // Not `mark_edited`: the version it arrived at covers the orders,
+            // so that the meshes take it as any chunk that streams in.
+            self.unsaved.insert(pos);
+        } else {
+            let blocks = Some(&generated.blocks);
+            save.set_chunk(generated.terrain, pos, blocks, world.registry());
+        }
     }
 
     /// Puts a generated chunk into `world`, if it is wanted and is of the
@@ -887,9 +1056,39 @@ impl Streaming {
         }
     }
 
-    /// Walks the offsets from the cursor and submits the wanted chunks that
-    /// have no job, up to [`MAX_GENERATING`] in flight.
+    /// Submits jobs for owed chunks that have none, in the order of their
+    /// terrains and positions, up to [`MAX_OWED_GENERATING`] of them in
+    /// flight and [`MAX_GENERATING`] in all. One whose position has a job, of
+    /// whichever terrain, waits for it.
+    fn submit_owed(&mut self, save: &Save) {
+        for (&(terrain, pos), owed) in &self.owed {
+            if self.owed_generating.len() >= MAX_OWED_GENERATING
+                || self.generating.len() >= MAX_GENERATING
+            {
+                break;
+            }
+            if !self.generating.insert(pos) {
+                continue;
+            }
+            self.owed_generating.insert(pos);
+            submit_chunk(
+                &mut self.group,
+                &self.registry,
+                save,
+                pos,
+                terrain,
+                owed.revision,
+                owed.def,
+                &owed.generator,
+            );
+        }
+    }
+
+    /// [`submit_owed`](Self::submit_owed), then walks the offsets from the
+    /// cursor and submits the wanted chunks that have no job, up to
+    /// [`MAX_GENERATING`] in flight.
     fn submit(&mut self, save: &Save) {
+        self.submit_owed(save);
         while self.generating.len() < MAX_GENERATING {
             let Some(request) = &mut self.request else {
                 return;
@@ -909,31 +1108,17 @@ impl Streaming {
             let Some(request) = &self.request else {
                 return;
             };
-            let revision = request.revision;
-            let terrain = request.terrain;
-            // What the job's blocks become, whichever job makes them.
-            let generated = move |edited, blocks| Generated {
-                pos,
-                revision,
-                terrain,
-                edited,
-                blocks,
-            };
             self.generating.insert(pos);
-            // Not stale by the time it arrives: see `store`.
-            if let Some(edit) = save.chunk(terrain, pos) {
-                let registry = Arc::clone(&self.registry);
-                self.group
-                    .submit(move || generated(true, edit.decode(&registry)));
-            } else {
-                let job = GenerateChunk {
-                    def: request.def,
-                    pos,
-                    generator: Arc::clone(&request.generator),
-                };
-                self.group
-                    .submit_portable(job, move |blocks| generated(false, blocks));
-            }
+            submit_chunk(
+                &mut self.group,
+                &self.registry,
+                save,
+                pos,
+                request.terrain,
+                request.revision,
+                request.def,
+                &request.generator,
+            );
         }
     }
 }
@@ -949,6 +1134,7 @@ impl fmt::Debug for Streaming {
             .field("unsaved", &self.unsaved.len())
             .field("generating", &self.generating.len())
             .field("leaving", &self.leaving.len())
+            .field("owed", &self.owed.len())
             .field("chunks", &self.chunks)
             .finish_non_exhaustive()
     }
@@ -966,6 +1152,7 @@ mod tests {
         BlockId, EditError, Frame, Game, PresentInput, Runner, Setup, SetupError, TerrainDef,
         TickInput, TickRate, World, WorldGenDef, WorldPos, WorldState,
     };
+    use crate::{Fill, Over, Shape};
 
     const SIZE: i64 = CHUNK_SIZE as i64;
 
@@ -1104,6 +1291,65 @@ mod tests {
             let chunks = self.world.inner().chunks();
             chunks.filter(|(_, c)| c.uniform().is_none()).count()
         }
+    }
+
+    #[test]
+    fn an_order_writes_loaded_chunks_at_once_and_the_others_when_they_arrive() {
+        let mut f = Fixture::new();
+        let [grass, _, stone] = f.ids;
+        f.load(stone, around(0, 0, 0, 1));
+        // From the centre to far past what is loaded.
+        let (near, far) = (WorldPos::new(5, 5, 5), WorldPos::new(200, 5, 5));
+        f.tick(|world| {
+            world.fill(&Fill {
+                shape: Shape::Box {
+                    from: near,
+                    to: far,
+                },
+                block: grass,
+                over: Over::Any,
+            })
+        })
+        .expect("a box within the limit");
+        assert_eq!(f.world.block(near), grass);
+        assert!(!f.world.is_loaded(far));
+        assert_eq!(f.world.block(far), BlockId::AIR);
+
+        // The chunk leaves and comes back with the order, and the one that was
+        // not loaded comes with it too.
+        f.load(stone, around(6, 0, 0, 1));
+        assert!(!f.world.is_loaded(near));
+        assert_eq!(f.world.block(far), grass);
+        f.load(stone, around(0, 0, 0, 1));
+        assert_eq!(f.world.block(near), grass);
+        // The one that was owed came into the world unsaved, so it was saved
+        // as it left.
+        assert!(!f.world.is_loaded(far));
+        f.load(stone, around(6, 0, 0, 1));
+        assert_eq!(f.world.block(far), grass);
+    }
+
+    #[test]
+    fn a_chunk_an_order_did_not_change_is_not_saved() {
+        let mut f = Fixture::new();
+        let [grass, _, stone] = f.ids;
+        f.load(stone, around(0, 0, 0, 1));
+        let order = |over| Fill {
+            shape: Shape::Ball {
+                center: WorldPos::new(5, 5, 5),
+                radius: 2,
+            },
+            block: grass,
+            over,
+        };
+        let version = f.world.inner().version();
+        f.tick(|world| world.fill(&order(Over::Only(vec![grass]))))
+            .expect("declared");
+        assert_eq!(f.world.inner().version(), version);
+        assert!(f.world.streaming().unsaved.is_empty());
+        f.tick(|world| world.fill(&order(Over::Any)))
+            .expect("declared");
+        assert_eq!(f.world.streaming().unsaved.len(), 1);
     }
 
     #[test]
@@ -2418,5 +2664,427 @@ mod tests {
             // A chunk of one block stays stored as one.
             assert_eq!(format!("{back:?}"), format!("{blocks:?}"), "{}", case.name);
         }
+    }
+
+    /// Hills of three blocks across height 0, so that the chunks around the
+    /// origin are mixed.
+    fn hills(ids: [BlockId; 3]) -> WorldGenDef {
+        let mut def = solid(ids[2]);
+        def.terrain.surface = ids[0];
+        def.terrain.soil = ids[1];
+        def.terrain.base_height = 0.0;
+        def.terrain.amplitude = 24.0;
+        def.terrain.octaves = 3;
+        def
+    }
+
+    /// The blocks of each of `chunks`, air where the world holds none.
+    fn contents(f: &Fixture, chunks: &[ChunkPos]) -> Vec<Vec<hive_world::BlockId>> {
+        let volume = usize::try_from(SIZE * SIZE * SIZE).expect("small");
+        chunks
+            .iter()
+            .map(|&pos| match f.world.inner().chunk(pos) {
+                Some(chunk) => chunk.blocks().map(|(_, id)| id).collect(),
+                None => vec![hive_world::BlockId::AIR; volume],
+            })
+            .collect()
+    }
+
+    /// A ball of `block` over any block.
+    fn ball_of(center: WorldPos, radius: u32, block: BlockId) -> Fill {
+        Fill {
+            shape: Shape::Ball { center, radius },
+            block,
+            over: Over::Any,
+        }
+    }
+
+    /// A box of `block` over any block, from the first block of the chunk
+    /// `first` to the last of `last`.
+    fn box_of(first: [i64; 3], last: [i64; 3], block: BlockId) -> Fill {
+        let corner = |[x, y, z]: [i64; 3], add| {
+            WorldPos::new(x * SIZE + add, y * SIZE + add, z * SIZE + add)
+        };
+        Fill {
+            shape: Shape::Box {
+                from: corner(first, 0),
+                to: corner(last, SIZE - 1),
+            },
+            block,
+            over: Over::Any,
+        }
+    }
+
+    /// Orders `fill` in a tick.
+    fn give(f: &mut Fixture, fill: &Fill) {
+        f.tick(|world| world.fill(fill)).expect("a valid order");
+    }
+
+    /// When an order is given, against the loading of what it reaches.
+    #[derive(Clone, Copy, Debug)]
+    enum When {
+        Before,
+        InFlight,
+        HalfWay,
+        After,
+    }
+
+    #[test]
+    fn an_order_gives_the_same_blocks_whenever_it_is_given() {
+        let ids = Fixture::new().ids;
+        let [grass, dirt, stone] = ids;
+        let shapes = [
+            Shape::Box {
+                from: WorldPos::new(-30, -20, -25),
+                to: WorldPos::new(40, 20, 33),
+            },
+            Shape::Ball {
+                center: WorldPos::new(10, 0, -5),
+                radius: 35,
+            },
+        ];
+        let rules = [
+            (grass, Over::Any),
+            (grass, Over::Only(vec![dirt, stone])),
+            (grass, Over::Except(vec![BlockId::AIR, grass])),
+            (BlockId::AIR, Over::Any),
+            (stone, Over::Only(vec![BlockId::AIR])),
+        ];
+        let area = around(0, 0, 0, 2);
+        let chunks = ball([0, 0, 0], 3);
+        let run = |order: Option<&Fill>, when: When| {
+            let mut f = Fixture::new();
+            let stream = |f: &mut Fixture| {
+                f.tick(|world| world.stream(&hills(ids), &area))
+                    .expect("valid");
+            };
+            stream(&mut f);
+            match when {
+                When::Before => {}
+                When::InFlight => {
+                    for _ in 0..40 {
+                        assert!(f.jobs.run_one());
+                    }
+                }
+                When::HalfWay => {
+                    // Too few for all that the shapes reach.
+                    for _ in 0..10 {
+                        assert!(f.jobs.run_one());
+                    }
+                    stream(&mut f);
+                    let loaded = f.loaded().len();
+                    assert!(loaded > 0 && loaded < chunks.len(), "{loaded}");
+                }
+                When::After => f.world.finish_loading(),
+            }
+            if let Some(order) = order {
+                f.world.fill(order).expect("a valid order");
+                let owed = f.world.streaming().owed.len();
+                assert_eq!(owed == 0, matches!(when, When::After), "{when:?}");
+            }
+            f.world.finish_loading();
+            assert!(f.world.streaming().owed.is_empty());
+            contents(&f, &chunks)
+        };
+        let plain = run(None, When::After);
+        for shape in shapes {
+            for (block, over) in &rules {
+                let order = Fill {
+                    shape,
+                    block: *block,
+                    over: over.clone(),
+                };
+                let wanted = run(Some(&order), When::After);
+                assert!(wanted != plain, "{order:?} changes nothing");
+                for when in [When::Before, When::InFlight, When::HalfWay] {
+                    assert!(run(Some(&order), when) == wanted, "{order:?} {when:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn orders_apply_to_an_owed_chunk_in_the_order_given() {
+        let mut f = Fixture::new();
+        let [grass, dirt, stone] = f.ids;
+        f.load(stone, around(0, 0, 0, 0));
+        let center = block_of(20, 0, 0);
+        give(&mut f, &ball_of(center, 6, grass));
+        give(&mut f, &ball_of(center, 3, BlockId::AIR));
+        give(&mut f, &ball_of(center, 1, dirt));
+        f.load(stone, around(20, 0, 0, 0));
+        let at = |dx| {
+            f.world
+                .block(WorldPos::new(center.x + dx, center.y, center.z))
+        };
+        assert_eq!(
+            [at(0), at(2), at(5), at(8)],
+            [dirt, BlockId::AIR, grass, stone]
+        );
+    }
+
+    #[test]
+    fn a_chunk_edited_and_unloaded_gets_the_order_over_its_edit() {
+        let mut f = Fixture::new();
+        let [grass, dirt, stone] = f.ids;
+        f.load(stone, around(0, 0, 0, 0));
+        let (kept, covered) = (WorldPos::new(20, 20, 20), WorldPos::new(5, 5, 5));
+        f.world.set_block(kept, dirt).expect("loaded");
+        f.world.set_block(covered, dirt).expect("loaded");
+        f.load(stone, around(20, 0, 0, 0));
+        assert!(!f.world.is_loaded(kept));
+        give(&mut f, &ball_of(covered, 2, grass));
+        f.load(stone, around(0, 0, 0, 0));
+        assert_eq!(f.world.block(kept), dirt);
+        assert_eq!(f.world.block(covered), grass);
+        assert_eq!(f.world.block(WorldPos::new(9, 5, 5)), stone);
+    }
+
+    #[test]
+    fn a_new_definition_leaves_what_is_owed_to_the_old_terrain() {
+        let mut f = Fixture::new();
+        let [grass, dirt, stone] = f.ids;
+        let area = around(0, 0, 0, 1);
+        let at = WorldPos::new(5, 5, 5);
+        // A third terrain, whose jobs are in flight when the order is given.
+        f.stream(grass, area);
+        f.stream(stone, area);
+        give(&mut f, &ball_of(at, 2, BlockId::AIR));
+        assert_eq!(f.world.streaming().owed.len(), 1);
+        // Its chunk arrives, older than the request that owes the order, and
+        // the request changes again before the owed job is done.
+        while f.jobs.run_one() {}
+        f.stream(dirt, area);
+        assert_eq!(f.world.block(at), grass);
+        assert!(f.jobs.run_one(), "the owed job is the first");
+        f.tick(|_| ());
+        assert!(f.world.streaming().owed.is_empty());
+        assert_eq!(f.world.block(at), grass, "not stored, though newer");
+
+        f.world.finish_loading();
+        assert_eq!(f.world.block(at), dirt);
+        assert!(f.world.streaming().unsaved.is_empty());
+        f.load(stone, area);
+        assert_eq!(f.world.block(at), BlockId::AIR);
+        assert_eq!(f.world.block(WorldPos::new(9, 5, 5)), stone);
+    }
+
+    #[test]
+    fn an_unchanged_owed_chunk_of_an_old_terrain_is_not_stored() {
+        let mut f = Fixture::new();
+        let [grass, dirt, stone] = f.ids;
+        f.load(stone, around(0, 0, 0, 0));
+        // Within one chunk, ball and all.
+        let at = WorldPos::new(20 * SIZE + 5, 5, 5);
+        // It spares all there is in the chunk, and the request changes before
+        // the owed job is submitted, with nothing loaded where it goes.
+        let spares = Fill {
+            over: Over::Only(vec![grass]),
+            ..ball_of(at, 2, BlockId::AIR)
+        };
+        f.tick(|world| {
+            world.fill(&spares).expect("a valid order");
+            world.stream(&solid(dirt), &around(20, 0, 0, 0))
+        })
+        .expect("valid");
+        assert!(f.jobs.run_one(), "the owed job is the first");
+        f.tick(|_| ());
+        assert!(f.world.streaming().owed.is_empty());
+        assert!(!f.world.is_loaded(at), "a chunk of the old terrain");
+
+        // So an order given now is owed in the terrain asked for.
+        give(&mut f, &ball_of(at, 2, grass));
+        f.world.finish_loading();
+        assert_eq!(f.world.block(at), grass);
+        assert_eq!(f.world.block(WorldPos::new(at.x + 8, at.y, at.z)), dirt);
+    }
+
+    #[test]
+    fn wanted_chunks_arrive_while_far_more_are_owed() {
+        let mut f = Fixture::new();
+        let [grass, _, stone] = f.ids;
+        f.load(stone, around(0, 0, 0, 0));
+        // 257 blocks a side from a chunk's first one: 9 chunks an axis.
+        let from = WorldPos::new(1000 * SIZE, 0, 0);
+        let to = WorldPos::new(from.x + 256, 256, 256);
+        let shape = Shape::Box { from, to };
+        let order = Fill {
+            shape,
+            ..box_of([0, 0, 0], [0, 0, 0], grass)
+        };
+        give(&mut f, &order);
+        assert_eq!(f.world.streaming().owed.len(), 729);
+        assert_eq!(f.world.waiting(), 729);
+        assert_eq!(f.world.generating(), MAX_OWED_GENERATING);
+
+        f.stream(stone, around(100, 0, 0, 2));
+        assert_eq!(
+            f.world.streaming().owed_generating.len(),
+            MAX_OWED_GENERATING
+        );
+        assert!(f.world.generating() > MAX_OWED_GENERATING);
+        while f.jobs.run_one() {}
+        for _ in 0..12 {
+            f.tick(|_| ());
+            assert!(f.world.streaming().owed_generating.len() <= MAX_OWED_GENERATING);
+        }
+        for pos in ball([100, 0, 0], 2) {
+            assert!(f.world.is_loaded(api_pos(pos.origin())), "{pos:?}");
+        }
+        assert!(f.world.streaming().owed.len() > 500);
+    }
+
+    #[test]
+    fn a_tick_takes_16_owed_results() {
+        let mut f = Fixture::new();
+        let [grass, _, stone] = f.ids;
+        f.load(stone, around(0, 0, 0, 0));
+        give(&mut f, &box_of([10, 0, 0], [14, 1, 3], grass));
+        assert_eq!(f.world.streaming().owed.len(), 40);
+        while f.jobs.run_one() {}
+        f.tick(|_| ());
+        assert_eq!(f.world.streaming().owed.len(), 24);
+    }
+
+    #[test]
+    fn an_order_kept_over_a_reload_that_adds_blocks_is_applied() {
+        let mut f = Fixture::new();
+        let [grass, _, stone] = f.ids;
+        f.load(stone, around(0, 0, 0, 0));
+        let at = block_of(20, 0, 0);
+        let order = Fill {
+            over: Over::Except(vec![BlockId::AIR]),
+            ..ball_of(at, 2, grass)
+        };
+        give(&mut f, &order);
+
+        let mut builder = RegistryBuilder::new();
+        for name in ["test:grass", "test:dirt", "test:stone", "test:new"] {
+            let properties = BlockProperties {
+                color: [0.5; 3],
+                opaque: true,
+                textures: None,
+            };
+            builder.register(name, properties).expect("a new name");
+        }
+        f.world.reload(builder.build(), 0);
+        f.load(stone, around(20, 0, 0, 0));
+        assert_eq!(f.world.block(at), grass);
+    }
+
+    /// The terrain the stream asks for.
+    fn requested(f: &Fixture) -> TerrainId {
+        f.world.streaming().terrain().expect("streaming")
+    }
+
+    #[test]
+    fn an_order_out_of_reach_goes_into_the_save_and_loads_nothing() {
+        let mut f = Fixture::new();
+        let [grass, _, stone] = f.ids;
+        f.load(stone, around(0, 0, 0, 1));
+        let (loaded, streamed) = (f.loaded(), f.world.streamed_log().end());
+        // One that changes nothing is as if never given.
+        give(
+            &mut f,
+            &Fill {
+                over: Over::Only(vec![grass]),
+                ..box_of([20, 0, 0], [21, 0, 0], grass)
+            },
+        );
+        give(&mut f, &box_of([30, 0, 0], [31, 0, 0], grass));
+        f.world.finish_orders();
+        assert!(f.world.streaming().owed.is_empty());
+        let saved: Vec<ChunkPos> = f
+            .world
+            .save()
+            .chunks(requested(&f))
+            .map(|(pos, _)| pos)
+            .collect();
+        assert_eq!(saved, [chunk(30, 0, 0), chunk(31, 0, 0)]);
+        assert_eq!(f.loaded(), loaded);
+        assert_eq!(f.chunk_positions(), loaded);
+        assert_eq!(f.world.streamed_log().end(), streamed);
+    }
+
+    /// The files of `f`'s world, opened into a new one.
+    fn reopened(f: &mut Fixture) -> Fixture {
+        let files = f
+            .world
+            .save_changes(Vec::new(), Vec::new())
+            .into_iter()
+            .map(|file| (file.name, file.parts.concat()))
+            .collect();
+        let mut reopened = Fixture::new();
+        reopened
+            .world
+            .open_save(Save::open(files).expect("its own files"));
+        reopened
+    }
+
+    #[test]
+    fn a_save_holds_what_is_done_and_after_finish_orders_all() {
+        let [grass, _, stone] = Fixture::new().ids;
+        let order = box_of([20, 0, 0], [21, 0, 0], grass);
+        let [first, second] = [20, 21].map(|x| block_of(x, 0, 0));
+        for finish in [false, true] {
+            let mut f = Fixture::new();
+            f.load(stone, around(0, 0, 0, 0));
+            give(&mut f, &order);
+            assert!(f.jobs.run_one());
+            f.tick(|_| ());
+            assert_eq!(f.world.streaming().owed.len(), 1);
+            if finish {
+                f.world.finish_orders();
+            }
+            let mut again = reopened(&mut f);
+            again.load(stone, around(20, 0, 0, 0));
+            assert_eq!(again.world.block(first), grass);
+            let wanted = if finish { grass } else { stone };
+            assert_eq!(again.world.block(second), wanted, "{finish}");
+        }
+    }
+
+    #[test]
+    fn no_loaded_chunk_is_owed_an_order_in_its_terrain() {
+        let mut f = Fixture::new();
+        let [grass, dirt, stone] = f.ids;
+        // A fixed xorshift64, so that the moves and orders are the same each
+        // run.
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            i64::try_from(seed % below).expect("small")
+        };
+        let (mut center, mut rock) = (0, stone);
+        let mut most = 0;
+        for step in 0..400 {
+            if next(4) == 0 {
+                center = next(7) - 3;
+            }
+            if next(10) == 0 {
+                rock = [grass, dirt, stone][usize::try_from(next(3)).expect("small")];
+            }
+            f.stream(rock, around(center, 0, 0, 1));
+            if next(3) == 0 {
+                let at = block_of(next(13) - 6, next(3) - 1, next(3) - 1);
+                let block = [BlockId::AIR, grass][usize::try_from(next(2)).expect("small")];
+                let radius = u32::try_from(next(50)).expect("small");
+                f.world.fill(&ball_of(at, radius, block)).expect("valid");
+            }
+            for _ in 0..next(30) {
+                f.jobs.run_one();
+            }
+            let streaming = f.world.streaming();
+            for (&pos, loaded) in &streaming.loaded {
+                let owed = streaming.owed.contains_key(&(loaded.terrain, pos));
+                assert!(!owed, "step {step}: {pos:?}");
+            }
+            most = most.max(streaming.owed.len());
+        }
+        assert!(most > 0);
+        f.world.finish_orders();
+        assert!(f.world.streaming().owed.is_empty());
     }
 }

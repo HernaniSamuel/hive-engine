@@ -118,6 +118,38 @@ fn a_hosted_game_does_what_the_linked_one_does() {
 }
 
 #[test]
+fn a_hosted_game_and_a_linked_one_give_the_same_world_with_orders() {
+    let pairs = [("blocks", "fixture:stone,fixture:glass"), ("fill", "1")];
+    let mut hosted = start(&pairs);
+    let mut linked = Runner::with_jobs(
+        fixture::create(&options(&pairs)),
+        TickRate::DEFAULT,
+        Jobs::inline(),
+    )
+    .expect("the game starts");
+    steps(&mut hosted, 40);
+    steps(&mut linked, 40);
+    assert_eq!(hosted.fault(), None);
+    let glass = BlockId::new(2);
+    let mut ordered = 0;
+    for x in -4..44 {
+        for y in -3..4 {
+            for z in -3..4 {
+                let at = WorldPos::new(x, y, z);
+                let block = hosted.world().block(at);
+                assert_eq!(block, linked.world().block(at), "{at:?}");
+                ordered += u32::from(block == glass);
+            }
+        }
+    }
+    assert!(ordered > 0);
+    // Two refusals a tick, the same ones on both sides; the state read is the
+    // one taken after 30 ticks.
+    assert_eq!(files(&mut hosted), files(&mut linked));
+    assert_eq!(hosted.simulation().last_state()[8..], 60_u64.to_le_bytes());
+}
+
+#[test]
 fn a_hosted_tick_streams_the_terrain() {
     let mut runner = start(&[("terrain", "1")]);
     runner.step();
@@ -404,6 +436,23 @@ fn a_module_that_asks_for_an_import_the_engine_lacks_is_not_instantiated() {
             name: "teleport".to_owned()
         }
     );
+}
+
+#[test]
+fn a_module_without_the_import_of_an_order_still_runs() {
+    // Every module in the text format is one: it imports what it names alone,
+    // as a module built before the operation was added does.
+    let mut runner = Text {
+        imports: BLOCK,
+        tick: "(drop (call $block (i32.const 8192) (i32.const 24) (i32.const 64) (i32.const 2)))
+               (i32.const 0)",
+        request: vec![0; 24],
+        ..Text::default()
+    }
+    .start()
+    .expect("it starts");
+    runner.step();
+    assert_eq!(runner.fault(), None);
 }
 
 #[test]

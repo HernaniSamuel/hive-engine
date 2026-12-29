@@ -8,7 +8,7 @@ mod common;
 
 use common::{BLOCKS, blocks_of, chunk, files, names_of, pos, registry, slab};
 use hive_persistence::{EncodedChunk, Save, SaveError, Setting, TerrainId, TerrainRecord};
-use hive_world::{ChunkBlocks, ChunkPos};
+use hive_world::{Chunk, ChunkBlocks, ChunkPos};
 
 const WRITTEN: TerrainId = TerrainId::WRITTEN;
 
@@ -38,7 +38,7 @@ fn chunks_of_one_block_terrain_random_blocks_and_air_come_back_equal() {
     ];
     let mut save = Save::new();
     for (at, chunk) in &cases {
-        save.set_chunk(WRITTEN, *at, chunk.as_ref(), &registry);
+        save.set_chunk(WRITTEN, *at, chunk.as_ref().map(Chunk::content), &registry);
     }
     let opened = reopen(&mut save);
     for source in [&save, &opened] {
@@ -74,7 +74,7 @@ fn negative_regions_and_the_ends_of_chunk_pos_come_back() {
     ];
     let mut save = Save::new();
     for at in positions {
-        save.set_chunk(WRITTEN, at, Some(&chunk), &registry);
+        save.set_chunk(WRITTEN, at, Some(chunk.content()), &registry);
     }
     let changes = save.take_changes();
     assert!(changes.iter().any(|f| f.name == "region.0.-1.-1.-2.hive"));
@@ -95,7 +95,7 @@ fn names_map_to_the_ids_of_the_registry_that_reads() {
     let first = registry(&BLOCKS);
     let chunk = chunk(&first, slab);
     let mut save = Save::new();
-    save.set_chunk(WRITTEN, pos(0, 0, 0), Some(&chunk), &first);
+    save.set_chunk(WRITTEN, pos(0, 0, 0), Some(chunk.content()), &first);
     let opened = reopen(&mut save);
     let second = registry(&["game:other", "game:grass", "game:dirt", "game:stone"]);
     assert_ne!(first.id("game:stone"), second.id("game:stone"));
@@ -111,7 +111,12 @@ fn names_map_to_the_ids_of_the_registry_that_reads() {
 fn decoding_without_a_block_the_chunk_names_panics() {
     let all = registry(&BLOCKS);
     let mut save = Save::new();
-    save.set_chunk(WRITTEN, pos(0, 0, 0), Some(&chunk(&all, slab)), &all);
+    save.set_chunk(
+        WRITTEN,
+        pos(0, 0, 0),
+        Some(chunk(&all, slab).content()),
+        &all,
+    );
     save.chunk(WRITTEN, pos(0, 0, 0))
         .unwrap()
         .decode(&registry(&[]));
@@ -122,12 +127,12 @@ fn a_chunk_taken_before_more_names_arrive_still_decodes() {
     let registry = registry(&BLOCKS);
     let mut save = Save::new();
     let first = chunk(&registry, |_, _, _| "game:stone");
-    save.set_chunk(WRITTEN, pos(0, 0, 0), Some(&first), &registry);
+    save.set_chunk(WRITTEN, pos(0, 0, 0), Some(first.content()), &registry);
     let taken: EncodedChunk = save.chunk(WRITTEN, pos(0, 0, 0)).unwrap();
     save.set_chunk(
         WRITTEN,
         pos(1, 0, 0),
-        Some(&chunk(&registry, slab)),
+        Some(chunk(&registry, slab).content()),
         &registry,
     );
     assert_eq!(taken.decode(&registry), blocks_of(&first));
@@ -153,8 +158,8 @@ fn only_changed_files_are_listed_world_hive_last() {
     assert_eq!(changes.len(), 1, "a new save gets its world.hive");
     assert_eq!(changes[0].name, "world.hive");
 
-    save.set_chunk(WRITTEN, pos(0, 0, 0), Some(&stone), &registry);
-    save.set_chunk(WRITTEN, pos(16, 0, 0), Some(&stone), &registry);
+    save.set_chunk(WRITTEN, pos(0, 0, 0), Some(stone.content()), &registry);
+    save.set_chunk(WRITTEN, pos(16, 0, 0), Some(stone.content()), &registry);
     save.set_state(vec![1], vec![("game:a".to_owned(), 1.0)]);
     let names: Vec<_> = save.take_changes().into_iter().map(|f| f.name).collect();
     assert_eq!(
@@ -163,11 +168,11 @@ fn only_changed_files_are_listed_world_hive_last() {
     );
 
     // The same blocks and the same state are no change.
-    save.set_chunk(WRITTEN, pos(0, 0, 0), Some(&stone), &registry);
+    save.set_chunk(WRITTEN, pos(0, 0, 0), Some(stone.content()), &registry);
     save.set_state(vec![1], vec![("game:a".to_owned(), 1.0)]);
     assert!(save.take_changes().is_empty());
 
-    save.set_chunk(WRITTEN, pos(16, 0, 0), Some(&dirt), &registry);
+    save.set_chunk(WRITTEN, pos(16, 0, 0), Some(dirt.content()), &registry);
     let names: Vec<_> = save.take_changes().into_iter().map(|f| f.name).collect();
     assert_eq!(names, ["region.0.1.0.0.hive"]);
 
@@ -275,8 +280,8 @@ fn terrains_and_their_chunks_come_back_and_new_ids_are_above() {
     let mut save = Save::new();
     let (first, second) = (save.terrain(a.clone()), save.terrain(b.clone()));
     let at = pos(0, 0, 0);
-    save.set_chunk(first, at, Some(&stone), &registry);
-    save.set_chunk(second, at, Some(&dirt), &registry);
+    save.set_chunk(first, at, Some(stone.content()), &registry);
+    save.set_chunk(second, at, Some(dirt.content()), &registry);
     let mut opened = reopen(&mut save);
     assert_eq!(opened.terrain(b), second);
     assert_eq!(opened.terrain(a), first);
@@ -318,7 +323,7 @@ fn every_subset_of_a_saves_files_opens() {
         (terrain, pos(0, 0, 0)),
         (terrain, pos(-40, 3, 70)),
     ] {
-        save.set_chunk(id, at, Some(&chunk), &registry);
+        save.set_chunk(id, at, Some(chunk.content()), &registry);
     }
     save.set_state(vec![3], Vec::new());
     let all = files(&save.take_changes());

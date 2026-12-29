@@ -47,7 +47,7 @@ const PER_METRE: (f32, f32) = (0.1, 0.4);
 fn hardness(blocks: Blocks, block: BlockId) -> f32 {
     if block == blocks.stone || block == blocks.brick {
         1.0
-    } else if block == blocks.dirt || block == blocks.grass {
+    } else if block == blocks.dirt || block == blocks.grass || block == blocks.scorched {
         0.0
     } else {
         NEUTRAL
@@ -222,12 +222,13 @@ mod tests {
         let blocks = runner(30).simulation().game().blocks.unwrap();
         // What the engine adds for a block of a save that the game no longer
         // declares, drawn magenta: an id after the game's.
-        let magenta = BlockId::new(5);
+        let magenta = BlockId::new(6);
         for (block, want) in [
             (blocks.stone, 1.0),
             (blocks.brick, 1.0),
             (blocks.dirt, 0.0),
             (blocks.grass, 0.0),
+            (blocks.scorched, 0.0),
             (magenta, 0.5),
         ] {
             assert_eq!(hardness(blocks, block).to_bits(), f32::to_bits(want));

@@ -32,12 +32,13 @@ use super::{Blocks, MAX_PITCH, Mode, Sandbox, Scenery};
 const VERSION: u8 = 1;
 
 /// The blocks that can be saved as chosen, with their names in the bytes.
-fn choices(blocks: Blocks) -> [(&'static str, BlockId); 4] {
+fn choices(blocks: Blocks) -> [(&'static str, BlockId); 5] {
     [
         ("sandbox:stone", blocks.stone),
         ("sandbox:dirt", blocks.dirt),
         ("sandbox:brick", blocks.brick),
         ("sandbox:grass", blocks.grass),
+        ("sandbox:scorched", blocks.scorched),
     ]
 }
 
@@ -69,8 +70,8 @@ impl Sandbox {
         }
         put_f32(out, self.hue as f32 / self.turn as f32);
         out.extend([u8::from(self.paused), u8::from(self.interpolate)]);
-        // A block the keys do not choose, which the middle button can copy,
-        // is saved as stone, the block a new game has.
+        // A block that has no name here is saved as stone, the block a new game
+        // has. The scorched one has no key, but the middle button copies it.
         let name = self
             .blocks
             .zip(self.editing.as_ref())
@@ -80,7 +81,7 @@ impl Sandbox {
                     .find(|&(_, id)| id == editing.chosen())
             })
             .map_or("sandbox:stone", |(name, _)| name);
-        // The four names are a few bytes each.
+        // The five names are a few bytes each.
         out.push(name.len() as u8);
         out.extend_from_slice(name.as_bytes());
         if let Scenery::Shapes { filled } | Scenery::Rooms { filled } = self.scenery {
@@ -482,6 +483,68 @@ mod tests {
         assert_ne!(again.world().block(WorldPos::new(0, 0, 0)), BlockId::AIR);
     }
 
+    /// A game with the four blocks the sandbox had before `sandbox:scorched`,
+    /// which writes one of each and saves `state` as its own.
+    struct Older {
+        state: Vec<u8>,
+        blocks: Vec<BlockId>,
+    }
+
+    impl Game for Older {
+        fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
+            for name in [
+                "sandbox:stone",
+                "sandbox:dirt",
+                "sandbox:brick",
+                "sandbox:grass",
+            ] {
+                self.blocks.push(setup.block(&hive_api::BlockDef {
+                    name: name.to_owned(),
+                    color: hive_api::Color::default(),
+                    opaque: true,
+                    textures: None,
+                })?);
+            }
+            Ok(())
+        }
+
+        fn tick(&mut self, _: &TickInput, world: &mut World) {
+            for (x, &block) in (0..).zip(&self.blocks) {
+                world.set_block(WorldPos::new(x, 1, 0), block).unwrap();
+            }
+        }
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+
+        fn save(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(&self.state);
+        }
+    }
+
+    #[test]
+    fn a_save_from_before_the_scorched_block_opens_with_it_declared() {
+        let older = Older {
+            state: state_of(&walking(HZ)),
+            blocks: Vec::new(),
+        };
+        let mut older = Runner::new(older, TickRate::new(HZ).unwrap()).unwrap();
+        older.step();
+        let mut files = Files::new();
+        for file in older.save() {
+            files.insert(
+                file.name,
+                file.parts.iter().flat_map(|part| part.to_vec()).collect(),
+            );
+        }
+
+        let r = open(Sandbox::in_window(WorldKind::Shapes), HZ, &files);
+        let blocks = r.simulation().game().blocks.unwrap();
+        for (x, block) in (0..).zip([blocks.stone, blocks.dirt, blocks.brick, blocks.grass]) {
+            assert_eq!(r.world().block(WorldPos::new(x, 1, 0)), block);
+        }
+        assert_eq!(blocks.scorched.index(), 5);
+    }
+
     /// A save of the rooms opens again as it was left, its broken block not
     /// written anew, and as no other world; nor do the rooms open theirs.
     #[test]
@@ -599,6 +662,20 @@ mod tests {
             let again = open_over(WorldKind::Shapes, &state_of(&r)).unwrap();
             assert_eq!(chosen(&again), block);
         }
+        // The scorched block, which the middle button copies from a crater.
+        let mut scorched = state_of(&r);
+        let filled = scorched.pop().unwrap();
+        // Over the name of stone, the block chosen last, and its length.
+        scorched.truncate(scorched.len() - 1 - "sandbox:stone".len());
+        scorched.push("sandbox:scorched".len() as u8);
+        scorched.extend_from_slice(b"sandbox:scorched");
+        scorched.push(filled);
+        let again = open_over(WorldKind::Shapes, &scorched).unwrap();
+        assert_eq!(chosen(&again), blocks.scorched);
+        let mut saved = Vec::new();
+        again.simulation().game().save(&mut saved);
+        assert_eq!(saved, scorched);
+
         tap(&mut r, Button::Digit3);
         // The name is before the last byte, `filled`.
         let mut state = state_of(&r);

@@ -97,7 +97,12 @@ fn position(n: usize) -> ChunkPos {
 fn save_of(count: usize, chunk: &Chunk, registry: &BlockRegistry) -> Save {
     let mut save = Save::new();
     for n in 0..count {
-        save.set_chunk(TerrainId::WRITTEN, position(n), Some(chunk), registry);
+        save.set_chunk(
+            TerrainId::WRITTEN,
+            position(n),
+            Some(chunk.content()),
+            registry,
+        );
     }
     save
 }
@@ -114,7 +119,7 @@ fn one_chunk(c: &mut Criterion) {
                 save.set_chunk(
                     TerrainId::WRITTEN,
                     position(0),
-                    Some(black_box(&chunk)),
+                    Some(black_box(&chunk).content()),
                     &registry,
                 );
             });
@@ -134,7 +139,12 @@ fn many_chunks(c: &mut Criterion) {
             Save::new,
             |mut save| {
                 for n in 0..100 {
-                    save.set_chunk(TerrainId::WRITTEN, position(n), Some(&chunk), &registry);
+                    save.set_chunk(
+                        TerrainId::WRITTEN,
+                        position(n),
+                        Some(chunk.content()),
+                        &registry,
+                    );
                 }
                 let files = save.take_changes();
                 (save, files)
