@@ -24,7 +24,9 @@ use hive::{
     Benchmark, ChunkDrawing, Config, FrustumCulling, GameStatus, ModuleGame, Options, SaveName,
     SaveNameError, SaveStatus, Screenshot, TickRate, Values, Wireframe,
 };
-use sandbox_game::{Flight, HOLD_TICKS, Opening, Recording, Sandbox, WorldKind, create, options};
+use sandbox_game::{Flight, HOLD_TICKS, Opening, Recording, WorldKind, create, options};
+
+use crate::view;
 
 /// The sandbox's name among the games that store saves.
 const GAME: &str = "sandbox";
@@ -316,8 +318,9 @@ impl Scene {
         options(self.world(), opening)
     }
 
-    /// The game the scene runs, linked into the program.
-    fn game(self) -> Sandbox {
+    /// The game the scene runs, linked into the program, with no view.
+    #[cfg(test)]
+    fn game(self) -> sandbox_game::Sandbox {
         create(&self.options())
     }
 
@@ -474,8 +477,17 @@ fn report_heading(
     format!("flight: {flight}{off}{mesher}{panel}{set}")
 }
 
+/// `options` with the game's option `view`, if one was given.
+fn viewed(options: Options, view: Option<&str>) -> Options {
+    match view {
+        Some(view) => options.with("view", view),
+        None => options,
+    }
+}
+
 /// The name of the picture of `scene`: `-hosted` for the game as a module, and
-/// `-changed` with values, so that it is never taken for the plain scene.
+/// `-changed` with values or a view, so that it is never taken for the plain
+/// scene.
 fn screenshot_file(scene: Scene, hosted: bool, changed: bool) -> String {
     let hosted = if hosted { "-hosted" } else { "" };
     let changed = if changed { "-changed" } else { "" };
@@ -527,10 +539,14 @@ enum Command {
     Record(PathBuf),
 }
 
-/// Reads the command line: the command ([`parse_without_values`]) and the
-/// values of `--set <values>`, none without it, which the window,
-/// `--screenshot` and `--benchmark` take, in any place and at most once.
-fn parse_command(args: impl IntoIterator<Item = String>) -> Result<(Command, Values), UsageError> {
+/// Reads the command line: the command ([`parse_without_options`]), the values
+/// of `--set <values>`, none without it, and the text of `--view <view>`. The
+/// window, `--screenshot` and `--benchmark` take `--set`; the window and
+/// `--screenshot`, but not of `editing`, take `--view`. Each goes in any place
+/// and at most once.
+fn parse_command(
+    args: impl IntoIterator<Item = String>,
+) -> Result<(Command, Values, Option<String>), UsageError> {
     let mut args: Vec<String> = args.into_iter().collect();
     // Before the rest, whose words then stand where they always did.
     let values = take_option(&mut args, "--set", "values, as `name=value,...`")?
@@ -539,19 +555,39 @@ fn parse_command(args: impl IntoIterator<Item = String>) -> Result<(Command, Val
                 .map_err(|error| UsageError(format!("--set: {error}")))
         })
         .transpose()?;
-    let command = parse_without_values(args)?;
+    let view = take_option(&mut args, "--view", "a view, as `x,y,z,yaw,pitch`")?;
+    if let Some(view) = &view {
+        view::check(view).map_err(|message| UsageError(format!("--view: {message}")))?;
+    }
+    let command = parse_without_options(args)?;
     if values.is_some() && matches!(command, Command::Record(_)) {
         return Err(UsageError("--record takes no `--set`".to_owned()));
     }
-    Ok((command, values.unwrap_or_default()))
+    if view.is_some() {
+        let refused = match command {
+            Command::Record(_) => Some("--record takes no `--view`"),
+            Command::Benchmark { .. } => {
+                Some("--benchmark takes no `--view`: its flight moves the camera")
+            }
+            Command::Screenshot {
+                scene: Scene::Editing,
+                ..
+            } => Some("the scene `editing` takes no `--view`: its script moves the camera"),
+            Command::Run(..) | Command::Screenshot { .. } => None,
+        };
+        if let Some(refused) = refused {
+            return Err(UsageError(refused.to_owned()));
+        }
+    }
+    Ok((command, values.unwrap_or_default(), view))
 }
 
-/// Reads what is left without `--set`: `--tick-rate <hz>`, `--world <name>` and
+/// Reads what is left without `--set` and `--view`: `--tick-rate <hz>`, `--world <name>` and
 /// `--save <name>` or `--no-save` for the window, or one of
 /// `--screenshot <scene> [--hosted]`,
 /// `--benchmark [vertical | blasts] [--no-culling] [--mesher culling] [--panel]`
 /// and `--record <file>` alone.
-fn parse_without_values(args: Vec<String>) -> Result<Command, UsageError> {
+fn parse_without_options(args: Vec<String>) -> Result<Command, UsageError> {
     if !args.iter().any(|arg| arg == "--screenshot") {
         if args.iter().any(|arg| arg == "--benchmark") {
             let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -592,8 +628,8 @@ fn parse_without_values(args: Vec<String>) -> Result<Command, UsageError> {
             Scene::names()
         ))),
         _ => Err(UsageError(
-            "--screenshot takes only a scene, `--hosted` after it, `--set <values>` and \
-             no other argument"
+            "--screenshot takes only a scene, `--hosted` after it, `--set <values>`, \
+             `--view <view>` and no other argument"
                 .to_owned(),
         )),
     }
@@ -649,21 +685,27 @@ fn parse_benchmark(words: &[&str]) -> Result<Command, UsageError> {
     })
 }
 
-/// Renders `scene` with `values` set and writes it to
+/// Renders `scene` with `values` set, from `view` if given, and writes it to
 /// `<screenshot_dir()>/<screenshot_file()>`: `<scene>.png`, with `hosted`
-/// `<scene>-hosted.png`, so that the two can be compared, and with values
-/// `-changed` after either, returning the path.
-fn take_screenshot(scene: Scene, hosted: bool, values: Values) -> Result<PathBuf, Box<dyn Error>> {
-    let changed = values != Values::default();
+/// `<scene>-hosted.png`, so that the two can be compared, and with values or a
+/// view `-changed` after either, returning the path.
+fn take_screenshot(
+    scene: Scene,
+    hosted: bool,
+    values: Values,
+    view: Option<&str>,
+) -> Result<PathBuf, Box<dyn Error>> {
+    let changed = values != Values::default() || view.is_some();
+    let options = viewed(scene.options(), view);
     let spec = Screenshot {
         values,
         ..scene.spec()
     };
     let image = if hosted {
-        let game = ModuleGame::new(&rebuild::module()?, scene.options())?;
+        let game = ModuleGame::new(&rebuild::module()?, options)?;
         hive::screenshot(game, &spec)?
     } else {
-        hive::screenshot(scene.game(), &spec)?
+        hive::screenshot(create(&options), &spec)?
     };
     let png = image.to_png()?;
     let dir = screenshot_dir();
@@ -733,14 +775,15 @@ fn record(path: &Path) -> Result<(), Box<dyn Error>> {
 ///
 /// A wrong command line, and what running the command fails with.
 pub(crate) fn run() -> Result<(), Box<dyn Error>> {
-    let (command, values) = parse_command(std::env::args().skip(1))?;
+    let (command, values, view) = parse_command(std::env::args().skip(1))?;
     match command {
         Command::Run(tick_rate, world, save) => {
             let config = Config {
                 values,
                 ..window(tick_rate, save)
             };
-            play(&options(world, Opening::Window), config)?;
+            let options = viewed(options(world, Opening::Window), view.as_deref());
+            play(&options, config)?;
         }
         Command::Benchmark {
             route,
@@ -760,7 +803,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         }
         Command::Record(path) => record(&path)?,
         Command::Screenshot { scene, hosted } => {
-            let path = take_screenshot(scene, hosted, values)?;
+            let path = take_screenshot(scene, hosted, values, view.as_deref())?;
             // The result of the command, on stdout for whoever runs it (an
             // agent opens this file); `println!` is linted against.
             writeln!(std::io::stdout(), "{}", path.display())?;
@@ -1525,7 +1568,7 @@ pub(crate) mod tests {
                 let mut with = line.to_vec();
                 with.splice(place..place, ["--set", given]);
                 let got = parse_command(args(&with)).unwrap();
-                assert_eq!(got, (without.0.clone(), values(given)), "{with:?}");
+                assert_eq!(got, (without.0.clone(), values(given), None), "{with:?}");
             }
         }
     }
@@ -1551,6 +1594,80 @@ pub(crate) mod tests {
             (
                 &["--set", "a=1", "--record", "a.flight"],
                 "--record takes no `--set`",
+            ),
+        ] {
+            let message = parse_command(args(line)).unwrap_err().to_string();
+            assert!(message.contains(want), "{line:?}: {message}");
+        }
+    }
+
+    /// `--view` is taken out of any place of the window's and a screenshot's
+    /// line, beside `--set` or not, and its text goes to the game's option.
+    #[test]
+    fn view_goes_in_any_place_of_each_command_that_takes_it() {
+        let view = "12.5,40,-3,1.57,-0.3";
+        for line in [
+            &["--world", "shapes", "--save", "a", "--tick-rate", "2"][..],
+            &[],
+            &["--screenshot", "terrain"],
+            &["--screenshot", "collision", "--hosted"],
+        ] {
+            let without = parse_command(args(line)).unwrap();
+            assert_eq!(without.2, None, "{line:?}");
+            for place in 0..=line.len() {
+                let mut with = line.to_vec();
+                with.splice(place..place, ["--view", view]);
+                let got = parse_command(args(&with)).unwrap();
+                let want = (without.0.clone(), Values::default(), Some(view.to_owned()));
+                assert_eq!(got, want, "{with:?}");
+                with.extend(["--set", "a=1"]);
+                let got = parse_command(args(&with)).unwrap();
+                let want = (without.0.clone(), values("a=1"), Some(view.to_owned()));
+                assert_eq!(got, want, "{with:?}");
+            }
+        }
+        // A negative first number is no flag.
+        let got = parse_command(args(&["--view", "-1,2,3,0,0"])).unwrap();
+        assert_eq!(got.2.as_deref(), Some("-1,2,3,0,0"));
+        assert_eq!(
+            viewed(Scene::Terrain.options(), Some(view)),
+            Scene::Terrain.options().with("view", view)
+        );
+        assert_eq!(
+            viewed(Scene::Terrain.options(), None),
+            Scene::Terrain.options()
+        );
+    }
+
+    #[test]
+    fn what_view_refuses() {
+        let view = "0,0,0,0,0";
+        for (line, want) in [
+            (&["--view"][..], "--view expects a view"),
+            (&["--view", "--no-save"], "--view expects a view"),
+            (&["--view", view, "--view", view], "--view is given twice"),
+            (&["--view", ""], "--view: \"\" is no view"),
+            (&["--view", "1,2,3"], "--view: \"1,2,3\" is no view"),
+            (
+                &["--screenshot", "chunk", "--view", "0,0,0,0,2"],
+                "--view: \"0,0,0,0,2\" is no view",
+            ),
+            (
+                &["--screenshot", "editing", "--view", view],
+                "the scene `editing` takes no `--view`",
+            ),
+            (
+                &["--view", view, "--screenshot", "editing", "--hosted"],
+                "the scene `editing` takes no `--view`",
+            ),
+            (&["--benchmark", "--view", view], "--benchmark takes no"),
+            (
+                &["--view", view, "--benchmark", "vertical"],
+                "--benchmark takes no",
+            ),
+            (
+                &["--record", "a.flight", "--view", view],
+                "--record takes no `--view`",
             ),
         ] {
             let message = parse_command(args(line)).unwrap_err().to_string();

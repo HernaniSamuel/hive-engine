@@ -161,6 +161,19 @@ sliders are saved with them. `--no-save` keeps the save as it was.
 written to `<scene>-changed.png` (`<scene>-hosted-changed.png` with `--hosted`),
 and a report's first line ends in `, set <values>`.
 
+`--view <x,y,z,yaw,pitch>` puts the camera there to start with, flying: its
+position in blocks, then its heading (positive turns left) and its elevation
+(positive looks up) in radians. It goes over what a save restored, and a body
+stays where it was. A view that is not five finite numbers, that is more than a
+million blocks from the origin in a coordinate, or whose pitch is beyond a
+quarter turn ends the program with a message; a pitch beyond 89 degrees is
+brought to it. The window and `--screenshot` take it, though not the scene
+`editing`, whose script moves the camera; `--benchmark` and `--record` do not.
+
+```sh
+cargo run -p sandbox -- --no-save --view 12.5,80,-3,1.57,-0.3
+```
+
 On desktop the game's own code runs as a WebAssembly module, which `cargo run`
 builds before it opens the window. Save a file of `examples/sandbox-game/`
 (`src/`, `assets/` or `Cargo.toml`) while the game is open, and in a few seconds
@@ -184,7 +197,8 @@ minute long and repeating, and stops it, leaving the camera where it is, and
 you flying. While
 it plays, the movement keys and the mouse do nothing, and there is no editing,
 outline, crosshair or cube. These are desktop
-only, each alone on the command line but for `--set`, which `--record` refuses:
+only, each alone on the command line but for `--set`, which `--record` refuses
+(it and `--benchmark` refuse `--view`):
 
 ```sh
 cargo run --release -p sandbox -- --benchmark             # fly it, print the frame times
@@ -235,6 +249,8 @@ nothing percent-decoded: type the values as they are (a browser leaves their
 `%`, `:`, `,` and `=` alone). Without `benchmark` the page plays over its save,
 so the game's sliders set this way are saved.
 
+`?view=<x,y,z,yaw,pitch>` is desktop's `--view`, without `benchmark` only.
+
 `scripts/web-benchmark.mjs` does that without a window, to compare numbers: it
 serves the page that `trunk build` made, opens it in an installed Chromium
 browser (Brave, Chrome or Edge, or the program that `BROWSER` names) with a
@@ -251,6 +267,7 @@ node scripts/web-benchmark.mjs benchmark              # as is
 node scripts/web-benchmark.mjs benchmark blasts       # blowing holes
 node scripts/web-benchmark.mjs benchmark panel        # with the debug panel shown
 node scripts/web-benchmark.mjs benchmark set=render.textures=off  # with values set
+node scripts/web-benchmark.mjs --picture page.png view=12.5,80,-3,1.57,-0.3  # from there
 node scripts/web-benchmark.mjs benchmark --slowed 4   # the page's thread 4 times slower
 node scripts/web-benchmark.mjs benchmark heavy        # view distance 16, 8 octaves
 node scripts/web-benchmark.mjs benchmark heavy --slowed 4
@@ -259,7 +276,7 @@ node scripts/web-benchmark.mjs --picture page.png     # the page after 10 s, wit
 
 The words after the script are those of the address (`benchmark`, `blasts`, `heavy`,
 `panel`, `ticks=<n>`, `workers=0`, which keeps every job on the page's thread,
-and `set=<values>`).
+`set=<values>` and `view=<view>`).
 `--slowed <n>` is the browser's throttling of the page's thread,
 `--forbid-workers` serves the page with `Content-Security-Policy: worker-src
 'none'`, and `--picture <file>` takes the page as it is 10 s after it opens,

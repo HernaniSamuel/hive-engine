@@ -260,7 +260,7 @@ Dependencies:
   - CLAUDE.md no longer says that `--screenshot` is alone on the line.
 
 ## 3. feat(sandbox): start from a given view
-- Status: todo
+- Status: done
 - Changes: `sandbox-game` (`lib.rs`, `saving.rs`), `desktop.rs`, `page.rs`, `web-benchmark.mjs`,
   README, CLAUDE.md.
 - Tests: the camera after the first tick is the one given, its position bit for bit and its angles
@@ -268,6 +268,31 @@ Dependencies:
   hosted, and over a restored save;
   a reload after moving away leaves it there; the body of `collision` still moves; each wrong view is
   refused; `editing`, `--benchmark` and `--record` refuse the argument.
+- Decisions:
+  - The game keeps the view as a `flight::Pose` in `Sandbox::view`; `take_view`
+    applies it at the end of `create` (for the frames before the first tick)
+    and at the start of tick 0, before the terrain is asked for around the
+    camera. It sets `previous_position` too, so the cut is not interpolated.
+  - The game reads the text itself (`view_of`) and ignores one that is not five
+    finite numbers, as it does its other options; only the launcher refuses. It
+    clamps the pitch to `MAX_PITCH` and leaves the yaw, which the first turn of
+    a tick wraps into one turn.
+  - The launcher's check is `view::check`, a new `examples/sandbox/src/view.rs`
+    shared by `desktop.rs` and `page.rs`: the page does not link the game. The
+    limits are inclusive; nothing is trimmed, as in `--set`.
+  - `parse_command` returns the view's text beside the values; the text goes to
+    the game as typed. The old `parse_without_values` is
+    `parse_without_options`. `Scene::game` is now only the tests'.
+  - `--benchmark` and `--record` refuse `--view` after the line is read, as
+    `--record` does `--set`. A page with `benchmark` does not read `view`, so it
+    does not check it either.
+  - `Asked::Play` carries the game's options beside the `Config`.
+  - Hosted cases and the reload are one test in `hosted_tests.rs`, since only
+    the launcher's tests have the built module; the linked ones are in
+    `sandbox-game` (`lib.rs`, `saving.rs`).
+  - Checked by hand: `--screenshot terrain --set ... --view ...` twice, linked
+    and `--hosted`, gave four equal files; the built page took `view=` through
+    `web-benchmark.mjs --picture` in a Chromium browser.
 
 ## 4. fix(hive): offer only the drawings a world can draw
 - Status: todo

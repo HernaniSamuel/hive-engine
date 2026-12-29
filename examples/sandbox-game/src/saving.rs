@@ -229,9 +229,9 @@ mod tests {
     };
 
     use super::*;
-    use crate::WorldKind;
     use crate::terrain::tests::id_of;
-    use crate::tests::{camera_of, fly};
+    use crate::tests::{VIEW, assert_views, camera_of, fly, viewing};
+    use crate::{Opening, WorldKind};
 
     const HZ: u32 = 30;
 
@@ -462,6 +462,36 @@ mod tests {
         let game = again.simulation().game();
         assert_eq!(game.body, r.simulation().game().body);
         assert_eq!(game.position, r.simulation().game().position);
+    }
+
+    /// The view given goes over the camera and the way of moving that a save
+    /// restored, on the first tick after it; the body stays as saved.
+    #[test]
+    fn a_view_goes_over_what_a_save_restored() {
+        for world in WorldKind::ALL {
+            // The terrain still waits to land, the rooms walk.
+            let game = Sandbox::in_window(world);
+            let mut r = Runner::new(game, TickRate::new(HZ).unwrap()).unwrap();
+            r.step();
+            let mut files = Files::new();
+            store(&mut r, &mut files);
+            let mut again = open(viewing(world, Opening::Window, VIEW), HZ, &files);
+            again.step();
+            assert_views(camera_of(&again, 0.0, Vec2::ZERO), VIEW, -0.3);
+            let game = again.simulation().game();
+            assert_eq!(game.mode, Mode::Flying, "{world:?}");
+            assert_eq!(game.body, r.simulation().game().body, "{world:?}");
+        }
+        // A body left far from its world's start.
+        let mut r = walking(HZ);
+        r.step();
+        let mut files = Files::new();
+        store(&mut r, &mut files);
+        let game = viewing(WorldKind::Shapes, Opening::Window, VIEW);
+        let mut again = open(game, HZ, &files);
+        again.step();
+        assert_views(camera_of(&again, 1.0, Vec2::ZERO), VIEW, -0.3);
+        assert_eq!(again.simulation().game().body, r.simulation().game().body);
     }
 
     /// The shapes are written by a new game only: what was broken out of them

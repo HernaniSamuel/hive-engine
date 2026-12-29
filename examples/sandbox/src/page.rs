@@ -18,6 +18,9 @@
 //! as the address has it, with nothing percent-decoded: a browser leaves the
 //! `%`, `:`, `,` and `=` of a query as typed, so `set=audio.volume=25%` arrives
 //! whole, and an address that encodes them is refused.
+//!
+//! `view=<x,y,z,yaw,pitch>` is desktop's `--view`, read the same way, and only
+//! without `benchmark`, whose flight moves the camera.
 
 use std::time::Duration;
 
@@ -25,6 +28,8 @@ use hive::{
     Benchmark, ChunkDrawing, Config, FrustumCulling, Options, RunError, SaveName, Served, TickRate,
     Values,
 };
+
+use crate::view;
 
 /// The module's file beside the page, as `build-module.mjs` writes it.
 const MODULE: &str = "sandbox_game.wasm";
@@ -61,16 +66,17 @@ struct Measured {
 enum Asked {
     /// To be measured (`benchmark`).
     Measure(Box<Measured>),
-    /// To be played, as this says.
-    Play(Config),
+    /// To be played: the game these options ask for, as this says.
+    Play(Options, Config),
 }
 
 /// The run that the words of the address ask for, which `word` reads, with the
-/// values of `set`.
+/// values of `set` and, if played, from the `view`.
 ///
 /// # Errors
 ///
-/// The message for a `set` whose text is no list of values.
+/// The message for a `set` whose text is no list of values, or for a `view`
+/// that is none.
 fn asked(word: impl Fn(&str) -> Option<String>) -> Result<Asked, String> {
     let values = match word("set") {
         Some(text) => text
@@ -78,13 +84,16 @@ fn asked(word: impl Fn(&str) -> Option<String>) -> Result<Asked, String> {
             .map_err(|error| format!("set: {error}"))?,
         None => Values::default(),
     };
-    Ok(match measured(word) {
-        Some(mut measured) => {
-            measured.benchmark.values = values;
-            Asked::Measure(Box::new(measured))
-        }
-        None => Asked::Play(config(values)),
-    })
+    if let Some(mut measured) = measured(&word) {
+        measured.benchmark.values = values;
+        return Ok(Asked::Measure(Box::new(measured)));
+    }
+    let mut played = options();
+    if let Some(text) = word("view") {
+        view::check(&text).map_err(|message| format!("view: {message}"))?;
+        played = played.with("view", &text);
+    }
+    Ok(Asked::Play(played, config(values)))
 }
 
 /// The measured run that the words of the address ask for, which `word` reads;
@@ -144,8 +153,8 @@ fn config(values: Values) -> Config {
 ///
 /// # Errors
 ///
-/// A [`RunError::Value`] for a `set` that is no list of values, shown in the
-/// page; else those of [`hive::run_served`] and [`hive::benchmark_served`];
+/// A [`RunError::Value`] for a `set` that is no list of values or a `view` that
+/// is none, shown in the page; else those of [`hive::run_served`] and [`hive::benchmark_served`];
 /// later failures are shown in the page.
 pub(crate) fn run() -> Result<(), RunError> {
     let served = Served {
@@ -160,7 +169,7 @@ pub(crate) fn run() -> Result<(), RunError> {
         Asked::Measure(measured) => {
             hive::benchmark_served(served, measured.options, &measured.benchmark)
         }
-        Asked::Play(config) => hive::run_served(served, options(), config),
+        Asked::Play(options, config) => hive::run_served(served, options, config),
     }
 }
 
@@ -234,7 +243,7 @@ mod tests {
     fn set(words: &[(&str, &str)]) -> Values {
         match asked(address(words)).expect("the address is well formed") {
             Asked::Measure(measured) => measured.benchmark.values,
-            Asked::Play(config) => config.values,
+            Asked::Play(_, config) => config.values,
         }
     }
 
@@ -251,7 +260,8 @@ mod tests {
         let played = asked(address(&[("set", text)])).unwrap();
         assert!(matches!(
             played,
-            Asked::Play(played) if played == config(values)
+            Asked::Play(options_given, played)
+                if options_given == options() && played == config(values)
         ));
     }
 
@@ -271,6 +281,46 @@ mod tests {
                     "{words:?}: {message}"
                 );
             }
+        }
+    }
+
+    /// The game's options of the played run the address asks for.
+    fn played(words: &[(&str, &str)]) -> Options {
+        match asked(address(words)).expect("the address is well formed") {
+            Asked::Play(options, _) => options,
+            Asked::Measure(_) => panic!("{words:?} asks for a measured run"),
+        }
+    }
+
+    #[test]
+    fn view_is_read_only_without_benchmark() {
+        let text = "12.5,40,-3,1.57,-0.3";
+        assert_eq!(played(&[("view", text)]), options().with("view", text));
+        assert_eq!(played(&[]), options());
+        // A measured run flies: no view goes to it, and none is checked.
+        for view in [text, "nonsense"] {
+            let asked = asked(address(&[("benchmark", ""), ("view", view)]));
+            let Ok(Asked::Measure(measured)) = asked else {
+                panic!("{view:?} asks for no measured run");
+            };
+            assert_eq!(
+                measured.options,
+                measured_at(&[("benchmark", "")]).options,
+                "{view:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_view_that_is_none_is_refused_and_named() {
+        for text in ["", "1,2,3", "0,0,0,0,2"] {
+            let Err(message) = asked(address(&[("view", text)])) else {
+                panic!("{text:?} was taken");
+            };
+            assert!(
+                message.starts_with("view: ") && message.contains(&format!("{text:?}")),
+                "{message}"
+            );
         }
     }
 

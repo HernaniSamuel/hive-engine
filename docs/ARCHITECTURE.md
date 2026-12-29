@@ -533,7 +533,10 @@ wrong name or value, or the microphone, ends the run (`RunError::Value`,
 `ScreenshotError::Value`) before any window. The sandbox takes the list from
 `--set` on desktop (the window, `--screenshot`, whose file then ends in
 `-changed`, and `--benchmark`) and from the word `set` of a page's address, read
-as written, with nothing percent-decoded.
+as written, with nothing percent-decoded. `--view <x,y,z,yaw,pitch>`, and the
+page's word `view` without `benchmark`, are the sandbox's own: its launcher
+refuses a wrong one and hands the text to the game as its option `view`
+(`examples/sandbox/src/view.rs`), so the engine knows nothing of it.
 
 With `collision boxes` on (the panel's `physics` settings group,
 `PhysicsSettings`, the app's like `chunks`; off by default, ADR 0026) the
@@ -1362,6 +1365,8 @@ run their tests under Miri.
   the player is and how it looks, the body, the hue, the pause, the
   interpolation, the chosen block and whether the shapes or the rooms were
   written).
+  With the option `view` the camera starts there, flying, after the opening and
+  again on tick 0, over what a save restored.
   `flight.rs` plays, records and reads camera flights;
   the one in `assets/flights/default.flight` is what F plays and `--benchmark`
   flies, the engine's frame-time benchmark, and `--benchmark vertical` flies
