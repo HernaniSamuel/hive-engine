@@ -33,7 +33,7 @@ use hive_render::{FrustumCulling, RenderSettings};
 use super::drawing::ChunkSettings;
 use super::jobs::JobSettings;
 use super::panel::{CHUNKS_WAITING, FRAME, FRAME_WORK, JOBS_IN_FLIGHT, JOBS_MESSAGES};
-use super::{ChunkDrawing, Config, Mode, RunError, fatal, start};
+use super::{ChunkDrawing, Config, Mode, RunError, Values, fatal, start};
 use crate::{Game, Tick, TickRate};
 
 /// How many of the slowest frames a report lists.
@@ -78,6 +78,9 @@ pub struct Benchmark {
     /// keyboard and the mouse do not reach it, so it is laid out and drawn as
     /// it opens.
     pub panel: bool,
+    /// Values to set before the first tick ([`Values`]), over what the fields
+    /// above set.
+    pub values: Values,
 }
 
 /// The frame times of a [`benchmark`], counted after its skipped ticks, and
@@ -652,6 +655,7 @@ pub(super) fn config(benchmark: &Benchmark) -> Config {
         tick_rate: benchmark.tick_rate,
         hot_reload: false,
         save: None,
+        values: benchmark.values.clone(),
     }
 }
 
@@ -708,6 +712,7 @@ mod tests {
             chunk_drawing: ChunkDrawing::default(),
             workers: true,
             panel: false,
+            values: Values::default(),
         }
     }
 

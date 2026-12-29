@@ -13,6 +13,7 @@ use hive_render::egui::{self, RichText};
 
 use super::super::drawing::{ChunkSettings, MAX_DEBUG_DRAWING_CHUNKS};
 use super::super::saving::{SaveSettings, SaveStatus};
+use super::super::values::{BUDGET_MAX_MS, budget_label};
 use super::{PanelData, SAVE_ERROR, SavePanel};
 use crate::ParamDef;
 
@@ -186,11 +187,6 @@ fn save_group(ui: &mut egui::Ui, save: &mut SavePanel<'_, '_>, search: &Search) 
     }
 }
 
-/// The text of a budget's field.
-fn budget_label(metric: Metric) -> String {
-    format!("{} budget", metric.name())
-}
-
 /// The text of a slider, with the mark of a value that no longer follows the
 /// game.
 fn slider_text(slider: &Slider) -> Cow<'static, str> {
@@ -305,7 +301,7 @@ impl SettingsVisitor for PanelVisitor<'_> {
                     .speed(0.05)
                     // The range limits what a drag can reach; a budget set
                     // above it in code stays as it is until the user edits it.
-                    .range(0.0..=1000.0)
+                    .range(0.0..=f64::from(BUDGET_MAX_MS))
                     .clamp_existing_to_range(false)
                     .fixed_decimals(2)
                     .suffix(" ms"),

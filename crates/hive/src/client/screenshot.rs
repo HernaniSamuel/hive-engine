@@ -33,12 +33,14 @@ use super::debug::{
 };
 use super::drawing::{ChunkDrawing, ChunkSettings};
 use super::history::FrameSettings;
+use super::jobs::JobSettings;
 use super::modules::GameStatus;
 use super::panel::{PRESENT, RENDER, SIM, SavePanel};
 use super::saving::{SaveSettings, SaveStatus};
 use super::scene::scene_of;
 use super::textures;
 use super::tuning::Tuning;
+use super::values::Values;
 use crate::{Frame, GameFault, Program, Runner, SetupError, TickRate};
 use hive_jobs::Jobs;
 
@@ -110,6 +112,10 @@ pub struct Screenshot {
     /// what it is given; `None` leaves the group out. Without
     /// [`debug_panel`](Self::debug_panel) it shows nowhere.
     pub game_status: Option<GameStatus>,
+    /// Values to set before the first tick, by name ([`Values`]): over what
+    /// the fields above set. A setting a game may ask for is then held as one
+    /// moved by hand is.
+    pub values: Values,
 }
 
 /// A rendered picture: `width * height` pixels, RGBA, 8 bits per channel,
@@ -193,6 +199,8 @@ pub enum ScreenshotError {
     },
     /// This platform cannot take screenshots (the web): nothing was rendered.
     Unsupported,
+    /// A value of [`Screenshot::values`] cannot be set, and why, naming it.
+    Value(String),
 }
 
 impl fmt::Display for ScreenshotError {
@@ -209,6 +217,7 @@ impl fmt::Display for ScreenshotError {
                 "a {width}x{height} screenshot is not possible: each side must be 1 to {max}"
             ),
             Self::Unsupported => write!(f, "screenshots are not supported on the web"),
+            Self::Value(reason) => f.write_str(reason),
         }
     }
 }
@@ -220,7 +229,7 @@ impl Error for ScreenshotError {
             Self::Module(fault) => Some(fault),
             Self::Texture { error, .. } => Some(error),
             Self::Render(e) => Some(e),
-            Self::Size { .. } | Self::Unsupported => None,
+            Self::Size { .. } | Self::Unsupported | Self::Value(_) => None,
         }
     }
 }
@@ -273,6 +282,8 @@ impl From<RenderError> for ScreenshotError {
 /// [`ScreenshotError::Texture`] if a texture it declared cannot be used;
 /// [`ScreenshotError::Module`] if a hosted game's module fails, then or while
 /// it runs;
+/// [`ScreenshotError::Value`] if one of [`Screenshot::values`] cannot be set,
+/// before the GPU is asked for anything;
 /// [`ScreenshotError::Size`] for a zero side or one over the device's limit;
 /// [`ScreenshotError::Render`] when there is no adapter (not even a software
 /// one), the device is refused or lost, or the pixels cannot be read.
@@ -287,6 +298,15 @@ fn picture<P: Program>(game: P, spec: &Screenshot) -> Result<(Image, FrameTimer)
         return Err(ScreenshotError::Unsupported);
     }
     let (mut runner, textures) = start(game, spec)?;
+    let Given {
+        mut settings,
+        mut chunk_settings,
+        mut frame_settings,
+        mut physics_settings,
+        mut audio_settings,
+        mut save_settings,
+        mut tuning,
+    } = given(spec, &mut runner)?;
     // The device comes before the ticks, so a bad size fails at once.
     let mut offscreen =
         block_on(Offscreen::new(spec.width, spec.height)).ok_or(ScreenshotError::Unsupported)??;
@@ -295,10 +315,6 @@ fn picture<P: Program>(game: P, spec: &Screenshot) -> Result<(Image, FrameTimer)
     // table has real numbers.
     let mut metrics = Metrics::new();
     let mut timer = FrameTimer::new();
-    let mut chunk_settings = ChunkSettings::drawing(spec.chunk_drawing);
-    let mut physics_settings = PhysicsSettings {
-        collision_boxes: spec.collision_boxes,
-    };
     // The cache of a picture of everything meshes in the first render and not
     // in the later ones of a panel scene, so the panel's `mesh.chunks` has a
     // maximum of 1.
@@ -318,23 +334,18 @@ fn picture<P: Program>(game: P, spec: &Screenshot) -> Result<(Image, FrameTimer)
     }
 
     let mut panel = spec.debug_panel.then(|| DebugPanel::new(spec.tick_rate));
-    let mut settings = render_settings(spec);
     offscreen.apply_settings(&settings);
     offscreen.set_block_textures(&textures);
     let (width, height) = offscreen.size();
     let max_texture_side = offscreen.max_texture_side();
     let renders = if spec.debug_panel { PANEL_RENDERS } else { 1 };
     let mut frame = Frame::default();
-    let mut frame_settings = FrameSettings::default();
-    let mut save_settings = SaveSettings::default();
     let mut instances: Vec<CubeInstance> = Vec::new();
     let mut boxes: Vec<SceneBox> = Vec::new();
     // Never started, so no output is opened and no sound decoded: it is here
     // for the panel to show the group and the metrics the window has.
     let mut audio = Audio::new(Vec::new());
-    let mut audio_settings = AudioSettings::default();
-    // What the last tick asked for, as in the window. Nobody holds anything.
-    let mut tuning = Tuning::default();
+    // What the last tick asked for, as in the window.
     tuning.follow(runner.world());
     for render in 0..renders {
         timer.begin(&mut metrics, Instant::now());
@@ -399,6 +410,53 @@ fn picture<P: Program>(game: P, spec: &Screenshot) -> Result<(Image, FrameTimer)
         return Err(fault.clone().into());
     }
     Ok((read_image(&offscreen, spec)?, timer))
+}
+
+/// The engine's settings as a screenshot starts with them, and what of them is
+/// held.
+struct Given {
+    settings: RenderSettings,
+    chunk_settings: ChunkSettings,
+    frame_settings: FrameSettings,
+    physics_settings: PhysicsSettings,
+    audio_settings: AudioSettings,
+    save_settings: SaveSettings,
+    tuning: Tuning,
+}
+
+/// The settings `spec` states, with its [`values`](Screenshot::values) over
+/// them, and those values' parameters given to `runner` for its first tick.
+fn given<P: Program>(spec: &Screenshot, runner: &mut Runner<P>) -> Result<Given, ScreenshotError> {
+    let mut given = Given {
+        settings: render_settings(spec),
+        chunk_settings: ChunkSettings::drawing(spec.chunk_drawing),
+        frame_settings: FrameSettings::default(),
+        physics_settings: PhysicsSettings {
+            collision_boxes: spec.collision_boxes,
+        },
+        audio_settings: AudioSettings::default(),
+        save_settings: SaveSettings::default(),
+        // Nobody holds anything but what the values give.
+        tuning: Tuning::default(),
+    };
+    given
+        .tuning
+        .set(
+            &spec.values,
+            &mut [
+                &mut given.settings,
+                &mut given.chunk_settings,
+                &mut given.frame_settings,
+                &mut given.physics_settings,
+                &mut given.audio_settings,
+                // A desktop has no workers to switch, so this does nothing.
+                &mut JobSettings::default(),
+                &mut given.save_settings,
+            ],
+            runner,
+        )
+        .map_err(ScreenshotError::Value)?;
+    Ok(given)
 }
 
 /// Renders `scene` with what `panel` kept over it, if there is a panel.
@@ -637,6 +695,7 @@ mod tests {
             collision_boxes: false,
             save_status: None,
             game_status: None,
+            values: Values::default(),
         }
     }
 
@@ -765,6 +824,95 @@ mod tests {
         assert_eq!(image.pixel(0, 0), [0, 0, 255, 255]);
         let [r, g, b, _] = image.pixel(16, 16);
         assert!(r > 100 && g > 100 && b > 100, "{r} {g} {b}");
+    }
+
+    /// Clears to the red that its parameter `test:red` says.
+    #[derive(Default)]
+    struct Tinted {
+        id: Option<crate::ParamId>,
+        red: f32,
+    }
+
+    impl Game for Tinted {
+        fn init(&mut self, setup: &mut crate::Setup) -> Result<(), SetupError> {
+            self.id = Some(setup.param("test:red", 0.0..=1.0, 0.0)?);
+            Ok(())
+        }
+
+        fn tick(&mut self, input: &TickInput, _: &mut crate::World) {
+            let id = self.id.expect("init ran");
+            self.red = input.param(id).unwrap_or(self.red);
+        }
+
+        fn present(&self, _: &crate::PresentInput, frame: &mut Frame) {
+            frame.clear_color = Color {
+                r: self.red,
+                g: 0.0,
+                b: 0.0,
+            };
+        }
+    }
+
+    #[test]
+    fn a_value_given_is_in_the_picture_of_the_first_tick() {
+        for (values, red) in [("", 0), ("test:red=1", 255)] {
+            let spec = Screenshot {
+                values: values.parse().unwrap_or_default(),
+                ..spec(1, 30)
+            };
+            let image = shoot(Tinted::default(), &spec).unwrap();
+            assert_eq!(image.pixel(0, 0), [red, 0, 0, 255], "{values:?}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_value_ends_a_screenshot_with_its_name_before_the_gpu() {
+        // A size no device draws: the value is refused first.
+        let spec = Screenshot {
+            values: "test:red=2".parse().unwrap(),
+            width: 0,
+            ..spec(1, 30)
+        };
+        match shoot(Tinted::default(), &spec) {
+            Err(error @ ScreenshotError::Value(_)) => {
+                assert!(error.to_string().contains("test:red=2"), "{error}");
+            }
+            other => panic!("expected Value, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_value_given_is_in_the_settings_over_what_the_screenshot_states() {
+        let stated = Screenshot {
+            chunk_borders: false,
+            collision_boxes: false,
+            chunk_drawing: ChunkDrawing::GreedyMesh,
+            ..spec(1, 30)
+        };
+        let spec = Screenshot {
+            values: "render.chunk_borders=on,render.textures=off,chunks.drawing=naive,\
+                     frame.frame_budget=5,physics.collision_boxes=on,audio.echo_level=0.5,\
+                     save.interval=9"
+                .parse()
+                .unwrap(),
+            ..stated.clone()
+        };
+        let mut runner = Runner::new(Ticker::default(), spec.tick_rate).unwrap();
+        let plain = given(&stated, &mut runner).unwrap();
+        let mut given = given(&spec, &mut runner).unwrap();
+        assert!(given.settings.chunk_borders);
+        assert!(!given.settings.textures);
+        assert_eq!(given.chunk_settings.drawing, ChunkDrawing::NaiveMesh);
+        assert_ne!(given.frame_settings, plain.frame_settings);
+        assert!(given.physics_settings.collision_boxes);
+        assert_eq!(given.audio_settings.echo_level.to_bits(), 0.5_f32.to_bits());
+        assert_eq!(given.save_settings.interval.to_bits(), 9.0_f32.to_bits());
+        // A setting a game may ask for is held, so a render does not undo it.
+        given
+            .tuning
+            .settle(&mut [&mut given.audio_settings, &mut given.save_settings]);
+        assert_eq!(given.audio_settings.echo_level.to_bits(), 0.5_f32.to_bits());
+        assert_eq!(given.save_settings.interval.to_bits(), 9.0_f32.to_bits());
     }
 
     /// A screenshot of an 800x500 picture, with or without the panel: big

@@ -68,12 +68,12 @@ use super::history::FrameSettings;
 use super::jobs::JobSettings;
 use super::modules::Hosting;
 use super::panel::{JOBS, PRESENT, RENDER, ReloadFailures, SAVE, SIM, SavePanel};
-use super::saving::Saving;
+use super::saving::{SaveSettings, Saving};
 use super::scene::scene_of;
 use super::stats::FrameStats;
 use super::textures;
 use super::tuning::Tuning;
-use super::{RunError, SendEvent, UserEvent};
+use super::{RunError, SendEvent, UserEvent, Values};
 use crate::math::Vec2;
 use crate::{Frame, Program, Runner, TextureDef, TickRate};
 
@@ -413,6 +413,36 @@ impl<P: Program> App<P> {
     /// Makes the loop write `saving`, before the loop starts.
     pub(super) fn keep(&mut self, saving: Saving) {
         self.saving = Some(saving);
+    }
+
+    /// Sets `values` before the first tick, over what [`measure`](Self::measure)
+    /// set and over the parameters a save restored: call it after that and
+    /// [`keep`](Self::keep).
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with one of them ([`Tuning::set`]).
+    pub(super) fn set_values(&mut self, values: &Values) -> Result<(), String> {
+        // Without a save the interval is still a name, and does nothing.
+        let mut unsaved = SaveSettings::default();
+        let save = self
+            .saving
+            .as_mut()
+            .map_or(&mut unsaved, |saving| &mut saving.settings);
+        self.tuning.set(
+            values,
+            &mut [
+                &mut self.render_settings,
+                &mut self.chunk_settings,
+                &mut self.frame_settings,
+                &mut self.physics_settings,
+                &mut self.audio_settings,
+                // Also on desktop, where the panel does not show it.
+                &mut self.job_settings,
+                save,
+            ],
+            &mut self.runner,
+        )
     }
 
     /// Tells the sound and the save whether the game is in sight, after the
@@ -1301,6 +1331,7 @@ mod tests {
             chunk_drawing: ChunkDrawing::CullingMesh,
             workers: false,
             panel: false,
+            values: Values::default(),
         }
     }
 
@@ -1313,6 +1344,24 @@ mod tests {
         assert_eq!(app.render_settings.frustum_culling, FrustumCulling::Off);
         assert!(!app.render_settings.vsync);
         assert!(!app.job_settings.web_workers);
+    }
+
+    #[test]
+    fn a_value_given_is_set_over_what_the_benchmark_sets() {
+        let mut app = measured_app(&measured_spec());
+        let values = "render.frustum_culling=on,chunks.drawing=greedy,jobs.web_workers=on,\
+                      save.interval=9,audio.echo_level=0.5"
+            .parse()
+            .unwrap();
+        app.set_values(&values).unwrap();
+        // As the first frame does, after its ticks.
+        app.settle();
+        assert_eq!(app.render_settings.frustum_culling, FrustumCulling::On);
+        assert_eq!(app.chunk_settings, ChunkSettings::default());
+        assert!(app.job_settings.web_workers);
+        assert_eq!(app.audio_settings.echo_level.to_bits(), 0.5_f32.to_bits());
+        // What was not given is the benchmark's.
+        assert!(!app.render_settings.vsync);
     }
 
     #[test]

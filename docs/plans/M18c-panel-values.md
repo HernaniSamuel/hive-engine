@@ -181,13 +181,50 @@ Dependencies:
 - `web-sys`: feature `Clipboard`.
 
 ## 1. feat(hive): name every value and set it at the start
-- Status: todo
+- Status: done
 - Changes: `values.rs`, `tuning.rs`, `client.rs`, `app.rs`, `benchmark.rs`, `served.rs`,
   `screenshot.rs`; ARCHITECTURE.md.
 - Tests: the list of all names, each unique, and no option with a comma, `=` or space; every kind of
   value written and read gives the same bits; each error; a value given is in force on the first
   tick, a parameter over the save's; one a game asks for stays held while the game changes it; the
   microphone is refused.
+- Decisions:
+  - `Value` and `Kind` (what a field takes, with its range or options) and the
+    naming rule are in `values.rs`; only `Tuning::set` touches structs. `Value`
+    writes itself with `Display`, which only tests use until the copied text.
+  - No reading of states, no defaults and no `State` yet: nothing of step 1
+    calls them, and dead code fails the gate. Steps 5 to 7 add them.
+  - `Tuning::set` takes the groups as a slice, listed by each caller as
+    `settle`'s are: `App::set_values` and `screenshot`'s `given`. It puts no
+    group behind a `Layered`, and always includes `jobs` and `save` (a
+    temporary `SaveSettings` without a save).
+  - A parameter is looked up first; a name with `:` cannot be a field's. It is
+    written by `input_param`, so the first tick has it.
+  - The first wrong value returns; those before it are already written, which
+    does not matter since the run ends.
+  - `ValuesError` is `NoValue` (a part with no `=`, the empty text included),
+    `NoName` and `Twice`. `name=` parses and is refused when set, where what was
+    expected is known. `Values::default()` displays as the empty text, which
+    does not parse.
+  - A number is refused outside its range and if not finite; nothing is
+    trimmed. A budget is read as `digits[.digits]`, at most six decimals (a
+    nanosecond), by integers so that it does not move; its limit of 1000 ms is
+    the end of the panel's drag (`BUDGET_MAX_MS`, now shared with it).
+  - `budget_label` moved from `panel/settings.rs` to `values.rs`, since the name
+    follows the label drawn.
+  - `audio.microphone` is refused with `on` and `off` alike, with a message of
+    its own rather than "no value of that name".
+  - `launch` sets the values after `measure` and `keep`, before the event loop
+    is made, so a wrong one opens no window and a test without a display can
+    see it; the loop's proxy reaches the app through a `OnceCell`.
+  - `screenshot` builds its settings before the ticks and the GPU device, in a
+    new `given`, which also keeps `picture` under clippy's line limit.
+  - `served.rs` needed no change: a measured page's values come through
+    `benchmark::config`, and a played one's are in its `Config`.
+  - The sandbox's struct literals give `Values::default()`, so that it builds;
+    the arguments are step 2's.
+  - `Values` and `ValuesError` are exported by `hive`; `Values` has no public
+    accessor, since a launcher only parses and displays it.
 
 ## 2. feat(sandbox): take values from the command line and the address
 - Status: todo

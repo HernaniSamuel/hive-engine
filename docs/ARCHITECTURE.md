@@ -519,6 +519,19 @@ that have a `Setting` show the held value or the game's, and `Tuning::settle`
 writes them into the structs before the save and the sound read them, with the
 panel hidden too.
 
+**Values by name** (ADR 0047). Every value has one name: a parameter its own, a
+field `<group>.<label>`, as the panel draws it, without a unit
+(`audio.muffled_cutoff`, `frame.frame_budget`); no crate declares it.
+`hive::Values` is the list `name=value,...` (`client/values.rs`, which also
+reads and writes each kind of value), held as texts since parameters are known
+only after `init`. `Config::values`, `Benchmark::values` and
+`Screenshot::values` are written by `Tuning::set` before the first tick, over
+what the benchmark or the screenshot states and what a save restored: into the
+structs themselves, a setting with a `Setting` held, and parameters through
+`Runner::input_param`. Every struct is searched, shown on the panel or not. A
+wrong name or value, or the microphone, ends the run (`RunError::Value`,
+`ScreenshotError::Value`) before any window.
+
 With `collision boxes` on (the panel's `physics` settings group,
 `PhysicsSettings`, the app's like `chunks`; off by default, ADR 0026) the
 client also outlines, in the scene (what is in front hides them), each box
@@ -1237,7 +1250,8 @@ run their tests under Miri.
 - `crates/hive/src/client/saving.rs`: the window's save, from opening it to
   the last write; when it is written, and what the panel says of it.
 - `crates/hive/src/client/tuning.rs`: how what a game asks of the engine's
-  settings, and what the player holds, reach the crates' settings structs.
+  settings, and what the player holds, reach the crates' settings structs, and
+  how a value given by name does; `values.rs` beside it is the text of values.
 - The debug panel (`crates/hive/src/client/panel.rs`, run by `debug.rs`): what
   the window and `hive::screenshot` show of `hive_diagnostics::Metrics`, the
   crates' settings and the game's parameters. The rows of the metrics and their

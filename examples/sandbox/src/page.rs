@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use hive::{
     Benchmark, ChunkDrawing, Config, FrustumCulling, Options, RunError, SaveName, Served, TickRate,
+    Values,
 };
 
 /// The module's file beside the page, as `build-module.mjs` writes it.
@@ -80,6 +81,7 @@ fn measured(word: impl Fn(&str) -> Option<String>) -> Option<Measured> {
         chunk_drawing: ChunkDrawing::default(),
         workers: word("workers").as_deref() != Some("0"),
         panel: word("panel").is_some(),
+        values: Values::default(),
     };
     Some(Measured { options, benchmark })
 }

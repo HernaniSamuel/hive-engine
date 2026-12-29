@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use hive::{
     Benchmark, ChunkDrawing, Config, FrustumCulling, GameStatus, ModuleGame, Options, SaveName,
-    SaveNameError, SaveStatus, Screenshot, TickRate, Wireframe,
+    SaveNameError, SaveStatus, Screenshot, TickRate, Values, Wireframe,
 };
 use sandbox_game::{Flight, HOLD_TICKS, Opening, Recording, Sandbox, WorldKind, create, options};
 
@@ -375,6 +375,7 @@ impl Scene {
                 .then(|| SaveStatus::Failed(SAVE_FAILURE.to_owned())),
             game_status: (self == Self::Reload)
                 .then(|| GameStatus::Failed(rebuild::trimmed(BUILD_FAILURE))),
+            values: Values::default(),
         }
     }
 }
@@ -438,6 +439,7 @@ pub(crate) fn benchmark_of(
         chunk_drawing: drawing,
         workers: true,
         panel,
+        values: Values::default(),
     }
 }
 
