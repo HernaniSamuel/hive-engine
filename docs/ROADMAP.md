@@ -313,11 +313,16 @@ chosen:
   data the engine carries out or code that answers events; how an id, a chunk and
   a save hold a state, by name (ADR 0004), and whether palette-compressed storage
   comes first, since states multiply the ids; how an order (ADR 0045) names a
-  block in any of its states, or a tag; what is worked out from the place, such
-  as the tint of a biome, instead of stored; and what waits for a part of its
-  own, such as the contents of a chest. The behaviour of entities can follow the
-  same idea later. *You see:* set fire to a field and watch it spread, burn out
-  and grow green again where it is watered
+  block in any of its states, or a tag; an order that applies an event to a
+  region instead of writing a block, so that around a crater grass burns and wood
+  chars, each by its own rule, in one order; how the neighbours of a large edit
+  learn of it (water beside a new crater must flow), since an order tells the
+  game nothing of what it changed, and millions of blocks cannot be told one by
+  one; what is worked out from the place, such as the tint of a biome, instead of
+  stored; and what waits for a part of its own, such as the contents of a chest.
+  The behaviour of entities can follow the same idea later. *You see:* set fire
+  to a field and watch it spread, burn out and grow green again where it is
+  watered
 - Liquids: a block can be a liquid, which does not stop a body, which a game can
   tell a body is in (to swim, to float, to burn), and which flows when its bank
   is broken. The engine finds and moves what flows, in the tick and the same on
