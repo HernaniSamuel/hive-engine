@@ -138,7 +138,7 @@ and the writes that wait. `finish_streamed` goes on until no swap is left. `mesh
 time from the pass that starts a swap to the one that ends it, recorded in the latter.
 
 **The sandbox** (`editing.rs`). B gives two orders: a ball of the radius over all but air, of
-a new block `sandbox:scorched` (dark, no texture, declared last), then one of air, smaller by
+a new block `sandbox:scorched` (dark burnt earth, declared last), then one of air, smaller by
 `max(1, radius / 16)`. N gives one, unless the ball would reach the player. The sound
 (`blast.wav`, from `make-sounds.mjs`) is played at most 30 m away, towards the blast, since
 none is heard past 48. Neither key works while a flight plays, `blasts` apart.
@@ -288,7 +288,12 @@ Dependencies: none new (`criterion`, already in the workspace, for a bench in `h
     files) and counts as soft for the echo, or a walk in a crater would be silent.
   - It is saved by name as the chosen block (`saving.rs`), since the middle button can copy it
     and no key chooses it; the version of the bytes stays 1.
-  - Its color is sRGB (0.12, 0.09, 0.08), a brown nearly black, chosen by eye.
+  - It has a texture, `scorched.png`, instead of the plan's "dark, no texture": the owner tried
+    the sandbox, took the nearly black block for a defect and asked for one. Like the others it
+    is a 16x16 RGB PNG drawn by a seeded script that is not committed: wide patches of three
+    ashen browns, flecks of ash and three short cracks of char, repeating without a seam. Its
+    mean luma is some 40 % under dirt's. The color with textures off is its mean, sRGB
+    (0.26, 0.20, 0.17).
   - `blast.wav` is 0.7 s, the longest that stays under 64 KB at 44.1 kHz (ADR 0017): a 55 Hz
     thud, a low rumble and 14 grains of rubble. The other files are written byte for byte as
     before. The sound is declared by `Editing`, after the sounds of the blocks.

@@ -32,7 +32,7 @@
 //! textures, the PNGs in `assets/textures/` (ADR 0016): the same one on every
 //! face, except for grass, with a green top, a grass-over-dirt side and a dirt
 //! bottom. Each block also has a color of its own, shown when the panel's
-//! `textures` toggle is off. The game declares the five textures and the four
+//! `textures` toggle is off. The game declares the six textures and the five
 //! blocks in `init` (ADR 0012).
 //!
 //! - `terrain`, the default: hills of grass, dirt
@@ -264,8 +264,8 @@ struct Blocks {
     brick: BlockId,
     /// The terrain's surface; the shapes' sphere.
     grass: BlockId,
-    /// The burnt rim of a crater. It has no texture, and was declared after the
-    /// others so that their ids stayed.
+    /// The burnt rim of a crater. Declared after the others so that their ids
+    /// stayed.
     scorched: BlockId,
 }
 
@@ -277,9 +277,8 @@ const STONE_COLOR: (f32, f32, f32) = (0.55, 0.55, 0.58);
 const DIRT_COLOR: (f32, f32, f32) = (0.40, 0.26, 0.15);
 const BRICK_COLOR: (f32, f32, f32) = (0.70, 0.18, 0.18);
 const GRASS_COLOR: (f32, f32, f32) = (0.25, 0.65, 0.20);
-/// A dark brown, nearly black, so that the rim of a crater stands out from the
-/// soil.
-const SCORCHED_COLOR: (f32, f32, f32) = (0.12, 0.09, 0.08);
+/// The mean of its texture: a dark ashen brown, clearly darker than dirt.
+const SCORCHED_COLOR: (f32, f32, f32) = (0.26, 0.20, 0.17);
 
 impl Blocks {
     /// The flat color of `block`, linear; black for a block the game did not
@@ -786,33 +785,32 @@ impl Game for Sandbox {
             "sandbox:grass_side",
             "assets/textures/grass_side.png"
         ))?;
-        let mut block =
-            |name: &str, (r, g, b): (f32, f32, f32), textures: Option<BlockTextures>| {
-                setup.block(&BlockDef {
-                    name: name.to_owned(),
-                    color: Color::from_srgb(r, g, b),
-                    opaque: true,
-                    textures,
-                })
-            };
+        let scorched = setup.texture(&hive_api::texture!(
+            "sandbox:scorched",
+            "assets/textures/scorched.png"
+        ))?;
+        let mut block = |name: &str, (r, g, b): (f32, f32, f32), textures: BlockTextures| {
+            setup.block(&BlockDef {
+                name: name.to_owned(),
+                color: Color::from_srgb(r, g, b),
+                opaque: true,
+                textures: Some(textures),
+            })
+        };
         let blocks = Blocks {
-            stone: block(
-                "sandbox:stone",
-                STONE_COLOR,
-                Some(BlockTextures::all(stone)),
-            )?,
-            dirt: block("sandbox:dirt", DIRT_COLOR, Some(BlockTextures::all(dirt)))?,
-            brick: block(
-                "sandbox:brick",
-                BRICK_COLOR,
-                Some(BlockTextures::all(brick)),
-            )?,
+            stone: block("sandbox:stone", STONE_COLOR, BlockTextures::all(stone))?,
+            dirt: block("sandbox:dirt", DIRT_COLOR, BlockTextures::all(dirt))?,
+            brick: block("sandbox:brick", BRICK_COLOR, BlockTextures::all(brick))?,
             grass: block(
                 "sandbox:grass",
                 GRASS_COLOR,
-                Some(BlockTextures::column(grass_top, grass_side, dirt)),
+                BlockTextures::column(grass_top, grass_side, dirt),
             )?,
-            scorched: block("sandbox:scorched", SCORCHED_COLOR, None)?,
+            scorched: block(
+                "sandbox:scorched",
+                SCORCHED_COLOR,
+                BlockTextures::all(scorched),
+            )?,
         };
         self.blocks = Some(blocks);
         let materials = Materials::declare(setup, blocks)?;
@@ -1569,10 +1567,10 @@ mod tests {
         assert_near(body.position, Vec3::new(9.7, 5.0, 7.5));
     }
 
-    /// The five textures, in the order of their ids, are 16×16 PNGs, each with
+    /// The six textures, in the order of their ids, are 16×16 PNGs, each with
     /// the path of its file for hot reload in a debug build.
     #[test]
-    fn the_game_declares_five_textures() {
+    fn the_game_declares_six_textures() {
         let r = runner(30);
         let textures = r.simulation().textures();
         let names: Vec<&str> = textures.iter().map(|t| t.name.as_str()).collect();
@@ -1584,6 +1582,7 @@ mod tests {
                 "sandbox:brick",
                 "sandbox:grass_top",
                 "sandbox:grass_side",
+                "sandbox:scorched",
             ]
         );
         for texture in textures {
