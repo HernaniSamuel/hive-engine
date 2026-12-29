@@ -8,10 +8,15 @@
 //! The window shows the debug panel (ADR 0006): [`panel`] draws it from
 //! plain data, [`debug`] runs it, records the loop's metrics and routes input
 //! between the panel and the game, and [`app`] connects them to the window.
-//! The panel graphs the last frame times against a budget ([`history`]), and
-//! scrolls when it is taller than the window. For a streamed world a second
-//! window beside it maps the state of the chunks around the camera ([`map`]).
-//! The key left of `1` hides and shows both.
+//! The panel is two columns, the metrics at the left and the settings at the
+//! right, or the tabs of one window on a narrow screen. It lists a row per
+//! metric that stays in its place ([`readings`]), each with a small graph of its
+//! last frames, one of them large on top, and a frame picked there freezes the
+//! panel; the group `frame` holds the frame's budget ([`history`]). The rows
+//! and the groups of settings
+//! scroll inside their windows. For a streamed world a window of its own maps
+//! the state of the chunks around the camera ([`map`]).
+//! The key left of `1` hides and shows all of them.
 //!
 //! A left click outside the panel captures the mouse for mouse look and Escape
 //! releases it ([`capture`] holds the rules, [`app`] applies them).
@@ -81,6 +86,7 @@ mod jobs;
 mod map;
 mod modules;
 mod panel;
+mod readings;
 mod saving;
 mod scene;
 mod screenshot;

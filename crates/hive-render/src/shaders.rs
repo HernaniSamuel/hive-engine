@@ -380,6 +380,7 @@ mod tests {
                     primitives,
                     textures: &textures,
                     pixels_per_point,
+                    unchanged: false,
                 }),
                 &mut Metrics::new(),
             )

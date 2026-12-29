@@ -1,27 +1,44 @@
 //! The debug panel: what the window and the screenshot show, as a function of
 //! egui and plain data.
 //!
-//! [`show`] takes an `egui::Context` and a [`PanelData`] (the metrics, the
-//! last frame times, drawn as a graph with the frame budget as a line, the
-//! settings, the parameter definitions and their values, the tick rate, the
-//! tick and the shaders and textures that failed to reload) and draws one
-//! window in the top-left corner, which scrolls when it is taller than the
-//! screen. It owns nothing and reads no clock, so a test
-//! runs it on a fixed `RawInput` and reads back what it drew, and the window
-//! and [`screenshot`](super::screenshot) share it (ADR 0006). The loop's own
-//! metric names are here too, because the panel is their reader.
+//! [`show`] takes an `egui::Context`, what the panel remembers ([`PanelState`])
+//! and a [`PanelData`] (the metrics' rows, a group per first segment of the
+//! names ([`Readings`]), the map of a streamed world, the settings, the
+//! parameter definitions and their values, the tick rate, the tick and what
+//! failed to reload) and draws two windows of a fixed width: the metrics
+//! ([`metrics`]) at the left and the settings ([`settings`]) at the right. In
+//! each, what is on top stays and the rest scrolls under it: the rows under
+//! the large graph, the groups under the search field. Under `NARROW`
+//! points of width there is one window at the left, with the two as its tabs.
+//! What failed and the state of the game's module are at the top of the left
+//! window. The map of a streamed world is a third window
+//! ([`map`](super::map)), placed by [`map_place`].
+//!
+//! Each run keeps a copy of what the metrics' side and the map showed
+//! ([`Snapshot`]). While frozen, the panel shows that copy instead of the live
+//! data, and a press that picks a frame is looked up in it. The settings are
+//! never frozen.
+//!
+//! It reads no clock, so a test runs it on a fixed `RawInput` and reads back
+//! what it drew, and the window and [`screenshot`](super::screenshot) share it
+//! (ADR 0006). The loop's own metric names are here too, because the panel is
+//! their reader.
 
-use std::borrow::Cow;
+mod graph;
+mod metrics;
+mod settings;
+#[cfg(test)]
+mod tests;
+
 use std::fmt;
-use std::time::Duration;
 
-use hive_diagnostics::{Metric, Metrics, Quality, Settings, SettingsVisitor, Slider};
-use hive_render::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, pos2, vec2};
+use hive_diagnostics::{Metric, Settings};
+use hive_render::egui::{self, Align2, Color32, RichText, vec2};
 
-use super::drawing::{ChunkSettings, MAX_DEBUG_DRAWING_CHUNKS};
-use super::history::{FRAMES, FrameHistory};
+use super::map::{self, ChunkMap};
 use super::modules::GameStatus;
-use super::saving::{SaveSettings, SaveStatus};
+use super::readings::Readings;
+use super::saving::SaveStatus;
 use crate::{ParamDef, Tick, TickRate};
 
 /// The time from the previous redraw's start to this one's: the frame rate is
@@ -108,56 +125,46 @@ const RELOAD_ERROR: Color32 = OVER_BUDGET;
 /// The color of why the game was not saved: the red of a failed reload.
 const SAVE_ERROR: Color32 = OVER_BUDGET;
 
-/// The space between the panel and the screen's top, left and bottom edges, in
-/// points.
-const MARGIN: f32 = 8.0;
+/// The space between a window and the screen's edges, and between the map and
+/// the settings, in points.
+pub(super) const MARGIN: f32 = 8.0;
 
-/// The panel's width in points at least, so that numbers changing from frame
-/// to frame do not make the window jitter.
-const MIN_WIDTH: f32 = 300.0;
+/// The width of the metrics' window, its frame included, in points (the M18b
+/// plan). The one window of a narrow screen has it too.
+const METRICS_WIDTH: f32 = 330.0;
 
-/// A bar's width in the frame graph, in points: all [`FRAMES`] bars then fill
-/// [`MIN_WIDTH`].
-const BAR_WIDTH: f32 = MIN_WIDTH / FRAMES as f32;
+/// The width of the settings' window, its frame included, in points (the M18b
+/// plan).
+const SETTINGS_WIDTH: f32 = 320.0;
 
-/// The frame graph's height, in points: a millisecond is about 2 points of
-/// [`GRAPH_SCALE`].
-const GRAPH_HEIGHT: f32 = 64.0;
+/// The screen's width, in points, under which the two windows are two tabs of
+/// one (the M18b plan).
+const NARROW: f32 = 1000.0;
 
-/// The frame time that reaches the top of the graph, unless the budget is
-/// longer: two periods of a 60 Hz display, so that a frame that missed one
-/// vsync still shows its height. Fixed, so that the budget's line moves when
-/// the budget does.
-const GRAPH_SCALE: Duration = Duration::from_micros(33_400);
+/// The screen's width, in points, under which the map starts folded, so that
+/// it does not stand over the middle of the screen (the M18b plan).
+const MAP_FOLDED_UNDER: f32 = 1200.0;
 
-/// How far over the budget a frame must be for its bar to be red: with vsync
-/// at 60 Hz, frame times vary around the budget itself.
-const BAR_MARGIN: Duration = Duration::from_millis(1);
+/// The most height, in points, what failed and the game's state take before
+/// they scroll, so that a long compiler's error does not push the rows off the
+/// screen (the M18b plan).
+const STATUS_HEIGHT: f32 = 160.0;
 
-/// The frame graph's background.
-const GRAPH_BACKGROUND: Color32 = Color32::from_rgb(16, 16, 16);
+/// The title of the left window.
+const TITLE: &str = "HIVE debug";
 
-/// A bar of a frame that is not red.
-const BAR: Color32 = Color32::from_rgb(112, 160, 112);
-
-/// The budget's line, unlike both colors of the bars.
-const BUDGET_LINE: Color32 = Color32::from_rgb(255, 208, 64);
-
-/// The button that puts a group's sliders back to their defaults.
-const RESET: &str = "reset sliders";
+/// The title of the right window.
+const SETTINGS_TITLE: &str = "Settings";
 
 /// The name of the group of a hosted game.
 const GAME_GROUP: &str = "game";
 
-/// What the group `save` says while the game is paused by a fault.
-const NOT_SAVING: &str = "paused: nothing is being saved";
-
 /// Everything the panel shows and may change.
 pub(super) struct PanelData<'a, 's, 'v> {
-    /// The loop's and the crates' timings of the last second.
-    pub(super) metrics: &'a Metrics,
-    /// The last frame times, for the graph.
-    pub(super) history: &'a FrameHistory,
+    /// The rows of the loop's and the crates' metrics, with their numbers.
+    pub(super) readings: &'a Readings,
+    /// The map of a streamed world; `None` for one that does not stream.
+    pub(super) map: Option<&'a ChunkMap>,
     /// The settings structs of every crate that has one, in display order.
     /// The panel changes them in place.
     pub(super) settings: &'a mut [&'s mut dyn Settings],
@@ -183,10 +190,10 @@ pub(super) struct PanelData<'a, 's, 'v> {
     /// The textures whose last reload failed; the panel shows the section
     /// "Textures" only when there are any.
     pub(super) texture_errors: &'a [ReloadFailure],
-    /// The group `game` of a hosted game, at the top of the panel so that an
-    /// error is seen without scrolling; `None` for a linked one.
+    /// The group `game` of a hosted game, at the top of the left
+    /// window so that an error is seen without scrolling; `None` for a linked one.
     pub(super) game: Option<&'a GameStatus>,
-    /// The group `save`, drawn after the other settings; `None` without a
+    /// The group `save`, drawn after the other groups; `None` without a
     /// save.
     pub(super) save: Option<SavePanel<'a, 'v>>,
 }
@@ -261,130 +268,237 @@ impl ReloadFailures {
     }
 }
 
-/// Draws the panel into `ctx`, in the top-left corner. It is as tall as what is
-/// in it, up to the height of the screen, and then scrolls.
-///
-/// With no frame in the metrics' window it says "no frames yet" instead of the
-/// frame rate and the timings.
-pub(super) fn show(ctx: &egui::Context, data: &mut PanelData<'_, '_, '_>) {
-    // The budgets come before the table that marks them, which is above the
-    // settings that hold them, so they are read in a pass of their own.
-    let mut budgets = Budgets::default();
-    for group in data.settings.iter_mut() {
-        group.visit(&mut budgets);
+/// What the panel remembers from one run to the next.
+#[derive(Debug, Default)]
+pub(super) struct PanelState {
+    /// The tab of the one window of a narrow screen.
+    tab: Tab,
+    /// The text of the settings' search.
+    search: String,
+    /// The chosen metric and what is frozen.
+    metrics: metrics::State,
+    /// What the last run showed of the metrics and the map, or what was frozen.
+    drawn: Option<Snapshot>,
+}
+
+/// What the metrics' side and the map show: the live data or a [`Snapshot`].
+#[derive(Clone, Copy)]
+struct View<'a> {
+    readings: &'a Readings,
+    tick: Tick,
+    map: Option<&'a ChunkMap>,
+}
+
+/// A copy of what a run showed, kept until the next one, or for as long as the
+/// panel is frozen.
+#[derive(Debug)]
+struct Snapshot {
+    readings: Readings,
+    tick: Tick,
+    map: Option<ChunkMap>,
+}
+
+impl Snapshot {
+    fn of(view: View<'_>) -> Self {
+        Self {
+            readings: view.readings.clone(),
+            tick: view.tick,
+            map: view.map.cloned(),
+        }
     }
 
-    egui::Window::new("HIVE debug")
-        .anchor(Align2::LEFT_TOP, [MARGIN, MARGIN])
+    fn view(&self) -> View<'_> {
+        View {
+            readings: &self.readings,
+            tick: self.tick,
+            map: self.map.as_ref(),
+        }
+    }
+}
+
+/// A tab of the one window of a narrow screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Tab {
+    /// Open at the start.
+    #[default]
+    Metrics,
+    Settings,
+}
+
+impl Tab {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Metrics => "metrics",
+            Self::Settings => "settings",
+        }
+    }
+}
+
+/// Where the map of the chunks stands, and how it starts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct MapPlace {
+    /// From the screen's right edge to the map's window, in points.
+    pub(super) right: f32,
+    /// Whether the map starts unfolded; its title folds and unfolds it after.
+    pub(super) open: bool,
+}
+
+/// The map's place on the screen of `ctx`: left of the settings' window, or
+/// at the right edge of a narrow screen, which has none there.
+pub(super) fn map_place(ctx: &egui::Context) -> MapPlace {
+    let width = ctx.content_rect().width();
+    MapPlace {
+        right: if width < NARROW {
+            MARGIN
+        } else {
+            2.0 * MARGIN + SETTINGS_WIDTH
+        },
+        open: width >= MAP_FOLDED_UNDER,
+    }
+}
+
+/// Draws the panel into `ctx`: the metrics' window in the top-left corner and
+/// the settings' in the top-right one, or, on a screen under `NARROW` points
+/// wide, one window at the left with the two as tabs. Each window is as tall
+/// as what is in it, up to the height of the screen. The map, if `data` has
+/// one, is drawn beside them ([`map_place`]).
+///
+/// Every row of the readings is drawn, with
+/// [`NO_NUMBER`](metrics::NO_NUMBER) where there is no number yet, so that
+/// what is under it does not move when one arrives.
+pub(super) fn show(ctx: &egui::Context, state: &mut PanelState, data: &mut PanelData<'_, '_, '_>) {
+    let budgets = metrics::Budgets::read(data.settings);
+    let narrow = ctx.content_rect().width() < NARROW;
+    let PanelState {
+        tab,
+        search,
+        metrics,
+        drawn,
+    } = state;
+    let live = View {
+        readings: data.readings,
+        tick: data.tick,
+        map: data.map,
+    };
+    let showed_live = !metrics.frozen;
+    let view = match drawn.as_ref() {
+        Some(drawn) if !showed_live => drawn.view(),
+        _ => live,
+    };
+    let left = (TITLE, Align2::LEFT_TOP, vec2(MARGIN, MARGIN), METRICS_WIDTH);
+    window(ctx, left, |ui| {
+        status(ui, data);
+        if narrow {
+            tabs(ui, tab);
+        }
+        if narrow && *tab == Tab::Settings {
+            settings_side(ui, data, search);
+        } else {
+            metrics::show(ui, view, drawn.as_ref(), metrics, data.tick_rate, &budgets);
+        }
+    });
+    if !narrow && settings::any(data) {
+        let right = (
+            SETTINGS_TITLE,
+            Align2::RIGHT_TOP,
+            vec2(-MARGIN, MARGIN),
+            SETTINGS_WIDTH,
+        );
+        window(ctx, right, |ui| settings_side(ui, data, search));
+    }
+    if let Some(map) = view.map {
+        map::show(ctx, map, map_place(ctx));
+    }
+    // A run that just froze or resumed leaves the copy as it is: it is what is
+    // frozen, or what is on the screen.
+    if showed_live && !metrics.frozen {
+        *drawn = Some(Snapshot::of(live));
+    }
+}
+
+/// The settings' search field and, scrolling under it, the groups.
+fn settings_side(ui: &mut egui::Ui, data: &mut PanelData<'_, '_, '_>, search: &mut String) {
+    settings::search_field(ui, search);
+    scrolled(ui, "groups", |ui| settings::show(ui, data, search));
+}
+
+/// A window of a fixed width, its frame included, titled `title` and `offset`
+/// from the corner `align`.
+fn window(
+    ctx: &egui::Context,
+    (title, align, offset, width): (&str, Align2, egui::Vec2, f32),
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    egui::Window::new(title)
+        .anchor(align, offset)
         .resizable(false)
         .collapsible(false)
+        // Or the title bar holds the window at egui's default of 340 points.
+        .default_width(width)
         .show(ctx, |ui| {
-            // What is left of the screen under the title bar, less what the
-            // window draws under its content and the margin. The window's own
-            // scrolling would keep it at egui's default height, so the scroll
-            // area is inside it.
             let style = ui.style();
-            let below = f32::from(style.spacing.window_margin.bottom)
-                + style.visuals.window_stroke.width
-                + MARGIN;
-            let height = (ui.ctx().content_rect().bottom() - ui.cursor().top() - below).max(0.0);
-            egui::ScrollArea::vertical()
-                .max_height(height)
-                // Or the area would not grow past the window's height so far.
-                .min_scrolled_height(height)
-                .show(ui, |ui| contents(ui, data, &budgets));
+            let margin = style.spacing.window_margin;
+            let frame = f32::from(margin.left)
+                + f32::from(margin.right)
+                + 2.0 * style.visuals.window_stroke.width;
+            ui.set_width(width - frame);
+            add_contents(ui);
         });
 }
 
-/// What is in the panel's window.
-fn contents(ui: &mut egui::Ui, data: &mut PanelData<'_, '_, '_>, budgets: &Budgets) {
-    ui.set_min_width(MIN_WIDTH);
-    if let Some(status) = data.game {
-        game_group(ui, status);
-    }
-    if data.metrics.frames() == 0 {
-        ui.label("no frames yet");
-    } else {
-        frame_summary(ui, data.metrics);
-        frame_graph(ui, data.history, budgets.of(FRAME));
-        ui.separator();
-        metrics_table(ui, data.metrics, budgets);
-    }
-    ui.label(format!(
-        "tick {} at {} Hz",
-        data.tick.0,
-        data.tick_rate.hz()
-    ));
-
-    if !data.settings.is_empty() || data.save.is_some() {
-        egui::CollapsingHeader::new("Settings")
-            .default_open(true)
-            .show(ui, |ui| {
-                for group in data.settings.iter_mut() {
-                    ui.label(RichText::new(group.name()).strong());
-                    // Widgets are keyed by label (a combo box by its
-                    // label alone), so the group's name keeps two
-                    // groups' same label apart.
-                    ui.push_id(group.name(), |ui| settings_group(ui, &mut **group));
-                    if group.name() != ChunkSettings::NAME {
-                        continue;
-                    }
-                    if data.streamed {
-                        ui.label("streamed world: cubes, naive drawn as greedy");
-                        ui.label("streamed world: no remesh every frame");
-                    } else if data.large_world {
-                        ui.label(format!(
-                            "over {MAX_DEBUG_DRAWING_CHUNKS} chunks: cubes, naive drawn as greedy"
-                        ));
-                    }
-                }
-                if let Some(save) = &mut data.save {
-                    save_group(ui, save);
-                }
-            });
-    }
-    if !data.params.is_empty() {
-        egui::CollapsingHeader::new("Game")
-            .default_open(true)
-            .show(ui, |ui| {
-                for (def, value) in data.params.iter().zip(data.values.iter_mut()) {
-                    ui.add(egui::Slider::new(value, def.min..=def.max).text(&def.name));
-                }
-            });
-    }
-    failures(ui, "Shaders", data.shader_errors);
-    failures(ui, "Textures", data.texture_errors);
+/// What is left of the window scrolls, down to the margin over the screen's
+/// bottom edge. `salt` keeps the scroll of one content apart from another's.
+fn scrolled(ui: &mut egui::Ui, salt: &str, add_contents: impl FnOnce(&mut egui::Ui)) {
+    // What is left of the screen under the cursor, less what the window draws
+    // under its content and the margin. The window's own scrolling would keep
+    // it at egui's default height, so the scroll area is inside it.
+    let style = ui.style();
+    let below =
+        f32::from(style.spacing.window_margin.bottom) + style.visuals.window_stroke.width + MARGIN;
+    let height = (ui.ctx().content_rect().bottom() - ui.cursor().top() - below).max(0.0);
+    scroll_area(ui, salt, height, add_contents);
 }
 
-/// The widgets of one group's fields, and under them, if it has a slider,
-/// `reset sliders`, which writes the default of each of its sliders and
-/// nothing else ([`Settings::reset`]).
-fn settings_group(ui: &mut egui::Ui, group: &mut dyn Settings) {
-    let mut visitor = PanelVisitor { ui, sliders: false };
-    group.visit(&mut visitor);
-    if visitor.sliders && visitor.ui.button(RESET).clicked() {
-        group.reset();
-    }
+/// A scroll area as tall as its content up to `height`, as wide as the window.
+fn scroll_area(
+    ui: &mut egui::Ui,
+    salt: &str,
+    height: f32,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    egui::ScrollArea::vertical()
+        .id_salt(salt)
+        .max_height(height)
+        // Or the area would not grow past the window's height so far.
+        .min_scrolled_height(height)
+        .auto_shrink([false, true])
+        .show(ui, add_contents);
 }
 
-/// The group `save`: its settings, how the last save went and, for a terrain
-/// of another generator, that there may be seams.
-fn save_group(ui: &mut egui::Ui, save: &mut SavePanel<'_, '_>) {
-    ui.label(RichText::new(SaveSettings::NAME).strong());
-    ui.push_id(SaveSettings::NAME, |ui| {
-        settings_group(ui, &mut *save.settings);
+/// The tabs of the one window of a narrow screen.
+fn tabs(ui: &mut egui::Ui, tab: &mut Tab) {
+    ui.horizontal(|ui| {
+        for option in [Tab::Metrics, Tab::Settings] {
+            ui.selectable_value(tab, option, option.name());
+        }
     });
-    match save.status {
-        _ if save.paused => ui.label(RichText::new(NOT_SAVING).color(SAVE_ERROR)),
-        None => ui.label("not saved yet"),
-        Some(SaveStatus::Saved(ago)) => ui.label(format!("saved {} s ago", ago.as_secs())),
-        Some(SaveStatus::Failed(reason)) => ui.label(RichText::new(reason).color(SAVE_ERROR)),
-    };
-    if let Some(version) = save.generator {
-        ui.label(format!(
-            "edited with generator {version}: there may be seams"
-        ));
+    ui.separator();
+}
+
+/// What failed and the state of the game's module, at most [`STATUS_HEIGHT`]
+/// tall; nothing without any of them.
+fn status(ui: &mut egui::Ui, data: &PanelData<'_, '_, '_>) {
+    if data.game.is_none() && data.shader_errors.is_empty() && data.texture_errors.is_empty() {
+        return;
     }
+    scroll_area(ui, "status", STATUS_HEIGHT, |ui| {
+        if let Some(status) = data.game {
+            game_group(ui, status);
+        }
+        failures(ui, "Shaders", data.shader_errors);
+        failures(ui, "Textures", data.texture_errors);
+    });
+    ui.separator();
 }
 
 /// The group `game`: what became of a hosted game's module.
@@ -399,7 +513,6 @@ fn game_group(ui: &mut egui::Ui, status: &GameStatus) {
             ui.label(RichText::new(format!("paused: {why}")).color(RELOAD_ERROR))
         }
     };
-    ui.separator();
 }
 
 /// The section `title` with the failed reloads of one kind of asset, shown only
@@ -420,1592 +533,4 @@ fn failures(ui: &mut egui::Ui, title: &str, failures: &[ReloadFailure]) {
                 );
             }
         });
-}
-
-/// The frame rate and the frame time, from the `frame` metric.
-fn frame_summary(ui: &mut egui::Ui, metrics: &Metrics) {
-    match metrics.timing(FRAME) {
-        Some(stats) if !stats.mean.is_zero() => {
-            ui.label(format!("{:.0} FPS", 1.0 / stats.mean.as_secs_f64()));
-            ui.label(format!(
-                "frame {} mean, {} max",
-                millis(stats.mean),
-                millis(stats.max)
-            ));
-        }
-        // The first frame of a window, or of a screenshot with one tick, has
-        // no predecessor to measure from.
-        _ => {
-            ui.label("FPS: no frame time yet");
-        }
-    }
-}
-
-/// A bar per frame time of `history`, the newest at the right edge, and
-/// `budget` as a line across. A bar is red when over the budget by more than
-/// [`BAR_MARGIN`]. A time above the top of the graph is cut there. With no
-/// budget there is no line and no red bar.
-fn frame_graph(ui: &mut egui::Ui, history: &FrameHistory, budget: Option<Duration>) {
-    let (area, _) = ui.allocate_exact_size(vec2(MIN_WIDTH, GRAPH_HEIGHT), Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(area, 0.0, GRAPH_BACKGROUND);
-    let full = GRAPH_SCALE.max(budget.unwrap_or_default());
-    let y = |time: Duration| {
-        let part = (time.as_secs_f32() / full.as_secs_f32()).min(1.0);
-        area.bottom() - part * area.height()
-    };
-    let times = history.times();
-    let first = FRAMES - times.len();
-    for (slot, time) in (first..).zip(times) {
-        let left = area.left() + slot as f32 * BAR_WIDTH;
-        let bar = Rect::from_min_max(pos2(left, y(time)), pos2(left + BAR_WIDTH, area.bottom()));
-        let over = budget.is_some_and(|budget| time > budget.saturating_add(BAR_MARGIN));
-        painter.rect_filled(bar, 0.0, if over { OVER_BUDGET } else { BAR });
-    }
-    if let Some(budget) = budget {
-        painter.hline(area.x_range(), y(budget), Stroke::new(1.0, BUDGET_LINE));
-    }
-}
-
-/// The width, in characters, of every number column of the metrics table:
-/// `999.999 ms` fits, the longest time under the largest budget the panel
-/// offers. A fixed width keeps the columns from changing size: egui sizes a
-/// grid's columns from the frame before, so a value that grew in this frame
-/// used to overflow into its neighbour.
-const NUMBER_WIDTH: usize = 10;
-
-/// One table of the metrics: a row per timing metric, in name order, with the
-/// over-budget ones red; then, if there are any, a row per gauge. One grid,
-/// so the gauges' columns line up with the timings'. The numbers are
-/// monospace and right-aligned in [`NUMBER_WIDTH`] characters.
-fn metrics_table(ui: &mut egui::Ui, metrics: &Metrics, budgets: &Budgets) {
-    let header = |ui: &mut egui::Ui, columns: [&str; 3]| {
-        let [name, first, second] = columns;
-        ui.label(RichText::new(name).weak());
-        ui.label(RichText::new(number(first)).monospace().weak());
-        ui.label(RichText::new(number(second)).monospace().weak());
-        ui.end_row();
-    };
-    egui::Grid::new("metrics").striped(true).show(ui, |ui| {
-        header(ui, ["timing", "mean", "max"]);
-        for (metric, stats) in metrics.timings() {
-            let over = budgets.over(metric, stats.mean);
-            let cell = |text: String| {
-                let text = RichText::new(text).monospace();
-                if over { text.color(OVER_BUDGET) } else { text }
-            };
-            ui.label(cell(metric.name().to_owned()));
-            ui.label(cell(number(&millis(stats.mean))));
-            ui.label(cell(number(&millis(stats.max))));
-            ui.end_row();
-        }
-        let mut gauges = metrics.gauges().peekable();
-        if gauges.peek().is_some() {
-            header(ui, ["gauge", "last", "max"]);
-        }
-        for (metric, stats) in gauges {
-            ui.label(RichText::new(metric.name()).monospace());
-            ui.label(RichText::new(number(&stats.last.to_string())).monospace());
-            ui.label(RichText::new(number(&stats.max.to_string())).monospace());
-            ui.end_row();
-        }
-    });
-}
-
-/// `text` right-aligned in a number column.
-fn number(text: &str) -> String {
-    format!("{text:>NUMBER_WIDTH$}")
-}
-
-/// A time as milliseconds with three decimals (microseconds).
-fn millis(time: Duration) -> String {
-    format!("{:.3} ms", time.as_secs_f64() * 1000.0)
-}
-
-/// The budgets that the settings declare, by metric.
-#[derive(Default)]
-struct Budgets(Vec<(Metric, Duration)>);
-
-impl Budgets {
-    /// The budget of `metric`, if a setting declares one.
-    fn of(&self, metric: Metric) -> Option<Duration> {
-        self.0
-            .iter()
-            .find(|&&(budgeted, _)| budgeted == metric)
-            .map(|&(_, limit)| limit)
-    }
-
-    /// Whether `mean` exceeds the budget of `metric`, if it has one.
-    fn over(&self, metric: Metric, mean: Duration) -> bool {
-        self.0
-            .iter()
-            .any(|&(budgeted, limit)| budgeted == metric && mean > limit)
-    }
-}
-
-impl SettingsVisitor for Budgets {
-    fn toggle(&mut self, _: &'static str, _: &mut bool) {}
-
-    fn quality(&mut self, _: &'static str, _: &mut Quality) {}
-
-    fn budget(&mut self, metric: Metric, value: &mut Duration) {
-        self.0.push((metric, *value));
-    }
-
-    fn choice(&mut self, _: &'static str, _: &'static [&'static str], _: &mut usize) {}
-
-    fn slider(&mut self, _: &Slider, _: &mut f32) {}
-}
-
-/// Draws each settings field as the widget of its kind.
-struct PanelVisitor<'a> {
-    ui: &'a mut egui::Ui,
-    /// Whether a slider was drawn: the group then gets the button that resets.
-    sliders: bool,
-}
-
-impl SettingsVisitor for PanelVisitor<'_> {
-    fn toggle(&mut self, label: &'static str, value: &mut bool) {
-        self.ui.checkbox(value, label);
-    }
-
-    fn quality(&mut self, label: &'static str, value: &mut Quality) {
-        self.ui.horizontal(|ui| {
-            ui.label(label);
-            for level in Quality::ALL {
-                ui.selectable_value(value, level, level.name());
-            }
-        });
-    }
-
-    fn choice(
-        &mut self,
-        label: &'static str,
-        options: &'static [&'static str],
-        selected: &mut usize,
-    ) {
-        // An index out of range shows no option, and `selectable_value` writes
-        // only when an option is picked: the value is never rewritten here.
-        let current = options.get(*selected).copied().unwrap_or("");
-        egui::ComboBox::from_label(label)
-            .selected_text(current)
-            .show_ui(self.ui, |ui| {
-                for (index, option) in options.iter().enumerate() {
-                    ui.selectable_value(selected, index, *option);
-                }
-            });
-    }
-
-    fn budget(&mut self, metric: Metric, value: &mut Duration) {
-        self.ui.horizontal(|ui| {
-            let mut ms = value.as_secs_f64() * 1000.0;
-            let before = ms;
-            ui.add(
-                egui::DragValue::new(&mut ms)
-                    .speed(0.05)
-                    // The range limits what a drag can reach; a budget set
-                    // above it in code stays as it is until the user edits it.
-                    .range(0.0..=1000.0)
-                    .clamp_existing_to_range(false)
-                    .fixed_decimals(2)
-                    .suffix(" ms"),
-            );
-            ui.label(format!("{} budget", metric.name()));
-            // Only a real edit writes back, so the round trip through `f64`
-            // milliseconds never drifts a budget that nobody touched. Text
-            // typed into the field can parse to NaN, which is not a time.
-            if ms.to_bits() != before.to_bits()
-                && let Ok(time) = Duration::try_from_secs_f64(ms / 1000.0)
-            {
-                *value = time;
-            }
-        });
-    }
-
-    fn slider(&mut self, slider: &Slider, value: &mut f32) {
-        self.sliders = true;
-        // The mark of a value that no longer follows the game.
-        let text = if slider.held {
-            Cow::from(format!("{} *", slider.label))
-        } else {
-            Cow::from(slider.label)
-        };
-        // Only an edit writes: a value set in code outside the range stays.
-        self.ui.add(
-            egui::Slider::new(value, slider.range.clone())
-                .logarithmic(slider.logarithmic)
-                .clamping(egui::SliderClamping::Edits)
-                .text(text),
-        );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use hive_diagnostics::Instant;
-    use hive_render::egui::{Event, PointerButton, Pos2, RawInput, Rect, Shape, Vec2};
-
-    use super::super::history::FrameSettings;
-    use super::super::tuning::Tuning;
-    use super::*;
-    use crate::Setting;
-
-    const SHADOWS: Metric = Metric::new("render.shadows");
-
-    const MODES: &[&str] = &["fast", "fine"];
-
-    /// One field of each kind, with the budget on a metric `metrics()` fills.
-    struct TestSettings {
-        enabled: bool,
-        quality: Quality,
-        mode: usize,
-        budget: Duration,
-    }
-
-    impl Settings for TestSettings {
-        fn name(&self) -> &'static str {
-            "shadows"
-        }
-
-        fn visit(&mut self, visitor: &mut dyn SettingsVisitor) {
-            visitor.toggle("enabled", &mut self.enabled);
-            visitor.quality("detail", &mut self.quality);
-            visitor.choice("mode", MODES, &mut self.mode);
-            visitor.budget(SHADOWS, &mut self.budget);
-        }
-    }
-
-    fn test_settings() -> TestSettings {
-        TestSettings {
-            enabled: true,
-            quality: Quality::Medium,
-            mode: 0,
-            budget: Duration::from_millis(2),
-        }
-    }
-
-    fn def(name: &str) -> ParamDef {
-        ParamDef {
-            name: name.to_owned(),
-            min: 0.0,
-            max: 1.0,
-            default: 0.5,
-        }
-    }
-
-    /// Ten frames 10 ms apart: `frame` 10 ms, `render.shadows` 3 ms, `ui`
-    /// 1 ms, and a `sim.ticks` gauge of 2.
-    fn metrics() -> Metrics {
-        let start = Instant::now();
-        let mut metrics = Metrics::new();
-        for i in 0..10_u32 {
-            metrics.record(FRAME, Duration::from_millis(10));
-            metrics.record(SHADOWS, Duration::from_millis(3));
-            metrics.record(UI, Duration::from_millis(1));
-            metrics.gauge(SIM_TICKS, 2);
-            metrics.end_frame(start + Duration::from_millis(10) * i);
-        }
-        metrics
-    }
-
-    fn input(events: Vec<Event>) -> RawInput {
-        RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0))),
-            events,
-            ..RawInput::default()
-        }
-    }
-
-    /// Every piece of text a frame drew, with the color of its first section.
-    fn drawn(output: &egui::FullOutput) -> Vec<(String, Pos2, Color32)> {
-        fn walk(shape: &Shape, out: &mut Vec<(String, Pos2, Color32)>) {
-            match shape {
-                Shape::Text(text) => {
-                    let color = text
-                        .galley
-                        .job
-                        .sections
-                        .first()
-                        .map_or(Color32::PLACEHOLDER, |section| section.format.color);
-                    out.push((text.galley.text().to_owned(), text.pos, color));
-                }
-                Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, out)),
-                _ => {}
-            }
-        }
-        let mut out = Vec::new();
-        for clipped in &output.shapes {
-            walk(&clipped.shape, &mut out);
-        }
-        out
-    }
-
-    /// Whether some drawn text is `wanted`, ignoring the spaces that align
-    /// the number columns.
-    fn has(texts: &[(String, Pos2, Color32)], wanted: &str) -> bool {
-        texts.iter().any(|(text, ..)| text.trim() == wanted)
-    }
-
-    /// Runs the panel for one frame, after one that only lays the window out:
-    /// egui draws a new window from its second frame, once it knows its size.
-    fn frame(
-        ctx: &egui::Context,
-        events: Vec<Event>,
-        data: &mut PanelData<'_, '_, '_>,
-    ) -> egui::FullOutput {
-        if ctx.cumulative_pass_nr() == 0 {
-            ctx.run_ui(input(vec![]), |ui| show(ui.ctx(), data))
-                .textures_delta
-                .clear();
-        }
-        let mut output = ctx.run_ui(input(events), |ui| show(ui.ctx(), data));
-        // Nothing paints it here; clearing is what egui's debug check asks.
-        output.textures_delta.clear();
-        output
-    }
-
-    #[test]
-    fn every_metric_and_gauge_it_is_given_is_listed() {
-        let metrics = metrics();
-        let ctx = egui::Context::default();
-        let output = frame(
-            &ctx,
-            vec![],
-            &mut PanelData {
-                metrics: &metrics,
-                history: &FrameHistory::default(),
-                settings: &mut [],
-                params: &[],
-                values: &mut [],
-                tick_rate: TickRate::DEFAULT,
-                large_world: false,
-                streamed: false,
-                shader_errors: &[],
-                texture_errors: &[],
-                game: None,
-                save: None,
-                tick: Tick(7),
-            },
-        );
-        let texts = drawn(&output);
-        for name in ["frame", "render.shadows", "ui", "sim.ticks"] {
-            assert!(has(&texts, name), "{name} is missing from {texts:?}");
-        }
-        // Mean and max of `frame`, and the FPS they give.
-        assert!(has(&texts, "100 FPS"), "{texts:?}");
-        assert!(has(&texts, "frame 10.000 ms mean, 10.000 ms max"));
-        assert!(has(&texts, "3.000 ms"));
-        assert!(has(&texts, "tick 7 at 30 Hz"));
-        assert!(!has(&texts, "no frames yet"));
-        // No settings and no parameters: no headers for them.
-        assert!(!has(&texts, "Settings") && !has(&texts, "Game"));
-    }
-
-    #[test]
-    fn no_frames_say_so_instead_of_numbers() {
-        let metrics = Metrics::new();
-        let ctx = egui::Context::default();
-        let output = frame(
-            &ctx,
-            vec![],
-            &mut PanelData {
-                metrics: &metrics,
-                history: &FrameHistory::default(),
-                settings: &mut [],
-                params: &[],
-                values: &mut [],
-                tick_rate: TickRate::DEFAULT,
-                large_world: false,
-                streamed: false,
-                shader_errors: &[],
-                texture_errors: &[],
-                game: None,
-                save: None,
-                tick: Tick(0),
-            },
-        );
-        let texts = drawn(&output);
-        assert!(has(&texts, "no frames yet"), "{texts:?}");
-        assert!(!texts.iter().any(|(text, ..)| text.contains("FPS")));
-        assert!(!has(&texts, "timing"));
-    }
-
-    #[test]
-    fn frames_without_a_frame_time_say_so() {
-        // The first frame of a loop has `ui` but no `frame`.
-        let mut metrics = Metrics::new();
-        metrics.record(UI, Duration::from_millis(1));
-        metrics.end_frame(Instant::now());
-        let ctx = egui::Context::default();
-        let output = frame(
-            &ctx,
-            vec![],
-            &mut PanelData {
-                metrics: &metrics,
-                history: &FrameHistory::default(),
-                settings: &mut [],
-                params: &[],
-                values: &mut [],
-                tick_rate: TickRate::DEFAULT,
-                large_world: false,
-                streamed: false,
-                shader_errors: &[],
-                texture_errors: &[],
-                game: None,
-                save: None,
-                tick: Tick(0),
-            },
-        );
-        let texts = drawn(&output);
-        assert!(has(&texts, "FPS: no frame time yet"), "{texts:?}");
-        assert!(has(&texts, "ui"));
-    }
-
-    #[test]
-    fn a_slider_per_parameter_shows_its_name() {
-        let metrics = Metrics::new();
-        let params = [def("test:a"), def("test:b")];
-        let mut values = [0.25, 0.75];
-        let ctx = egui::Context::default();
-        let output = frame(
-            &ctx,
-            vec![],
-            &mut PanelData {
-                metrics: &metrics,
-                history: &FrameHistory::default(),
-                settings: &mut [],
-                params: &params,
-                values: &mut values,
-                tick_rate: TickRate::DEFAULT,
-                large_world: false,
-                streamed: false,
-                shader_errors: &[],
-                texture_errors: &[],
-                game: None,
-                save: None,
-                tick: Tick(0),
-            },
-        );
-        let texts = drawn(&output);
-        assert!(has(&texts, "Game"));
-        assert!(has(&texts, "test:a") && has(&texts, "test:b"), "{texts:?}");
-        // The number field of each slider shows its value.
-        assert!(has(&texts, "0.25") && has(&texts, "0.75"), "{texts:?}");
-    }
-
-    #[test]
-    fn settings_get_a_checkbox_the_five_levels_and_a_budget_field() {
-        let metrics = metrics();
-        let mut settings = test_settings();
-        let ctx = egui::Context::default();
-        let output = frame(
-            &ctx,
-            vec![],
-            &mut PanelData {
-                metrics: &metrics,
-                history: &FrameHistory::default(),
-                settings: &mut [&mut settings],
-                params: &[],
-                values: &mut [],
-                tick_rate: TickRate::DEFAULT,
-                large_world: false,
-                streamed: false,
-                shader_errors: &[],
-                texture_errors: &[],
-                game: None,
-                save: None,
-                tick: Tick(0),
-            },
-        );
-        let texts = drawn(&output);
-        assert!(
-            has(&texts, "Settings") && has(&texts, "shadows"),
-            "{texts:?}"
-        );
-        assert!(has(&texts, "enabled"), "{texts:?}");
-        assert!(has(&texts, "detail"));
-        for level in Quality::ALL {
-            assert!(has(&texts, level.name()), "{} in {texts:?}", level.name());
-        }
-        assert!(has(&texts, "render.shadows budget"), "{texts:?}");
-        assert!(
-            has(&texts, "2.00") && has(&texts, "ms"),
-            "the budget's field: {texts:?}"
-        );
-    }
-
-    /// Runs the panel for one frame with `settings` as its only group.
-    fn settings_frame(
-        ctx: &egui::Context,
-        events: Vec<Event>,
-        settings: &mut TestSettings,
-    ) -> Vec<(String, Pos2, Color32)> {
-        let metrics = Metrics::new();
-        let output = frame(
-            ctx,
-            events,
-            &mut PanelData {
-                metrics: &metrics,
-                history: &FrameHistory::default(),
-                settings: &mut [settings],
-                params: &[],
-                values: &mut [],
-                tick_rate: TickRate::DEFAULT,
-                large_world: false,
-                streamed: false,
-                shader_errors: &[],
-                texture_errors: &[],
-                game: None,
-                save: None,
-                tick: Tick(0),
-            },
-        );
-        drawn(&output)
-    }
-
-    /// A primary click at `at`, as the events of one frame.
-    fn click_at(at: Pos2) -> Vec<Event> {
-        [true, false]
-            .into_iter()
-            .map(|pressed| Event::PointerButton {
-                pos: at,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn a_choice_shows_its_label_and_the_selected_option() {
-        let ctx = egui::Context::default();
-        let mut settings = test_settings();
-        settings.mode = 1;
-        let texts = settings_frame(&ctx, vec![], &mut settings);
-        assert!(has(&texts, "mode") && has(&texts, "fine"), "{texts:?}");
-        assert!(!has(&texts, "fast"), "a closed combo box lists one option");
-    }
-
-    #[test]
-    fn a_choice_out_of_range_shows_no_option_does_not_panic_and_writes_nothing() {
-        let ctx = egui::Context::default();
-        let mut settings = test_settings();
-        settings.mode = 7;
-        for _ in 0..3 {
-            let texts = settings_frame(&ctx, vec![], &mut settings);
-            assert!(has(&texts, "mode"), "{texts:?}");
-            assert!(!has(&texts, "fast") && !has(&texts, "fine"), "{texts:?}");
-        }
-        assert_eq!(settings.mode, 7, "only a pick writes the index");
-    }
-
-    #[test]
-    fn picking_an_option_of_a_choice_writes_its_index() {
-        let ctx = egui::Context::default();
-        let mut settings = test_settings();
-        settings.mode = 7;
-        let texts = settings_frame(&ctx, vec![], &mut settings);
-        let label = texts
-            .iter()
-            .find(|(text, ..)| text == "mode")
-            .expect("the choice's label");
-        // The combo box's button sits left of its label, and so does the text
-        // it would show; a point just left of the label is on the button.
-        let button = label.1 - Vec2::new(12.0, -4.0);
-        settings_frame(&ctx, vec![Event::PointerMoved(button)], &mut settings);
-        settings_frame(&ctx, click_at(button), &mut settings);
-        // The popup opens on the click and is laid out a frame later.
-        settings_frame(&ctx, vec![], &mut settings);
-        let texts = settings_frame(&ctx, vec![], &mut settings);
-        let fine = texts
-            .iter()
-            .find(|(text, ..)| text == "fine")
-            .unwrap_or_else(|| panic!("the opened list is missing: {texts:?}"));
-        let at = fine.1 + Vec2::new(4.0, 4.0);
-        settings_frame(&ctx, vec![Event::PointerMoved(at)], &mut settings);
-        settings_frame(&ctx, click_at(at), &mut settings);
-        assert_eq!(settings.mode, 1);
-    }
-
-    /// A group of a toggle and one or two sliders, all from 0 to 10.
-    struct SliderSettings {
-        name: &'static str,
-        labels: &'static [&'static str],
-        toggle: bool,
-        values: [f32; 2],
-    }
-
-    impl SliderSettings {
-        /// The defaults of the sliders, in order.
-        const DEFAULTS: [f32; 2] = [2.5, 7.5];
-
-        fn new(name: &'static str, labels: &'static [&'static str]) -> Self {
-            Self {
-                name,
-                labels,
-                toggle: true,
-                values: Self::DEFAULTS,
-            }
-        }
-    }
-
-    impl Settings for SliderSettings {
-        fn name(&self) -> &'static str {
-            self.name
-        }
-
-        fn visit(&mut self, visitor: &mut dyn SettingsVisitor) {
-            visitor.toggle("on", &mut self.toggle);
-            for ((label, value), default) in
-                self.labels.iter().zip(&mut self.values).zip(Self::DEFAULTS)
-            {
-                visitor.slider(&Slider::new(label, 0.0..=10.0, default), value);
-            }
-        }
-    }
-
-    /// The values as bits: what was written, exactly.
-    fn bits(values: [f32; 2]) -> [u32; 2] {
-        values.map(f32::to_bits)
-    }
-
-    /// Runs the panel for one frame with `groups` as its settings.
-    fn groups_frame(
-        ctx: &egui::Context,
-        events: Vec<Event>,
-        groups: &mut [&mut dyn Settings],
-    ) -> Vec<(String, Pos2, Color32)> {
-        let metrics = Metrics::new();
-        drawn(&frame(
-            ctx,
-            events,
-            &mut PanelData {
-                metrics: &metrics,
-                history: &FrameHistory::default(),
-                settings: groups,
-                params: &[],
-                values: &mut [],
-                tick_rate: TickRate::DEFAULT,
-                large_world: false,
-                streamed: false,
-                shader_errors: &[],
-                texture_errors: &[],
-                game: None,
-                save: None,
-                tick: Tick(0),
-            },
-        ))
-    }
-
-    /// Where the `nth` text `wanted` was drawn.
-    fn position(texts: &[(String, Pos2, Color32)], wanted: &str, nth: usize) -> Pos2 {
-        texts
-            .iter()
-            .filter(|(text, ..)| text == wanted)
-            .nth(nth)
-            .unwrap_or_else(|| panic!("no {wanted} number {nth} in {texts:?}"))
-            .1
-    }
-
-    /// A held value is marked and stays while the game's moves; the reset
-    /// takes the mark and gives the game's back.
-    #[test]
-    fn a_slider_the_player_holds_is_marked_until_the_reset() {
-        let ctx = egui::Context::default();
-        let mut tuning = Tuning::default();
-        let mut settings = SliderSettings::new("audio", &["echo level", "other"]);
-        let shown = |tuning: &Tuning, settings: &mut SliderSettings, events| {
-            groups_frame(&ctx, events, &mut [&mut tuning.over(settings)])
-        };
-        // A value that no number of the panel's box can show exactly.
-        let asked = 1.234_567_8_f32;
-        tuning.ask(Setting::EchoLevel, asked);
-        let mut texts = shown(&tuning, &mut settings, vec![]);
-        for _ in 0..3 {
-            texts = shown(&tuning, &mut settings, vec![]);
-        }
-        assert!(has(&texts, "echo level"), "{texts:?}");
-        assert!(!has(&texts, "echo level *"), "{texts:?}");
-        assert_eq!(settings.values[0].to_bits(), asked.to_bits());
-
-        // The left end of the first rail is 0.
-        let at = pos2(
-            position(&texts, "audio", 0).x + 2.0,
-            position(&texts, "echo level", 0).y + 6.0,
-        );
-        shown(&tuning, &mut settings, vec![Event::PointerMoved(at)]);
-        for event in click_at(at) {
-            shown(&tuning, &mut settings, vec![event]);
-        }
-        tuning.ask(Setting::EchoLevel, 1.5);
-        let texts = shown(&tuning, &mut settings, vec![]);
-        assert!(has(&texts, "echo level *"), "{texts:?}");
-        assert!(
-            has(&texts, "other"),
-            "only the slider that is held: {texts:?}"
-        );
-        assert_eq!(settings.values[0].to_bits(), 0.0_f32.to_bits());
-
-        let at = position(&texts, RESET, 0) + Vec2::new(4.0, 4.0);
-        shown(&tuning, &mut settings, vec![Event::PointerMoved(at)]);
-        for event in click_at(at) {
-            shown(&tuning, &mut settings, vec![event]);
-        }
-        let texts = shown(&tuning, &mut settings, vec![]);
-        assert!(has(&texts, "echo level"), "{texts:?}");
-        assert!(!has(&texts, "echo level *"), "{texts:?}");
-        assert_eq!(settings.values[0].to_bits(), 1.5_f32.to_bits());
-    }
-
-    #[test]
-    fn a_slider_shows_its_label_and_value_and_a_press_on_its_rail_writes_it() {
-        let ctx = egui::Context::default();
-        let mut settings = SliderSettings::new("echo", &["near", "far"]);
-        let texts = groups_frame(&ctx, vec![], &mut [&mut settings]);
-        assert!(has(&texts, "near") && has(&texts, "far"), "{texts:?}");
-        assert!(has(&texts, "2.50") || has(&texts, "2.5"), "{texts:?}");
-        assert!(has(&texts, "7.50") || has(&texts, "7.5"), "{texts:?}");
-        // The rail starts where the group's widgets do, level with its label:
-        // its left end is the range's start.
-        let at = pos2(
-            position(&texts, "echo", 0).x + 2.0,
-            position(&texts, "near", 0).y + 6.0,
-        );
-        groups_frame(&ctx, vec![Event::PointerMoved(at)], &mut [&mut settings]);
-        // Held for a frame: a slider reads the pointer while it is down.
-        for event in click_at(at) {
-            groups_frame(&ctx, vec![event], &mut [&mut settings]);
-        }
-        assert_eq!(bits(settings.values), bits([0.0, 7.5]));
-    }
-
-    /// A group of one logarithmic slider, from 100 to 10 000.
-    struct LogSettings(f32);
-
-    impl Settings for LogSettings {
-        fn name(&self) -> &'static str {
-            "filter"
-        }
-
-        fn visit(&mut self, visitor: &mut dyn SettingsVisitor) {
-            let slider = Slider {
-                logarithmic: true,
-                ..Slider::new("cutoff", 100.0..=10_000.0, 800.0)
-            };
-            visitor.slider(&slider, &mut self.0);
-        }
-    }
-
-    #[test]
-    fn the_middle_of_a_logarithmic_slider_is_the_geometric_mean_of_its_range() {
-        let ctx = egui::Context::default();
-        let mut settings = LogSettings(100.0);
-        let texts = groups_frame(&ctx, vec![], &mut [&mut settings]);
-        // The rail starts where the group's widgets do and is
-        // `slider_width` long, with the same margin for the handle at both
-        // ends, so its middle is half of that along.
-        let width = ctx.global_style().spacing.slider_width;
-        let at = pos2(
-            position(&texts, "filter", 0).x + width / 2.0,
-            position(&texts, "cutoff", 0).y + 6.0,
-        );
-        groups_frame(&ctx, vec![Event::PointerMoved(at)], &mut [&mut settings]);
-        for event in click_at(at) {
-            groups_frame(&ctx, vec![event], &mut [&mut settings]);
-        }
-        // The square root of 100 times 10 000, to within the two points or so
-        // the click may be off by; a linear slider would give about 5 050.
-        assert!((900.0..=1100.0).contains(&settings.0), "{}", settings.0);
-    }
-
-    #[test]
-    fn drawing_leaves_a_value_outside_the_range_as_it_is() {
-        let ctx = egui::Context::default();
-        let mut settings = SliderSettings::new("echo", &["near", "far"]);
-        settings.values = [25.0, -3.0];
-        for _ in 0..3 {
-            groups_frame(&ctx, vec![], &mut [&mut settings]);
-        }
-        assert_eq!(bits(settings.values), bits([25.0, -3.0]));
-    }
-
-    #[test]
-    fn reset_restores_the_sliders_of_its_group_and_nothing_else() {
-        let ctx = egui::Context::default();
-        let mut first = SliderSettings::new("first", &["near", "far"]);
-        let mut second = SliderSettings::new("second", &["low"]);
-        for settings in [&mut first, &mut second] {
-            settings.toggle = false;
-            settings.values = [1.0, 9.0];
-        }
-        let texts = groups_frame(&ctx, vec![], &mut [&mut first, &mut second]);
-        let buttons = texts.iter().filter(|(text, ..)| text == RESET).count();
-        assert_eq!(buttons, 2, "one button per group: {texts:?}");
-        let at = position(&texts, RESET, 0) + Vec2::new(4.0, 4.0);
-        groups_frame(
-            &ctx,
-            vec![Event::PointerMoved(at)],
-            &mut [&mut first, &mut second],
-        );
-        groups_frame(&ctx, click_at(at), &mut [&mut first, &mut second]);
-        assert_eq!(bits(first.values), bits(SliderSettings::DEFAULTS));
-        assert!(!first.toggle, "a toggle is not reset");
-        // `second` lists one slider, so its other number is never touched.
-        assert_eq!(bits(second.values), bits([1.0, 9.0]));
-        assert!(!second.toggle);
-    }
-
-    #[test]
-    fn a_group_without_sliders_has_no_reset_button() {
-        let ctx = egui::Context::default();
-        let mut plain = test_settings();
-        let texts = groups_frame(&ctx, vec![], &mut [&mut plain]);
-        assert!(has(&texts, "enabled"), "{texts:?}");
-        assert!(!has(&texts, RESET), "{texts:?}");
-        // With a group that has a slider beside it, only that one has it.
-        let ctx = egui::Context::default();
-        let mut sliders = SliderSettings::new("echo", &["near"]);
-        let texts = groups_frame(&ctx, vec![], &mut [&mut plain, &mut sliders]);
-        let buttons: Vec<_> = texts.iter().filter(|(text, ..)| text == RESET).collect();
-        assert_eq!(buttons.len(), 1, "{texts:?}");
-        assert!(buttons[0].1.y > position(&texts, "near", 0).y);
-    }
-
-    /// A second group with a `mode` choice, like `TestSettings`'.
-    struct OtherSettings {
-        mode: usize,
-    }
-
-    impl Settings for OtherSettings {
-        fn name(&self) -> &'static str {
-            "other"
-        }
-
-        fn visit(&mut self, visitor: &mut dyn SettingsVisitor) {
-            visitor.choice("mode", MODES, &mut self.mode);
-        }
-    }
-
-    #[test]
-    fn two_groups_with_the_same_label_keep_their_combo_boxes_apart() {
-        let metrics = Metrics::new();
-        let ctx = egui::Context::default();
-        let mut first = test_settings();
-        let mut second = OtherSettings { mode: 1 };
-        let run = |events: Vec<Event>, first: &mut TestSettings, second: &mut OtherSettings| {
-            drawn(&frame(
-                &ctx,
-                events,
-                &mut PanelData {
-                    metrics: &metrics,
-                    history: &FrameHistory::default(),
-                    settings: &mut [first, second],
-                    params: &[],
-                    values: &mut [],
-                    tick_rate: TickRate::DEFAULT,
-                    large_world: false,
-                    streamed: false,
-                    shader_errors: &[],
-                    texture_errors: &[],
-                    game: None,
-                    save: None,
-                    tick: Tick(0),
-                },
-            ))
-        };
-        let texts = run(vec![], &mut first, &mut second);
-        // The first `mode` label is the first group's.
-        let label = texts
-            .iter()
-            .find(|(text, ..)| text == "mode")
-            .expect("the first choice's label");
-        let button = label.1 - Vec2::new(12.0, -4.0);
-        run(vec![Event::PointerMoved(button)], &mut first, &mut second);
-        run(click_at(button), &mut first, &mut second);
-        run(vec![], &mut first, &mut second);
-        let texts = run(vec![], &mut first, &mut second);
-        let count = |name: &str| texts.iter().filter(|(text, ..)| text == name).count();
-        // The first group's list is open: its button and its two options, and
-        // the second group's closed button, which shows `fine`. A shared id
-        // would open the second group's list too.
-        assert_eq!(count("fast"), 2, "{texts:?}");
-        assert_eq!(count("fine"), 2, "{texts:?}");
-    }
-
-    #[test]
-    fn the_large_world_line_is_under_the_chunks_group_only_while_the_world_is_too_large() {
-        const LINE: &str = "over 8 chunks: cubes, naive drawn as greedy";
-        let metrics = Metrics::new();
-        for large_world in [false, true] {
-            let mut chunks = ChunkSettings::default();
-            let mut after = test_settings();
-            let ctx = egui::Context::default();
-            let output = frame(
-                &ctx,
-                vec![],
-                &mut PanelData {
-                    metrics: &metrics,
-                    history: &FrameHistory::default(),
-                    settings: &mut [&mut chunks, &mut after],
-                    large_world,
-                    streamed: false,
-                    params: &[],
-                    values: &mut [],
-                    tick_rate: TickRate::DEFAULT,
-                    shader_errors: &[],
-                    texture_errors: &[],
-                    game: None,
-                    save: None,
-                    tick: Tick(0),
-                },
-            );
-            let texts = drawn(&output);
-            let lines: Vec<f32> = texts
-                .iter()
-                .filter(|(text, ..)| text == LINE)
-                .map(|(_, pos, _)| pos.y)
-                .collect();
-            if !large_world {
-                assert!(lines.is_empty(), "{texts:?}");
-                continue;
-            }
-            let y = |wanted: &str| {
-                texts
-                    .iter()
-                    .find(|(text, ..)| text == wanted)
-                    .unwrap_or_else(|| panic!("{wanted} is missing from {texts:?}"))
-                    .1
-                    .y
-            };
-            // Once, after the group's last field and before the next group.
-            assert_eq!(lines.len(), 1, "{texts:?}");
-            assert!(
-                y("remesh every frame") < lines[0] && lines[0] < y("shadows"),
-                "{texts:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_metric_over_its_budget_is_red_and_one_within_is_not() {
-        let metrics = metrics();
-        let color_of = |texts: &[(String, Pos2, Color32)], name: &str| {
-            texts
-                .iter()
-                .find(|(text, ..)| text == name)
-                .map_or_else(|| panic!("{name} is missing"), |&(.., color)| color)
-        };
-
-        // 3 ms mean over a 2 ms budget.
-        let mut over = test_settings();
-        let ctx = egui::Context::default();
-        let output = frame(
-            &ctx,
-            vec![],
-            &mut PanelData {
-                metrics: &metrics,
-                history: &FrameHistory::default(),
-                settings: &mut [&mut over],
-                params: &[],
-                values: &mut [],
-                tick_rate: TickRate::DEFAULT,
-                large_world: false,
-                streamed: false,
-                shader_errors: &[],
-                texture_errors: &[],
-                game: None,
-                save: None,
-                tick: Tick(0),
-            },
-        );
-        let texts = drawn(&output);
-        assert_eq!(color_of(&texts, "render.shadows"), OVER_BUDGET);
-        assert_ne!(color_of(&texts, "ui"), OVER_BUDGET, "no budget on `ui`");
-        assert_ne!(color_of(&texts, "frame"), OVER_BUDGET);
-
-        // The same 3 ms mean within a 5 ms budget.
-        let mut within = test_settings();
-        within.budget = Duration::from_millis(5);
-        let ctx = egui::Context::default();
-        let output = frame(
-            &ctx,
-            vec![],
-            &mut PanelData {
-                metrics: &metrics,
-                history: &FrameHistory::default(),
-                settings: &mut [&mut within],
-                params: &[],
-                values: &mut [],
-                tick_rate: TickRate::DEFAULT,
-                large_world: false,
-                streamed: false,
-                shader_errors: &[],
-                texture_errors: &[],
-                game: None,
-                save: None,
-                tick: Tick(0),
-            },
-        );
-        let texts = drawn(&output);
-        assert_ne!(color_of(&texts, "render.shadows"), OVER_BUDGET);
-    }
-
-    /// What the frame graph drew: its area, its bars from left to right with
-    /// their colors, and the height of the budget's line.
-    struct Graph {
-        area: Rect,
-        bars: Vec<(Rect, Color32)>,
-        line: Option<f32>,
-    }
-
-    /// Adds what `shape` draws of the graph to `areas` and `graph`.
-    fn walk_graph(shape: &Shape, areas: &mut Vec<Rect>, graph: &mut Graph) {
-        match shape {
-            Shape::Rect(rect) if rect.fill == GRAPH_BACKGROUND => areas.push(rect.rect),
-            Shape::Rect(rect) if rect.fill == BAR || rect.fill == OVER_BUDGET => {
-                graph.bars.push((rect.rect, rect.fill));
-            }
-            Shape::LineSegment { points, stroke } if stroke.color == BUDGET_LINE => {
-                assert!(graph.line.replace(points[0].y).is_none(), "one line");
-            }
-            Shape::Vec(shapes) => shapes
-                .iter()
-                .for_each(|shape| walk_graph(shape, areas, graph)),
-            _ => {}
-        }
-    }
-
-    /// Runs the panel with `times` as the history and `settings` as its groups.
-    fn graph(times: &[Duration], settings: &mut [&mut dyn Settings]) -> Graph {
-        let metrics = metrics();
-        let mut history = FrameHistory::default();
-        for &time in times {
-            history.push(time);
-        }
-        let ctx = egui::Context::default();
-        // As the panel's own context: a window fading in would tint the shapes.
-        ctx.all_styles_mut(|style| style.animation_time = 0.0);
-        let output = frame(
-            &ctx,
-            vec![],
-            &mut PanelData {
-                metrics: &metrics,
-                history: &history,
-                settings,
-                params: &[],
-                values: &mut [],
-                tick_rate: TickRate::DEFAULT,
-                large_world: false,
-                streamed: false,
-                shader_errors: &[],
-                texture_errors: &[],
-                game: None,
-                save: None,
-                tick: Tick(0),
-            },
-        );
-        let mut areas = Vec::new();
-        let mut graph = Graph {
-            area: Rect::NOTHING,
-            bars: Vec::new(),
-            line: None,
-        };
-        for clipped in &output.shapes {
-            walk_graph(&clipped.shape, &mut areas, &mut graph);
-        }
-        assert_eq!(areas.len(), 1, "one graph");
-        graph.area = areas[0];
-        graph
-    }
-
-    /// How far up the graph `y` is, from 0 at the bottom to 1 at the top.
-    fn height_of(graph: &Graph, y: f32) -> f32 {
-        (graph.area.bottom() - y) / graph.area.height()
-    }
-
-    fn assert_near(got: f32, wanted: f32) {
-        assert!((got - wanted).abs() < 1e-3, "{got}, not {wanted}");
-    }
-
-    #[test]
-    fn a_bar_is_red_when_over_the_budget_by_more_than_a_millisecond() {
-        let us = Duration::from_micros;
-        let times = [us(8_350), us(17_700), us(17_701), us(100_000)];
-        let mut settings = FrameSettings::default();
-        let graph = graph(&times, &mut [&mut settings]);
-        let colors: Vec<_> = graph.bars.iter().map(|&(_, color)| color).collect();
-        assert_eq!(colors, [BAR, BAR, OVER_BUDGET, OVER_BUDGET]);
-        // A quarter of the scale, and one above it, cut at the top.
-        assert_near(height_of(&graph, graph.bars[0].0.top()), 0.25);
-        assert_near(height_of(&graph, graph.bars[3].0.top()), 1.0);
-        // The newest at the right edge, one beside the other.
-        assert_near(graph.bars[3].0.right(), graph.area.right());
-        assert_near(graph.bars[2].0.right(), graph.bars[3].0.left());
-    }
-
-    #[test]
-    fn a_full_history_fills_the_graph() {
-        let times = [Duration::from_millis(5); FRAMES];
-        let graph = graph(&times, &mut []);
-        assert_eq!(graph.bars.len(), 240);
-        assert_near(graph.bars[0].0.left(), graph.area.left());
-        assert_near(graph.bars[239].0.right(), graph.area.right());
-    }
-
-    #[test]
-    fn the_budget_line_follows_the_setting() {
-        let times = [Duration::from_millis(30)];
-        // The budget, the line's height and the color of a 30 ms bar.
-        for (budget, height, color) in [
-            (16_700, 0.5, OVER_BUDGET),
-            (8_350, 0.25, OVER_BUDGET),
-            (31_000, 31.0 / 33.4, BAR),
-            // Above the scale, which then grows to hold it.
-            (50_000, 1.0, BAR),
-        ] {
-            let mut settings = OneBudget(FRAME, Duration::from_micros(budget));
-            let graph = graph(&times, &mut [&mut settings]);
-            assert_near(height_of(&graph, graph.line.expect("a line")), height);
-            assert_eq!(graph.bars[0].1, color, "{budget} us");
-        }
-    }
-
-    #[test]
-    fn without_a_frame_budget_there_is_no_line_and_no_red_bar() {
-        let mut other = test_settings();
-        let graph = graph(&[Duration::from_millis(100)], &mut [&mut other]);
-        assert_eq!(graph.line, None);
-        assert_eq!(graph.bars[0].1, BAR);
-    }
-
-    #[test]
-    fn the_frame_group_budgets_the_frame_at_16_7_ms() {
-        let mut settings = FrameSettings::default();
-        let mut budgets = Budgets::default();
-        settings.visit(&mut budgets);
-        assert_eq!(settings.name(), "frame");
-        assert_eq!(budgets.0, [(FRAME, Duration::from_micros(16_700))]);
-    }
-
-    /// A group with one budget, `limit` on `metric`.
-    struct OneBudget(Metric, Duration);
-
-    impl Settings for OneBudget {
-        fn name(&self) -> &'static str {
-            "one"
-        }
-
-        fn visit(&mut self, visitor: &mut dyn SettingsVisitor) {
-            visitor.budget(self.0, &mut self.1);
-        }
-    }
-
-    /// Runs the panel on a 1280x720 screen with `count` parameters, after the
-    /// pointer scrolled by `scroll` points over it. Says where the window is
-    /// and what it drew.
-    fn tall(count: usize, scroll: f32) -> (Rect, Vec<(String, Pos2, Color32)>) {
-        let metrics = metrics();
-        let params: Vec<ParamDef> = (0..count).map(|i| def(&format!("test:p{i}"))).collect();
-        let mut values = vec![0.5; count];
-        let ctx = egui::Context::default();
-        ctx.all_styles_mut(|style| style.animation_time = 0.0);
-        let mut run = |events: Vec<Event>| {
-            let input = RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
-                events,
-                ..RawInput::default()
-            };
-            let history = FrameHistory::default();
-            let mut data = PanelData {
-                metrics: &metrics,
-                history: &history,
-                settings: &mut [],
-                params: &params,
-                values: &mut values,
-                tick_rate: TickRate::DEFAULT,
-                large_world: false,
-                streamed: false,
-                shader_errors: &[],
-                texture_errors: &[],
-                game: None,
-                save: None,
-                tick: Tick(0),
-            };
-            let mut output = ctx.run_ui(input, |ui| show(ui.ctx(), &mut data));
-            output.textures_delta.clear();
-            output
-        };
-        run(vec![]);
-        run(vec![Event::PointerMoved(Pos2::new(100.0, 300.0))]);
-        run(vec![Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: Vec2::new(0.0, -scroll),
-            phase: egui::TouchPhase::Move,
-            source: egui::MouseWheelSource::Wheel,
-            modifiers: egui::Modifiers::NONE,
-        }]);
-        // egui spreads a scroll over several frames.
-        for _ in 0..60 {
-            run(vec![]);
-        }
-        let output = run(vec![]);
-        let window = ctx
-            .memory(|memory| memory.area_rect(egui::Id::unique(Some("HIVE debug"))))
-            .expect("the panel's window");
-        (window, drawn(&output))
-    }
-
-    #[test]
-    fn a_panel_taller_than_the_screen_fits_it_and_scrolls_to_its_end() {
-        let (window, texts) = tall(30, 0.0);
-        assert!(window.bottom() <= 720.0, "{window:?}");
-        assert!(
-            window.height() > 690.0,
-            "all the height there is: {window:?}"
-        );
-        assert!(has(&texts, "test:p0"), "{texts:?}");
-        assert!(!has(&texts, "test:p29"), "below the window");
-
-        let (scrolled, texts) = tall(30, 5000.0);
-        assert_eq!(scrolled, window);
-        assert!(has(&texts, "test:p29"), "{texts:?}");
-        assert!(!has(&texts, "test:p0"), "above the window");
-    }
-
-    #[test]
-    fn a_panel_that_fits_is_only_as_tall_as_its_content() {
-        let (window, texts) = tall(2, 0.0);
-        assert!(window.height() < 500.0, "{window:?}");
-        assert!(has(&texts, "test:p1"), "{texts:?}");
-    }
-
-    #[test]
-    fn a_click_on_the_checkbox_changes_the_setting_and_nothing_else() {
-        let metrics = Metrics::new();
-        let mut settings = test_settings();
-        let ctx = egui::Context::default();
-        let run = |events: Vec<Event>, settings: &mut TestSettings| {
-            frame(
-                &ctx,
-                events,
-                &mut PanelData {
-                    metrics: &metrics,
-                    history: &FrameHistory::default(),
-                    settings: &mut [settings],
-                    params: &[],
-                    values: &mut [],
-                    tick_rate: TickRate::DEFAULT,
-                    large_world: false,
-                    streamed: false,
-                    shader_errors: &[],
-                    texture_errors: &[],
-                    game: None,
-                    save: None,
-                    tick: Tick(0),
-                },
-            )
-        };
-        let output = run(vec![], &mut settings);
-        let label = drawn(&output)
-            .into_iter()
-            .find(|(text, ..)| text == "enabled")
-            .expect("the checkbox's label");
-        // A point inside the label: the whole widget is the click target.
-        let at = label.1 + Vec2::new(4.0, 4.0);
-        let click = vec![
-            Event::PointerMoved(at),
-            Event::PointerButton {
-                pos: at,
-                button: PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            },
-            Event::PointerButton {
-                pos: at,
-                button: PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            },
-        ];
-        run(click, &mut settings);
-        assert!(!settings.enabled, "the click toggles the checkbox");
-        assert_eq!(settings.quality, Quality::Medium);
-        assert_eq!(settings.budget, Duration::from_millis(2));
-    }
-
-    #[test]
-    fn an_untouched_budget_does_not_drift() {
-        // 0.1 ms is not exact in f64 milliseconds; a frame with no edit must
-        // leave the `Duration` as it was. Nor is a budget beyond the drag
-        // range (1000 ms) clamped into it.
-        for budget in [Duration::from_nanos(123_457), Duration::from_millis(1500)] {
-            let metrics = Metrics::new();
-            let mut settings = test_settings();
-            settings.budget = budget;
-            let ctx = egui::Context::default();
-            for _ in 0..3 {
-                frame(
-                    &ctx,
-                    vec![],
-                    &mut PanelData {
-                        metrics: &metrics,
-                        history: &FrameHistory::default(),
-                        settings: &mut [&mut settings],
-                        params: &[],
-                        values: &mut [],
-                        tick_rate: TickRate::DEFAULT,
-                        large_world: false,
-                        streamed: false,
-                        shader_errors: &[],
-                        texture_errors: &[],
-                        game: None,
-                        save: None,
-                        tick: Tick(0),
-                    },
-                );
-            }
-            assert_eq!(settings.budget, budget);
-        }
-    }
-
-    /// Runs the panel on `ctx` with the failures of each kind and returns what
-    /// it drew.
-    fn with_failures(
-        ctx: &egui::Context,
-        metrics: &Metrics,
-        shaders: &ReloadFailures,
-        textures: &ReloadFailures,
-    ) -> Vec<(String, Pos2, Color32)> {
-        let output = frame(
-            ctx,
-            vec![],
-            &mut PanelData {
-                metrics,
-                history: &FrameHistory::default(),
-                settings: &mut [],
-                params: &[],
-                values: &mut [],
-                tick_rate: TickRate::DEFAULT,
-                large_world: false,
-                streamed: false,
-                shader_errors: shaders.as_slice(),
-                texture_errors: textures.as_slice(),
-                game: None,
-                save: None,
-                tick: Tick(0),
-            },
-        );
-        drawn(&output)
-    }
-
-    /// Runs the panel with `save` and no other settings and returns what it
-    /// drew.
-    fn with_save(save: Option<SavePanel<'_, '_>>) -> Vec<(String, Pos2, Color32)> {
-        let output = frame(
-            &egui::Context::default(),
-            vec![],
-            &mut PanelData {
-                metrics: &Metrics::new(),
-                history: &FrameHistory::default(),
-                settings: &mut [],
-                params: &[],
-                values: &mut [],
-                tick_rate: TickRate::DEFAULT,
-                large_world: false,
-                streamed: false,
-                shader_errors: &[],
-                texture_errors: &[],
-                game: None,
-                save,
-                tick: Tick(0),
-            },
-        );
-        drawn(&output)
-    }
-
-    /// Runs the panel of a hosted game with `status` and a save, paused or
-    /// not, and returns what it drew.
-    fn with_game(status: &GameStatus, paused: bool) -> Vec<(String, Pos2, Color32)> {
-        let mut settings = SaveSettings::default();
-        let saved = SaveStatus::Saved(Duration::from_secs(3));
-        let output = frame(
-            &egui::Context::default(),
-            vec![],
-            &mut PanelData {
-                metrics: &Metrics::new(),
-                history: &FrameHistory::default(),
-                settings: &mut [],
-                params: &[],
-                values: &mut [],
-                tick_rate: TickRate::DEFAULT,
-                large_world: false,
-                streamed: false,
-                shader_errors: &[],
-                texture_errors: &[],
-                game: Some(status),
-                save: Some(SavePanel {
-                    settings: &mut settings,
-                    status: Some(&saved),
-                    generator: None,
-                    paused,
-                }),
-                tick: Tick(0),
-            },
-        );
-        drawn(&output)
-    }
-
-    #[test]
-    fn the_game_group_has_a_line_for_each_state() {
-        let failed = GameStatus::Failed("error: expected one of".to_owned());
-        let paused = GameStatus::Paused("the fixture panics".to_owned());
-        for (status, line, red) in [
-            (GameStatus::Running, "running", false),
-            (GameStatus::Building, "building...", false),
-            (GameStatus::Reloaded, "reloaded", false),
-            (failed, "error: expected one of", true),
-            (paused, "paused: the fixture panics", true),
-        ] {
-            let texts = with_game(&status, false);
-            assert!(has(&texts, "game"), "{status:?}");
-            let color = texts.iter().find(|(text, ..)| text == line);
-            let color = color.unwrap_or_else(|| panic!("no {line}: {texts:?}")).2;
-            assert_eq!(color == RELOAD_ERROR, red, "{status:?}");
-        }
-        assert!(!has(&with_save(None), "game"));
-    }
-
-    #[test]
-    fn a_paused_game_says_that_nothing_is_being_saved() {
-        let texts = with_game(&GameStatus::Running, false);
-        assert!(has(&texts, "saved 3 s ago") && !has(&texts, NOT_SAVING));
-        let texts = with_game(&GameStatus::Building, true);
-        assert!(has(&texts, NOT_SAVING) && !has(&texts, "saved 3 s ago"));
-    }
-
-    #[test]
-    fn the_save_group_and_its_line_are_shown_only_with_a_save() {
-        let texts = with_save(None);
-        for absent in ["Settings", "save", "interval (s)", "not saved yet"] {
-            assert!(!has(&texts, absent), "{absent}: {texts:?}");
-        }
-
-        let mut settings = SaveSettings::default();
-        let mut shown = |status: Option<&SaveStatus>, generator| {
-            let texts = with_save(Some(SavePanel {
-                settings: &mut settings,
-                status,
-                generator,
-                paused: false,
-            }));
-            assert!(
-                has(&texts, "save") && has(&texts, "interval (s)"),
-                "{texts:?}"
-            );
-            texts
-        };
-        assert!(has(&shown(None, None), "not saved yet"));
-        let saved = SaveStatus::Saved(Duration::from_millis(3900));
-        let texts = shown(Some(&saved), None);
-        assert!(has(&texts, "saved 3 s ago"), "{texts:?}");
-        assert!(!texts.iter().any(|(text, ..)| text.contains("seams")));
-
-        let failed = SaveStatus::Failed("the disk is full".to_owned());
-        let texts = shown(Some(&failed), Some(7));
-        let reason = texts
-            .iter()
-            .find(|(text, ..)| text == "the disk is full")
-            .unwrap_or_else(|| panic!("the reason is missing from {texts:?}"));
-        assert_eq!(reason.2, OVER_BUDGET);
-        assert!(has(&texts, "edited with generator 7: there may be seams"));
-    }
-
-    #[test]
-    fn a_shader_error_is_shown_in_red_and_hidden_after_a_success() {
-        let metrics = Metrics::new();
-        let ctx = egui::Context::default();
-        let mut failures = ReloadFailures::default();
-        let none = ReloadFailures::default();
-
-        // Nothing failed: no section.
-        let texts = with_failures(&ctx, &metrics, &failures, &none);
-        assert!(!has(&texts, "Shaders"), "{texts:?}");
-
-        failures.fail("cube", "12:5: expected `;`".to_owned());
-        let texts = with_failures(&ctx, &metrics, &failures, &none);
-        assert!(has(&texts, "Shaders") && has(&texts, "cube"), "{texts:?}");
-        let message = texts
-            .iter()
-            .find(|(text, ..)| text == "12:5: expected `;`")
-            .unwrap_or_else(|| panic!("the message is missing from {texts:?}"));
-        assert_eq!(message.2, OVER_BUDGET);
-
-        // A reload of another shader does not clear it.
-        failures.succeed("ui");
-        let texts = with_failures(&ctx, &metrics, &failures, &none);
-        assert!(has(&texts, "12:5: expected `;`"), "{texts:?}");
-
-        failures.succeed("cube");
-        let texts = with_failures(&ctx, &metrics, &failures, &none);
-        assert!(!has(&texts, "Shaders") && !has(&texts, "cube"), "{texts:?}");
-        assert!(!has(&texts, "12:5: expected `;`"), "{texts:?}");
-    }
-
-    #[test]
-    fn textures_are_listed_apart_from_shaders_and_only_while_they_fail() {
-        let metrics = Metrics::new();
-        let ctx = egui::Context::default();
-        let mut shaders = ReloadFailures::default();
-        let mut textures = ReloadFailures::default();
-
-        textures.fail("test:stone", "not a readable PNG".to_owned());
-        let texts = with_failures(&ctx, &metrics, &shaders, &textures);
-        assert!(
-            has(&texts, "Textures") && has(&texts, "test:stone"),
-            "{texts:?}"
-        );
-        assert!(!has(&texts, "Shaders"), "{texts:?}");
-        let message = texts
-            .iter()
-            .find(|(text, ..)| text == "not a readable PNG")
-            .unwrap_or_else(|| panic!("the message is missing from {texts:?}"));
-        assert_eq!(message.2, OVER_BUDGET);
-
-        shaders.fail("cube", "expected `;`".to_owned());
-        let texts = with_failures(&ctx, &metrics, &shaders, &textures);
-        assert!(
-            has(&texts, "Textures") && has(&texts, "Shaders"),
-            "{texts:?}"
-        );
-
-        textures.succeed("test:stone");
-        let texts = with_failures(&ctx, &metrics, &shaders, &textures);
-        assert!(has(&texts, "Shaders"), "{texts:?}");
-        assert!(!has(&texts, "Textures"), "{texts:?}");
-        assert!(!has(&texts, "test:stone"), "{texts:?}");
-    }
-
-    #[test]
-    fn a_new_failure_of_a_shader_replaces_its_old_one() {
-        let mut failures = ReloadFailures::default();
-        failures.fail("cube", "first".to_owned());
-        failures.fail("ui", "other".to_owned());
-        failures.fail("cube", "second".to_owned());
-        assert_eq!(
-            failures.as_slice(),
-            [
-                ReloadFailure {
-                    name: "cube".to_owned(),
-                    message: "second".to_owned()
-                },
-                ReloadFailure {
-                    name: "ui".to_owned(),
-                    message: "other".to_owned()
-                },
-            ]
-        );
-        failures.succeed("cube");
-        failures.succeed("cube");
-        assert_eq!(failures.as_slice().len(), 1);
-    }
 }

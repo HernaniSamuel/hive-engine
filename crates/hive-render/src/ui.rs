@@ -45,6 +45,11 @@ pub struct UiFrame<'a> {
     /// Physical pixels per egui point. Zero, negative or not finite draws
     /// nothing.
     pub pixels_per_point: f32,
+    /// `primitives` and `pixels_per_point` are those of the `UiFrame` this
+    /// target was given last, so the painter may draw what it uploaded of them
+    /// then instead of uploading them again. `true` with other primitives draws
+    /// the old ones; `false` is always right.
+    pub unchanged: bool,
 }
 
 /// Smallest vertex or index buffer, in bytes. 16 KiB holds 800 vertices, more
@@ -195,6 +200,10 @@ pub(crate) struct UiPainter {
     index_bytes: Vec<u8>,
     /// The frame's meshes, set by `prepare` and read by `paint`.
     draws: Vec<Draw>,
+    /// The target size and scale (its bits) that the buffers and `draws` were
+    /// made for, from the last frame given; `None` if they are of an earlier
+    /// one.
+    uploaded: Option<([u32; 2], u32)>,
     warned: Warned,
 }
 
@@ -281,6 +290,7 @@ impl UiPainter {
             vertex_bytes: Vec::new(),
             index_bytes: Vec::new(),
             draws: Vec::new(),
+            uploaded: None,
             warned: Warned::default(),
         }
     }
@@ -318,8 +328,15 @@ impl UiPainter {
     /// Creates and updates the textures egui asks for. Before drawing, and on
     /// every `render` call, drawn or skipped: egui sends each change once, so
     /// dropping it with a skipped frame would lose the font atlas for good.
-    pub(crate) fn apply_sets(&mut self, gpu: &Gpu, textures: &TexturesDelta) {
-        for (&id, deltas) in &textures.set {
+    ///
+    /// Being on every call, it is also where a frame that is not
+    /// [`unchanged`](UiFrame::unchanged) is noted: a skipped one is never
+    /// prepared, and the next must not draw what came before it.
+    pub(crate) fn apply_sets(&mut self, gpu: &Gpu, ui: &UiFrame<'_>) {
+        if !ui.unchanged {
+            self.uploaded = None;
+        }
+        for (&id, deltas) in &ui.textures.set {
             for delta in deltas {
                 self.set_texture(gpu, id, delta);
             }
@@ -448,10 +465,11 @@ impl UiPainter {
         })
     }
 
-    /// Gathers the frame's meshes and uploads them: the vertices and indices
-    /// of every mesh that can draw something, each buffer written once, and
-    /// the target size in points. Returns whether [`paint`](Self::paint) has
-    /// anything to draw; when it does not, no pass is needed.
+    /// Makes the frame ready to [`paint`](Self::paint) and returns whether
+    /// there is anything to draw; when there is not, no pass is needed. The
+    /// meshes are uploaded ([`upload`](Self::upload)) unless the frame is
+    /// [`unchanged`](UiFrame::unchanged) and what is uploaded was made for the
+    /// same target size and scale.
     ///
     /// `target` is the size in pixels of the texture drawn to, `format` the
     /// format of the view that will be drawn through.
@@ -462,11 +480,30 @@ impl UiPainter {
         target: [u32; 2],
         format: wgpu::TextureFormat,
     ) -> bool {
+        let made_for = (target, ui.pixels_per_point.to_bits());
+        if !(ui.unchanged && self.uploaded == Some(made_for)) {
+            self.upload(gpu, ui, target);
+            self.uploaded = Some(made_for);
+        }
+        if self.draws.is_empty() {
+            return false;
+        }
+        let (shader, layout) = (&self.shader, &self.pipeline_layout);
+        self.pipelines
+            .entry(format)
+            .or_insert_with(|| create_pipeline(&gpu.device, shader, layout, format));
+        true
+    }
+
+    /// Gathers the frame's meshes and uploads them: the vertices and indices
+    /// of every mesh that can draw something, each buffer written once, and
+    /// the target size in points.
+    fn upload(&mut self, gpu: &Gpu, ui: &UiFrame<'_>, target: [u32; 2]) {
         self.draws.clear();
         self.vertex_bytes.clear();
         self.index_bytes.clear();
         if !(ui.pixels_per_point.is_finite() && ui.pixels_per_point > 0.0) {
-            return false;
+            return;
         }
 
         for clipped in ui.primitives {
@@ -511,7 +548,7 @@ impl UiPainter {
             });
         }
         if self.draws.is_empty() {
-            return false;
+            return;
         }
 
         self.vertices
@@ -530,12 +567,6 @@ impl UiPainter {
         ];
         gpu.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&screen_in_points));
-
-        let (shader, layout) = (&self.shader, &self.pipeline_layout);
-        self.pipelines
-            .entry(format)
-            .or_insert_with(|| create_pipeline(&gpu.device, shader, layout, format));
-        true
     }
 
     /// Draws what [`prepare`](Self::prepare) gathered into `pass`, which must
@@ -739,6 +770,7 @@ mod tests {
                     primitives,
                     textures: &textures,
                     pixels_per_point,
+                    unchanged: false,
                 }),
                 &mut Metrics::new(),
             )
@@ -884,7 +916,13 @@ mod tests {
 
         // That frame is skipped (an occluded surface): `Renderer::render` still
         // applies its sets and frees, around no drawing.
-        target.painter.apply_sets(&target.gpu, &textures);
+        let skipped = UiFrame {
+            primitives: &[],
+            textures: &textures,
+            pixels_per_point: ppp,
+            unchanged: false,
+        };
+        target.painter.apply_sets(&target.gpu, &skipped);
         target.painter.apply_frees(&textures);
         textures.clear();
 
@@ -1195,6 +1233,7 @@ mod tests {
                     primitives: &primitives,
                     textures: &textures,
                     pixels_per_point: ppp,
+                    unchanged: false,
                 }),
                 &mut metrics,
             )
@@ -1215,5 +1254,44 @@ mod tests {
         metrics.end_frame(Instant::now());
         assert!(metrics.timing(RENDER_UI).is_none(), "render.ui");
         assert!(metrics.timing(RENDER_SUBMIT).is_some(), "render.submit");
+    }
+
+    #[test]
+    fn an_unchanged_frame_is_drawn_from_what_was_uploaded() {
+        let mut target = offscreen(WIDTH, HEIGHT);
+        let ctx = egui::Context::default();
+        let area = rect(8.0, 8.0, 40.0, 32.0);
+        let (white, textures, ppp) = rect_frame(&ctx, area, Color32::WHITE);
+        let drawn_white = render_ui(&mut target, [0.0; 3], &white, textures, ppp);
+        let (red, mut textures, _) = rect_frame(&ctx, area, Color32::RED);
+        textures.clear();
+        let frame = |primitives, textures, scale, unchanged| UiFrame {
+            primitives,
+            textures,
+            pixels_per_point: scale,
+            unchanged,
+        };
+        let none = TexturesDelta::default();
+        let render = |target: &mut Offscreen, primitives, scale, unchanged| {
+            let ui = Some(frame(primitives, &none, scale, unchanged));
+            target
+                .render(&clear_scene([0.0; 3]), ui, &mut Metrics::new())
+                .expect("render");
+            read(target)
+        };
+
+        // Said to be unchanged, the white one is drawn again.
+        assert_eq!(render(&mut target, &red, ppp, true), drawn_white);
+        // Not at another scale, for which what was uploaded was not made.
+        assert_ne!(render(&mut target, &red, 2.0 * ppp, true), drawn_white);
+        // Nor when the frame says it changed, and then that one is kept.
+        let drawn_red = render(&mut target, &red, ppp, false);
+        assert_ne!(drawn_red, drawn_white);
+        assert_eq!(render(&mut target, &white, ppp, true), drawn_red);
+        // A changed frame that was skipped, so never prepared, is not taken
+        // for the one that was: the next uploads what it is given.
+        let skipped = frame(&white, &none, ppp, false);
+        target.painter.apply_sets(&target.gpu, &skipped);
+        assert_eq!(render(&mut target, &white, ppp, true), drawn_white);
     }
 }

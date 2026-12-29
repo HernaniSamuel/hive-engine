@@ -1,10 +1,11 @@
 //! The map of a streamed world: a square per chunk of two slices through the
 //! centre's chunk, seen from above and from the side (ADR 0025), colored by
-//! how far it has got, in a window of its own in the top-right corner.
+//! how far it has got, in a window of its own at the right of the screen.
 //!
 //! [`ChunkMap::new`] reads the world and the chunk cache into plain data and
 //! [`show`] draws it, so that both are tested with no window. It is shown and
-//! hidden with the debug panel, which runs it ([`debug`](super::debug)). It is
+//! hidden with the debug panel, which runs it ([`debug`](super::debug)) and
+//! says where it stands ([`map_place`](super::panel::map_place)). It is
 //! flat and not in the 3D view, where a chunk that is not loaded has nothing
 //! to color; and it is not inside the panel, which would have to be scrolled
 //! to it.
@@ -13,6 +14,7 @@ use hive_render::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, 
 use hive_world::ChunkPos;
 
 use super::chunks::ChunkCache;
+use super::panel::{MARGIN, MapPlace};
 use crate::streaming::{ChunkStatus, Slice};
 
 /// A chunk's square, in points.
@@ -95,7 +97,7 @@ struct Cell {
 
 /// What the map shows: the chunks within `radius + 2` of the centre of a
 /// streamed world on the two planes through it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct ChunkMap {
     /// The largest offset on either axis: `radius + 2`.
     reach: u32,
@@ -106,6 +108,17 @@ pub(super) struct ChunkMap {
 }
 
 impl ChunkMap {
+    /// A map that reaches `reach` chunks, with none in it: the window has its
+    /// size, for the tests of where it stands.
+    #[cfg(test)]
+    pub(super) fn empty(reach: u32) -> Self {
+        Self {
+            reach,
+            above: Vec::new(),
+            side: Vec::new(),
+        }
+    }
+
     /// The map of `world` as `cache` draws it, or `None` if the world does not
     /// stream.
     ///
@@ -151,33 +164,47 @@ fn loaded_state(world: &crate::WorldState, cache: &ChunkCache, pos: ChunkPos) ->
     }
 }
 
-/// Draws the map and its legend into `ctx`, in the top-right corner, the
-/// centre's chunk outlined in both views: from above, north (−Z) up and east
-/// (+X) to the right, and under it from the south, up (+Y) up and east to the
-/// right.
-pub(super) fn show(ctx: &egui::Context, map: &ChunkMap) {
+/// Draws the map and its legend into `ctx`, at the top of the screen and
+/// `place.right` from its right edge, folded by its title and at first as
+/// `place.open` says; the centre's chunk outlined in both views: from above,
+/// north (−Z) up and east (+X) to the right, and under it from the south, up
+/// (+Y) up and east to the right.
+///
+/// The title is a header inside the window, not egui's title bar: in egui
+/// 0.38.1 the title bar of a folded `auto_sized` window takes no width
+/// (`title_ui`), so the window anchored at the right is as narrow as its
+/// margins and the title is drawn past it, under what stands there.
+pub(super) fn show(ctx: &egui::Context, map: &ChunkMap, place: MapPlace) {
     egui::Window::new("Chunks")
-        .anchor(Align2::RIGHT_TOP, [-8.0, 8.0])
-        // As wide as the views and the legend, not egui's default width.
+        .anchor(Align2::RIGHT_TOP, [-place.right, MARGIN])
+        .title_bar(false)
+        // As wide as the title, the views and the legend, not egui's default
+        // width.
         .auto_sized()
-        .collapsible(false)
         .show(ctx, |ui| {
-            // A row of the side view grows upwards, one of the view from above
-            // towards the south.
-            grid(ui, map.reach, &map.above, 1.0);
-            // The two discs would otherwise touch at their poles.
-            ui.add_space(PITCH);
-            grid(ui, map.reach, &map.side, -1.0);
-            for state in State::ALL {
-                legend(ui, state.name(), |painter, square| {
-                    painter.rect_filled(square, 0.0, state.color());
-                });
-            }
-            legend(ui, "edited", |painter, square| {
-                painter.rect_filled(square, 0.0, DRAWN);
-                painter.circle_filled(square.center(), DOT_RADIUS, MARK);
-            });
+            egui::CollapsingHeader::new(egui::RichText::new("Chunks").heading())
+                .default_open(place.open)
+                .show_unindented(ui, |ui| views(ui, map));
         });
+}
+
+/// The two views, one over the other, and the legend.
+fn views(ui: &mut egui::Ui, map: &ChunkMap) {
+    // A row of the side view grows upwards, one of the view from above towards
+    // the south.
+    grid(ui, map.reach, &map.above, 1.0);
+    // The two discs would otherwise touch at their poles.
+    ui.add_space(PITCH);
+    grid(ui, map.reach, &map.side, -1.0);
+    for state in State::ALL {
+        legend(ui, state.name(), |painter, square| {
+            painter.rect_filled(square, 0.0, state.color());
+        });
+    }
+    legend(ui, "edited", |painter, square| {
+        painter.rect_filled(square, 0.0, DRAWN);
+        painter.circle_filled(square.center(), DOT_RADIUS, MARK);
+    });
 }
 
 /// The squares of one view, `down` being the screen's direction of its second
@@ -510,7 +537,11 @@ mod tests {
         ctx.all_styles_mut(|style| style.animation_time = 0.0);
         // egui only lays a new window out in its first frame.
         let [_, output] = [(); 2].map(|()| {
-            let mut output = ctx.run_ui(RawInput::default(), |ui| show(ui.ctx(), map));
+            let place = MapPlace {
+                right: 8.0,
+                open: true,
+            };
+            let mut output = ctx.run_ui(RawInput::default(), |ui| show(ui.ctx(), map, place));
             output.textures_delta.clear();
             output
         });
