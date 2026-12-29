@@ -25,11 +25,17 @@ review approves it. Commit nothing else, never push, and never merge into
    Accepted. If not, stop: that is the owner's decision.
 3. Run `git status`. If anything is uncommitted other than the plan and its
    ADRs, list it and ask the owner what to do with it.
-4. If not on the milestone's branch, create it from `main`:
+4. Check the free disk space with `df -h .`. Below 30 GB, stop and tell the
+   owner how much is free: a full disk interrupts agents in the middle of a
+   step, and the busiest day measured left 19 GB in `target/` alone. Suggest
+   `cargo clean` (the next build starts from zero; screenshots and benchmark
+   history go too) and clearing the temporary files of old Claude sessions.
+   Delete nothing yourself; go on when the owner says so.
+5. If not on the milestone's branch, create it from `main`:
    `feat/mxx-short-name` (e.g. `feat/m03-chunk`).
-5. If the plan or its ADRs are uncommitted, commit them first:
+6. If the plan or its ADRs are uncommitted, commit them first:
    `docs(plan): plan Mxx` (or `docs(adr): ...` when it is mostly ADRs).
-6. If the plan has no `Base:` line, add one with the current `HEAD`. Start
+7. If the plan has no `Base:` line, add one with the current `HEAD`. Start
    at the first step whose status is not `done`.
 
 ## Each step
