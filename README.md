@@ -68,16 +68,15 @@ and grass, a louder one when you land from 2 m or more, and each block you break
 or place, from where it is. Sounds behind blocks are dull, and inside a hill
 they echo, long and loud among stone and brick and dull among dirt: the game
 asks for it by the material around you, so the three sliders of the echo move by
-themselves, and one you drag stays where you put it, marked `*`. T makes the targeted block tick once a second, until T again or the
-block is gone: walk around it, and put a wall between. The panel's `audio` group
+themselves, and one you drag stays where you put it, with a dot. T makes the
+targeted block tick once a second, until T again or the block is gone: walk around it, and put a wall between. The panel's `audio` group
 has `volume`, `reverb` and `occlusion`; `game volume`, which only lowers
 `volume`; `muffled level` and `muffled cutoff (Hz)`, what a sound behind blocks
 keeps of its loudness and of its high tones; and three sliders for the echo:
 `echo level`, `echo shortest (s)`, the decay time in the smallest closed space,
 and `echo per metre (s)`, what each metre of the space adds to it.
-`reset sliders` puts the sliders back. In a browser, sound starts with the
-first click or key. The sandbox's sounds are written by
-`node scripts/make-sounds.mjs`.
+In a browser, sound starts with the first click or key. The
+sandbox's sounds are written by `node scripts/make-sounds.mjs`.
 
 Wear headphones for the microphone: speakers feed the echo back into it, and in
 a large closed place it may howl. `microphone`, in the same group, is off at
@@ -99,6 +98,14 @@ holds the text are left, whatever the case, and `clear` shows all again. Under
 1000 points of width the two are tabs, `metrics` and `settings`, of one column.
 A failed reload and the state of the game's module are at the top of the left
 column.
+
+A value you changed, or that the player holds against what the game asks for,
+has a dot at its left, and its group's header says how many there are. A press
+on the dot puts that value back (the tooltip says to what), the header's `reset`
+the group's, and `reset all` every one. `changed` lists only the changed values
+(a field stays while it is dragged or typed into);
+with it, or with text in the search, the groups have no `reset`. A reset of the
+microphone turns it off, and nothing turns it on but its own switch.
 
 Each metric's row has a small graph of its last 240 frames; a click on the row
 shows it large on top, with the mean of the last second, the frame's budget and

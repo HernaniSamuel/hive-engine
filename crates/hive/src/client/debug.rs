@@ -26,10 +26,11 @@ use super::chunks::ChunkCache;
 use super::map::ChunkMap;
 use super::modules::GameStatus;
 use super::panel::{
-    self, FRAME, FRAME_WORK, JOBS_MESSAGES, JOBS_THREADS, PanelData, PanelState, ReloadFailure,
-    SIM_TICKS, SavePanel, UI, WORLDGEN, WORLDGEN_CHUNKS,
+    self, Action, FRAME, FRAME_WORK, JOBS_MESSAGES, JOBS_THREADS, PanelData, PanelState,
+    ReloadFailure, SIM_TICKS, SavePanel, UI, WORLDGEN, WORLDGEN_CHUNKS,
 };
 use super::readings::Readings;
+use super::tuning::{Tuning, ValueState};
 use crate::{ParamId, Program, Runner, TickRate};
 
 /// The key that shows and hides the panel: the one left of `1`, by physical
@@ -210,6 +211,8 @@ pub(super) struct Failed<'a> {
 /// What the loop knows and the panel shows, besides the metrics and the game.
 #[derive(Debug)]
 pub(super) struct Shown<'a, 's> {
+    /// What knows the state of each value.
+    pub(super) tuning: &'a Tuning,
     /// The rows of the metrics.
     pub(super) readings: &'a Readings,
     /// The reloads listed in red.
@@ -263,6 +266,9 @@ pub(super) struct DebugPanel {
     /// their storage.
     before: Vec<f32>,
     after: Vec<f32>,
+    /// The state of every value before the panel ran; kept to reuse its
+    /// storage.
+    states: Vec<ValueState>,
 }
 
 impl DebugPanel {
@@ -280,6 +286,7 @@ impl DebugPanel {
             next: None,
             before: Vec::new(),
             after: Vec::new(),
+            states: Vec::new(),
         }
     }
 
@@ -354,7 +361,8 @@ impl DebugPanel {
     /// map's window, if the world streams), delivers a changed parameter to
     /// the game through `runner` (it reaches the next tick), and tessellates.
     /// Keeps what it drew for [`ui`](Self::ui), and returns what egui wants of
-    /// the platform (the cursor), which only the window has.
+    /// the platform (the cursor), which only the window has, and what was
+    /// pressed that the caller is to carry out.
     ///
     /// The texture changes of a run must reach a `render` before the next one,
     /// which replaces them.
@@ -370,9 +378,9 @@ impl DebugPanel {
         metrics: &mut Metrics,
         settings: &mut [&mut dyn Settings],
         shown: Shown<'_, '_>,
-    ) -> egui::PlatformOutput {
+    ) -> (egui::PlatformOutput, Option<Action>) {
         let stopwatch = Stopwatch::start();
-        let mut output = self.show(input, runner, settings, shown);
+        let (mut output, action) = self.show(input, runner, settings, shown);
 
         let primitives = self
             .ctx
@@ -389,25 +397,31 @@ impl DebugPanel {
             .map_or(Duration::MAX, |viewport| viewport.repaint_delay);
         self.ran(now, repaint_delay);
         metrics.record(UI, stopwatch.elapsed());
-        std::mem::take(&mut output.platform_output)
+        (std::mem::take(&mut output.platform_output), action)
     }
 
     /// [`run`](Self::run) up to egui's output, whose shapes still hold the
     /// text drawn, so that a test can read what the panel said.
-    fn show<P: Program>(
+    pub(super) fn show<P: Program>(
         &mut self,
         input: egui::RawInput,
         runner: &mut Runner<P>,
         settings: &mut [&mut dyn Settings],
-        shown: Shown<'_, '_>,
-    ) -> egui::FullOutput {
+        mut shown: Shown<'_, '_>,
+    ) -> (egui::FullOutput, Option<Action>) {
         let count = runner.simulation().params().len();
         self.before.clear();
         self.before
             .extend((0..count).map(|index| runner.param_value(param_id(index))));
         self.after.clone_from(&self.before);
 
-        // Read here, inside what `ui` times.
+        // Both read here, inside what `ui` times.
+        let save: Option<&mut dyn Settings> = match &mut shown.save {
+            Some(save) => Some(&mut *save.settings),
+            None => None,
+        };
+        let params = (runner.simulation().params(), self.before.as_slice());
+        shown.tuning.read(settings, params, save, &mut self.states);
         let map = ChunkMap::new(runner.world(), shown.chunks);
         let mut data = PanelData {
             readings: shown.readings,
@@ -415,6 +429,7 @@ impl DebugPanel {
             settings,
             params: runner.simulation().params(),
             values: &mut self.after,
+            states: &self.states,
             tick_rate: self.tick_rate,
             tick: runner.tick(),
             shader_errors: shown.failed.shaders,
@@ -422,13 +437,14 @@ impl DebugPanel {
             game: shown.game,
             save: shown.save,
         };
+        let mut action = None;
         let output = self.ctx.run_ui(input, |ui| {
-            panel::show(ui.ctx(), &mut self.state, &mut data);
+            action = action.or(panel::show(ui.ctx(), &mut self.state, &mut data));
         });
         for (index, value) in changed(&self.before, &self.after) {
             runner.input_param(param_id(index), value);
         }
-        output
+        (output, action)
     }
 }
 
@@ -514,6 +530,7 @@ mod tests {
             &mut Metrics::new(),
             &mut [],
             Shown {
+                tuning: &Tuning::default(),
                 readings: &Readings::empty(),
                 failed: Failed::default(),
                 chunks: &cache,
@@ -721,11 +738,12 @@ mod tests {
         runner: &mut Runner<P>,
     ) -> Vec<(String, egui::Pos2)> {
         let cache = ChunkCache::new(runner.world().inner().registry(), runner.jobs());
-        let mut output = panel.show(
+        let (mut output, _) = panel.show(
             screen(vec![]),
             runner,
             &mut [],
             Shown {
+                tuning: &Tuning::default(),
                 readings: &Readings::empty(),
                 failed: Failed::default(),
                 chunks: &cache,
@@ -1002,11 +1020,12 @@ mod tests {
         let cache = ChunkCache::new(runner.world().inner().registry(), runner.jobs());
         // egui only lays a new window out in its first frame.
         let [_, mut output] = [(); 2].map(|()| {
-            let mut output = panel.show(
+            let (mut output, _) = panel.show(
                 egui::RawInput::default(),
                 runner,
                 &mut [&mut chunks],
                 Shown {
+                    tuning: &Tuning::default(),
                     readings: &Readings::empty(),
                     game: None,
                     failed: Failed::default(),

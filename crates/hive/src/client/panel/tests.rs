@@ -11,10 +11,11 @@ use super::super::history::FrameSettings;
 use super::super::map::ChunkMap;
 use super::super::readings::{self, HISTORY, Kind, Readings};
 use super::super::saving::SaveSettings;
-use super::super::tuning::Tuning;
+use super::super::tuning::{Key, Reset, Tuning, ValueState};
+use super::super::values::{PARAMETERS, Value};
 use super::graph::{BACKGROUND, BAR, BUDGET_LINE, MEAN_LINE, PICKED, SMALL_WIDTH};
 use super::metrics::{Budgets, NO_NUMBER};
-use super::settings::{CLEAR, NOT_SAVING, RESET};
+use super::settings::{CHANGED, CLEAR, DOT, GUTTER, NOT_SAVING, RESET, RESET_ALL};
 use super::*;
 use crate::Setting;
 use hive_render::GPU_SCENE;
@@ -131,15 +132,29 @@ fn frame(
     events: Vec<Event>,
     data: &mut PanelData<'_, '_, '_>,
 ) -> egui::FullOutput {
+    frame_with_action(ctx, events, data).0
+}
+
+/// [`frame`] with what was pressed in it.
+fn frame_with_action(
+    ctx: &egui::Context,
+    events: Vec<Event>,
+    data: &mut PanelData<'_, '_, '_>,
+) -> (egui::FullOutput, Option<Action>) {
     let mut state = PanelState::default();
-    let mut run = |input| ctx.run_ui(input, |ui| show(ui.ctx(), &mut state, data));
+    let mut run = |input| {
+        let mut action = None;
+        let mut output = ctx.run_ui(input, |ui| {
+            action = action.or(show(ui.ctx(), &mut state, data));
+        });
+        // Nothing paints it here; clearing is what egui's debug check asks.
+        output.textures_delta.clear();
+        (output, action)
+    };
     if ctx.cumulative_pass_nr() == 0 {
-        run(input(vec![])).textures_delta.clear();
+        run(input(vec![]));
     }
-    let mut output = run(input(events));
-    // Nothing paints it here; clearing is what egui's debug check asks.
-    output.textures_delta.clear();
-    output
+    run(input(events))
 }
 
 #[test]
@@ -155,6 +170,7 @@ fn every_metric_and_gauge_it_is_given_is_listed() {
             settings: &mut [],
             params: &[],
             values: &mut [],
+            states: &[],
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -190,6 +206,7 @@ fn table_of(readings: &Readings) -> Vec<(String, Pos2, Color32)> {
             settings: &mut [],
             params: &[],
             values: &mut [],
+            states: &[],
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -293,6 +310,7 @@ fn frames_without_a_frame_time_say_so() {
             settings: &mut [],
             params: &[],
             values: &mut [],
+            states: &[],
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -321,6 +339,7 @@ fn a_slider_per_parameter_shows_its_name() {
             settings: &mut [],
             params: &params,
             values: &mut values,
+            states: &[],
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -350,6 +369,7 @@ fn settings_get_a_checkbox_the_five_levels_and_a_budget_field() {
             settings: &mut [&mut settings],
             params: &[],
             values: &mut [],
+            states: &[],
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -391,6 +411,7 @@ fn settings_frame(
             settings: &mut [settings],
             params: &[],
             values: &mut [],
+            states: &[],
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -516,8 +537,20 @@ fn groups_output(
     events: Vec<Event>,
     groups: &mut [&mut dyn Settings],
 ) -> egui::FullOutput {
+    groups_acting(ctx, events, groups).0
+}
+
+/// [`groups_output`] with what was pressed, the states read before the run as
+/// [`DebugPanel`](super::super::debug::DebugPanel) reads them.
+fn groups_acting(
+    ctx: &egui::Context,
+    events: Vec<Event>,
+    groups: &mut [&mut dyn Settings],
+) -> (egui::FullOutput, Option<Action>) {
+    let mut states = Vec::new();
+    Tuning::default().read(groups, (&[], &[]), None, &mut states);
     let metrics = Metrics::new();
-    frame(
+    frame_with_action(
         ctx,
         events,
         &mut PanelData {
@@ -526,6 +559,7 @@ fn groups_output(
             settings: groups,
             params: &[],
             values: &mut [],
+            states: &states,
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -564,16 +598,34 @@ fn position(texts: &[(String, Pos2, Color32)], wanted: &str, nth: usize) -> Pos2
         .1
 }
 
-/// Where the widgets of the group `name` start: its header's title is drawn
-/// past the icon that folds it.
+/// Where the widgets of the group `name` start, past the gutter: its header's
+/// title is drawn past the icon that folds it.
 fn left_of_group(ctx: &egui::Context, texts: &[(String, Pos2, Color32)], name: &str) -> f32 {
-    position(texts, name, 0).x - ctx.global_style().spacing.indent
+    position(texts, name, 0).x - ctx.global_style().spacing.indent + GUTTER
 }
 
-/// A held value is marked and stays while the game's moves; the reset
-/// takes the mark and gives the game's back.
+/// How many times `wanted` is drawn.
+fn count_of(texts: &[(String, Pos2, Color32)], wanted: &str) -> usize {
+    texts.iter().filter(|(text, ..)| text == wanted).count()
+}
+
+/// A press on the text `wanted`, the `nth`, of a panel of `groups`, and what it
+/// asked for.
+fn press_on(
+    ctx: &egui::Context,
+    groups: &mut [&mut dyn Settings],
+    wanted: &str,
+    nth: usize,
+) -> Option<Action> {
+    let texts = groups_frame(ctx, vec![], groups);
+    let at = position(&texts, wanted, nth) + Vec2::new(3.0, 4.0);
+    groups_acting(ctx, vec![Event::PointerMoved(at)], groups);
+    groups_acting(ctx, click_at(at), groups).1
+}
+
+/// A held value has a dot while the game's moves under it, and no other does.
 #[test]
-fn a_slider_the_player_holds_is_marked_until_the_reset() {
+fn a_slider_the_player_holds_has_a_dot_until_it_is_let_go() {
     let ctx = egui::Context::default();
     let mut tuning = Tuning::default();
     let mut settings = SliderSettings::new("audio", &["echo level", "other"]);
@@ -588,7 +640,7 @@ fn a_slider_the_player_holds_is_marked_until_the_reset() {
         texts = shown(&tuning, &mut settings, vec![]);
     }
     assert!(has(&texts, "echo level"), "{texts:?}");
-    assert!(!has(&texts, "echo level *"), "{texts:?}");
+    assert!(!has(&texts, DOT), "{texts:?}");
     assert_eq!(settings.values[0].to_bits(), asked.to_bits());
 
     // The left end of the first rail is 0.
@@ -602,22 +654,99 @@ fn a_slider_the_player_holds_is_marked_until_the_reset() {
     }
     tuning.ask(Setting::EchoLevel, 1.5);
     let texts = shown(&tuning, &mut settings, vec![]);
-    assert!(has(&texts, "echo level *"), "{texts:?}");
+    assert_eq!(count_of(&texts, DOT), 1, "{texts:?}");
+    let dot = position(&texts, DOT, 0);
+    assert!((dot.y - position(&texts, "echo level", 0).y).abs() < 6.0);
     assert!(
-        has(&texts, "other"),
-        "only the slider that is held: {texts:?}"
+        dot.x < left_of_group(&ctx, &texts, "audio"),
+        "in the gutter"
     );
     assert_eq!(settings.values[0].to_bits(), 0.0_f32.to_bits());
 
-    let at = position(&texts, RESET, 0) + Vec2::new(4.0, 4.0);
-    shown(&tuning, &mut settings, vec![Event::PointerMoved(at)]);
-    for event in click_at(at) {
-        shown(&tuning, &mut settings, vec![event]);
-    }
-    let texts = shown(&tuning, &mut settings, vec![]);
-    assert!(has(&texts, "echo level"), "{texts:?}");
-    assert!(!has(&texts, "echo level *"), "{texts:?}");
-    assert_eq!(settings.values[0].to_bits(), 1.5_f32.to_bits());
+    let key = Key::Field("audio", "echo level");
+    let pressed = press_on(&ctx, &mut [&mut tuning.over(&mut settings)], DOT, 0);
+    assert_eq!(pressed, Some(Action::Reset(Reset::One(key))));
+}
+
+#[test]
+fn a_dot_a_header_and_reset_all_ask_for_one_value_a_group_and_all_of_them() {
+    let ctx = egui::Context::default();
+    let mut first = SliderSettings::new("first", &["near", "far"]);
+    let mut second = SliderSettings::new("second", &["low"]);
+    let texts = groups_frame(&ctx, vec![], &mut [&mut first, &mut second]);
+    assert!(!has(&texts, DOT) && !has(&texts, RESET), "{texts:?}");
+    assert!(has(&texts, RESET_ALL) && has(&texts, CHANGED), "{texts:?}");
+    // Grey with nothing changed: it asks for nothing.
+    let pressed = press_on(&ctx, &mut [&mut first, &mut second], RESET_ALL, 0);
+    assert_eq!(pressed, None);
+
+    first.values = [1.0, 9.0];
+    let texts = groups_frame(&ctx, vec![], &mut [&mut first, &mut second]);
+    assert_eq!(count_of(&texts, DOT), 2, "{texts:?}");
+    assert_eq!(
+        count_of(&texts, RESET),
+        1,
+        "one group has changes: {texts:?}"
+    );
+    assert!(has(&texts, "2"), "{texts:?}");
+    let header = position(&texts, "first", 0);
+    assert!((position(&texts, RESET, 0).y - header.y).abs() < 6.0);
+    assert!(position(&texts, RESET, 0).x > position(&texts, "2", 0).x);
+
+    let groups: &mut [&mut dyn Settings] = &mut [&mut first, &mut second];
+    assert_eq!(
+        press_on(&ctx, groups, DOT, 1),
+        Some(Action::Reset(Reset::One(Key::Field("first", "far"))))
+    );
+    assert_eq!(
+        press_on(&ctx, groups, RESET, 0),
+        Some(Action::Reset(Reset::Group("first")))
+    );
+    assert_eq!(
+        press_on(&ctx, groups, RESET_ALL, 0),
+        Some(Action::Reset(Reset::All))
+    );
+    // The panel itself writes nothing.
+    assert_eq!(bits(first.values), bits([1.0, 9.0]));
+}
+
+#[test]
+fn a_slider_dragged_stays_dragged_when_its_dot_appears() {
+    let ctx = egui::Context::default();
+    let mut settings = SliderSettings::new("echo", &["near", "far"]);
+    let texts = groups_frame(&ctx, vec![], &mut [&mut settings]);
+    let left = left_of_group(&ctx, &texts, "echo");
+    let y = position(&texts, "near", 0).y + 6.0;
+    let width = ctx.global_style().spacing.slider_width;
+    let run = |events, settings: &mut SliderSettings| groups_frame(&ctx, events, &mut [settings]);
+    let start = pos2(left + width / 2.0, y);
+    run(vec![Event::PointerMoved(start)], &mut settings);
+    run(
+        vec![Event::PointerButton {
+            pos: start,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        &mut settings,
+    );
+    run(
+        vec![Event::PointerMoved(pos2(left + width * 0.75, y))],
+        &mut settings,
+    );
+    let texts = run(vec![], &mut settings);
+    assert_eq!(count_of(&texts, DOT), 1, "{texts:?}");
+    let before = settings.values[0];
+    run(
+        vec![Event::PointerMoved(pos2(left + 2.0, y))],
+        &mut settings,
+    );
+    assert!(
+        settings.values[0] < before,
+        "{} {before}",
+        settings.values[0]
+    );
+    assert_eq!(settings.values[0].to_bits(), 0.0_f32.to_bits());
 }
 
 #[test]
@@ -692,48 +821,6 @@ fn drawing_leaves_a_value_outside_the_range_as_it_is() {
     assert_eq!(bits(settings.values), bits([25.0, -3.0]));
 }
 
-#[test]
-fn reset_restores_the_sliders_of_its_group_and_nothing_else() {
-    let ctx = egui::Context::default();
-    let mut first = SliderSettings::new("first", &["near", "far"]);
-    let mut second = SliderSettings::new("second", &["low"]);
-    for settings in [&mut first, &mut second] {
-        settings.toggle = false;
-        settings.values = [1.0, 9.0];
-    }
-    let texts = groups_frame(&ctx, vec![], &mut [&mut first, &mut second]);
-    let buttons = texts.iter().filter(|(text, ..)| text == RESET).count();
-    assert_eq!(buttons, 2, "one button per group: {texts:?}");
-    let at = position(&texts, RESET, 0) + Vec2::new(4.0, 4.0);
-    groups_frame(
-        &ctx,
-        vec![Event::PointerMoved(at)],
-        &mut [&mut first, &mut second],
-    );
-    groups_frame(&ctx, click_at(at), &mut [&mut first, &mut second]);
-    assert_eq!(bits(first.values), bits(SliderSettings::DEFAULTS));
-    assert!(!first.toggle, "a toggle is not reset");
-    // `second` lists one slider, so its other number is never touched.
-    assert_eq!(bits(second.values), bits([1.0, 9.0]));
-    assert!(!second.toggle);
-}
-
-#[test]
-fn a_group_without_sliders_has_no_reset_button() {
-    let ctx = egui::Context::default();
-    let mut plain = test_settings();
-    let texts = groups_frame(&ctx, vec![], &mut [&mut plain]);
-    assert!(has(&texts, "enabled"), "{texts:?}");
-    assert!(!has(&texts, RESET), "{texts:?}");
-    // With a group that has a slider beside it, only that one has it.
-    let ctx = egui::Context::default();
-    let mut sliders = SliderSettings::new("echo", &["near"]);
-    let texts = groups_frame(&ctx, vec![], &mut [&mut plain, &mut sliders]);
-    let buttons: Vec<_> = texts.iter().filter(|(text, ..)| text == RESET).collect();
-    assert_eq!(buttons.len(), 1, "{texts:?}");
-    assert!(buttons[0].1.y > position(&texts, "near", 0).y);
-}
-
 /// A second group with a `mode` choice, like `TestSettings`'.
 struct OtherSettings {
     mode: usize,
@@ -765,6 +852,7 @@ fn two_groups_with_the_same_label_keep_their_combo_boxes_apart() {
                 settings: &mut [first, second],
                 params: &[],
                 values: &mut [],
+                states: &[],
                 tick_rate: TickRate::DEFAULT,
                 shader_errors: &[],
                 texture_errors: &[],
@@ -811,6 +899,7 @@ fn a_metric_over_its_budget_is_red_and_one_within_is_not() {
             settings: &mut [&mut over],
             params: &[],
             values: &mut [],
+            states: &[],
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -837,6 +926,7 @@ fn a_metric_over_its_budget_is_red_and_one_within_is_not() {
             settings: &mut [&mut within],
             params: &[],
             values: &mut [],
+            states: &[],
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -998,6 +1088,7 @@ fn panel_of(
         settings,
         params: &[],
         values: &mut [],
+        states: &[],
         tick_rate: TickRate::DEFAULT,
         shader_errors: &[],
         texture_errors: &[],
@@ -1006,7 +1097,9 @@ fn panel_of(
         tick: Tick(0),
     };
     let mut run = || {
-        let mut output = ctx.run_ui(input(vec![]), |ui| show(ui.ctx(), &mut state, &mut data));
+        let mut output = ctx.run_ui(input(vec![]), |ui| {
+            show(ui.ctx(), &mut state, &mut data);
+        });
         output.textures_delta.clear();
         output
     };
@@ -1559,6 +1652,7 @@ fn tall(count: usize, scroll: f32) -> (Rect, Vec<(String, Pos2, Color32)>) {
             settings: &mut [],
             params: &params,
             values: &mut values,
+            states: &[],
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -1566,7 +1660,9 @@ fn tall(count: usize, scroll: f32) -> (Rect, Vec<(String, Pos2, Color32)>) {
             save: None,
             tick: Tick(0),
         };
-        let mut output = ctx.run_ui(input, |ui| show(ui.ctx(), &mut state, &mut data));
+        let mut output = ctx.run_ui(input, |ui| {
+            show(ui.ctx(), &mut state, &mut data);
+        });
         output.textures_delta.clear();
         output
     };
@@ -1627,6 +1723,7 @@ fn a_click_on_the_checkbox_changes_the_setting_and_nothing_else() {
                 settings: &mut [settings],
                 params: &[],
                 values: &mut [],
+                states: &[],
                 tick_rate: TickRate::DEFAULT,
                 shader_errors: &[],
                 texture_errors: &[],
@@ -1684,6 +1781,7 @@ fn an_untouched_budget_does_not_drift() {
                     settings: &mut [&mut settings],
                     params: &[],
                     values: &mut [],
+                    states: &[],
                     tick_rate: TickRate::DEFAULT,
                     shader_errors: &[],
                     texture_errors: &[],
@@ -1714,6 +1812,7 @@ fn with_failures(
             settings: &mut [],
             params: &[],
             values: &mut [],
+            states: &[],
             tick_rate: TickRate::DEFAULT,
             shader_errors: shaders.as_slice(),
             texture_errors: textures.as_slice(),
@@ -1737,6 +1836,7 @@ fn with_save(save: Option<SavePanel<'_, '_>>) -> Vec<(String, Pos2, Color32)> {
             settings: &mut [],
             params: &[],
             values: &mut [],
+            states: &[],
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -1762,6 +1862,7 @@ fn with_game(status: &GameStatus, paused: bool) -> Vec<(String, Pos2, Color32)> 
             settings: &mut [],
             params: &[],
             values: &mut [],
+            states: &[],
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -2015,6 +2116,7 @@ impl Screen {
             settings: &mut [&mut all.settings, &mut all.chunks, &mut all.frame],
             params: &all.params,
             values: &mut all.values,
+            states: &[],
             tick_rate: TickRate::DEFAULT,
             shader_errors: all.shaders.as_slice(),
             texture_errors: &[],
@@ -2028,9 +2130,9 @@ impl Screen {
             tick,
         };
         let state = &mut self.state;
-        let mut output = self
-            .ctx
-            .run_ui(input, |ui| show(ui.ctx(), state, &mut data));
+        let mut output = self.ctx.run_ui(input, |ui| {
+            show(ui.ctx(), state, &mut data);
+        });
         output.textures_delta.clear();
         output
     }
@@ -2176,10 +2278,12 @@ fn the_middle_of_1280_points_is_free_beside_the_map_of_the_largest_view() {
     screen.settled(&mut all, &Readings::new(), Some(&map));
     let [metrics, settings, chunks] =
         ["HIVE debug", "Settings", "Chunks"].map(|title| window_of(&screen.ctx, title).unwrap());
-    // 200 points in the middle, over the whole height.
+    // The middle, over the whole height: the 200 points of the M18b plan,
+    // of which the gutter of the settings' window (the M18c plan) moved the
+    // map into half as many.
     for window in [metrics, settings, chunks] {
         assert!(
-            window.right() <= 540.0 || window.left() >= 740.0,
+            window.right() <= 540.0 || window.left() >= 740.0 - GUTTER / 2.0,
             "{window:?}"
         );
         assert!(window.bottom() <= 720.0, "{window:?}");
@@ -2496,7 +2600,7 @@ fn the_line_of_save_shows_whenever_its_group_does() {
 }
 
 #[test]
-fn a_hidden_field_is_never_written_and_a_search_has_no_reset() {
+fn a_hidden_field_is_never_written() {
     let ctx = egui::Context::default();
     let mut settings = SliderSettings::new("echo", &["near", "far"]);
     settings.values = [1.0, 9.0];
@@ -2512,6 +2616,7 @@ fn a_hidden_field_is_never_written_and_a_search_has_no_reset() {
             settings: &mut [settings],
             params: &[],
             values: &mut [],
+            states: &[],
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -2519,7 +2624,9 @@ fn a_hidden_field_is_never_written_and_a_search_has_no_reset() {
             save: None,
             tick: Tick(0),
         };
-        let mut output = ctx.run_ui(input(events), |ui| show(ui.ctx(), &mut state, &mut data));
+        let mut output = ctx.run_ui(input(events), |ui| {
+            show(ui.ctx(), &mut state, &mut data);
+        });
         output.textures_delta.clear();
         drawn(&output)
     };
@@ -2527,7 +2634,6 @@ fn a_hidden_field_is_never_written_and_a_search_has_no_reset() {
     let texts = run(vec![], &mut settings);
     assert!(has(&texts, "far") && !has(&texts, "near"), "{texts:?}");
     assert!(!has(&texts, "on"), "the toggle is hidden too");
-    assert!(!has(&texts, RESET), "{texts:?}");
     // The one slider left stands where the hidden one did: its rail's left
     // end writes it, and only it.
     let at = pos2(
@@ -2573,4 +2679,335 @@ fn the_button_beside_the_search_empties_it() {
     let output = click_on(&mut screen, &mut all, &output, CLEAR);
     assert!(screen.state.search.is_empty());
     assert!(text_at(&output, "test:a").is_some());
+}
+
+/// The states of a panel where the `changed` of `keys` are changed, and every
+/// other key listed is not.
+fn states_of(keys: &[Key], changed: &[Key]) -> Vec<ValueState> {
+    keys.iter()
+        .map(|&key| ValueState {
+            key,
+            state: changed.contains(&key).then_some(Value::Number(1.0)),
+            default: Value::Number(0.0),
+        })
+        .collect()
+}
+
+/// Every value [`Everything`] draws.
+fn everything_keys() -> Vec<Key> {
+    let field = Key::Field;
+    vec![
+        field("shadows", "enabled"),
+        field("shadows", "detail"),
+        field("shadows", "mode"),
+        field("shadows", "render.shadows"),
+        field("chunks", "drawing"),
+        field("chunks", "remesh every frame"),
+        field("frame", "frame"),
+        Key::Param(0),
+        Key::Param(1),
+        field("save", "interval (s)"),
+    ]
+}
+
+/// One run of a panel of `all` with `states`, on a screen tall enough for
+/// every group, its window laid out by the runs before.
+fn with_states(
+    state: &mut PanelState,
+    all: &mut Everything,
+    states: &[ValueState],
+) -> Vec<(String, Pos2, Color32)> {
+    let ctx = egui::Context::default();
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let readings = Readings::new();
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        let mut data = PanelData {
+            readings: &readings,
+            map: None,
+            settings: &mut [&mut all.settings, &mut all.chunks, &mut all.frame],
+            params: &all.params,
+            values: &mut all.values,
+            states,
+            tick_rate: TickRate::DEFAULT,
+            shader_errors: &[],
+            texture_errors: &[],
+            game: None,
+            save: Some(SavePanel {
+                settings: &mut all.save,
+                status: None,
+                generator: None,
+                paused: false,
+            }),
+            tick: Tick(0),
+        };
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 2400.0))),
+            ..RawInput::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            show(ui.ctx(), state, &mut data);
+        });
+        output.textures_delta.clear();
+        texts = drawn(&output);
+    }
+    texts
+}
+
+#[test]
+fn no_widget_moves_when_values_become_changed() {
+    let mut all = Everything::new();
+    let keys = everything_keys();
+    let none = states_of(&keys, &[]);
+    let every = states_of(&keys, &keys);
+    let mut state = PanelState::default();
+    let before = with_states(&mut state, &mut all, &none);
+    let after = with_states(&mut state, &mut all, &every);
+    assert_eq!(count_of(&before, DOT), 0, "{before:?}");
+    assert_eq!(count_of(&after, DOT), keys.len(), "{after:?}");
+    // Five groups with a change, each with its `reset`.
+    assert_eq!(count_of(&after, RESET), 5, "{after:?}");
+    for (text, at, _) in &before {
+        assert!(
+            after.iter().any(|(t, p, _)| t == text && p == at),
+            "{text} moved from {at:?}: {after:?}"
+        );
+    }
+}
+
+#[test]
+fn changed_lists_the_changed_values_and_no_others() {
+    let mut all = Everything::new();
+    let keys = everything_keys();
+    let changed = [
+        Key::Field("shadows", "detail"),
+        Key::Field("frame", "frame"),
+        Key::Param(1),
+    ];
+    let states = states_of(&keys, &changed);
+    let mut state = PanelState {
+        changed_only: true,
+        ..PanelState::default()
+    };
+    let mut texts = with_states(&mut state, &mut all, &states);
+    // The settings' window alone: the metrics have rows of the same names.
+    texts.retain(|(_, at, _)| at.x > 1280.0 - MARGIN - SETTINGS_WIDTH);
+    for drawn in ["shadows", "detail", "frame", "test:b", PARAMETERS, DOT] {
+        assert!(has(&texts, drawn), "{drawn}: {texts:?}");
+    }
+    for hidden in [
+        "enabled",
+        "mode",
+        "render.shadows budget",
+        "chunks",
+        "drawing",
+        "test:a",
+        "save",
+        "interval (s)",
+    ] {
+        assert!(!has(&texts, hidden), "{hidden}: {texts:?}");
+    }
+    assert_eq!(count_of(&texts, DOT), 3, "{texts:?}");
+    // The counts stay; a filtered group has no `reset`, `reset all` does.
+    assert!(has(&texts, "1") && !has(&texts, RESET), "{texts:?}");
+    assert!(has(&texts, RESET_ALL), "{texts:?}");
+}
+
+#[test]
+fn a_search_keeps_the_counts_and_has_no_group_reset() {
+    let mut all = Everything::new();
+    let keys = everything_keys();
+    let states = states_of(&keys, &[Key::Field("shadows", "enabled")]);
+    let mut state = PanelState {
+        search: "detail".to_owned(),
+        ..PanelState::default()
+    };
+    let texts = with_states(&mut state, &mut all, &states);
+    // The changed field is not drawn, its group's count is.
+    assert!(!has(&texts, DOT) && has(&texts, "1"), "{texts:?}");
+    assert!(!has(&texts, RESET), "{texts:?}");
+}
+
+#[test]
+fn the_button_changed_is_pressed_and_released() {
+    let ctx = egui::Context::default();
+    let mut settings = SliderSettings::new("echo", &["near", "far"]);
+    settings.values = [1.0, 7.5];
+    let mut state = PanelState::default();
+    let mut run = |events: Vec<Event>| {
+        let mut states = Vec::new();
+        Tuning::default().read(&mut [&mut settings], (&[], &[]), None, &mut states);
+        let readings = Readings::empty();
+        let mut data = PanelData {
+            readings: &readings,
+            map: None,
+            settings: &mut [&mut settings],
+            params: &[],
+            values: &mut [],
+            states: &states,
+            tick_rate: TickRate::DEFAULT,
+            shader_errors: &[],
+            texture_errors: &[],
+            game: None,
+            save: None,
+            tick: Tick(0),
+        };
+        let mut output = ctx.run_ui(input(events), |ui| {
+            show(ui.ctx(), &mut state, &mut data);
+        });
+        output.textures_delta.clear();
+        drawn(&output)
+    };
+    run(vec![]);
+    let texts = run(vec![]);
+    assert!(has(&texts, "near") && has(&texts, "far"), "{texts:?}");
+    for shown in [false, true] {
+        let texts = run(vec![]);
+        let at = position(&texts, CHANGED, 0) + Vec2::new(3.0, 4.0);
+        run(vec![Event::PointerMoved(at)]);
+        run(click_at(at));
+        let texts = run(vec![]);
+        assert!(has(&texts, "near"), "{texts:?}");
+        assert_eq!(has(&texts, "far"), shown, "{texts:?}");
+    }
+}
+
+/// A panel with `changed` pressed, over one group of settings and the
+/// parameters `values` of `params`, run a frame at a time.
+struct ChangedOnly {
+    ctx: egui::Context,
+    state: PanelState,
+    settings: SliderSettings,
+    params: Vec<ParamDef>,
+    values: Vec<f32>,
+}
+
+impl ChangedOnly {
+    fn new(settings: SliderSettings, params: Vec<ParamDef>, values: Vec<f32>) -> Self {
+        Self {
+            ctx: egui::Context::default(),
+            state: PanelState {
+                changed_only: true,
+                ..PanelState::default()
+            },
+            settings,
+            params,
+            values,
+        }
+    }
+
+    fn run(&mut self, events: Vec<Event>) -> Vec<(String, Pos2, Color32)> {
+        let mut states = Vec::new();
+        Tuning::default().read(
+            &mut [&mut self.settings],
+            (&self.params, &self.values),
+            None,
+            &mut states,
+        );
+        let metrics = Metrics::new();
+        let mut data = PanelData {
+            readings: &read(&metrics),
+            map: None,
+            settings: &mut [&mut self.settings],
+            params: &self.params,
+            values: &mut self.values,
+            states: &states,
+            tick_rate: TickRate::DEFAULT,
+            shader_errors: &[],
+            texture_errors: &[],
+            game: None,
+            save: None,
+            tick: Tick(0),
+        };
+        let mut output = self.ctx.run_ui(input(events), |ui| {
+            show(ui.ctx(), &mut self.state, &mut data);
+        });
+        output.textures_delta.clear();
+        drawn(&output)
+    }
+}
+
+fn button_at(at: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[test]
+fn under_changed_a_field_dragged_through_its_default_stays_until_let_go() {
+    let param = ParamDef {
+        min: 0.0,
+        default: 0.0,
+        max: 10.0,
+        ..def("test:a")
+    };
+    let mut panel = ChangedOnly::new(
+        SliderSettings::new("echo", &["near"]),
+        vec![param],
+        vec![5.0],
+    );
+    panel.run(vec![]);
+    let texts = panel.run(vec![]);
+    let left = left_of_group(&panel.ctx, &texts, PARAMETERS);
+    let y = position(&texts, "test:a", 0).y + 6.0;
+    let width = panel.ctx.global_style().spacing.slider_width;
+    let start = pos2(left + width / 2.0, y);
+    let at_default = pos2(left + 2.0, y);
+    panel.run(vec![Event::PointerMoved(start)]);
+    panel.run(vec![button_at(start, true)]);
+    panel.run(vec![Event::PointerMoved(at_default)]);
+    assert_eq!(panel.values[0].to_bits(), 0.0_f32.to_bits());
+    for _ in 0..3 {
+        let texts = panel.run(vec![]);
+        assert!(has(&texts, "test:a") && !has(&texts, DOT), "{texts:?}");
+    }
+    panel.run(vec![Event::PointerMoved(start)]);
+    assert!(panel.values[0] > 0.0, "the drag goes on");
+
+    panel.run(vec![Event::PointerMoved(at_default)]);
+    panel.run(vec![button_at(at_default, false)]);
+    let texts = panel.run(vec![]);
+    assert!(!has(&texts, "test:a"), "{texts:?}");
+}
+
+#[test]
+fn under_changed_a_value_typed_through_its_default_stays_until_the_box_is_left() {
+    let mut settings = SliderSettings::new("echo", &["near"]);
+    settings.values[0] = 7.5;
+    let mut panel = ChangedOnly::new(settings, Vec::new(), Vec::new());
+    panel.run(vec![]);
+    let texts = panel.run(vec![]);
+    let at = position(&texts, "7.5", 0) + Vec2::new(3.0, 4.0);
+    panel.run(vec![Event::PointerMoved(at)]);
+    panel.run(click_at(at));
+    panel.run(vec![]);
+    for key in ["2", ".", "5"] {
+        panel.run(vec![Event::Text(key.to_owned())]);
+    }
+    assert_eq!(panel.settings.values[0].to_bits(), 2.5_f32.to_bits());
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = panel.run(vec![]);
+    }
+    // Its group, with no changed value left, is still there with it.
+    assert!(has(&texts, "echo") && has(&texts, "near"), "{texts:?}");
+    panel.run(vec![Event::Text("5".to_owned())]);
+    assert_eq!(panel.settings.values[0].to_bits(), 2.55_f32.to_bits());
+
+    let enter = |key| Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    panel.run(vec![enter(egui::Key::Backspace)]);
+    panel.run(vec![enter(egui::Key::Enter)]);
+    panel.run(vec![]);
+    let texts = panel.run(vec![]);
+    assert_eq!(panel.settings.values[0].to_bits(), 2.5_f32.to_bits());
+    assert!(!has(&texts, "near") && !has(&texts, "echo"), "{texts:?}");
 }

@@ -326,13 +326,73 @@ Dependencies:
     lines under the group and their tests go.
 
 ## 5. feat(hive): mark changed values and reset them
-- Status: todo
+- Status: done
 - Changes: `panel.rs`, `panel/settings.rs`, `debug.rs`, `app.rs`, `tuning.rs`, `hive-diagnostics`
   (`Settings::reset` goes away), README; ARCHITECTURE.md (contract 4 and "Debug UI").
 - Tests: "Done when"'s `reset all`; one and a group; a reset gives back what the game asks for and
   follows it after; a parameter's reaches the next tick; a microphone that is on has a dot and each of
   the three resets turns it off; `changed` lists those and no others; no widget moves when a value
   becomes changed. The commit body has the numbers of `ui`, before and after.
+- Decisions:
+  - `ui`, the median of three runs of each taken in turns with 78b6406 (built
+    in a worktree), RTX 3060, `--benchmark --panel` of a release build and
+    `web-benchmark.mjs benchmark panel` of a release page. Over the frames that
+    ran the panel (the report's mean times its frames, over the count in
+    "longest, and in how many frames"): desktop 1.704 ms before and 1.724 ms
+    after (+1.2 %), web 2.099 and 2.209 ms (+5.2 %). Over all frames: desktop
+    0.0087 and 0.0088 ms, web 0.206 and 0.215 ms.
+  - `Key` (a field by group and label, a budget's by its metric's name; a
+    parameter by its position), `ValueState` and `Reset` are in `tuning.rs`,
+    `Action` in `panel.rs`, `State` and the name `parameters` in `values.rs`.
+    Only `Action::Reset` exists yet, and `Tuning::reset` writes only "not
+    changed": steps 6 to 9 add the rest.
+  - The widgets find their state by `Key`, not by position: a streamed world
+    leaves a field out of `chunks`, and positions would no longer match those
+    of the default struct. Some forty entries, searched linearly.
+  - `Tuning::read` takes the groups as the panel is given them, under their
+    `Layered`, since `Slider::held` is what says a held value is changed. A
+    slider is changed if held or not at its `default` bit for bit; a toggle,
+    choice or budget if it differs from the default struct's. A choice is kept
+    and reset by its option's name, since a large world lists fewer.
+  - `Tuning::default` lists the seven settings structs, so a new struct is
+    added there. A field of a struct not listed has no state and no dot.
+  - `DebugPanel::run` reads the states only before the panel; the read after
+    it comes with the edits of step 6. It reaches `Tuning` through
+    `Shown::tuning`, and returns the `Action` beside egui's output.
+  - `App::every_group` lists every struct for `set` and `reset`, with a
+    temporary `SaveSettings` without a save, so `reset all` also lets go of an
+    interval given to a window with none. `App::lend_to_panel` was taken out
+    of `run_panel`, so that a test presses `reset all` on the app's own wiring
+    (`DebugPanel::show` is `pub(super)` for it).
+  - A group's count and `reset` are drawn over the right of its header in a
+    child that takes no place, only while the group has a changed value: an
+    always grey `reset` on every group would be noise, and nothing moves
+    either way. The count stays while a filter hides `reset`.
+  - `changed` opens the groups as a search does, and hides a group with no
+    changed value, the status of `save` with it. It can still be pressed off
+    when nothing is changed any more.
+  - The dot is `\u{2022}` in the theme's warning colour, the strong text colour
+    under the pointer, painted in the gutter with an id of its own
+    (`Id::unique` of the key), so that the ids of the field's widgets, and so a
+    drag, do not change when it appears. The tooltip says `default: <value>`,
+    with ` ms` for a budget.
+  - Buttons of later steps are not drawn yet: the row has `changed` and
+    `reset all`.
+  - The 12 more points of the settings' window move the map 6 points into the
+    200 that the M18b plan's test kept free in the middle of a 1280 screen
+    (the map now starts at 734); the test says 194. The owner accepts the 194
+    points.
+  - From the review: while `changed` is pressed, a field in use stays listed
+    after its value passes through the default, or a drag or the typing would
+    end there. In use is: a widget of its row has the keyboard, or a button
+    that went down on the row is still down (the position counts only at the
+    press, since rows above may leave the list during the drag). The keys are
+    kept in egui's temporary memory and rebuilt each run. The dot and the
+    group's count still follow the value, so a group may show such a field with
+    neither.
+  - The narrow screen's one window keeps its 330 points.
+  - The panel's tests read the states with `Tuning::read` before each run; the
+    ones of the old `reset sliders` and `*` were replaced.
 
 ## 6. feat(hive): undo and redo changes of values
 - Status: todo

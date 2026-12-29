@@ -150,10 +150,9 @@ Each is defined (in code, with docs) by the milestone listed.
    `SettingsVisitor`, which the debug panel implements, so no crate knows the
    UI. A visitor may write any value: a struct with a choice maps an index out
    of range to its default, and one with a number clamps it to the range and
-   takes one that is not finite as the default. `Settings::reset` writes the
-   default of each slider. The panel draws such a number as a slider, marked
-   `*` when it is held, and under a group that has one a button, `reset
-   sliders`, that resets the group. A struct knows nothing of games: `hive`
+   takes one that is not finite as the default. A struct does not reset
+   itself: whoever holds the values knows their defaults and puts them back
+   (`hive`, ADR 0047). A struct knows nothing of games: `hive`
    lays over its sliders what a game asked for and what the player holds (see
    "Simulation and presentation"), and the default it shows is then what the
    game asks for.
@@ -512,12 +511,25 @@ reads them from outside.
 
 The window and screenshots apply them (`client/tuning.rs`). `Tuning` takes the
 values from the world after the ticks of each frame and keeps those the player
-holds: one edited on the panel stays until the group's `reset sliders` or the
-end of the program, over a reload too. It lays both over the crates' settings
+holds: one edited on the panel stays until it is put back to not changed (its
+dot, its group's `reset` or `reset all`) or the end of the program, over a
+reload too. It lays both over the crates' settings
 structs, which know neither: `Tuning::over` gives a `Settings` whose sliders
 that have a `Setting` show the held value or the game's, and `Tuning::settle`
 writes them into the structs before the save and the sound read them, with the
 panel hidden too.
+
+**Changed values** (ADR 0047). `Tuning` is also the one place that knows which
+values differ from their default. Its creation visits a default of every
+settings struct, which gives the defaults of toggles, qualities, choices and
+budgets; a slider says its own (the game's, for one with a `Setting`), and a
+parameter's is as declared. `Tuning::read` gives each value's state (not
+changed, or what it is) and default, in the panel's order, from the structs
+as the panel is given them, so that a held value is changed even if equal to
+the game's. `Tuning::reset` puts back one value, a group or all of them: it
+writes to the structs themselves, lets go of what is held, and gives a
+parameter its default through `Runner::input_param`. The microphone is turned
+off by it and never on.
 
 **Values by name** (ADR 0047). Every value has one name: a parameter its own, a
 field `<group>.<label>`, as the panel draws it, without a unit
@@ -1029,21 +1041,31 @@ what they show on the panel they declare as plain data (parameters, ADR 0007).
 with `panel/metrics.rs`, `panel/settings.rs` and `panel/graph.rs`): a function
 of egui, plain data (the rows of the metrics with their histories, the map of
 a streamed world, the settings structs of the crates, the game's parameters and
-their values) and what the panel remembers (`PanelState`: the tab, the search,
-the chosen metric, what is frozen), shared by the window and by
+their values, the state of every value) and what the panel remembers
+(`PanelState`: the tab, the search, whether only the changed values are
+listed, the chosen metric, what is frozen), shared by the window and by
 `screenshot`. It draws two windows of a fixed width, the metrics at the left
-(330 points) and the settings at the right (320), each as tall as its content up
+(330 points) and the settings at the right (332), each as tall as its content up
 to the screen: what is on top stays (frames per second, tick, the button
 `freeze`, the large graph of the chosen metric, its three worst values and the
-line of the picked frame; the settings' search field and its `clear`) and the
+line of the picked frame; the settings' search field, its `clear` and the
+buttons `changed` and `reset all`, grey when they have nothing to do) and the
 rest scrolls under it. The settings are the groups in their
 order, then `parameters` (the game's), then `save`, each a header that folds,
 open at the start. While the search has text, a field is drawn only if the text
 of its label or its group's name holds it, whatever the case (a budget's text is
 `frame budget`); the groups with such a field are open, under ids of their own,
 so that what was folded is folded again once the search is emptied; the lines
-under `chunks` and `save` show whenever their group does; and there is no
-`reset sliders`. A field that is not drawn is never written. Under 1000 points of width
+under `save` show whenever its group does. A field that is not drawn is never
+written. Every field has a gutter of 12 points at its left, where a changed one
+has a dot, a button that puts it back and whose tooltip says the default; a
+group's header has at its right the number of its changed values and `reset`,
+drawn over the header so that nothing moves. While `changed` is pressed only
+the changed fields are listed, and the one being dragged or typed into even as
+its value passes through the default, as a search lists its own, and while either
+filters the groups have no `reset`; `reset all` always means every value. A
+press does not write: `panel::show` returns an `Action`, which the window
+carries out after the run (a screenshot, with no input, gets none). Under 1000 points of width
 there is one window at the left with the two as tabs, the metrics open at the
 start. What failed and the state of the game's module are at the top of the left
 window, over the tabs, at most 160 points tall with a scroll of their own. The

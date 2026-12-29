@@ -39,6 +39,7 @@ use super::map::{self, ChunkMap};
 use super::modules::GameStatus;
 use super::readings::Readings;
 use super::saving::SaveStatus;
+use super::tuning::{Reset, ValueState};
 use crate::{ParamDef, Tick, TickRate};
 
 /// The time from the previous redraw's start to this one's: the frame rate is
@@ -133,9 +134,9 @@ pub(super) const MARGIN: f32 = 8.0;
 /// plan). The one window of a narrow screen has it too.
 const METRICS_WIDTH: f32 = 330.0;
 
-/// The width of the settings' window, its frame included, in points (the M18b
-/// plan).
-const SETTINGS_WIDTH: f32 = 320.0;
+/// The width of the settings' window, its frame included, in points: the 320
+/// of the M18b plan and the gutter of the dots (the M18c plan).
+const SETTINGS_WIDTH: f32 = 320.0 + settings::GUTTER;
 
 /// The screen's width, in points, under which the two windows are two tabs of
 /// one (the M18b plan).
@@ -159,6 +160,14 @@ const SETTINGS_TITLE: &str = "Settings";
 /// The name of the group of a hosted game.
 const GAME_GROUP: &str = "game";
 
+/// What a press on the panel asks for and the panel does not do itself: it has
+/// the settings on loan, under what the player holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Action {
+    /// Put some values back to not changed.
+    Reset(Reset),
+}
+
 /// Everything the panel shows and may change.
 pub(super) struct PanelData<'a, 's, 'v> {
     /// The rows of the loop's and the crates' metrics, with their numbers.
@@ -173,6 +182,9 @@ pub(super) struct PanelData<'a, 's, 'v> {
     /// The current value of each parameter, in the order of `params`. The
     /// panel changes them in place; the caller delivers what changed.
     pub(super) values: &'a mut [f32],
+    /// The state and the default of every value as they were before this run
+    /// ([`Tuning::read`](super::tuning::Tuning::read)).
+    pub(super) states: &'a [ValueState],
     /// The simulation's rate.
     pub(super) tick_rate: TickRate,
     /// The number of the next tick.
@@ -268,6 +280,8 @@ pub(super) struct PanelState {
     tab: Tab,
     /// The text of the settings' search.
     search: String,
+    /// Whether only the changed values are listed.
+    changed_only: bool,
     /// The chosen metric and what is frozen.
     metrics: metrics::State,
     /// What the last run showed of the metrics and the map, or what was frozen.
@@ -359,12 +373,22 @@ pub(super) fn map_place(ctx: &egui::Context) -> MapPlace {
 /// Every row of the readings is drawn, with
 /// [`NO_NUMBER`](metrics::NO_NUMBER) where there is no number yet, so that
 /// what is under it does not move when one arrives.
-pub(super) fn show(ctx: &egui::Context, state: &mut PanelState, data: &mut PanelData<'_, '_, '_>) {
+///
+/// Returns what was pressed that the caller is to carry out.
+pub(super) fn show(
+    ctx: &egui::Context,
+    state: &mut PanelState,
+    data: &mut PanelData<'_, '_, '_>,
+) -> Option<Action> {
+    // egui may run a window's closure twice, the second time without the
+    // events: it is only ever set, never cleared.
+    let mut action = None;
     let budgets = metrics::Budgets::read(data.settings);
     let narrow = ctx.content_rect().width() < NARROW;
     let PanelState {
         tab,
         search,
+        changed_only,
         metrics,
         drawn,
     } = state;
@@ -385,7 +409,7 @@ pub(super) fn show(ctx: &egui::Context, state: &mut PanelState, data: &mut Panel
             tabs(ui, tab);
         }
         if narrow && *tab == Tab::Settings {
-            settings_side(ui, data, search);
+            settings_side(ui, data, search, changed_only, &mut action);
         } else {
             metrics::show(ui, view, drawn.as_ref(), metrics, data.tick_rate, &budgets);
         }
@@ -397,7 +421,9 @@ pub(super) fn show(ctx: &egui::Context, state: &mut PanelState, data: &mut Panel
             vec2(-MARGIN, MARGIN),
             SETTINGS_WIDTH,
         );
-        window(ctx, right, |ui| settings_side(ui, data, search));
+        window(ctx, right, |ui| {
+            settings_side(ui, data, search, changed_only, &mut action);
+        });
     }
     if let Some(map) = view.map {
         map::show(ctx, map, map_place(ctx));
@@ -407,12 +433,23 @@ pub(super) fn show(ctx: &egui::Context, state: &mut PanelState, data: &mut Panel
     if showed_live && !metrics.frozen {
         *drawn = Some(Snapshot::of(live));
     }
+    action
 }
 
-/// The settings' search field and, scrolling under it, the groups.
-fn settings_side(ui: &mut egui::Ui, data: &mut PanelData<'_, '_, '_>, search: &mut String) {
+/// The settings' search field and buttons and, scrolling under them, the
+/// groups.
+fn settings_side(
+    ui: &mut egui::Ui,
+    data: &mut PanelData<'_, '_, '_>,
+    search: &mut String,
+    changed_only: &mut bool,
+    action: &mut Option<Action>,
+) {
     settings::search_field(ui, search);
-    scrolled(ui, "groups", |ui| settings::show(ui, data, search));
+    settings::buttons(ui, data.states, changed_only, action);
+    scrolled(ui, "groups", |ui| {
+        settings::show(ui, data, search, *changed_only, action);
+    });
 }
 
 /// A window of a fixed width, its frame included, titled `title` and `offset`

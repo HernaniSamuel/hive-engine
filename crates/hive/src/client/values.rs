@@ -20,6 +20,10 @@ pub(super) const MICROPHONE: &str = "audio.microphone";
 /// panel's field can be dragged to.
 pub(super) const BUDGET_MAX_MS: u32 = 1000;
 
+/// The name of the group of the game's parameters, which has no settings
+/// struct.
+pub(super) const PARAMETERS: &str = "parameters";
+
 /// Nanoseconds in a millisecond.
 const NANOS_PER_MS: u128 = 1_000_000;
 
@@ -191,6 +195,11 @@ impl Value {
         }
     }
 }
+
+/// What a value differs by from its default: `None` if it is not changed, or
+/// what it is (ADR 0047). "Not changed" is a state of its own: going back to it
+/// follows a game again.
+pub(super) type State = Option<Value>;
 
 /// The text that [`Value::read`] gives the same value back from.
 impl fmt::Display for Value {

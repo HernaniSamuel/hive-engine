@@ -505,6 +505,7 @@ fn run_panel<P: Program>(
     // A picture's frames end faster than the numbers are read again.
     timer.refresh_readings(metrics);
     let shown = Shown {
+        tuning,
         readings: timer.readings(),
         // A screenshot has no hot reload, so nothing has failed to.
         failed: Failed::default(),
@@ -517,7 +518,8 @@ fn run_panel<P: Program>(
             paused: false,
         }),
     };
-    // The picture has no window to take egui's platform output.
+    // The picture has no window to take egui's platform output, and no input,
+    // so nothing was pressed.
     let _ = panel.run(Instant::now(), input, runner, metrics, &mut groups, shown);
 }
 

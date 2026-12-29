@@ -67,7 +67,7 @@ use super::drawing::{self, ChunkSettings, WorldKind};
 use super::history::FrameSettings;
 use super::jobs::JobSettings;
 use super::modules::Hosting;
-use super::panel::{JOBS, PRESENT, RENDER, ReloadFailures, SAVE, SIM, SavePanel};
+use super::panel::{Action, JOBS, PRESENT, RENDER, ReloadFailures, SAVE, SIM, SavePanel};
 use super::saving::{SaveSettings, Saving};
 use super::scene::scene_of;
 use super::stats::FrameStats;
@@ -430,14 +430,23 @@ impl<P: Program> App<P> {
     /// ([`check_values`](Self::check_values)).
     pub(super) fn set_values(&mut self, values: &Values) -> Result<(), String> {
         self.unchecked = Some(values.clone());
+        self.every_group(|tuning, groups, runner| tuning.set(values, groups, runner))
+    }
+
+    /// Calls `write` with every settings struct itself, shown on the panel or
+    /// not.
+    fn every_group<T>(
+        &mut self,
+        write: impl FnOnce(&Tuning, &mut [&mut dyn Settings], &mut Runner<P>) -> T,
+    ) -> T {
         // Without a save the interval is still a name, and does nothing.
         let mut unsaved = SaveSettings::default();
         let save = self
             .saving
             .as_mut()
             .map_or(&mut unsaved, |saving| &mut saving.settings);
-        self.tuning.set(
-            values,
+        write(
+            &self.tuning,
             &mut [
                 &mut self.render_settings,
                 &mut self.chunk_settings,
@@ -450,6 +459,17 @@ impl<P: Program> App<P> {
             ],
             &mut self.runner,
         )
+    }
+
+    /// Carries out what was pressed on the panel, which is then due again, to
+    /// show what became of it.
+    fn act(&mut self, action: Action) {
+        match action {
+            Action::Reset(reset) => {
+                self.every_group(|tuning, groups, runner| tuning.reset(reset, groups, runner));
+            }
+        }
+        self.panel.touch();
     }
 
     /// Holds the values given at the start against what the world can draw, in
@@ -847,6 +867,30 @@ impl<P: Program> App<P> {
             return;
         };
         let input = state.take_egui_input(window);
+        let (platform_output, action) =
+            self.lend_to_panel(|panel, runner, metrics, settings, shown| {
+                panel.run(now, input, runner, metrics, settings, shown)
+            });
+        if let (Some(window), Some(state)) = (&self.window, &mut self.egui_state) {
+            state.handle_platform_output(window, platform_output);
+        }
+        if let Some(action) = action {
+            self.act(action);
+        }
+    }
+
+    /// Calls `run` with the panel and what it is given: the settings the panel
+    /// shows, under what the player holds, and what else the loop knows.
+    fn lend_to_panel<T>(
+        &mut self,
+        run: impl FnOnce(
+            &mut DebugPanel,
+            &mut Runner<P>,
+            &mut Metrics,
+            &mut [&mut dyn Settings],
+            Shown<'_, '_>,
+        ) -> T,
+    ) -> T {
         let status = self
             .saving
             .as_ref()
@@ -879,13 +923,13 @@ impl<P: Program> App<P> {
             }
             None => None,
         };
-        let platform_output = self.panel.run(
-            now,
-            input,
+        run(
+            &mut self.panel,
             &mut self.runner,
             &mut self.metrics,
             &mut settings,
             Shown {
+                tuning: &self.tuning,
                 readings: self.timer.readings(),
                 failed: Failed {
                     shaders: self.shader_errors.as_slice(),
@@ -897,8 +941,7 @@ impl<P: Program> App<P> {
                 game: self.hosting.as_ref().map(|h| h.modules.status()),
                 save,
             },
-        );
-        state.handle_platform_output(window, platform_output);
+        )
     }
 
     /// Gives `event` to egui if the panel is shown, and says whether egui
@@ -1276,7 +1319,7 @@ mod tests {
     use super::*;
     use crate::client::benchmark::Benchmark;
     use crate::client::drawing::ChunkDrawing;
-    use crate::{Game, Image, PresentInput, Setup, SetupError, TickInput, World};
+    use crate::{Game, Image, ParamId, PresentInput, Setting, Setup, SetupError, TickInput, World};
 
     /// A directory of its own under the system temp directory, removed on drop.
     struct TempDir(PathBuf);
@@ -1462,6 +1505,111 @@ mod tests {
         assert_eq!(app.check_values(1), Ok(()));
     }
 
+    /// Declares two parameters and asks for an echo level of its own.
+    struct Asking;
+
+    impl Game for Asking {
+        fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
+            setup.param("test:speed", 0.0..=10.0, 5.0)?;
+            setup.param("test:size", 1.0..=4.0, 2.0)?;
+            Ok(())
+        }
+
+        fn tick(&mut self, _: &TickInput, world: &mut World) {
+            world.set_setting(Setting::EchoLevel, ASKED).unwrap();
+        }
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+    }
+
+    const ASKED: f32 = 0.25;
+
+    /// Runs the app's panel on `events` on a screen tall enough for every
+    /// group, carries out what was pressed and returns where the texts are.
+    fn press_panel(app: &mut App<Asking>, events: Vec<egui::Event>) -> Vec<(String, egui::Pos2)> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 2400.0),
+            )),
+            events,
+            ..egui::RawInput::default()
+        };
+        let (mut output, action) = app.lend_to_panel(|panel, runner, _, settings, shown| {
+            panel.show(input, runner, settings, shown)
+        });
+        output.textures_delta.clear();
+        if let Some(action) = action {
+            app.act(action);
+        }
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn one_press_of_reset_all_gives_back_every_value() {
+        let mut app = app_of(Asking);
+        app.runner.step();
+        // Every name there is, but the microphone's: a toggle, choices,
+        // sliders with and without a setting, a budget and each parameter.
+        let values = "render.vsync=off,render.chunk_borders=off,render.wireframe=x-ray,\
+                      render.textures=off,render.frustum_culling=frozen,chunks.drawing=culling,\
+                      chunks.remesh_every_frame=on,frame.frame_budget=8.25,\
+                      physics.collision_boxes=on,audio.volume=25%,audio.game_volume=0.5,\
+                      audio.reverb=off,audio.occlusion=off,audio.muffled_level=0.5,\
+                      audio.muffled_cutoff=512.5,audio.echo_level=2,audio.echo_shortest=1,\
+                      audio.echo_per_metre=0.1,audio.microphone_gain=200%,\
+                      jobs.web_workers=off,save.interval=9,test:speed=1,test:size=3";
+        app.set_values(&values.parse().unwrap()).unwrap();
+        // Only its own switch turns it on.
+        app.audio_settings.microphone = true;
+        app.settle();
+        app.runner.step();
+        assert_ne!(app.render_settings, RenderSettings::default());
+
+        let mut texts = press_panel(&mut app, vec![]);
+        for _ in 0..3 {
+            texts = press_panel(&mut app, vec![]);
+        }
+        let at = texts
+            .iter()
+            .find(|(text, _)| text == "reset all")
+            .expect("the button")
+            .1
+            + egui::vec2(3.0, 4.0);
+        press_panel(&mut app, vec![egui::Event::PointerMoved(at)]);
+        let click = [true, false].map(|pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        press_panel(&mut app, click.to_vec());
+
+        app.settle();
+        assert_eq!(app.render_settings, RenderSettings::default());
+        assert_eq!(app.chunk_settings, ChunkSettings::default());
+        assert_eq!(app.frame_settings, FrameSettings::default());
+        assert_eq!(app.physics_settings, PhysicsSettings::default());
+        assert_eq!(app.job_settings, JobSettings::default());
+        let asked = AudioSettings {
+            echo_level: ASKED,
+            ..AudioSettings::default()
+        };
+        assert_eq!(app.audio_settings, asked);
+        assert!(app.tuning.holds_nothing());
+        for (index, default) in [5.0_f32, 2.0].into_iter().enumerate() {
+            let value = app.runner.param_value(ParamId::new(index as u8));
+            assert_eq!(value.to_bits(), default.to_bits(), "{index}");
+        }
+    }
+
     #[test]
     fn letting_the_cursor_go_makes_the_panel_due() {
         let mut app = measured_app(&measured_spec());
@@ -1478,6 +1626,7 @@ mod tests {
                 &mut app.metrics,
                 &mut [],
                 Shown {
+                    tuning: &app.tuning,
                     readings: timer.readings(),
                     failed: Failed::default(),
                     chunks: &cache,
