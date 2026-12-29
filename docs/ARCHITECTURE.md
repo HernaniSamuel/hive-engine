@@ -1031,9 +1031,10 @@ with `hive_diagnostics::Metrics`, and a screenshot records its ticks the same
 way.
 
 **Benchmark.** `hive::benchmark(game, &Benchmark)` (`client` feature, desktop
-only; `client/benchmark.rs`) is the window loop of `run` with vsync, hot reload
-and the panel off and no keyboard or mouse input to the game, with the frustum
-culling of `Benchmark::frustum_culling` (`Off` gives the run to measure the
+only; `client/benchmark.rs`) is the window loop of `run` with vsync and hot
+reload off, the debug panel shown only with `Benchmark::panel` (to measure what
+it costs) and no keyboard, mouse or touch input to the game or the panel, with
+the frustum culling of `Benchmark::frustum_culling` (`Off` gives the run to measure the
 culling against) and the chunks drawn as `Benchmark::chunk_drawing`
 (`CullingMesh` gives the run to measure the greedy mesher against) and the web's
 workers on or off as `Benchmark::workers` (nothing on native), in a window
@@ -1069,9 +1070,9 @@ A page is measured with `hive::benchmark_served(served, options, &Benchmark)`
 as above. It returns at once; when the run ends the report goes to the log and
 to a `<pre id="hive-report">`, and failures are shown in the page. A launcher
 reads what to measure from the address with `hive::page_query(name)` (`None` on
-desktop). The sandbox's page does it for `?benchmark` (with `blasts`, `heavy`
-and `ticks=<n>`), and `scripts/web-benchmark.mjs` serves the built page, opens it
-in a Chromium browser without a window and prints the report. It is no gate: it
+desktop). The sandbox's page does it for `?benchmark` (with `blasts`, `heavy`,
+`panel`, `ticks=<n>` and `workers=0`), and `scripts/web-benchmark.mjs` serves
+the built page, opens it in a Chromium browser without a window and prints the report. It is no gate: it
 needs a GPU, a browser and Node 22.
 
 **Hot reload** (desktop, debug builds by default). The engine's shaders are

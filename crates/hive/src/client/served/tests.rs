@@ -221,6 +221,7 @@ fn benchmark_served_is_for_pages_only() {
         frustum_culling: crate::FrustumCulling::On,
         chunk_drawing: crate::ChunkDrawing::default(),
         workers: true,
+        panel: false,
     };
     let result = benchmark_served(served, Options::new(), &benchmark);
     assert!(matches!(result, Err(RunError::Unsupported)), "{result:?}");

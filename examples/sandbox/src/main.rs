@@ -34,9 +34,10 @@
 //! with the flight computed in code, down through the ground and up into the
 //! sky; `--benchmark blasts` flies the recorded one blowing a ball of air of
 //! radius 100 ahead of the camera every 2 s. `--no-culling`, after any, draws the chunks outside the camera's
-//! view too, and `--mesher culling`, last, meshes the chunks with the culling
-//! mesher instead of the greedy one, both to measure against; the report's
-//! first line then says `, culling off` or `, mesher culling`. All are desktop
+//! view too, and `--mesher culling`, after it, meshes the chunks with the culling
+//! mesher instead of the greedy one, both to measure against; `--panel`, last,
+//! shows the debug panel, to measure what it costs. The report's first line
+//! then says `, culling off`, `, mesher culling` or `, panel on`. All are desktop
 //! only and use the terrain at the default tick rate.
 //!
 //! `cargo run -p sandbox -- --screenshot chunk` renders the scene `chunk` (the

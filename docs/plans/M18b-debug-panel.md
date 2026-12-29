@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: none
 Implementer model: sonnet
+Base: 67acb6b
 Goal: the metrics and the settings get a place each, where nothing moves but the numbers and the
 graphs, and the panel costs a small part of what it costs today.
 
@@ -161,12 +162,31 @@ the text.
 Dependencies: none.
 
 ## 1. feat(sandbox): benchmark with the panel shown
-- Status: todo
+- Status: done
 - Changes: `Benchmark::panel` (`benchmark.rs`, `app.rs`); `--panel`, last of `--benchmark`'s words,
   the page's `panel` and the script's word; the report's heading says `, panel on`; README;
   ARCHITECTURE.md.
 - Tests: the arguments on both launchers; the app of such a run has its panel visible and one
   without does not. The commit body has the numbers of the old panel, on desktop and in the page.
+- Decisions:
+  - A measured run now drops the pointer too (moves, wheel, touch and the rest of
+    `hidden_from_egui`), not only keys and mouse buttons (`is_users_input`, `app.rs`): with the
+    panel shown, a pointer over it would add hovers, tooltips and scrolling to what is measured. It
+    drops them with the panel off as well, so that both runs take the same input.
+  - The report's heading with `, panel on`, last, is the desktop's `report_heading`. The page's
+    report has no heading and `BenchmarkReport` says nothing of the options of its run, so it is
+    unchanged: the page's address and the script's words say it.
+  - `benchmark_of` takes `panel` as a parameter, as it takes the culling and the drawing.
+  - `BenchmarkRun` allows `clippy::struct_excessive_bools`: `panel` made a fourth `bool`, each on
+    its own.
+  - The old panel, `--benchmark --panel`, medians of three runs, on a Ryzen 7 5700 and an RTX 3060
+    (Vulkan), screen scale 100 %: `ui` 0.986 ms, `render.ui` 0.090, `gpu.ui` 0.038, `frame.work`
+    1.55 ms a frame; `ui` ran in every frame (36,816 of them); frame mean 1.63 ms, 99th percentile
+    2.52 ms.
+  - The old panel in the page, `node scripts/web-benchmark.mjs benchmark panel`, medians of three,
+    scale 100 % (the script's), 100 Hz screen: `ui` 1.521 ms, `render.ui` 0.242, `gpu.ui` 0.118,
+    `frame.work` 2.37 ms a frame, `ui` in every frame (998); frame mean 10.0 ms, the screen's pace.
+    A third of `ui`, the target of "Done when", is 0.51 ms.
 
 ## 2. perf(hive): lay the panel out ten times a second
 - Status: todo

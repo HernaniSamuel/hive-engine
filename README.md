@@ -159,6 +159,7 @@ cargo run --release -p sandbox -- --benchmark vertical    # the same, down under
 cargo run --release -p sandbox -- --benchmark blasts      # the recorded one, blowing holes
 cargo run --release -p sandbox -- --benchmark --no-culling  # also drawing what is out of view
 cargo run --release -p sandbox -- --benchmark --mesher culling  # without merging faces
+cargo run --release -p sandbox -- --benchmark --panel     # with the debug panel shown
 cargo run -p sandbox -- --record my.flight                # R records a flight of your own
 ```
 
@@ -174,10 +175,13 @@ at), the average per frame of every metric (what each part took, and counts such
 recorded, and the slowest frames. With `blasts`, every 2 s of the flight, the
 first 2 s after it starts moving, the game orders a ball of air of radius 100
 whose middle is 64 blocks ahead of the camera on the level, at y = 64.
-`--no-culling`, also after `vertical` or `blasts`, draws every chunk, to compare against; the report's first line then
-ends in `, culling off`. `--mesher culling`, last of all, meshes each block face
-on its own instead of merging those that look the same, and the first line then
-ends in `, mesher culling`. With `--record`, R starts and stops
+`--no-culling`, also after `vertical` or `blasts`, draws every chunk, to compare
+against; the report's first line then says `, culling off`. `--mesher culling`,
+after it, meshes each block face on its own instead of merging those that look
+the same, and the first line then says `, mesher culling`. `--panel`, last of
+all, shows the debug panel, as it opens, to measure what it costs, and the first
+line then ends in `, panel on`. The keyboard and the mouse reach neither the game
+nor the panel. With `--record`, R starts and stops
 recording (the background is red meanwhile, and it stops by itself at 90 s),
 and the file is written when the window closes. To make it the flight that F
 and `--benchmark` fly, copy it over
@@ -188,7 +192,8 @@ The web build always opens the terrain.
 In a browser, the address `?benchmark` flies the first 10 s of the recorded
 flight and shows the report in the page, the same one as `--benchmark`'s. With
 it, `&blasts` blows the holes of `--benchmark blasts`, `&heavy` takes the view
-distance and the octaves to their maxima (16 and 8), and `&ticks=1800` flies the whole flight, in over a minute. The canvas is
+distance and the octaves to their maxima (16 and 8), `&panel` shows the debug
+panel, and `&ticks=1800` flies the whole flight, in over a minute. The canvas is
 1920×1080 whatever the page's size, and the run uses no save.
 
 `scripts/web-benchmark.mjs` does that without a window, to compare numbers: it
@@ -205,6 +210,7 @@ says how):
 trunk -C examples/sandbox build --release
 node scripts/web-benchmark.mjs benchmark              # as is
 node scripts/web-benchmark.mjs benchmark blasts       # blowing holes
+node scripts/web-benchmark.mjs benchmark panel        # with the debug panel shown
 node scripts/web-benchmark.mjs benchmark --slowed 4   # the page's thread 4 times slower
 node scripts/web-benchmark.mjs benchmark heavy        # view distance 16, 8 octaves
 node scripts/web-benchmark.mjs benchmark heavy --slowed 4
@@ -212,7 +218,7 @@ node scripts/web-benchmark.mjs --picture page.png     # the page after 10 s, wit
 ```
 
 The words after the script are those of the address (`benchmark`, `blasts`, `heavy`,
-`ticks=<n>`, `workers=0`, which keeps every job on the page's thread).
+`panel`, `ticks=<n>`, `workers=0`, which keeps every job on the page's thread).
 `--slowed <n>` is the browser's throttling of the page's thread,
 `--forbid-workers` serves the page with `Content-Security-Policy: worker-src
 'none'`, and `--picture <file>` takes the page as it is 10 s after it opens,

@@ -11,7 +11,8 @@
 //! save. Only with it are these read: `heavy`, the terrain at its longest view
 //! distance and most octaves, `blasts`, the flight blowing a ball of radius 100
 //! every 2 s as `--benchmark blasts` does, `ticks=<n>`, the ticks flown after
-//! the hold, and `workers=0`, which keeps every job on the page's thread.
+//! the hold, `workers=0`, which keeps every job on the page's thread, and
+//! `panel`, which shows the debug panel.
 
 use std::time::Duration;
 
@@ -78,6 +79,7 @@ fn measured(word: impl Fn(&str) -> Option<String>) -> Option<Measured> {
         frustum_culling: FrustumCulling::On,
         chunk_drawing: ChunkDrawing::default(),
         workers: word("workers").as_deref() != Some("0"),
+        panel: word("panel").is_some(),
     };
     Some(Measured { options, benchmark })
 }
@@ -178,9 +180,17 @@ mod tests {
     }
 
     #[test]
+    fn only_the_word_panel_shows_the_panel() {
+        let panel = |words: &[(&str, &str)]| measured_at(words).benchmark.panel;
+        assert!(!panel(&[("benchmark", "")]));
+        assert!(panel(&[("benchmark", ""), ("panel", "")]));
+        assert!(measured(address(&[("panel", "")])).is_none());
+    }
+
+    #[test]
     fn the_pages_benchmark_is_the_desktops_with_fewer_ticks() {
         let flight = Flight::embedded();
-        let desktop = benchmark_of(&flight, FrustumCulling::On, ChunkDrawing::default());
+        let desktop = benchmark_of(&flight, FrustumCulling::On, ChunkDrawing::default(), false);
         let page = measured_at(&[("benchmark", "")]).benchmark;
         assert_eq!(page.tick_rate, flight.rate());
         assert_eq!(HOLD_TICKS, sandbox_game::HOLD_TICKS);

@@ -6,8 +6,9 @@
 //! [`CursorCapture`] decides to the window and sends mouse motion to the game
 //! only while the cursor is captured.
 //!
-//! A benchmark ([`super::benchmark`]) is the same loop with the panel and vsync
-//! off and no input to the game; [`BenchmarkRun`] says when it ends.
+//! A benchmark ([`super::benchmark`]) is the same loop with vsync off, the
+//! panel shown only if it asks, and no input to the game or the panel;
+//! [`BenchmarkRun`] says when it ends.
 //!
 //! It has [`Audio`] listen to the microphone before the ticks of each frame,
 //! gives it the camera after `present`, opens its output when the renderer is
@@ -118,6 +119,15 @@ fn is_press(event: &WindowEvent) -> bool {
         WindowEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
         _ => false,
     }
+}
+
+/// Whether `event` is the user's keyboard, mouse or touch, which a measured
+/// run drops: a pointer over a shown panel would change what it costs.
+fn is_users_input(event: &WindowEvent) -> bool {
+    matches!(
+        event,
+        WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. }
+    ) || hidden_from_egui(event)
 }
 
 /// A shader whose file is watched.
@@ -388,14 +398,14 @@ impl<P: Program> App<P> {
         self.hosting = Some(hosting);
     }
 
-    /// Makes this run a benchmark, before the loop starts: vsync and the panel
-    /// off, the benchmark's culling, drawing of chunks and web workers, and no
-    /// sound output.
+    /// Makes this run a benchmark, before the loop starts: vsync off, the
+    /// panel shown or not, the culling, drawing of chunks and web workers as
+    /// the benchmark says, and no sound output.
     pub(super) fn measure(&mut self, run: Rc<RefCell<BenchmarkRun>>) {
         run.borrow().set_render_settings(&mut self.render_settings);
         self.chunk_settings = run.borrow().chunk_settings();
         self.job_settings = run.borrow().job_settings();
-        self.panel.set_visible(false);
+        self.panel.set_visible(run.borrow().panel());
         self.audio.disable();
         self.benchmark = Some(run);
     }
@@ -1056,13 +1066,8 @@ impl<P: Program> ApplicationHandler<UserEvent> for App<P> {
             return;
         }
         self.poll_pointer_lock();
-        // Nothing the user types or clicks changes a benchmark.
-        if self.benchmark.is_some()
-            && matches!(
-                event,
-                WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. }
-            )
-        {
+        // Nothing the user types, clicks or points at changes a benchmark.
+        if self.benchmark.is_some() && is_users_input(&event) {
             return;
         }
         // Before the panel and the engine take their share: any press lets a
@@ -1192,6 +1197,7 @@ mod tests {
 
     use hive_jobs::Jobs;
     use hive_platform::watch::POLL_INTERVAL;
+    use hive_platform::window::winit::event::{MouseScrollDelta, TouchPhase};
     use hive_render::FrustumCulling;
 
     use super::*;
@@ -1250,8 +1256,8 @@ mod tests {
         fn present(&self, _: &PresentInput, _: &mut Frame) {}
     }
 
-    #[test]
-    fn a_measured_app_draws_as_the_benchmark_says() {
+    /// An app of [`Idle`] made into the benchmark `spec`.
+    fn measured_app(spec: &Benchmark) -> App<Idle> {
         let runner = Runner::with_jobs(Idle, TickRate::DEFAULT, Jobs::inline()).unwrap();
         let assets = Assets {
             textures: textures::decode(&[]).unwrap(),
@@ -1266,8 +1272,14 @@ mod tests {
             TickRate::DEFAULT,
             false,
         );
-        // Neither setting is the default, so a line `measure` lost would show.
-        let run = BenchmarkRun::new(&Benchmark {
+        app.measure(Rc::new(RefCell::new(BenchmarkRun::new(spec))));
+        app
+    }
+
+    /// A run of one tick whose settings are not the defaults, so that a line
+    /// `measure` lost would show.
+    fn measured_spec() -> Benchmark {
+        Benchmark {
             title: "test".to_owned(),
             tick_rate: TickRate::DEFAULT,
             size: (1920, 1080),
@@ -1277,15 +1289,60 @@ mod tests {
             frustum_culling: FrustumCulling::Off,
             chunk_drawing: ChunkDrawing::CullingMesh,
             workers: false,
-        });
+            panel: false,
+        }
+    }
 
-        app.measure(Rc::new(RefCell::new(run)));
+    #[test]
+    fn a_measured_app_draws_as_the_benchmark_says() {
+        let app = measured_app(&measured_spec());
 
         let wanted = ChunkSettings::drawing(ChunkDrawing::CullingMesh);
         assert_eq!(app.chunk_settings, wanted);
         assert_eq!(app.render_settings.frustum_culling, FrustumCulling::Off);
         assert!(!app.render_settings.vsync);
         assert!(!app.job_settings.web_workers);
+    }
+
+    #[test]
+    fn a_measured_app_shows_the_panel_only_if_the_benchmark_asks() {
+        for panel in [false, true] {
+            let app = measured_app(&Benchmark {
+                panel,
+                ..measured_spec()
+            });
+            assert_eq!(app.panel.is_visible(), panel);
+        }
+    }
+
+    #[test]
+    fn the_keyboard_and_the_mouse_are_the_users_input_and_a_redraw_is_not() {
+        let device_id = DeviceId::dummy();
+        for event in [
+            WindowEvent::CursorMoved {
+                device_id,
+                position: PhysicalPosition::new(1.0, 1.0),
+            },
+            WindowEvent::MouseInput {
+                device_id,
+                state: ElementState::Released,
+                button: MouseButton::Left,
+            },
+            WindowEvent::MouseWheel {
+                device_id,
+                delta: MouseScrollDelta::LineDelta(0.0, 1.0),
+                phase: TouchPhase::Moved,
+            },
+        ] {
+            assert!(is_users_input(&event), "{event:?}");
+        }
+        for event in [
+            WindowEvent::RedrawRequested,
+            WindowEvent::Focused(false),
+            WindowEvent::CloseRequested,
+        ] {
+            assert!(!is_users_input(&event), "{event:?}");
+        }
     }
 
     #[test]

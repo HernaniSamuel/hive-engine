@@ -74,6 +74,10 @@ pub struct Benchmark {
     /// `false` measures against one with `true`. Nothing on native, whose
     /// threads always run.
     pub workers: bool,
+    /// Whether the debug panel is shown, to measure what it costs. The
+    /// keyboard and the mouse do not reach it, so it is laid out and drawn as
+    /// it opens.
+    pub panel: bool,
 }
 
 /// The frame times of a [`benchmark`], counted after its skipped ticks, and
@@ -434,6 +438,9 @@ impl fmt::Display for BenchmarkReport {
 
 /// A benchmark under way: what the app tells it, frame by frame.
 #[derive(Debug)]
+// `panel` is a choice of the run and the others are what it has seen: four
+// flags, each on its own.
+#[allow(clippy::struct_excessive_bools)]
 pub(super) struct BenchmarkRun {
     size: (u32, u32),
     skip_ticks: u64,
@@ -442,6 +449,8 @@ pub(super) struct BenchmarkRun {
     budget: Duration,
     frustum_culling: FrustumCulling,
     chunk_drawing: ChunkDrawing,
+    /// Whether the run has the debug panel shown.
+    panel: bool,
     /// Whether the workers take jobs, as the app is to hold it.
     job_settings: JobSettings,
     /// Where the last frame started and the ticks run when it was drawn.
@@ -471,6 +480,7 @@ impl BenchmarkRun {
             budget: benchmark.budget,
             frustum_culling: benchmark.frustum_culling,
             chunk_drawing: benchmark.chunk_drawing,
+            panel: benchmark.panel,
             job_settings: JobSettings {
                 web_workers: benchmark.workers,
             },
@@ -488,6 +498,11 @@ impl BenchmarkRun {
     /// The size the window is asked for.
     pub(super) fn size(&self) -> (u32, u32) {
         self.size
+    }
+
+    /// Whether the debug panel is shown during the run.
+    pub(super) fn panel(&self) -> bool {
+        self.panel
     }
 
     /// Makes `settings` those the run is measured with: vsync off, so that no
@@ -645,9 +660,10 @@ pub(super) fn config(benchmark: &Benchmark) -> Config {
 /// [`benchmark_served`](super::benchmark_served).
 ///
 /// The window has no decorations, sits at the top left of the screen and has
-/// `benchmark.size` physical pixels. Vsync, hot reload and the debug panel are
-/// off, and the keyboard and mouse do not reach the game, so that nothing the
-/// user touches changes the run. Frames count once `skip_ticks` ticks have run,
+/// `benchmark.size` physical pixels. Vsync and hot reload are off, the debug
+/// panel is shown only with `benchmark.panel`, and the keyboard and mouse
+/// reach neither the game nor the panel, so that nothing the user touches
+/// changes the run. Frames count once `skip_ticks` ticks have run,
 /// until `ticks` more have. Times are measured as they are: run it in release.
 ///
 /// # Errors
@@ -691,6 +707,7 @@ mod tests {
             frustum_culling: FrustumCulling::On,
             chunk_drawing: ChunkDrawing::default(),
             workers: true,
+            panel: false,
         }
     }
 
