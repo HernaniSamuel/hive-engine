@@ -264,8 +264,8 @@ maps read by the game, and paths found in bulk.
 Each item starts by recording the current number with the recorded flight
 or a benchmark, and is done when the new number beats it. Each shows its
 gain on the debug panel, and keeps the old implementation switchable for
-comparison. Items that bring something new instead of speed (biomes, the kinds
-of blocks, liquids) are here because later work builds on their formats; they
+comparison. Items that bring something new instead of speed (the sky, biomes,
+the kinds of blocks, liquids) are here because later work builds on them; they
 measure what they cost the scenes that exist today.
 
 - [x] **M13 Frustum culling.** Chunks wholly outside the camera's view are not drawn.
@@ -280,27 +280,30 @@ measure what they cost the scenes that exist today.
   *You see:* the recorded flight in a slowed browser without the tall bars at each new chunk
 - [x] **M18 Mass edits.** A game or mod changes a whole region with one small order through the Game API (a box or a ball, the block to write, which blocks to spare) instead of a list of blocks, and the engine carries it out, also where the world is not loaded yet (ADR 0045): a nuclear bomb as easy to ask for as TNT, but also filling, replacing one block with another, or clearing land. The result appears at once, without gaps while its chunks are remeshed (ADR 0046). Before level of detail, since distant terrain must show the result too.
   *You see:* a key blows a crater with a burnt rim where you look, near or far, and another fills a ball with the chosen block; a slider sets the radius, up to 128 blocks.
+- [ ] **M19 Sky.** A sky behind the world instead of one flat color: a gradient from the horizon to the zenith, a layer of clouds made of noise that the wind moves, and one body in the sky, a sun or a black hole, a dark disc with a bright ring that bends the sky and the clouds seen near it. A shader paints it only where no block is drawn, so the bend is a change of direction worked out before the color, with no second picture to read. The engine offers the sky and the game chooses its values while it runs (colors, how much cloud, wind, where the body is and which kind); the sandbox chooses blue, some clouds and a black hole. The sky and the clouds of phase 3 replace the shader, not those values. The scenes that screenshots, reference images and benchmarks use today keep their flat background, so that their numbers stay comparable.
+  *You see:* a blue sky with drifting clouds, and a black hole in the place of the sun, with the sky bent around it; its values on sliders, on desktop and web.
+  *Risks for the planner:*
+  - The Game API. How the values cross the module boundary without breaking modules already built, and which of them belong to the tick, as the intention of a realistic sky asks.
+  - Light. Whether the light on the blocks comes from where the body is.
+- [ ] **M20 Land biomes.** Biomes as data: a game declares a list of biomes, each with its climate (temperature, humidity), the shape of its land and its blocks; the engine chooses the biome of each place and blends the land where two meet. The engine ships none (ADR 0012): the sandbox declares plains, desert, mountains with snow at the top, and tundra, with new blocks for them (sand, snow and the like) and simple textures, in a world of its own; the worlds that exist today stay as they are. Its generation time is measured against today's, and the heights of a column are kept for the chunks above and below it, which today each work out the same noise again. Before level of detail, which needs the height and the biome of a distant place without generating its chunks.
+  *You see:* fly from a desert over plains into mountains and tundra, with no seam between them, and a debug map of the biomes.
+  *Risks for the planner:*
+  - How a mod adds a biome to another's list, and what becomes of a world's edits when an update changes a biome (today they stay with the old terrain, ADR 0031).
+  - Room for M22: the climate must be able to come from a region map later without changing how a biome is declared.
+- [ ] **M21 Simple trees.** Trees made of full blocks, their leaves opaque until see-through textures arrive: the game declares them as data, and which biomes they grow in and how densely. The centre is the rule for what crosses the border of a chunk, since today a stage writes only its own chunk (ADR 0019): the result must be the same whatever the order the chunks are made in. It needs an ADR, on which the structures below, the building templates and the stages written by mods ("Mods and entities") also stand.
+  *You see:* walk through a forest whose trees are whole across the borders of the chunks, with the borders drawn.
+  *Risks for the planner:*
+  - The rule must also serve things much larger than a tree, or say where it stops.
+  - What distant terrain shows of a forest, for level of detail.
+- [ ] **M22 Sea and rivers.** The world gets a sea level and rivers, declared by the game, and the sandbox gets an ocean and beaches. It brings the region map of the intention above, which holds the climate and the course of the rivers. Until see-through textures and liquids arrive, water is a block like the others: opaque, still, and solid enough to walk on.
+  *You see:* follow a river from the mountains down to the sea, across a beach, and the rivers on the debug map.
+  *Risks for the planner:*
+  - The map's scale, its cost when the player moves fast, and how a river goes on from one region to the next in a world without end.
+  - Edits made in M20's world, once the sea and the rivers change its terrain (ADR 0031).
 
 Not numbered yet, in the order suggested today; each gets its number when it is
 chosen:
 
-- Biomes as data: a game declares a list of biomes, each with its climate
-  (temperature, humidity), the shape of its land and its blocks, and for the
-  world a sea level and its rivers; the engine chooses the biome of each place
-  and blends the land where two meet. It brings the region map of the intention
-  above, which holds the climate and the course of the rivers. New content more
-  than speed, but its generation time is measured against today's. The heights
-  of a column are kept for the chunks above and below it, which today each work
-  out the same noise again. Before level of detail, which needs the height and
-  the biome of a distant place without generating its chunks. Its planner
-  settles how a mod adds a biome to another's list, and what becomes of a
-  world's edits when an update changes a biome (today they stay with the old
-  terrain, ADR 0031); for the map, its scale, its cost when the player moves
-  fast, and how a river goes on from one region to the next in a world without
-  end. Plants, ores and caves are an item of their own, below. Probably more than
-  one milestone. *You see:* fly from a desert over plains into mountains, with no
-  seam between them, follow a river down to the sea, and a debug map of the
-  biomes and rivers
 - Palette-compressed chunk storage: a chunk keeps the list of the blocks it has
   and, for each position, a short index into it. Before block states, which
   multiply the ids, and before caves, which leave few chunks of a single block
@@ -380,19 +383,16 @@ chosen:
   their look is phase 3's. *You see:* swim across a river, then break its bank
   and watch the water run out
 - Caves, ores, plants and structures: the stages of generation after the terrain
-  (ADR 0019). The engine ships the tools and the game declares the content as
-  data (ADR 0012): how caves are carved, which ore lies in which rock at which
-  depths and in what veins, which trees and plants grow in which biome and how
-  densely. The centre is the rule for what crosses the border of a chunk, a tree
-  or a building, since today a stage writes only its own chunk: the result must
-  be the same whatever the order the chunks are made in. After biomes,
-  palette-compressed storage and see-through textures (leaves). Its planner
-  settles that rule, on which the building templates and the stages written by
-  mods ("Mods and entities") also stand; how large a structure may be; what
-  water does where a cave opens under a river; how distant terrain shows a
-  forest; and what it costs to generate, mesh and draw caves, which today's open
-  hills do not show. Probably more than one milestone. *You see:* walk through a
-  forest into the mouth of a cave, and find ore in its walls
+  (ADR 0019) and the trees of M21. The engine ships the tools and the game
+  declares the content as data (ADR 0012): how caves are carved, which ore lies
+  in which rock at which depths and in what veins, which small plants grow in
+  which biome, and buildings. What crosses the border of a chunk follows the
+  rule of M21. After palette-compressed storage, and after block shapes and
+  see-through textures, which small plants need. Its planner settles how large a
+  structure may be; what water does where a cave opens under a river; and what
+  it costs to generate, mesh and draw caves, which today's open hills do not
+  show. Probably more than one milestone. *You see:* walk through a forest with
+  flowers into the mouth of a cave, and find ore in its walls
 - Large distances from the origin, the way out ADR 0010 names, in two parts that
   may be two milestones. Drawing relative to the camera: the CPU subtracts
   its position from each chunk's origin before the shader gets it, so that
@@ -461,7 +461,8 @@ only, ...) and its quality levels to the panel.
   headless server too, and the answer does not depend on the speed of the
   machine (ADR 0004). Its planner settles what the game gets while the light of
   an edit is still spreading
-- Sky and atmosphere, fog
+- Sky and atmosphere, fog: the sky of M19 worked out from the air instead of
+  painted, driven by the same values of the game
 - World as a GPU voxel structure. Its planner weighs NAADF ([Ulschmid et al.,
   2026](https://www.cg.tuwien.ac.at/research/publications/2026/ulschmid-2026-naadf/ulschmid-2026-naadf-paper.pdf)):
   three layers of cells, each empty one knowing how far a ray can jump. Its
