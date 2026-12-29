@@ -1571,7 +1571,8 @@ pub(crate) mod tests {
         );
         // The panel is in the top-left corner; the opposite corner is clear.
         assert_ne!(chunk.pixel(20, 20), panel.pixel(20, 20));
-        assert_eq!(chunk.pixel(1279, 959), panel.pixel(1279, 959));
+        let bottom = PANEL_SIZE.1 - 1;
+        assert_eq!(chunk.pixel(1279, bottom), panel.pixel(1279, bottom));
     }
 
     /// The wireframe scenes render the textured world too, each with its edges

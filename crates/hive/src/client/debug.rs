@@ -746,6 +746,56 @@ mod tests {
     }
 
     #[test]
+    fn typing_in_the_search_reaches_no_action_of_the_game() {
+        let mut runner =
+            Runner::with_jobs(Dial::default(), TickRate::DEFAULT, Jobs::inline()).unwrap();
+        let mut panel = DebugPanel::new(TickRate::DEFAULT);
+        let start = Instant::now();
+        settle(&mut panel, &mut runner, start);
+        let texts = text_positions(&mut panel, &mut runner);
+        let find = |texts: &[(String, egui::Pos2)], wanted: &str| {
+            texts
+                .iter()
+                .find(|(text, _)| text == wanted)
+                .map(|&(_, at)| at)
+        };
+        assert!(find(&texts, "test:speed").is_some());
+        assert!(!panel.text_field_focused());
+
+        let at = find(&texts, "search").expect("the field") + egui::Vec2::splat(4.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run_at(
+            &mut panel,
+            &mut runner,
+            start,
+            vec![egui::Event::PointerMoved(at), button(true), button(false)],
+        );
+        assert!(panel.text_field_focused());
+        for code in [KeyCode::KeyW, KeyCode::Space, KeyCode::Digit1] {
+            assert!(!key_to_game(code, true, panel.text_field_focused()));
+            assert!(key_to_egui(code, true, panel.text_field_focused()));
+        }
+        run_at(
+            &mut panel,
+            &mut runner,
+            start,
+            vec![egui::Event::Text("zzz".to_owned())],
+        );
+        let texts = text_positions(&mut panel, &mut runner);
+        assert!(find(&texts, "zzz").is_some(), "{texts:?}");
+        assert!(find(&texts, "test:speed").is_none(), "searched for");
+
+        // What the loop does when it grabs the cursor.
+        panel.clear_focus();
+        assert!(key_to_game(KeyCode::KeyW, true, panel.text_field_focused()));
+    }
+
+    #[test]
     fn a_slider_changed_in_a_run_reaches_the_game_on_the_next_tick() {
         let mut runner =
             Runner::with_jobs(Dial::default(), TickRate::DEFAULT, Jobs::inline()).unwrap();

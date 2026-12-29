@@ -7,7 +7,8 @@
 //! parameter definitions and their values, the tick rate, the tick and what
 //! failed to reload) and draws two windows of a fixed width: the metrics
 //! ([`metrics`]) at the left and the settings ([`settings`]) at the right. In
-//! each, what is on top stays and the rest scrolls under it. Under `NARROW`
+//! each, what is on top stays and the rest scrolls under it: the rows under
+//! the large graph, the groups under the search field. Under `NARROW`
 //! points of width there is one window at the left, with the two as its tabs.
 //! What failed and the state of the game's module are at the top of the left
 //! window. The map of a streamed world is a third window
@@ -272,6 +273,8 @@ impl ReloadFailures {
 pub(super) struct PanelState {
     /// The tab of the one window of a narrow screen.
     tab: Tab,
+    /// The text of the settings' search.
+    search: String,
     /// The chosen metric and what is frozen.
     metrics: metrics::State,
     /// What the last run showed of the metrics and the map, or what was frozen.
@@ -368,6 +371,7 @@ pub(super) fn show(ctx: &egui::Context, state: &mut PanelState, data: &mut Panel
     let narrow = ctx.content_rect().width() < NARROW;
     let PanelState {
         tab,
+        search,
         metrics,
         drawn,
     } = state;
@@ -388,7 +392,7 @@ pub(super) fn show(ctx: &egui::Context, state: &mut PanelState, data: &mut Panel
             tabs(ui, tab);
         }
         if narrow && *tab == Tab::Settings {
-            scrolled(ui, "groups", |ui| settings::show(ui, data));
+            settings_side(ui, data, search);
         } else {
             metrics::show(ui, view, drawn.as_ref(), metrics, data.tick_rate, &budgets);
         }
@@ -400,9 +404,7 @@ pub(super) fn show(ctx: &egui::Context, state: &mut PanelState, data: &mut Panel
             vec2(-MARGIN, MARGIN),
             SETTINGS_WIDTH,
         );
-        window(ctx, right, |ui| {
-            scrolled(ui, "groups", |ui| settings::show(ui, data));
-        });
+        window(ctx, right, |ui| settings_side(ui, data, search));
     }
     if let Some(map) = view.map {
         map::show(ctx, map, map_place(ctx));
@@ -412,6 +414,12 @@ pub(super) fn show(ctx: &egui::Context, state: &mut PanelState, data: &mut Panel
     if showed_live && !metrics.frozen {
         *drawn = Some(Snapshot::of(live));
     }
+}
+
+/// The settings' search field and, scrolling under it, the groups.
+fn settings_side(ui: &mut egui::Ui, data: &mut PanelData<'_, '_, '_>, search: &mut String) {
+    settings::search_field(ui, search);
+    scrolled(ui, "groups", |ui| settings::show(ui, data, search));
 }
 
 /// A window of a fixed width, its frame included, titled `title` and `offset`

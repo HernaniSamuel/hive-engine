@@ -1001,14 +1001,21 @@ what they show on the panel they declare as plain data (parameters, ADR 0007).
 with `panel/metrics.rs`, `panel/settings.rs` and `panel/graph.rs`): a function
 of egui, plain data (the rows of the metrics with their histories, the map of
 a streamed world, the settings structs of the crates, the game's parameters and
-their values) and what the panel remembers (`PanelState`: the tab, the chosen
-metric, what is frozen), shared by the window and by
+their values) and what the panel remembers (`PanelState`: the tab, the search,
+the chosen metric, what is frozen), shared by the window and by
 `screenshot`. It draws two windows of a fixed width, the metrics at the left
 (330 points) and the settings at the right (320), each as tall as its content up
 to the screen: what is on top stays (frames per second, tick, the button
 `freeze`, the large graph of the chosen metric, its three worst values and the
-line of the picked frame) and the rest scrolls under it. The settings are the groups in their
-order, then `parameters` (the game's), then `save`. Under 1000 points of width
+line of the picked frame; the settings' search field and its `clear`) and the
+rest scrolls under it. The settings are the groups in their
+order, then `parameters` (the game's), then `save`, each a header that folds,
+open at the start. While the search has text, a field is drawn only if the text
+of its label or its group's name holds it, whatever the case (a budget's text is
+`frame budget`); the groups with such a field are open, under ids of their own,
+so that what was folded is folded again once the search is emptied; the lines
+under `chunks` and `save` show whenever their group does; and there is no
+`reset sliders`. A field that is not drawn is never written. Under 1000 points of width
 there is one window at the left with the two as tabs, the metrics open at the
 start. What failed and the state of the game's module are at the top of the left
 window, over the tabs, at most 160 points tall with a scroll of their own. The
@@ -1066,7 +1073,9 @@ not held) and keys while no text field has the focus. Tab and the toggle key
 (`Backquote`, the key left of `1`) never reach egui, nor does a key's press
 while no text field has the focus (egui asks for another run after any event,
 so a held key would lay the panel out every frame), and the toggle key never
-reaches the game. The settings structs it is given are under `Tuning`
+reaches the game. Grabbing the cursor takes the focus from a text field: egui
+lets one go on a click, whose release it is not given once the cursor is
+captured. The settings structs it is given are under `Tuning`
 (`client/tuning.rs`), which lays the game's values and the player's over them.
 A changed parameter reaches the game through
 `Runner::input_param` on the next tick; a changed setting is applied with

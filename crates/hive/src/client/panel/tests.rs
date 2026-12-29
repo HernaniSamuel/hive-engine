@@ -14,7 +14,7 @@ use super::super::saving::SaveSettings;
 use super::super::tuning::Tuning;
 use super::graph::{BACKGROUND, BAR, BUDGET_LINE, MEAN_LINE, PICKED, SMALL_WIDTH};
 use super::metrics::{Budgets, NO_NUMBER};
-use super::settings::{NOT_SAVING, RESET};
+use super::settings::{CLEAR, NOT_SAVING, RESET};
 use super::*;
 use crate::Setting;
 use hive_render::GPU_SCENE;
@@ -454,27 +454,20 @@ fn a_choice_out_of_range_shows_no_option_does_not_panic_and_writes_nothing() {
 fn picking_an_option_of_a_choice_writes_its_index() {
     let ctx = egui::Context::default();
     let mut settings = test_settings();
-    settings.mode = 7;
-    let texts = settings_frame(&ctx, vec![], &mut settings);
-    let label = texts
-        .iter()
-        .find(|(text, ..)| text == "mode")
-        .expect("the choice's label");
-    // The combo box's button sits left of its label, and so does the text
-    // it would show; a point just left of the label is on the button.
-    let button = label.1 - Vec2::new(12.0, -4.0);
-    settings_frame(&ctx, vec![Event::PointerMoved(button)], &mut settings);
-    settings_frame(&ctx, click_at(button), &mut settings);
+    let groups = |ctx: &egui::Context, events, settings: &mut TestSettings| {
+        groups_output(ctx, events, &mut [settings])
+    };
+    let output = groups(&ctx, vec![], &mut settings);
+    // The closed box shows the option in force.
+    let at = centre_of(&output, "fast");
+    groups(&ctx, vec![Event::PointerMoved(at)], &mut settings);
+    groups(&ctx, click_at(at), &mut settings);
     // The popup opens on the click and is laid out a frame later.
-    settings_frame(&ctx, vec![], &mut settings);
-    let texts = settings_frame(&ctx, vec![], &mut settings);
-    let fine = texts
-        .iter()
-        .find(|(text, ..)| text == "fine")
-        .unwrap_or_else(|| panic!("the opened list is missing: {texts:?}"));
-    let at = fine.1 + Vec2::new(4.0, 4.0);
-    settings_frame(&ctx, vec![Event::PointerMoved(at)], &mut settings);
-    settings_frame(&ctx, click_at(at), &mut settings);
+    groups(&ctx, vec![], &mut settings);
+    let output = groups(&ctx, vec![], &mut settings);
+    let at = centre_of(&output, "fine");
+    groups(&ctx, vec![Event::PointerMoved(at)], &mut settings);
+    groups(&ctx, click_at(at), &mut settings);
     assert_eq!(settings.mode, 1);
 }
 
@@ -526,8 +519,17 @@ fn groups_frame(
     events: Vec<Event>,
     groups: &mut [&mut dyn Settings],
 ) -> Vec<(String, Pos2, Color32)> {
+    drawn(&groups_output(ctx, events, groups))
+}
+
+/// [`groups_frame`] with the whole output.
+fn groups_output(
+    ctx: &egui::Context,
+    events: Vec<Event>,
+    groups: &mut [&mut dyn Settings],
+) -> egui::FullOutput {
     let metrics = Metrics::new();
-    drawn(&frame(
+    frame(
         ctx,
         events,
         &mut PanelData {
@@ -545,7 +547,25 @@ fn groups_frame(
             save: None,
             tick: Tick(0),
         },
-    ))
+    )
+}
+
+/// The middle of the first text `wanted` that `output` drew.
+fn centre_of(output: &egui::FullOutput, wanted: &str) -> Pos2 {
+    fn find<'a>(shape: &'a Shape, wanted: &str) -> Option<&'a Shape> {
+        match shape {
+            Shape::Text(text) if text.galley.text() == wanted => Some(shape),
+            Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, wanted)),
+            _ => None,
+        }
+    }
+    output
+        .shapes
+        .iter()
+        .find_map(|clipped| find(&clipped.shape, wanted))
+        .unwrap_or_else(|| panic!("no {wanted}"))
+        .visual_bounding_rect()
+        .center()
 }
 
 /// Where the `nth` text `wanted` was drawn.
@@ -556,6 +576,12 @@ fn position(texts: &[(String, Pos2, Color32)], wanted: &str, nth: usize) -> Pos2
         .nth(nth)
         .unwrap_or_else(|| panic!("no {wanted} number {nth} in {texts:?}"))
         .1
+}
+
+/// Where the widgets of the group `name` start: its header's title is drawn
+/// past the icon that folds it.
+fn left_of_group(ctx: &egui::Context, texts: &[(String, Pos2, Color32)], name: &str) -> f32 {
+    position(texts, name, 0).x - ctx.global_style().spacing.indent
 }
 
 /// A held value is marked and stays while the game's moves; the reset
@@ -581,7 +607,7 @@ fn a_slider_the_player_holds_is_marked_until_the_reset() {
 
     // The left end of the first rail is 0.
     let at = pos2(
-        position(&texts, "audio", 0).x + 2.0,
+        left_of_group(&ctx, &texts, "audio") + 2.0,
         position(&texts, "echo level", 0).y + 6.0,
     );
     shown(&tuning, &mut settings, vec![Event::PointerMoved(at)]);
@@ -619,7 +645,7 @@ fn a_slider_shows_its_label_and_value_and_a_press_on_its_rail_writes_it() {
     // The rail starts where the group's widgets do, level with its label:
     // its left end is the range's start.
     let at = pos2(
-        position(&texts, "echo", 0).x + 2.0,
+        left_of_group(&ctx, &texts, "echo") + 2.0,
         position(&texts, "near", 0).y + 6.0,
     );
     groups_frame(&ctx, vec![Event::PointerMoved(at)], &mut [&mut settings]);
@@ -657,7 +683,7 @@ fn the_middle_of_a_logarithmic_slider_is_the_geometric_mean_of_its_range() {
     // ends, so its middle is half of that along.
     let width = ctx.global_style().spacing.slider_width;
     let at = pos2(
-        position(&texts, "filter", 0).x + width / 2.0,
+        left_of_group(&ctx, &texts, "filter") + width / 2.0,
         position(&texts, "cutoff", 0).y + 6.0,
     );
     groups_frame(&ctx, vec![Event::PointerMoved(at)], &mut [&mut settings]);
@@ -765,12 +791,8 @@ fn two_groups_with_the_same_label_keep_their_combo_boxes_apart() {
         ))
     };
     let texts = run(vec![], &mut first, &mut second);
-    // The first `mode` label is the first group's.
-    let label = texts
-        .iter()
-        .find(|(text, ..)| text == "mode")
-        .expect("the first choice's label");
-    let button = label.1 - Vec2::new(12.0, -4.0);
+    // The first group's closed box shows `fast`.
+    let button = position(&texts, "fast", 0) + Vec2::new(4.0, 4.0);
     run(vec![Event::PointerMoved(button)], &mut first, &mut second);
     run(click_at(button), &mut first, &mut second);
     run(vec![], &mut first, &mut second);
@@ -2387,4 +2409,180 @@ fn the_rows_scroll_under_the_graph_which_stays() {
     assert_eq!(text_at(&after, "FPS: no frame time yet"), Some(summary));
     // `work` is a row alone, as `frame` is a group of the settings too.
     assert!(text_at(&before, "work").is_some() && text_at(&after, "work").is_none());
+}
+
+/// What the settings' column of a wide screen says, trimmed.
+fn settings_column(output: &egui::FullOutput) -> Vec<String> {
+    let left = SEARCH_WIDTH - MARGIN - SETTINGS_WIDTH;
+    places(output)
+        .into_iter()
+        .filter(|(_, at)| at.x >= left)
+        .map(|(text, _)| text)
+        .collect()
+}
+
+/// The width of the screen of the tests of the search.
+const SEARCH_WIDTH: f32 = 1280.0;
+
+/// The settings' column of a screen tall enough for every group, with
+/// `search` typed.
+fn searched(screen: &mut Screen, all: &mut Everything, search: &str) -> Vec<String> {
+    search.clone_into(&mut screen.state.search);
+    settings_column(&screen.settled(all, &Readings::new(), None))
+}
+
+/// Which of `wanted` the column says.
+fn says<'a>(column: &[String], wanted: &[&'a str]) -> Vec<&'a str> {
+    wanted
+        .iter()
+        .copied()
+        .filter(|wanted| column.iter().any(|text| text == wanted))
+        .collect()
+}
+
+/// Every group's name and every field's text of [`Everything`].
+const FIELDS: [&str; 14] = [
+    "shadows",
+    "enabled",
+    "detail",
+    "mode",
+    "render.shadows budget",
+    "chunks",
+    "drawing",
+    "remesh every frame",
+    "frame",
+    "frame budget",
+    "parameters",
+    "test:a",
+    "test:b",
+    "save",
+];
+
+#[test]
+fn a_search_keeps_the_fields_whose_label_or_group_holds_it_whatever_the_case() {
+    let mut all = Everything::new();
+    let mut screen = Screen::new(SEARCH_WIDTH, 2400.0);
+    assert_eq!(says(&searched(&mut screen, &mut all, ""), &FIELDS), FIELDS);
+    for (search, wanted) in [
+        // A label, in capitals.
+        ("ENAB", &["shadows", "enabled"][..]),
+        // A group's name shows all of its fields.
+        (
+            "Shadows",
+            &[
+                "shadows",
+                "enabled",
+                "detail",
+                "mode",
+                "render.shadows budget",
+            ][..],
+        ),
+        // The text drawn of a budget.
+        ("frame budget", &["frame", "frame budget"][..]),
+        ("test:B", &["parameters", "test:b"][..]),
+        ("parameters", &["parameters", "test:a", "test:b"][..]),
+        ("interval", &["save"][..]),
+        ("nothing has this", &[][..]),
+    ] {
+        let column = searched(&mut screen, &mut all, search);
+        assert_eq!(says(&column, &FIELDS), wanted, "{search}: {column:?}");
+    }
+}
+
+#[test]
+fn the_lines_of_chunks_and_save_show_whenever_their_group_does() {
+    const STREAMED: &str = "streamed world: no remesh every frame";
+    const FAILED: &str = "the disk is full";
+    let mut all = Everything::new();
+    let mut screen = Screen::new(SEARCH_WIDTH, 2400.0);
+    for (search, wanted) in [
+        ("drawing", &[STREAMED][..]),
+        ("interval", &[FAILED][..]),
+        ("enabled", &[][..]),
+    ] {
+        let column = searched(&mut screen, &mut all, search);
+        assert_eq!(says(&column, &[STREAMED, FAILED]), wanted, "{search}");
+    }
+}
+
+#[test]
+fn a_hidden_field_is_never_written_and_a_search_has_no_reset() {
+    let ctx = egui::Context::default();
+    let mut settings = SliderSettings::new("echo", &["near", "far"]);
+    settings.values = [1.0, 9.0];
+    let mut state = PanelState {
+        search: "far".to_owned(),
+        ..PanelState::default()
+    };
+    let mut run = |events: Vec<Event>, settings: &mut SliderSettings| {
+        let readings = Readings::empty();
+        let mut data = PanelData {
+            readings: &readings,
+            map: None,
+            settings: &mut [settings],
+            params: &[],
+            values: &mut [],
+            tick_rate: TickRate::DEFAULT,
+            large_world: false,
+            streamed: false,
+            shader_errors: &[],
+            texture_errors: &[],
+            game: None,
+            save: None,
+            tick: Tick(0),
+        };
+        let mut output = ctx.run_ui(input(events), |ui| show(ui.ctx(), &mut state, &mut data));
+        output.textures_delta.clear();
+        drawn(&output)
+    };
+    run(vec![], &mut settings);
+    let texts = run(vec![], &mut settings);
+    assert!(has(&texts, "far") && !has(&texts, "near"), "{texts:?}");
+    assert!(!has(&texts, "on"), "the toggle is hidden too");
+    assert!(!has(&texts, RESET), "{texts:?}");
+    // The one slider left stands where the hidden one did: its rail's left
+    // end writes it, and only it.
+    let at = pos2(
+        left_of_group(&ctx, &texts, "echo") + 2.0,
+        // The first `far` is what the search field holds.
+        position(&texts, "far", 1).y + 6.0,
+    );
+    run(vec![Event::PointerMoved(at)], &mut settings);
+    for event in click_at(at) {
+        run(vec![event], &mut settings);
+    }
+    assert_eq!(bits(settings.values), bits([1.0, 0.0]));
+    assert!(settings.toggle);
+}
+
+#[test]
+fn a_folded_group_keeps_its_values_and_opens_while_a_search_finds_it() {
+    let mut all = Everything::new();
+    all.settings.mode = 1;
+    let mut screen = Screen::new(SEARCH_WIDTH, 2400.0);
+    let output = screen.settled(&mut all, &Readings::new(), None);
+    let folded = click_on(&mut screen, &mut all, &output, "shadows");
+    let fields = ["shadows", "enabled", "mode", "chunks", "drawing"];
+    let folded_shows = ["shadows", "chunks", "drawing"];
+    assert_eq!(says(&settings_column(&folded), &fields), folded_shows);
+    assert!(all.settings.enabled && all.settings.mode == 1);
+    assert_eq!(all.settings.budget, Duration::from_millis(2));
+
+    let column = searched(&mut screen, &mut all, "enab");
+    assert_eq!(says(&column, &fields), ["shadows", "enabled"]);
+    // Emptied, the group is folded as it was.
+    let column = searched(&mut screen, &mut all, "");
+    assert_eq!(says(&column, &fields), folded_shows);
+}
+
+#[test]
+fn the_button_beside_the_search_empties_it() {
+    let mut all = Everything::new();
+    let mut screen = Screen::new(SEARCH_WIDTH, 2400.0);
+    screen.state.search = "enab".to_owned();
+    let output = screen.settled(&mut all, &Readings::new(), None);
+    assert!(text_at(&output, "test:a").is_none());
+    let output = click_on(&mut screen, &mut all, &output, CLEAR);
+    assert!(screen.state.search.is_empty());
+    assert!(text_at(&output, "test:a").is_some());
 }

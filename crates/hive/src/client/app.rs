@@ -907,7 +907,9 @@ impl<P: Program> App<P> {
     /// capture is cancelled (and logged, once): the click did nothing.
     ///
     /// The panel is told the pointer is gone, so that it does not keep
-    /// showing what was under the cursor.
+    /// showing what was under the cursor, and loses its focus: egui lets a
+    /// text field go on a click, whose release it is not given once the cursor
+    /// is captured, and the field would keep the game's keys.
     fn grab_cursor(&mut self) {
         let Some(window) = &self.window else {
             let _ = self.capture.on_grab_failed();
@@ -919,6 +921,7 @@ impl<P: Program> App<P> {
         match grabbed {
             Ok(()) => {
                 window.set_cursor_visible(false);
+                self.panel.clear_focus();
                 if let Some(state) = &mut self.egui_state {
                     state.egui_input_mut().events.push(egui::Event::PointerGone);
                     self.panel.touch();

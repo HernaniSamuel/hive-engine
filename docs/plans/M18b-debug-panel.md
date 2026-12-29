@@ -372,9 +372,44 @@ Dependencies: none.
     add triangles), `frame.work` 0.84 ms.
 
 ## 6. feat(hive): fold and search the settings
-- Status: todo
+- Status: done
 - Changes: `panel/settings.rs`; README; ARCHITECTURE.md. Closes one item of issue #17.
 - Tests: the search by label, by group and in capitals; a hidden field is never written, and there
   is no `reset sliders` while searching; a folded group keeps its values and opens for a match;
   typing reaches no action of the game; the test of picking an option of a choice finds the box and
   the option by the text drawn, not by pixels.
+- Decisions:
+  - A group is `CollapsingHeader::show_unindented`: indented by some 18 points, the five levels of a
+    quality would not fit the 320 points. The names are strong, as the labels before them.
+  - While there is a search a header has an id of its own (`(name, searching)`) and is forced open,
+    so that what was folded is folded again once the search is emptied; `open` on the one id would
+    have left every matched group open. A click on a header does nothing then.
+  - The lines under `chunks` and `save` are in the group's body, so a folded group hides them, the
+    failed save's message and `paused: nothing is being saved` included.
+  - Whether a group has a match is a visit of its own (`Matches`), which writes nothing, made only
+    when the group's name does not match. Under `Tuning` a visit stores the value in force in the
+    struct, as `settle` does with no panel: that is not the panel writing a hidden field.
+  - The text searched of a slider is the drawn one, the mark ` *` included, so `*` finds the held
+    sliders. A choice's options and a quality's levels are not searched: the Design names labels and
+    groups. The text is not trimmed.
+  - The field has a fixed id, so that it keeps the focus when what is above it in the narrow window
+    (a failed reload) comes or goes. `clear` is at its right and always there, so nothing moves.
+  - Grabbing the cursor takes the focus from a text field (`grab_cursor`, `app.rs`, not in the
+    step's list): egui 0.38 lets a field go on a click, and the release of the click that captures
+    is hidden from it, so the field would have kept the game's keys and typed them into the search.
+    `grab_cursor` returns early without a window, so no test runs this line.
+  - The test of typing is in `debug.rs`, on a run of `DebugPanel` and the loop's routing functions:
+    winit's `KeyEvent` cannot be built outside winit, so no test gives the app a key.
+  - Both tests that clicked a choice now find it by the text drawn (the one of two groups with the
+    same label too); the tests that press a slider's rail take its left end from the header's title,
+    less the indent of its icon.
+  - `the_panel_scene_differs_from_chunk` (sandbox) compares the bottom row of the picture, not row
+    959: the settings' column, with its headers and search, now casts its shadow there.
+  - Desktop, `--benchmark --panel`, medians of three, on the machine of step 1, scale 100 %: `ui`
+    0.0085 ms averaged over all frames (target 0.10), 1.68 ms over the 598 frames that ran the panel
+    (**target 1.5, missed**; 1.64 in step 5), `render.ui` 0.0035 ms (target 0.12), `gpu.ui`
+    0.0427 ms (target 0.06), `frame.work` 0.46 ms, frame mean 0.51 ms, 99th percentile 0.86 ms.
+  - The page, `node scripts/web-benchmark.mjs benchmark panel`, medians of three, scale 100 %, 100 Hz
+    screen: `ui` 0.209 ms averaged over all frames (target 0.51, a third of step 1's 1.521), 2.15 ms
+    over the frames that ran it (98, 97 and 97 of 998, 998 and 997), `render.ui` 0.051 ms, `gpu.ui`
+    0.198 ms, `frame.work` 0.855 ms.
