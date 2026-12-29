@@ -11,7 +11,7 @@
 //! [`due`](DebugPanel::due): touched, asked for by egui, or `REDRAW` old. The
 //! screenshot runs it in every render.
 //!
-//! [`FrameTimer`] also reads the metrics of each frame it closes into the
+//! [`FrameTimer`] also gives the metrics of each frame it closes to the
 //! [`Readings`] that the panel draws.
 
 use std::time::Duration;
@@ -24,8 +24,7 @@ use hive_render::egui::{self, ClippedPrimitive, TexturesDelta};
 
 use super::chunks::ChunkCache;
 use super::drawing::is_large;
-use super::history::FrameHistory;
-use super::map::{self, ChunkMap};
+use super::map::ChunkMap;
 use super::modules::GameStatus;
 use super::panel::{
     self, FRAME, FRAME_WORK, JOBS_MESSAGES, JOBS_THREADS, PanelData, PanelState, ReloadFailure,
@@ -146,9 +145,6 @@ pub(super) struct FrameTimer {
     previous: Option<Instant>,
     /// Where the open frame started.
     start: Option<Instant>,
-    /// Every `frame` time recorded, for the panel's graph. Here, so that the
-    /// graph and the metric cannot disagree.
-    history: FrameHistory,
     /// The metrics of the frames closed, as the panel shows them.
     readings: Readings,
 }
@@ -159,14 +155,11 @@ impl FrameTimer {
     }
 
     /// Starts a frame at `now`: records `frame`, the time since the previous
-    /// frame started, in `metrics` and the history, unless there is none to
-    /// measure from (this is the first, or the first since
-    /// [`forget`](Self::forget)).
+    /// frame started, in `metrics`, unless there is none to measure from (this
+    /// is the first, or the first since [`forget`](Self::forget)).
     pub(super) fn begin(&mut self, metrics: &mut Metrics, now: Instant) {
         if let Some(previous) = self.previous {
-            let time = now.saturating_duration_since(previous);
-            metrics.record(FRAME, time);
-            self.history.push(time);
+            metrics.record(FRAME, now.saturating_duration_since(previous));
         }
         self.start = Some(now);
     }
@@ -195,11 +188,6 @@ impl FrameTimer {
         self.previous = None;
     }
 
-    /// The last frame times.
-    pub(super) fn history(&self) -> &FrameHistory {
-        &self.history
-    }
-
     /// The rows of the metrics, for the panel.
     pub(super) fn readings(&self) -> &Readings {
         &self.readings
@@ -225,8 +213,6 @@ pub(super) struct Failed<'a> {
 pub(super) struct Shown<'a, 's> {
     /// The rows of the metrics.
     pub(super) readings: &'a Readings,
-    /// The last frame times, for the graph.
-    pub(super) history: &'a FrameHistory,
     /// The reloads listed in red.
     pub(super) failed: Failed<'a>,
     /// The geometry of the chunks, which the panel's map of a streamed world
@@ -248,6 +234,9 @@ struct PanelFrame {
     primitives: Vec<ClippedPrimitive>,
     textures: TexturesDelta,
     pixels_per_point: f32,
+    /// A `render` took it: the next may keep what it uploaded
+    /// ([`UiFrame::unchanged`]).
+    painted: bool,
 }
 
 impl Drop for PanelFrame {
@@ -264,7 +253,7 @@ pub(super) struct DebugPanel {
     /// Shown or hidden by the toggle key. Starts shown.
     visible: bool,
     tick_rate: TickRate,
-    /// What the panel remembers from one run to the next: the tab.
+    /// What the panel remembers from one run to the next.
     state: PanelState,
     /// What the last run drew, painted until the next one.
     kept: Option<PanelFrame>,
@@ -337,14 +326,16 @@ impl DebugPanel {
             primitives: &kept.primitives,
             textures: &kept.textures,
             pixels_per_point: kept.pixels_per_point,
+            unchanged: kept.painted,
         })
     }
 
     /// A `render` took what [`ui`](Self::ui) gave it: its texture changes must
-    /// not be applied again.
+    /// not be applied again, and its meshes need no upload again.
     pub(super) fn painted(&mut self) {
         if let Some(kept) = &mut self.kept {
             kept.textures.clear();
+            kept.painted = true;
         }
     }
 
@@ -391,6 +382,7 @@ impl DebugPanel {
             primitives,
             textures: std::mem::take(&mut output.textures_delta),
             pixels_per_point: output.pixels_per_point,
+            painted: false,
         });
         let repaint_delay = output
             .viewport_output
@@ -420,7 +412,7 @@ impl DebugPanel {
         let map = ChunkMap::new(runner.world(), shown.chunks);
         let mut data = PanelData {
             readings: shown.readings,
-            history: shown.history,
+            map: map.as_ref(),
             settings,
             large_world: is_large(runner.world().inner()),
             streamed: runner.world().stream_center().is_some(),
@@ -435,9 +427,6 @@ impl DebugPanel {
         };
         let output = self.ctx.run_ui(input, |ui| {
             panel::show(ui.ctx(), &mut self.state, &mut data);
-            if let Some(map) = &map {
-                map::show(ui.ctx(), map, panel::map_place(ui.ctx()));
-            }
         });
         for (index, value) in changed(&self.before, &self.after) {
             runner.input_param(param_id(index), value);
@@ -520,7 +509,6 @@ mod tests {
         events: Vec<egui::Event>,
     ) {
         let cache = ChunkCache::new(runner.world().inner().registry(), runner.jobs());
-        let history = FrameHistory::default();
         let _ = panel.run(
             at,
             screen(events),
@@ -529,7 +517,6 @@ mod tests {
             &mut [],
             Shown {
                 readings: &Readings::empty(),
-                history: &history,
                 failed: Failed::default(),
                 chunks: &cache,
                 game: None,
@@ -689,8 +676,9 @@ mod tests {
         assert!(panel.ui().is_none());
         let start = Instant::now();
         run_at(&mut panel, &mut runner, start, vec![]);
-        let textures = panel.ui().expect("kept").textures;
-        assert!(!textures.set.is_empty(), "the font atlas");
+        let first_run = panel.ui().expect("kept");
+        assert!(!first_run.textures.set.is_empty(), "the font atlas");
+        assert!(!first_run.unchanged, "nothing uploaded yet");
         panel.painted();
         assert!(panel.ui().expect("still kept").textures.set.is_empty());
 
@@ -698,8 +686,10 @@ mod tests {
         run_at(&mut panel, &mut runner, start, vec![]);
         let first = triangles(&panel.ui().expect("kept"));
         assert!(!first.is_empty());
+        assert!(!panel.ui().expect("kept").unchanged, "a new run");
         panel.painted();
         let again = panel.ui().expect("kept");
+        assert!(again.unchanged);
         assert_eq!(triangles(&again), first);
         assert!(again.textures.set.is_empty() && again.textures.free.is_empty());
 
@@ -733,14 +723,12 @@ mod tests {
         runner: &mut Runner<P>,
     ) -> Vec<(String, egui::Pos2)> {
         let cache = ChunkCache::new(runner.world().inner().registry(), runner.jobs());
-        let history = FrameHistory::default();
         let mut output = panel.show(
             screen(vec![]),
             runner,
             &mut [],
             Shown {
                 readings: &Readings::empty(),
-                history: &history,
                 failed: Failed::default(),
                 chunks: &cache,
                 game: None,
@@ -973,7 +961,6 @@ mod tests {
                 Shown {
                     readings: &Readings::empty(),
                     game: None,
-                    history: &FrameHistory::default(),
                     failed: Failed::default(),
                     chunks: &cache,
                     save: None,
@@ -1110,7 +1097,7 @@ mod tests {
     }
 
     #[test]
-    fn the_history_holds_the_frame_times_the_metric_records() {
+    fn the_histories_hold_the_frame_times_the_metric_records() {
         let mut metrics = Metrics::new();
         let mut timer = FrameTimer::new();
         let start = Instant::now();
@@ -1119,9 +1106,12 @@ mod tests {
             timer.begin(&mut metrics, start + ms(at));
             timer.end(&mut metrics, 0, keep);
         }
-        // Not the first frame, nor the one after the forgotten gap.
-        let recorded: Vec<_> = timer.history().times().collect();
-        assert_eq!(recorded, [ms(16), ms(30), ms(20)]);
+        let readings = timer.readings();
+        let row = readings.row(FRAME, Kind::Timing).expect("frame");
+        let recorded: Vec<_> = (0..5).map(|n| readings.value(row, n)).collect();
+        // Each at the frame it measures: none for the one before the forgotten
+        // gap, and the newest is not measured yet.
+        assert_eq!(recorded, [Some(16.0), Some(30.0), None, Some(20.0), None]);
     }
 
     #[test]

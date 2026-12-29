@@ -312,6 +312,7 @@ mod tests {
             primitives: &primitives,
             textures: &output.textures_delta,
             pixels_per_point: output.pixels_per_point,
+            unchanged: false,
         };
         target
             .render(&clear_scene(clear_color()), ui.then_some(frame), metrics)

@@ -205,7 +205,7 @@ const SCREENSHOT_SIZE: (u32, u32) = (1280, 720);
 /// Size of the scenes `panel`, `saving`, `reload` and `rooms`: the width of
 /// the others, and a height at which both of the panel's columns are whole,
 /// the group `save` included.
-const PANEL_SIZE: (u32, u32) = (SCREENSHOT_SIZE.0, 1320);
+const PANEL_SIZE: (u32, u32) = (SCREENSHOT_SIZE.0, 1360);
 
 /// Size of the scene `narrow`: under the 1000 points at which the panel's two
 /// columns become tabs, at the height the M18b plan gives it.
@@ -962,11 +962,11 @@ pub(crate) mod tests {
     #[test]
     fn the_panel_scene_is_the_chunk_scene_with_the_panel_in_a_taller_picture() {
         let (chunk, panel) = (Scene::Chunk.spec(), Scene::Panel.spec());
-        assert_eq!((panel.width, panel.height), (1280, 1320));
+        assert_eq!((panel.width, panel.height), (1280, 1360));
         assert_eq!(
             panel,
             Screenshot {
-                height: 1320,
+                height: 1360,
                 debug_panel: true,
                 ..chunk
             }

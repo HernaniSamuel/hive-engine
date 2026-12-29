@@ -444,7 +444,6 @@ fn run_panel<P: Program>(
     timer.refresh_readings(metrics);
     let shown = Shown {
         readings: timer.readings(),
-        history: timer.history(),
         // A screenshot has no hot reload, so nothing has failed to.
         failed: Failed::default(),
         chunks,

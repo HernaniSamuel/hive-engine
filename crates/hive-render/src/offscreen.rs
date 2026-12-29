@@ -216,7 +216,7 @@ impl Offscreen {
         }
         if let Some(ui) = &ui {
             let stopwatch = Stopwatch::start();
-            self.painter.apply_sets(&self.gpu, ui.textures);
+            self.painter.apply_sets(&self.gpu, ui);
             metrics.record(RENDER_UI, stopwatch.elapsed());
         }
         let view = self.texture.create_view(&wgpu::TextureViewDescriptor {

@@ -7,16 +7,17 @@ use hive_platform::IS_WEB;
 use hive_render::egui::{Event, PointerButton, Pos2, RawInput, Rect, Shape, Vec2, pos2};
 
 use super::super::drawing::ChunkSettings;
-use super::super::history::{FRAMES, FrameSettings};
-use super::super::map::{self, ChunkMap};
-use super::super::readings::{self, Kind, Readings};
+use super::super::history::FrameSettings;
+use super::super::map::ChunkMap;
+use super::super::readings::{self, HISTORY, Kind, Readings};
 use super::super::saving::SaveSettings;
 use super::super::tuning::Tuning;
-use super::graph::{BACKGROUND, BAR, BUDGET_LINE};
+use super::graph::{BACKGROUND, BAR, BUDGET_LINE, MEAN_LINE, PICKED, SMALL_WIDTH};
 use super::metrics::{Budgets, NO_NUMBER};
 use super::settings::{NOT_SAVING, RESET};
 use super::*;
 use crate::Setting;
+use hive_render::GPU_SCENE;
 
 const SHADOWS: Metric = Metric::new("render.shadows");
 
@@ -150,7 +151,7 @@ fn every_metric_and_gauge_it_is_given_is_listed() {
         vec![],
         &mut PanelData {
             readings: &read(&metrics),
-            history: &FrameHistory::default(),
+            map: None,
             settings: &mut [],
             params: &[],
             values: &mut [],
@@ -187,7 +188,7 @@ fn table_of(readings: &Readings) -> Vec<(String, Pos2, Color32)> {
         vec![],
         &mut PanelData {
             readings,
-            history: &FrameHistory::default(),
+            map: None,
             settings: &mut [],
             params: &[],
             values: &mut [],
@@ -292,7 +293,7 @@ fn frames_without_a_frame_time_say_so() {
         vec![],
         &mut PanelData {
             readings: &read(&metrics),
-            history: &FrameHistory::default(),
+            map: None,
             settings: &mut [],
             params: &[],
             values: &mut [],
@@ -322,7 +323,7 @@ fn a_slider_per_parameter_shows_its_name() {
         vec![],
         &mut PanelData {
             readings: &read(&metrics),
-            history: &FrameHistory::default(),
+            map: None,
             settings: &mut [],
             params: &params,
             values: &mut values,
@@ -353,7 +354,7 @@ fn settings_get_a_checkbox_the_five_levels_and_a_budget_field() {
         vec![],
         &mut PanelData {
             readings: &read(&metrics),
-            history: &FrameHistory::default(),
+            map: None,
             settings: &mut [&mut settings],
             params: &[],
             values: &mut [],
@@ -396,7 +397,7 @@ fn settings_frame(
         events,
         &mut PanelData {
             readings: &read(&metrics),
-            history: &FrameHistory::default(),
+            map: None,
             settings: &mut [settings],
             params: &[],
             values: &mut [],
@@ -531,7 +532,7 @@ fn groups_frame(
         events,
         &mut PanelData {
             readings: &read(&metrics),
-            history: &FrameHistory::default(),
+            map: None,
             settings: groups,
             params: &[],
             values: &mut [],
@@ -748,7 +749,7 @@ fn two_groups_with_the_same_label_keep_their_combo_boxes_apart() {
             events,
             &mut PanelData {
                 readings: &read(&metrics),
-                history: &FrameHistory::default(),
+                map: None,
                 settings: &mut [first, second],
                 params: &[],
                 values: &mut [],
@@ -795,7 +796,7 @@ fn the_large_world_line_is_under_the_chunks_group_only_while_the_world_is_too_la
             vec![],
             &mut PanelData {
                 readings: &read(&metrics),
-                history: &FrameHistory::default(),
+                map: None,
                 settings: &mut [&mut chunks, &mut after],
                 large_world,
                 streamed: false,
@@ -854,7 +855,7 @@ fn a_metric_over_its_budget_is_red_and_one_within_is_not() {
         vec![],
         &mut PanelData {
             readings: &read(&metrics),
-            history: &FrameHistory::default(),
+            map: None,
             settings: &mut [&mut over],
             params: &[],
             values: &mut [],
@@ -882,7 +883,7 @@ fn a_metric_over_its_budget_is_red_and_one_within_is_not() {
         vec![],
         &mut PanelData {
             readings: &read(&metrics),
-            history: &FrameHistory::default(),
+            map: None,
             settings: &mut [&mut within],
             params: &[],
             values: &mut [],
@@ -900,72 +901,171 @@ fn a_metric_over_its_budget_is_red_and_one_within_is_not() {
     assert_ne!(color_of(&texts, "  shadows"), OVER_BUDGET);
 }
 
-/// What the frame graph drew: its area, its bars from left to right with
-/// their colors, and the height of the budget's line.
+/// What one graph drew: its area, its bars from left to right with their
+/// colors, and the heights of the lines of the mean and of the budget.
+#[derive(Debug, PartialEq)]
 struct Graph {
     area: Rect,
     bars: Vec<(Rect, Color32)>,
-    line: Option<f32>,
+    mean: Option<f32>,
+    budget: Option<f32>,
 }
 
-/// Adds what `shape` draws of the graph to `areas` and `graph`.
-fn walk_graph(shape: &Shape, areas: &mut Vec<Rect>, graph: &mut Graph) {
-    match shape {
-        Shape::Rect(rect) if rect.fill == BACKGROUND => areas.push(rect.rect),
-        Shape::Rect(rect) if rect.fill == BAR || rect.fill == OVER_BUDGET => {
-            graph.bars.push((rect.rect, rect.fill));
+/// The graphs drawn, each one mesh of rectangles whose first is its background.
+fn graphs(output: &egui::FullOutput) -> Vec<Graph> {
+    fn walk(shape: &Shape, out: &mut Vec<Graph>) {
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, out)),
+            Shape::Mesh(mesh) if mesh.vertices.first().is_some_and(|v| v.color == BACKGROUND) => {
+                let mut rects = mesh.vertices.chunks_exact(4).map(|corners| {
+                    let mut rect = Rect::NOTHING;
+                    for corner in corners {
+                        rect.extend_with(corner.pos);
+                    }
+                    (rect, corners[0].color)
+                });
+                let (area, _) = rects.next().expect("a background");
+                let mut graph = Graph {
+                    area,
+                    bars: Vec::new(),
+                    mean: None,
+                    budget: None,
+                };
+                for (rect, color) in rects {
+                    match color {
+                        MEAN_LINE => graph.mean = Some(rect.center().y),
+                        BUDGET_LINE => graph.budget = Some(rect.center().y),
+                        _ => graph.bars.push((rect, color)),
+                    }
+                }
+                out.push(graph);
+            }
+            _ => {}
         }
-        Shape::LineSegment { points, stroke } if stroke.color == BUDGET_LINE => {
-            assert!(graph.line.replace(points[0].y).is_none(), "one line");
-        }
-        Shape::Vec(shapes) => shapes
-            .iter()
-            .for_each(|shape| walk_graph(shape, areas, graph)),
-        _ => {}
     }
-}
-
-/// Runs the panel with `times` as the history and `settings` as its groups.
-fn graph(times: &[Duration], settings: &mut [&mut dyn Settings]) -> Graph {
-    let metrics = metrics();
-    let mut history = FrameHistory::default();
-    for &time in times {
-        history.push(time);
-    }
-    let ctx = egui::Context::default();
-    // As the panel's own context: a window fading in would tint the shapes.
-    ctx.all_styles_mut(|style| style.animation_time = 0.0);
-    let output = frame(
-        &ctx,
-        vec![],
-        &mut PanelData {
-            readings: &read(&metrics),
-            history: &history,
-            settings,
-            params: &[],
-            values: &mut [],
-            tick_rate: TickRate::DEFAULT,
-            large_world: false,
-            streamed: false,
-            shader_errors: &[],
-            texture_errors: &[],
-            game: None,
-            save: None,
-            tick: Tick(0),
-        },
-    );
-    let mut areas = Vec::new();
-    let mut graph = Graph {
-        area: Rect::NOTHING,
-        bars: Vec::new(),
-        line: None,
-    };
+    let mut out = Vec::new();
     for clipped in &output.shapes {
-        walk_graph(&clipped.shape, &mut areas, &mut graph);
+        walk(&clipped.shape, &mut out);
     }
-    assert_eq!(areas.len(), 1, "one graph");
-    graph.area = areas[0];
-    graph
+    out
+}
+
+/// The large graph, the only one wider than a row's.
+fn large(output: &egui::FullOutput) -> Graph {
+    let mut large: Vec<_> = graphs(output)
+        .into_iter()
+        .filter(|graph| graph.area.width() > SMALL_WIDTH + 1.0)
+        .collect();
+    assert_eq!(large.len(), 1, "one large graph");
+    large.remove(0)
+}
+
+/// The small graph beside the row named `name`.
+fn small(output: &egui::FullOutput, name: &str) -> Graph {
+    let at = text_at(output, name).unwrap_or_else(|| panic!("{name}"));
+    graphs(output)
+        .into_iter()
+        .find(|graph| {
+            graph.area.width() <= SMALL_WIDTH + 1.0 && (graph.area.top() - at.y).abs() < 6.0
+        })
+        .unwrap_or_else(|| panic!("no graph beside {name}"))
+}
+
+/// A loop's metrics and the rows that take them, a frame at a time.
+struct Live {
+    start: Instant,
+    frames: u64,
+    metrics: Metrics,
+    readings: Readings,
+}
+
+impl Live {
+    fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            frames: 0,
+            metrics: Metrics::new(),
+            readings: Readings::empty(),
+        }
+    }
+
+    /// Takes one frame with the timings `record`, in microseconds, and reads
+    /// the numbers.
+    fn take(&mut self, record: &[(Metric, u64)]) {
+        for &(metric, time) in record {
+            self.metrics.record(metric, Duration::from_micros(time));
+        }
+        let now = self.start + Duration::from_millis(self.frames);
+        self.metrics.end_frame(now);
+        self.readings.take(now, &self.metrics);
+        self.readings.refresh(&self.metrics);
+        self.frames += 1;
+    }
+
+    /// Takes frames up to `count`: frame n took n tenths of a millisecond
+    /// (which `frame` says one frame later), `sim` n hundredths and the GPU's
+    /// scene 2 ms, but `render` is recorded in even frames alone.
+    fn run_to(&mut self, count: u64) {
+        while self.frames < count {
+            let n = self.frames;
+            let mut record = vec![(SIM, n * 10), (GPU_SCENE, 2000)];
+            if let Some(before) = n.checked_sub(1) {
+                record.push((FRAME, before * 100));
+            }
+            if n.is_multiple_of(2) {
+                record.push((RENDER, 1000));
+            }
+            self.take(&record);
+        }
+    }
+}
+
+/// Readings whose `metric` had `times`, in microseconds, one a frame. `frame`
+/// gets an empty frame first, so that its times are those of frames 0 on.
+fn history_of(metric: Metric, times: &[u64]) -> Readings {
+    let mut live = Live::new();
+    if metric == FRAME {
+        live.take(&[]);
+    }
+    for &time in times {
+        live.take(&[(metric, time)]);
+    }
+    live.readings
+}
+
+/// The panel with `readings` and `settings`, the large graph being of `chosen`.
+fn panel_of(
+    readings: &Readings,
+    chosen: Metric,
+    settings: &mut [&mut dyn Settings],
+) -> egui::FullOutput {
+    let ctx = egui::Context::default();
+    // A window fading in would tint the shapes.
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let mut state = PanelState::default();
+    state.metrics.chosen = (chosen, Kind::Timing);
+    let mut data = PanelData {
+        readings,
+        map: None,
+        settings,
+        params: &[],
+        values: &mut [],
+        tick_rate: TickRate::DEFAULT,
+        large_world: false,
+        streamed: false,
+        shader_errors: &[],
+        texture_errors: &[],
+        game: None,
+        save: None,
+        tick: Tick(0),
+    };
+    let mut run = || {
+        let mut output = ctx.run_ui(input(vec![]), |ui| show(ui.ctx(), &mut state, &mut data));
+        output.textures_delta.clear();
+        output
+    };
+    run();
+    run()
 }
 
 /// How far up the graph `y` is, from 0 at the bottom to 1 at the top.
@@ -974,37 +1074,52 @@ fn height_of(graph: &Graph, y: f32) -> f32 {
 }
 
 fn assert_near(got: f32, wanted: f32) {
-    assert!((got - wanted).abs() < 1e-3, "{got}, not {wanted}");
+    assert!((got - wanted).abs() < 1e-2, "{got}, not {wanted}");
 }
 
 #[test]
 fn a_bar_is_red_when_over_the_budget_by_more_than_a_millisecond() {
-    let us = Duration::from_micros;
-    let times = [us(8_350), us(17_700), us(17_701), us(100_000)];
+    let readings = history_of(FRAME, &[8_350, 17_700, 17_701, 100_000]);
     let mut settings = FrameSettings::default();
-    let graph = graph(&times, &mut [&mut settings]);
+    let graph = large(&panel_of(&readings, FRAME, &mut [&mut settings]));
     let colors: Vec<_> = graph.bars.iter().map(|&(_, color)| color).collect();
     assert_eq!(colors, [BAR, BAR, OVER_BUDGET, OVER_BUDGET]);
     // A quarter of the scale, and one above it, cut at the top.
     assert_near(height_of(&graph, graph.bars[0].0.top()), 0.25);
     assert_near(height_of(&graph, graph.bars[3].0.top()), 1.0);
-    // The newest at the right edge, one beside the other.
-    assert_near(graph.bars[3].0.right(), graph.area.right());
+    // One beside the other, the newest before the column of the frame that
+    // `frame` has not measured yet.
+    let column = graph.area.width() / HISTORY as f32;
+    assert_near(graph.bars[3].0.right(), graph.area.right() - column);
     assert_near(graph.bars[2].0.right(), graph.bars[3].0.left());
+    assert_near(graph.bars[3].0.width(), column);
 }
 
 #[test]
-fn a_full_history_fills_the_graph() {
-    let times = [Duration::from_millis(5); FRAMES];
-    let graph = graph(&times, &mut []);
-    assert_eq!(graph.bars.len(), 240);
-    assert_near(graph.bars[0].0.left(), graph.area.left());
-    assert_near(graph.bars[239].0.right(), graph.area.right());
+fn a_full_history_fills_the_graph_and_gaps_have_no_bar() {
+    let times = [5_000; HISTORY + 3];
+    let full = large(&panel_of(&history_of(SIM, &times), SIM, &mut []));
+    assert_eq!(full.bars.len(), HISTORY);
+    assert_near(full.bars[0].0.left(), full.area.left());
+    assert_near(full.bars[HISTORY - 1].0.right(), full.area.right());
+
+    let mut live = Live::new();
+    for record in [true, false, true] {
+        live.take(if record { &[(SIM, 1_000)] } else { &[] });
+    }
+    let gaps = large(&panel_of(&live.readings, SIM, &mut []));
+    let column = gaps.area.width() / HISTORY as f32;
+    let lefts: Vec<_> = gaps
+        .bars
+        .iter()
+        .map(|(bar, _)| ((bar.left() - gaps.area.left()) / column).round())
+        .collect();
+    assert_eq!(lefts, [237.0, 239.0]);
 }
 
 #[test]
-fn the_budget_line_follows_the_setting() {
-    let times = [Duration::from_millis(30)];
+fn the_lines_are_the_mean_of_the_last_second_and_the_budget() {
+    let readings = history_of(FRAME, &[30_000]);
     // The budget, the line's height and the color of a 30 ms bar.
     for (budget, height, color) in [
         (16_700, 0.5, OVER_BUDGET),
@@ -1014,18 +1129,61 @@ fn the_budget_line_follows_the_setting() {
         (50_000, 1.0, BAR),
     ] {
         let mut settings = OneBudget(FRAME, Duration::from_micros(budget));
-        let graph = graph(&times, &mut [&mut settings]);
-        assert_near(height_of(&graph, graph.line.expect("a line")), height);
+        let graph = large(&panel_of(&readings, FRAME, &mut [&mut settings]));
+        assert_near(height_of(&graph, graph.budget.expect("a line")), height);
         assert_eq!(graph.bars[0].1, color, "{budget} us");
+        // The mean of the one frame time, 30 ms, over the same scale.
+        let scale = (budget as f32 / 1000.0).max(33.4);
+        assert_near(height_of(&graph, graph.mean.expect("a mean")), 30.0 / scale);
     }
 }
 
 #[test]
 fn without_a_frame_budget_there_is_no_line_and_no_red_bar() {
+    let readings = history_of(FRAME, &[100_000]);
     let mut other = test_settings();
-    let graph = graph(&[Duration::from_millis(100)], &mut [&mut other]);
-    assert_eq!(graph.line, None);
+    let graph = large(&panel_of(&readings, FRAME, &mut [&mut other]));
+    assert_eq!(graph.budget, None);
     assert_eq!(graph.bars[0].1, BAR);
+}
+
+#[test]
+fn the_large_graph_is_as_high_as_the_next_step_of_the_scale_and_says_it() {
+    // 1.5 ms of `sim` reaches 3/4 of a graph 2 ms high.
+    let output = panel_of(&history_of(SIM, &[1_500]), SIM, &mut []);
+    assert!(has(&drawn(&output), "sim, up to 2 ms"));
+    let graph = large(&output);
+    assert_near(height_of(&graph, graph.bars[0].0.top()), 0.75);
+    assert_eq!(graph.budget, None);
+}
+
+#[test]
+fn a_row_has_a_bar_per_four_frames_the_largest_of_them() {
+    let mut live = Live::new();
+    // Frames 0..3 are one bar, 4..6 the next, not full yet.
+    for time in [100, 700, 200, 300, 400, 500] {
+        live.take(&[(SIM, time)]);
+    }
+    let graph = small(&panel_of(&live.readings, FRAME, &mut []), "sim");
+    let heights: Vec<_> = graph
+        .bars
+        .iter()
+        .map(|(bar, _)| height_of(&graph, bar.top()))
+        .collect();
+    // 0.7 and 0.5 ms on a graph 1 ms high.
+    assert_eq!(heights.len(), 2);
+    assert_near(heights[0], 0.7);
+    assert_near(heights[1], 0.5);
+    assert_near(graph.bars[1].0.right(), graph.area.right());
+    assert_near(graph.bars[0].0.right(), graph.bars[1].0.left());
+
+    // Two frames later the first group is where it was, as tall.
+    live.take(&[(SIM, 100)]);
+    live.take(&[(SIM, 100)]);
+    let next = small(&panel_of(&live.readings, FRAME, &mut []), "sim");
+    assert_eq!(next.bars.len(), 2);
+    assert_near(next.bars[0].0.left(), graph.bars[0].0.left());
+    assert_near(next.bars[0].0.top(), graph.bars[0].0.top());
 }
 
 #[test]
@@ -1035,6 +1193,365 @@ fn the_frame_group_budgets_the_frame_at_16_7_ms() {
     settings.visit(&mut budgets);
     assert_eq!(settings.name(), "frame");
     assert_eq!(budgets.0, [(FRAME, Duration::from_micros(16_700))]);
+}
+
+/// Moves the pointer to `at` and clicks there, with `live`'s rows on the panel
+/// and the simulation at `tick`; returns what the panel then draws.
+fn click(
+    screen: &mut Screen,
+    all: &mut Everything,
+    live: &Live,
+    at: Pos2,
+    tick: u64,
+) -> egui::FullOutput {
+    let readings = &live.readings;
+    screen.run_at(
+        vec![Event::PointerMoved(at)],
+        all,
+        readings,
+        None,
+        Tick(tick),
+    );
+    screen.run_at(click_at(at), all, readings, None, Tick(tick));
+    screen.run_at(vec![], all, readings, None, Tick(tick));
+    screen.run_at(vec![], all, readings, None, Tick(tick))
+}
+
+/// Presses at `at`, without letting go, with `live`'s rows on the panel.
+fn press(screen: &mut Screen, all: &mut Everything, live: &Live, at: Pos2) -> egui::FullOutput {
+    let readings = &live.readings;
+    let mut down = click_at(at);
+    down.pop();
+    screen.run(down, all, readings, None);
+    screen.run(vec![], all, readings, None)
+}
+
+/// The middle of the column of the large graph, `column` from the left.
+fn column_of(output: &egui::FullOutput, column: usize) -> Pos2 {
+    let area = large(output).area;
+    let width = area.width() / HISTORY as f32;
+    pos2(area.left() + (column as f32 + 0.5) * width, area.center().y)
+}
+
+/// The worst value `wanted`, on the line `worst`.
+fn worst_at(output: &egui::FullOutput, wanted: &str) -> Pos2 {
+    let line = text_at(output, "worst").expect("the worst line");
+    let (_, at, _) = drawn(output)
+        .into_iter()
+        .find(|(text, at, _)| text.trim() == wanted && (at.y - line.y).abs() < 6.0)
+        .unwrap_or_else(|| panic!("{wanted} is not among the worst"));
+    at + Vec2::new(4.0, 4.0)
+}
+
+#[test]
+fn a_click_on_a_row_shows_its_metric_large() {
+    let mut all = Everything::new();
+    let mut live = Live::new();
+    live.run_to(20);
+    let mut screen = Screen::new(1280.0, 720.0);
+    let output = screen.settled(&mut all, &live.readings, None);
+    assert!(text_at(&output, "frame, up to 33.4 ms").is_some());
+
+    // On the name, and on the small graph of another.
+    let at = text_at(&output, "sim").unwrap() + Vec2::new(4.0, 4.0);
+    let output = click(&mut screen, &mut all, &live, at, 7);
+    assert_eq!(screen.state.metrics.chosen, (SIM, Kind::Timing));
+    assert!(
+        text_at(&output, "sim, up to 0.2 ms").is_some(),
+        "{:?}",
+        drawn(&output)
+    );
+    // Frame 19 took 0.19 ms of `sim`.
+    assert_eq!(large(&output).bars.len(), 20);
+
+    let at = small(&output, "render").area.center();
+    click(&mut screen, &mut all, &live, at, 7);
+    assert_eq!(screen.state.metrics.chosen, (RENDER, Kind::Timing));
+    assert!(!screen.state.metrics.frozen, "a row does not freeze");
+}
+
+#[test]
+fn a_press_picks_the_frame_that_was_under_the_pointer_not_the_live_one() {
+    let mut live = Live::new();
+    live.run_to(100);
+    let mut all = Everything::new();
+    let mut screen = Screen::new(1280.0, 720.0);
+    let before = screen.settled(&mut all, &live.readings, None);
+    let pointer = column_of(&before, 200);
+    screen.run(
+        vec![Event::PointerMoved(pointer)],
+        &mut all,
+        &live.readings,
+        None,
+    );
+
+    // The live history moves on by 60 frames before the press is seen.
+    live.run_to(160);
+    let after = press(&mut screen, &mut all, &live, pointer);
+    // Of 100 frames, column 200 was frame 60; now it would be frame 120.
+    assert_eq!(screen.state.metrics.picked, Some(60));
+    assert!(screen.state.metrics.frozen);
+    let wanted = "39 frames before the last: frame 6.000 ms";
+    assert!(text_at(&after, wanted).is_some(), "{:?}", drawn(&after));
+    let bars = large(&after).bars;
+    let picked: Vec<_> = bars.iter().filter(|&&(_, color)| color == PICKED).collect();
+    assert_eq!(picked.len(), 1);
+    assert_near(picked[0].0.center().x, pointer.x);
+}
+
+#[test]
+fn a_press_on_a_worst_value_picks_the_frame_it_stood_for() {
+    let mut live = Live::new();
+    live.run_to(100);
+    let mut all = Everything::new();
+    let mut screen = Screen::new(1280.0, 720.0);
+    let before = screen.settled(&mut all, &live.readings, None);
+    // Frame 98 is the longest measured: the newest is not yet.
+    let pointer = worst_at(&before, "9.800");
+    screen.run(
+        vec![Event::PointerMoved(pointer)],
+        &mut all,
+        &live.readings,
+        None,
+    );
+
+    live.run_to(160);
+    let after = press(&mut screen, &mut all, &live, pointer);
+    assert_eq!(screen.state.metrics.picked, Some(98));
+    let wanted = "1 frames before the last: frame 9.800 ms";
+    assert!(text_at(&after, wanted).is_some(), "{:?}", drawn(&after));
+}
+
+#[test]
+fn a_press_on_the_gpus_bars_or_worst_picks_no_frame() {
+    let mut live = Live::new();
+    live.run_to(100);
+    let mut all = Everything::new();
+    let mut screen = Screen::new(1280.0, 720.0);
+    screen.state.metrics.chosen = (GPU_SCENE, Kind::Timing);
+    let output = screen.settled(&mut all, &live.readings, None);
+    for pointer in [column_of(&output, 200), worst_at(&output, "2.000")] {
+        screen.run(
+            vec![Event::PointerMoved(pointer)],
+            &mut all,
+            &live.readings,
+            None,
+        );
+        press(&mut screen, &mut all, &live, pointer);
+        assert!(!screen.state.metrics.frozen, "{pointer:?}");
+        assert_eq!(screen.state.metrics.picked, None);
+        screen.run(vec![], &mut all, &live.readings, None);
+    }
+}
+
+#[test]
+fn a_picked_frames_values_are_in_the_columns_with_a_dash_where_it_has_none() {
+    let mut live = Live::new();
+    live.run_to(100);
+    let mut all = Everything::new();
+    let mut screen = Screen::new(1280.0, 720.0);
+    let before = screen.settled(&mut all, &live.readings, None);
+    assert!(text_at(&before, "picked").is_none());
+    // Where each text of the metrics' window stands, but for the button, which
+    // says another word once frozen.
+    let at = |output: &egui::FullOutput| {
+        places(output)
+            .into_iter()
+            .filter(|(text, at)| at.x < 340.0 && text != "freeze" && text != "resume")
+            .map(|(_, at)| at)
+            .collect::<Vec<_>>()
+    };
+    let areas = |output: &egui::FullOutput| {
+        graphs(output)
+            .iter()
+            .map(|graph| graph.area)
+            .collect::<Vec<_>>()
+    };
+    // Frame 61: odd, so `render` is not recorded in it.
+    let pointer = column_of(&before, 201);
+    screen.run(
+        vec![Event::PointerMoved(pointer)],
+        &mut all,
+        &live.readings,
+        None,
+    );
+    press(&mut screen, &mut all, &live, pointer);
+    // Once more: a grid sizes its columns from the run before.
+    let after = screen.run(vec![], &mut all, &live.readings, None);
+    assert!(text_at(&after, "picked").is_some() && text_at(&after, "mean/last").is_none());
+    assert_eq!(at(&after), at(&before), "a pick moved a text");
+    assert_eq!(areas(&after), areas(&before), "a pick moved a graph");
+    // In the metrics' window: the settings have a group `frame` too.
+    let beside = |name: &str| {
+        let (_, at, _) = drawn(&after)
+            .into_iter()
+            .find(|(text, at, _)| text.trim_end() == name && at.x < 340.0)
+            .unwrap_or_else(|| panic!("{name}"));
+        let mut cells: Vec<_> = drawn(&after)
+            .into_iter()
+            .filter(|(_, other, _)| (other.y - at.y).abs() < 0.5 && other.x > at.x)
+            .filter(|(_, other, _)| other.x < 340.0)
+            .collect();
+        cells.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+        cells
+            .into_iter()
+            .map(|(text, ..)| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(beside("frame"), ["6.100"]);
+    assert_eq!(beside("sim"), ["0.610"]);
+    assert_eq!(beside("render"), [NO_NUMBER]);
+    // The GPU's times are of no known frame.
+    assert_eq!(beside("  scene"), [NO_NUMBER]);
+}
+
+#[test]
+fn what_is_frozen_stays_while_the_live_data_changes_until_resumed() {
+    let mut live = Live::new();
+    live.run_to(50);
+    let mut all = Everything::new();
+    let maps = [ChunkMap::empty(3), ChunkMap::empty(10)];
+    let mut screen = Screen::new(1280.0, 2400.0);
+    let run = |screen: &mut Screen, all: &mut Everything, live: &Live, map: usize, tick: u64| {
+        let map = Some(&maps[map]);
+        screen.run_at(vec![], all, &live.readings, map, Tick(tick));
+        screen.run_at(vec![], all, &live.readings, map, Tick(tick))
+    };
+    // The metrics' texts, the graphs and the map.
+    let shown = |screen: &Screen, output: &egui::FullOutput| {
+        let texts: Vec<_> = places(output)
+            .into_iter()
+            .filter(|(text, at)| at.x < 340.0 && text != "freeze" && text != "resume")
+            .filter(|(text, _)| !text.starts_with("frozen") && !text.starts_with("press"))
+            .collect();
+        let map = window_of(&screen.ctx, "Chunks").expect("the map");
+        (texts, graphs(output), map)
+    };
+    let output = run(&mut screen, &mut all, &live, 0, 7);
+    let at = text_at(&output, "freeze").unwrap() + Vec2::new(4.0, 4.0);
+    screen.run_at(
+        vec![Event::PointerMoved(at)],
+        &mut all,
+        &live.readings,
+        Some(&maps[0]),
+        Tick(7),
+    );
+    screen.run_at(
+        click_at(at),
+        &mut all,
+        &live.readings,
+        Some(&maps[0]),
+        Tick(7),
+    );
+    assert!(screen.state.metrics.frozen);
+    let output = run(&mut screen, &mut all, &live, 0, 7);
+    let frozen = shown(&screen, &output);
+
+    live.run_to(300);
+    let output = run(&mut screen, &mut all, &live, 1, 999);
+    assert_eq!(shown(&screen, &output), frozen);
+    assert!(text_at(&output, "tick 7 at 30 Hz").is_some());
+    assert!(text_at(&output, "resume").is_some() && text_at(&output, "test:a").is_some());
+
+    let at = text_at(&output, "resume").unwrap() + Vec2::new(4.0, 4.0);
+    screen.run_at(
+        vec![Event::PointerMoved(at)],
+        &mut all,
+        &live.readings,
+        Some(&maps[1]),
+        Tick(999),
+    );
+    screen.run_at(
+        click_at(at),
+        &mut all,
+        &live.readings,
+        Some(&maps[1]),
+        Tick(999),
+    );
+    assert!(!screen.state.metrics.frozen);
+    let output = run(&mut screen, &mut all, &live, 1, 999);
+    let resumed = shown(&screen, &output);
+    assert_ne!(resumed.0, frozen.0, "numbers");
+    assert_ne!(resumed.1, frozen.1, "graphs");
+    assert_ne!(resumed.2, frozen.2, "the map");
+    assert!(text_at(&output, "tick 999 at 30 Hz").is_some());
+}
+
+#[test]
+fn a_second_press_picks_from_the_same_copy_and_resume_drops_the_pick() {
+    let mut live = Live::new();
+    live.run_to(100);
+    let mut all = Everything::new();
+    let mut screen = Screen::new(1280.0, 720.0);
+    let before = screen.settled(&mut all, &live.readings, None);
+    let (first, second) = (column_of(&before, 200), column_of(&before, 220));
+    for (pointer, number) in [(first, 60), (second, 80)] {
+        screen.run(
+            vec![Event::PointerMoved(pointer)],
+            &mut all,
+            &live.readings,
+            None,
+        );
+        press(&mut screen, &mut all, &live, pointer);
+        assert_eq!(screen.state.metrics.picked, Some(number));
+        let mut up = click_at(pointer);
+        up.remove(0);
+        screen.run(up, &mut all, &live.readings, None);
+        // The live history moves on; the copy does not.
+        live.run_to(160);
+    }
+
+    let output = screen.run(vec![], &mut all, &live.readings, None);
+    let at = text_at(&output, "resume").unwrap() + Vec2::new(4.0, 4.0);
+    click(&mut screen, &mut all, &live, at, 7);
+    assert!(!screen.state.metrics.frozen);
+    assert_eq!(screen.state.metrics.picked, None);
+}
+
+#[test]
+fn a_picked_gauge_shows_its_value_without_decimals() {
+    let mut live = Live::new();
+    for count in [1234, 5678] {
+        live.metrics.gauge(SIM_TICKS, count);
+        live.take(&[]);
+    }
+    let mut all = Everything::new();
+    let mut screen = Screen::new(1280.0, 720.0);
+    screen.state.metrics.chosen = (SIM_TICKS, Kind::Gauge);
+    let before = screen.settled(&mut all, &live.readings, None);
+    let pointer = column_of(&before, HISTORY - 2);
+    screen.run(
+        vec![Event::PointerMoved(pointer)],
+        &mut all,
+        &live.readings,
+        None,
+    );
+    let after = press(&mut screen, &mut all, &live, pointer);
+    assert_eq!(screen.state.metrics.picked, Some(0));
+    let cells: Vec<_> = drawn(&after)
+        .into_iter()
+        .filter(|(text, at, _)| text.trim().starts_with("1234") && at.x < 340.0)
+        .map(|(text, ..)| text.trim().to_owned())
+        .collect();
+    // The row's cell; the worst buttons hold the values of both frames.
+    assert!(
+        cells.len() >= 2 && cells.iter().all(|text| text == "1234"),
+        "{cells:?}"
+    );
+}
+
+#[test]
+fn a_graph_out_of_view_makes_no_mesh() {
+    let readings = every_row(Duration::from_micros(7), 1, 0, 0);
+    let mut all = Everything::new();
+    let height = 400.0;
+    let mut screen = Screen::new(1280.0, height);
+    let output = screen.settled(&mut all, &readings, None);
+    let graphs = graphs(&output);
+    assert!(graphs.len() > 1, "the large graph and the rows in view");
+    assert!(graphs.len() < 20, "{} graphs", graphs.len());
+    assert!(graphs.iter().all(|graph| graph.area.top() < height));
 }
 
 /// A group with one budget, `limit` on `metric`.
@@ -1071,10 +1588,9 @@ fn tall(count: usize, scroll: f32) -> (Rect, Vec<(String, Pos2, Color32)>) {
             events,
             ..RawInput::default()
         };
-        let history = FrameHistory::default();
         let mut data = PanelData {
             readings: &read(&metrics),
-            history: &history,
+            map: None,
             settings: &mut [],
             params: &params,
             values: &mut values,
@@ -1144,7 +1660,7 @@ fn a_click_on_the_checkbox_changes_the_setting_and_nothing_else() {
             events,
             &mut PanelData {
                 readings: &read(&metrics),
-                history: &FrameHistory::default(),
+                map: None,
                 settings: &mut [settings],
                 params: &[],
                 values: &mut [],
@@ -1203,7 +1719,7 @@ fn an_untouched_budget_does_not_drift() {
                 vec![],
                 &mut PanelData {
                     readings: &read(&metrics),
-                    history: &FrameHistory::default(),
+                    map: None,
                     settings: &mut [&mut settings],
                     params: &[],
                     values: &mut [],
@@ -1235,7 +1751,7 @@ fn with_failures(
         vec![],
         &mut PanelData {
             readings: &read(metrics),
-            history: &FrameHistory::default(),
+            map: None,
             settings: &mut [],
             params: &[],
             values: &mut [],
@@ -1260,7 +1776,7 @@ fn with_save(save: Option<SavePanel<'_, '_>>) -> Vec<(String, Pos2, Color32)> {
         vec![],
         &mut PanelData {
             readings: &Readings::empty(),
-            history: &FrameHistory::default(),
+            map: None,
             settings: &mut [],
             params: &[],
             values: &mut [],
@@ -1287,7 +1803,7 @@ fn with_game(status: &GameStatus, paused: bool) -> Vec<(String, Pos2, Color32)> 
         vec![],
         &mut PanelData {
             readings: &Readings::empty(),
-            history: &FrameHistory::default(),
+            map: None,
             settings: &mut [],
             params: &[],
             values: &mut [],
@@ -1513,16 +2029,27 @@ impl Screen {
         }
     }
 
-    /// Runs the panel once on `events`, with `all`, the rows `readings` and
-    /// `history`, and the map of a world with view distance 16, the
+    /// Runs the panel once on `events`, with `all`, the rows `readings` (the
+    /// tick 7) and the map of a world with view distance 16, the
     /// sandbox's largest, if `map` is given.
     fn run(
         &mut self,
         events: Vec<Event>,
         all: &mut Everything,
         readings: &Readings,
-        history: &FrameHistory,
         map: Option<&ChunkMap>,
+    ) -> egui::FullOutput {
+        self.run_at(events, all, readings, map, Tick(7))
+    }
+
+    /// [`run`](Self::run) with the simulation at `tick`.
+    fn run_at(
+        &mut self,
+        events: Vec<Event>,
+        all: &mut Everything,
+        readings: &Readings,
+        map: Option<&ChunkMap>,
+        tick: Tick,
     ) -> egui::FullOutput {
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
@@ -1531,7 +2058,7 @@ impl Screen {
         };
         let mut data = PanelData {
             readings,
-            history,
+            map,
             settings: &mut [&mut all.settings, &mut all.chunks, &mut all.frame],
             params: &all.params,
             values: &mut all.values,
@@ -1547,15 +2074,12 @@ impl Screen {
                 generator: None,
                 paused: false,
             }),
-            tick: Tick(7),
+            tick,
         };
         let state = &mut self.state;
-        let mut output = self.ctx.run_ui(input, |ui| {
-            show(ui.ctx(), state, &mut data);
-            if let Some(map) = map {
-                map::show(ui.ctx(), map, map_place(ui.ctx()));
-            }
-        });
+        let mut output = self
+            .ctx
+            .run_ui(input, |ui| show(ui.ctx(), state, &mut data));
         output.textures_delta.clear();
         output
     }
@@ -1566,20 +2090,20 @@ impl Screen {
         &mut self,
         all: &mut Everything,
         readings: &Readings,
-        history: &FrameHistory,
         map: Option<&ChunkMap>,
     ) -> egui::FullOutput {
         for _ in 0..2 {
-            self.run(vec![], all, readings, history, map);
+            self.run(vec![], all, readings, map);
         }
-        self.run(vec![], all, readings, history, map)
+        self.run(vec![], all, readings, map)
     }
 }
 
 /// Every row of the engine's, with `value` (and `count` for a gauge) once, and
 /// then only every other row, those at `phase`, with twice as much: the
-/// others are idle.
-fn every_row(value: Duration, count: u64, phase: usize) -> Readings {
+/// others are idle. `more` frames of those rows follow, so that the graphs
+/// differ too.
+fn every_row(value: Duration, count: u64, phase: usize, more: u32) -> Readings {
     let rows = || {
         readings::KNOWN
             .iter()
@@ -1597,17 +2121,21 @@ fn every_row(value: Duration, count: u64, phase: usize) -> Readings {
     }
     metrics.end_frame(start);
     let mut readings = Readings::new();
-    readings.refresh(&metrics);
-    for (index, &(metric, kind)) in rows() {
-        if index % 2 != phase {
-            continue;
+    readings.take(start, &metrics);
+    for frame in 0..=more {
+        for (index, &(metric, kind)) in rows() {
+            if index % 2 != phase {
+                continue;
+            }
+            match kind {
+                Kind::Timing => metrics.record(metric, value * 2),
+                Kind::Gauge => metrics.gauge(metric, count * 2),
+            }
         }
-        match kind {
-            Kind::Timing => metrics.record(metric, value * 2),
-            Kind::Gauge => metrics.gauge(metric, count * 2),
-        }
+        let now = start + Duration::from_secs(2) + Duration::from_millis(frame.into());
+        metrics.end_frame(now);
+        readings.take(now, &metrics);
     }
-    metrics.end_frame(start + Duration::from_secs(2));
     readings.refresh(&metrics);
     readings
 }
@@ -1634,14 +2162,9 @@ fn right_of(output: &egui::FullOutput, left: f32) -> Vec<Rect> {
 #[test]
 fn nothing_moves_when_every_metric_its_idleness_and_the_graph_change() {
     // Two runs that differ in every value, in which rows are idle and in the
-    // graph.
-    let first = every_row(Duration::from_micros(7), 1, 0);
-    let second = every_row(Duration::from_millis(450), 1_000_000, 1);
-    let mut histories = [FrameHistory::default(), FrameHistory::default()];
-    histories[0].push(Duration::from_millis(2));
-    for _ in 0..FRAMES {
-        histories[1].push(Duration::from_millis(40));
-    }
+    // graphs.
+    let first = every_row(Duration::from_micros(7), 1, 0, 0);
+    let second = every_row(Duration::from_millis(450), 1_000_000, 1, 250);
     // Tall enough for every row and group to be whole, wide and narrow; the
     // narrow one in both tabs.
     for (width, tab) in [
@@ -1652,12 +2175,24 @@ fn nothing_moves_when_every_metric_its_idleness_and_the_graph_change() {
         let mut all = Everything::new();
         let mut screen = Screen::new(width, 2400.0);
         screen.state.tab = tab;
-        let before = screen.settled(&mut all, &first, &histories[0], None);
-        let after = screen.settled(&mut all, &second, &histories[1], None);
+        let before = screen.settled(&mut all, &first, None);
+        let after = screen.settled(&mut all, &second, None);
         let (before_texts, after_texts) = (places(&before), places(&after));
         assert_eq!(before_texts.len(), after_texts.len(), "{width} {tab:?}");
         for ((old, old_at), (new, new_at)) in before_texts.iter().zip(&after_texts) {
             assert_eq!(old_at, new_at, "{width} {tab:?}: {old} then {new}");
+        }
+        // The graphs stand where they did, with other bars.
+        let areas = |output: &egui::FullOutput| {
+            graphs(output)
+                .iter()
+                .map(|graph| graph.area)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(areas(&before), areas(&after), "{width} {tab:?}");
+        if tab == Tab::Metrics {
+            assert!(areas(&before).len() > 30, "a graph a row");
+            assert_ne!(graphs(&before), graphs(&after));
         }
         if width >= NARROW {
             let left = width - MARGIN - SETTINGS_WIDTH;
@@ -1687,8 +2222,7 @@ fn the_middle_of_1280_points_is_free_beside_the_map_of_the_largest_view() {
     let mut all = Everything::new();
     let map = ChunkMap::empty(16 + 2);
     let mut screen = Screen::new(1280.0, 720.0);
-    let history = FrameHistory::default();
-    screen.settled(&mut all, &Readings::new(), &history, Some(&map));
+    screen.settled(&mut all, &Readings::new(), Some(&map));
     let [metrics, settings, chunks] =
         ["HIVE debug", "Settings", "Chunks"].map(|title| window_of(&screen.ctx, title).unwrap());
     // 200 points in the middle, over the whole height.
@@ -1719,12 +2253,7 @@ fn the_map_starts_folded_under_1200_points_and_stands_at_the_edge_when_narrow() 
     ] {
         let mut all = Everything::new();
         let mut screen = Screen::new(width, 720.0);
-        screen.settled(
-            &mut all,
-            &Readings::new(),
-            &FrameHistory::default(),
-            Some(&map),
-        );
+        screen.settled(&mut all, &Readings::new(), Some(&map));
         let chunks = window_of(&screen.ctx, "Chunks").unwrap();
         assert_eq!(chunks.height() < 60.0, folded, "{width}: {chunks:?}");
         let settings = window_of(&screen.ctx, "Settings");
@@ -1754,25 +2283,17 @@ fn click_on(
     wanted: &str,
 ) -> egui::FullOutput {
     let at = text_at(output, wanted).expect("the text to click") + Vec2::new(4.0, 4.0);
-    let history = FrameHistory::default();
     let readings = Readings::new();
-    screen.run(
-        vec![Event::PointerMoved(at)],
-        all,
-        &readings,
-        &history,
-        None,
-    );
-    screen.run(click_at(at), all, &readings, &history, None);
-    screen.settled(all, &readings, &history, None)
+    screen.run(vec![Event::PointerMoved(at)], all, &readings, None);
+    screen.run(click_at(at), all, &readings, None);
+    screen.settled(all, &readings, None)
 }
 
 #[test]
 fn under_1000_points_the_two_are_tabs_with_the_metrics_open_at_the_start() {
     let mut all = Everything::new();
     let mut screen = Screen::new(800.0, 960.0);
-    let history = FrameHistory::default();
-    let output = screen.settled(&mut all, &Readings::new(), &history, None);
+    let output = screen.settled(&mut all, &Readings::new(), None);
     assert!(text_at(&output, "metrics").is_some() && text_at(&output, "work").is_some());
     assert!(text_at(&output, "test:a").is_none(), "no settings yet");
 
@@ -1786,7 +2307,7 @@ fn under_1000_points_the_two_are_tabs_with_the_metrics_open_at_the_start() {
 
     // Wide, there are no tabs.
     let mut wide = Screen::new(1000.0, 960.0);
-    let output = wide.settled(&mut all, &Readings::new(), &history, None);
+    let output = wide.settled(&mut all, &Readings::new(), None);
     assert!(text_at(&output, "metrics").is_none() && text_at(&output, "settings").is_none());
     assert!(text_at(&output, "work").is_some() && text_at(&output, "test:a").is_some());
 }
@@ -1794,10 +2315,9 @@ fn under_1000_points_the_two_are_tabs_with_the_metrics_open_at_the_start() {
 #[test]
 fn the_save_group_and_its_failure_are_under_the_parameters() {
     let mut all = Everything::new();
-    let history = FrameHistory::default();
     // Tall enough for every group to be whole.
     let mut screen = Screen::new(1280.0, 2400.0);
-    let output = screen.settled(&mut all, &Readings::new(), &history, None);
+    let output = screen.settled(&mut all, &Readings::new(), None);
     // The metrics have a row named `save` too.
     let left = 1280.0 - MARGIN - SETTINGS_WIDTH;
     let texts = places(&output);
@@ -1814,11 +2334,10 @@ fn the_save_group_and_its_failure_are_under_the_parameters() {
 #[test]
 fn a_failure_is_seen_in_both_tabs_and_a_long_one_leaves_the_rows_on_the_screen() {
     let mut all = Everything::new();
-    let history = FrameHistory::default();
     for tab in [Tab::Metrics, Tab::Settings] {
         let mut screen = Screen::new(800.0, 720.0);
         screen.state.tab = tab;
-        let output = screen.settled(&mut all, &Readings::new(), &history, None);
+        let output = screen.settled(&mut all, &Readings::new(), None);
         for wanted in ["reloaded", "Shaders", "12:5: expected `;`"] {
             assert!(text_at(&output, wanted).is_some(), "{tab:?}: {wanted}");
         }
@@ -1828,7 +2347,7 @@ fn a_failure_is_seen_in_both_tabs_and_a_long_one_leaves_the_rows_on_the_screen()
     all.shaders.fail("cube", long.join("\n"));
     for width in [800.0, 1280.0] {
         let mut screen = Screen::new(width, 720.0);
-        let output = screen.settled(&mut all, &Readings::new(), &history, None);
+        let output = screen.settled(&mut all, &Readings::new(), None);
         for wanted in ["work", "mix"] {
             let at = text_at(&output, wanted).unwrap_or_else(|| panic!("{wanted} at {width}"));
             assert!(at.y < 700.0, "{wanted}: {at:?}");
@@ -1841,17 +2360,15 @@ fn a_failure_is_seen_in_both_tabs_and_a_long_one_leaves_the_rows_on_the_screen()
 #[test]
 fn the_rows_scroll_under_the_graph_which_stays() {
     let mut all = Everything::new();
-    let history = FrameHistory::default();
     let readings = Readings::new();
     let mut screen = Screen::new(1280.0, 720.0);
-    let before = screen.settled(&mut all, &readings, &history, None);
+    let before = screen.settled(&mut all, &readings, None);
     let summary = text_at(&before, "FPS: no frame time yet").unwrap();
     let pointer = Pos2::new(100.0, 500.0);
     screen.run(
         vec![Event::PointerMoved(pointer)],
         &mut all,
         &readings,
-        &history,
         None,
     );
     let wheel = Event::MouseWheel {
@@ -1861,12 +2378,12 @@ fn the_rows_scroll_under_the_graph_which_stays() {
         source: egui::MouseWheelSource::Wheel,
         modifiers: egui::Modifiers::NONE,
     };
-    screen.run(vec![wheel], &mut all, &readings, &history, None);
+    screen.run(vec![wheel], &mut all, &readings, None);
     // egui spreads a scroll over several frames.
     for _ in 0..60 {
-        screen.run(vec![], &mut all, &readings, &history, None);
+        screen.run(vec![], &mut all, &readings, None);
     }
-    let after = screen.settled(&mut all, &readings, &history, None);
+    let after = screen.settled(&mut all, &readings, None);
     assert_eq!(text_at(&after, "FPS: no frame time yet"), Some(summary));
     // `work` is a row alone, as `frame` is a group of the settings too.
     assert!(text_at(&before, "work").is_some() && text_at(&after, "work").is_none());

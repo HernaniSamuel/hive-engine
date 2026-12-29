@@ -825,7 +825,6 @@ impl<P: Program> App<P> {
             &mut settings,
             Shown {
                 readings: self.timer.readings(),
-                history: self.timer.history(),
                 failed: Failed {
                     shaders: self.shader_errors.as_slice(),
                     textures: self.texture_errors.as_slice(),
@@ -1320,7 +1319,7 @@ mod tests {
         // A run of the panel would leave it waiting.
         app.panel.set_visible(true);
         let cache = ChunkCache::new(app.runner.world().inner().registry(), app.runner.jobs());
-        let history = FrameTimer::new();
+        let timer = FrameTimer::new();
         for _ in 0..3 {
             let _ = app.panel.run(
                 now,
@@ -1329,8 +1328,7 @@ mod tests {
                 &mut app.metrics,
                 &mut [],
                 Shown {
-                    readings: history.readings(),
-                    history: history.history(),
+                    readings: timer.readings(),
                     failed: Failed::default(),
                     chunks: &cache,
                     game: None,

@@ -63,7 +63,7 @@ uses them does not apply.
   exits: `cargo run -p sandbox -- --screenshot <scene>` (alone, no window,
   desktop only) writes `target/screenshots/<scene>.png` and prints the path.
   Scenes: `chunk` (the chunk of textured test shapes from the start view,
-  borders on, no panel), `panel` (the same with the debug panel, at 1280×1320,
+  borders on, no panel), `panel` (the same with the debug panel, at 1280×1360,
   tall enough for both of the panel's columns), `wireframe` (the same
   with the edges of every visible triangle drawn over the faces), `xray` (the
   naive mesh with the edges of the hidden faces too), `terrain` (the generated

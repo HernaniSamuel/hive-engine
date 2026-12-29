@@ -382,7 +382,7 @@ impl Renderer {
         self.gpu.check_lost()?;
         if let Some(ui) = &ui {
             let stopwatch = Stopwatch::start();
-            self.painter.apply_sets(&self.gpu, ui.textures);
+            self.painter.apply_sets(&self.gpu, ui);
             metrics.record(RENDER_UI, stopwatch.elapsed());
         }
         // One exit path for every outcome of the frame, so no early return

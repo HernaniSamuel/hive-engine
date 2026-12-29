@@ -100,7 +100,8 @@
 //!   re-exported as [`egui`], so the caller uses the version this crate was
 //!   built against. Textures and buffers live in the renderer; every `render`
 //!   call applies the texture changes of its `UiFrame` even when the frame is
-//!   skipped, because egui sends each one once.
+//!   skipped, because egui sends each one once. A `UiFrame` that says it is
+//!   [`unchanged`](UiFrame::unchanged) is drawn from what was uploaded before.
 //! - [`Offscreen`]: the same frame drawn into a texture on a device with no
 //!   window, and [`Offscreen::read_rgba8`], which copies it back to the CPU
 //!   (native only). It is what screenshots and the GPU tests use; both

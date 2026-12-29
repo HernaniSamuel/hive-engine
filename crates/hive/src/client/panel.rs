@@ -3,15 +3,20 @@
 //!
 //! [`show`] takes an `egui::Context`, what the panel remembers ([`PanelState`])
 //! and a [`PanelData`] (the metrics' rows, a group per first segment of the
-//! names ([`Readings`]), the last frame times, the settings, the parameter
-//! definitions and their values, the tick rate, the tick and what failed to
-//! reload) and draws two windows of a fixed width: the metrics
+//! names ([`Readings`]), the map of a streamed world, the settings, the
+//! parameter definitions and their values, the tick rate, the tick and what
+//! failed to reload) and draws two windows of a fixed width: the metrics
 //! ([`metrics`]) at the left and the settings ([`settings`]) at the right. In
 //! each, what is on top stays and the rest scrolls under it. Under `NARROW`
 //! points of width there is one window at the left, with the two as its tabs.
 //! What failed and the state of the game's module are at the top of the left
 //! window. The map of a streamed world is a third window
 //! ([`map`](super::map)), placed by [`map_place`].
+//!
+//! Each run keeps a copy of what the metrics' side and the map showed
+//! ([`Snapshot`]). While frozen, the panel shows that copy instead of the live
+//! data, and a press that picks a frame is looked up in it. The settings are
+//! never frozen.
 //!
 //! It reads no clock, so a test runs it on a fixed `RawInput` and reads back
 //! what it drew, and the window and [`screenshot`](super::screenshot) share it
@@ -29,7 +34,7 @@ use std::fmt;
 use hive_diagnostics::{Metric, Settings};
 use hive_render::egui::{self, Align2, Color32, RichText, vec2};
 
-use super::history::FrameHistory;
+use super::map::{self, ChunkMap};
 use super::modules::GameStatus;
 use super::readings::Readings;
 use super::saving::SaveStatus;
@@ -157,8 +162,8 @@ const GAME_GROUP: &str = "game";
 pub(super) struct PanelData<'a, 's, 'v> {
     /// The rows of the loop's and the crates' metrics, with their numbers.
     pub(super) readings: &'a Readings,
-    /// The last frame times, for the graph.
-    pub(super) history: &'a FrameHistory,
+    /// The map of a streamed world; `None` for one that does not stream.
+    pub(super) map: Option<&'a ChunkMap>,
     /// The settings structs of every crate that has one, in display order.
     /// The panel changes them in place.
     pub(super) settings: &'a mut [&'s mut dyn Settings],
@@ -263,10 +268,49 @@ impl ReloadFailures {
 }
 
 /// What the panel remembers from one run to the next.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Debug, Default)]
 pub(super) struct PanelState {
     /// The tab of the one window of a narrow screen.
     tab: Tab,
+    /// The chosen metric and what is frozen.
+    metrics: metrics::State,
+    /// What the last run showed of the metrics and the map, or what was frozen.
+    drawn: Option<Snapshot>,
+}
+
+/// What the metrics' side and the map show: the live data or a [`Snapshot`].
+#[derive(Clone, Copy)]
+struct View<'a> {
+    readings: &'a Readings,
+    tick: Tick,
+    map: Option<&'a ChunkMap>,
+}
+
+/// A copy of what a run showed, kept until the next one, or for as long as the
+/// panel is frozen.
+#[derive(Debug)]
+struct Snapshot {
+    readings: Readings,
+    tick: Tick,
+    map: Option<ChunkMap>,
+}
+
+impl Snapshot {
+    fn of(view: View<'_>) -> Self {
+        Self {
+            readings: view.readings.clone(),
+            tick: view.tick,
+            map: view.map.cloned(),
+        }
+    }
+
+    fn view(&self) -> View<'_> {
+        View {
+            readings: &self.readings,
+            tick: self.tick,
+            map: self.map.as_ref(),
+        }
+    }
 }
 
 /// A tab of the one window of a narrow screen.
@@ -313,7 +357,8 @@ pub(super) fn map_place(ctx: &egui::Context) -> MapPlace {
 /// Draws the panel into `ctx`: the metrics' window in the top-left corner and
 /// the settings' in the top-right one, or, on a screen under `NARROW` points
 /// wide, one window at the left with the two as tabs. Each window is as tall
-/// as what is in it, up to the height of the screen.
+/// as what is in it, up to the height of the screen. The map, if `data` has
+/// one, is drawn beside them ([`map_place`]).
 ///
 /// Every row of the readings is drawn, with
 /// [`NO_NUMBER`](metrics::NO_NUMBER) where there is no number yet, so that
@@ -321,16 +366,31 @@ pub(super) fn map_place(ctx: &egui::Context) -> MapPlace {
 pub(super) fn show(ctx: &egui::Context, state: &mut PanelState, data: &mut PanelData<'_, '_, '_>) {
     let budgets = metrics::Budgets::read(data.settings);
     let narrow = ctx.content_rect().width() < NARROW;
+    let PanelState {
+        tab,
+        metrics,
+        drawn,
+    } = state;
+    let live = View {
+        readings: data.readings,
+        tick: data.tick,
+        map: data.map,
+    };
+    let showed_live = !metrics.frozen;
+    let view = match drawn.as_ref() {
+        Some(drawn) if !showed_live => drawn.view(),
+        _ => live,
+    };
     let left = (TITLE, Align2::LEFT_TOP, vec2(MARGIN, MARGIN), METRICS_WIDTH);
     window(ctx, left, |ui| {
         status(ui, data);
         if narrow {
-            tabs(ui, &mut state.tab);
+            tabs(ui, tab);
         }
-        if narrow && state.tab == Tab::Settings {
+        if narrow && *tab == Tab::Settings {
             scrolled(ui, "groups", |ui| settings::show(ui, data));
         } else {
-            metrics::show(ui, data, &budgets);
+            metrics::show(ui, view, drawn.as_ref(), metrics, data.tick_rate, &budgets);
         }
     });
     if !narrow && settings::any(data) {
@@ -343,6 +403,14 @@ pub(super) fn show(ctx: &egui::Context, state: &mut PanelState, data: &mut Panel
         window(ctx, right, |ui| {
             scrolled(ui, "groups", |ui| settings::show(ui, data));
         });
+    }
+    if let Some(map) = view.map {
+        map::show(ctx, map, map_place(ctx));
+    }
+    // A run that just froze or resumed leaves the copy as it is: it is what is
+    // frozen, or what is on the screen.
+    if showed_live && !metrics.frozen {
+        *drawn = Some(Snapshot::of(live));
     }
 }
 

@@ -97,7 +97,7 @@ struct Cell {
 
 /// What the map shows: the chunks within `radius + 2` of the centre of a
 /// streamed world on the two planes through it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct ChunkMap {
     /// The largest offset on either axis: `radius + 2`.
     reach: u32,

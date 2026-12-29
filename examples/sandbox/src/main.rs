@@ -44,7 +44,7 @@
 //! shapes from the start view after a fixed number of ticks, the greedy mesh,
 //! chunk borders on) to `target/screenshots/chunk.png` without opening a
 //! window, and exits: how agents see what a step draws. The scene `panel` is
-//! the same with the debug panel, in a picture of 1280×1320, tall enough for
+//! the same with the debug panel, in a picture of 1280×1360, tall enough for
 //! both of the panel's columns, the metrics and the settings; `wireframe` is the same as `chunk` with the
 //! edges of every visible triangle drawn over the faces, and `xray` is the
 //! naive mesh with the edges of the hidden faces too (the panel's `wireframe`

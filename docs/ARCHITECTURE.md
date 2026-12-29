@@ -991,18 +991,23 @@ blending in gamma space, so that pass draws through the plain (non-sRGB) view
 of the frame's texture while the 3D pass keeps its sRGB view; the surface lists
 both forms in its `view_formats`, and where that is refused the pass falls back
 to the sRGB view and logs it. egui sends each texture change once, so every
-`render` call applies them, even for a frame it skips. Games never see egui:
+`render` call applies them, even for a frame it skips. A `UiFrame` marked
+`unchanged` (same meshes and scale as the one given before) is drawn from the
+buffers already uploaded, as long as they were made for this target size. Games
+never see egui:
 what they show on the panel they declare as plain data (parameters, ADR 0007).
 
 `hive` owns the egui context and the panel (`crates/hive/src/client/panel.rs`,
 with `panel/metrics.rs`, `panel/settings.rs` and `panel/graph.rs`): a function
-of egui, plain data (the rows of the metrics, the last 240 frame times, the
-settings structs of the crates, the game's parameters and their values) and what
-the panel remembers (`PanelState`: the tab), shared by the window and by
+of egui, plain data (the rows of the metrics with their histories, the map of
+a streamed world, the settings structs of the crates, the game's parameters and
+their values) and what the panel remembers (`PanelState`: the tab, the chosen
+metric, what is frozen), shared by the window and by
 `screenshot`. It draws two windows of a fixed width, the metrics at the left
 (330 points) and the settings at the right (320), each as tall as its content up
-to the screen: what is on top stays (frames per second, tick and the frame
-graph) and the rest scrolls under it. The settings are the groups in their
+to the screen: what is on top stays (frames per second, tick, the button
+`freeze`, the large graph of the chosen metric, its three worst values and the
+line of the picked frame) and the rest scrolls under it. The settings are the groups in their
 order, then `parameters` (the game's), then `save`. Under 1000 points of width
 there is one window at the left with the two as tabs, the metrics open at the
 start. What failed and the state of the game's module are at the top of the left
@@ -1014,13 +1019,37 @@ each frame it closes: one row per metric, with the numbers read every 250 ms
 once there, stays. Every metric the engine's crates declare has its row from
 the start (the table `KNOWN`; `jobs.messages` on the web alone), so that the
 first save, edit or sound moves nothing; one missing from the table gets a row
-when it is first read. A row that no frame of the
+when a frame first records it. A row that no frame of the
 window of `Metrics` (the last second, or the last 1024 frames) recorded is grey,
 with its last numbers, or `-`. The rows are grouped by the first segment of
 the names, `frame` first and the rest by name: the metric of the group's own
 name is its head, the parts are indented under it by their last segment, and
 a group without one (`gpu`, `memory`) has a head without numbers. Times are in
-milliseconds. Laying it out costs far more than painting
+milliseconds.
+
+Each row has a small graph of the metric's last 240 frames (`HISTORY`), 60 bars
+of a point each, the largest of 4 frames grouped by the frame's number; a click
+on the row makes it the large one, of 240 bars, with the mean of the last second
+and the budget, if it has one, as lines. `take` writes each frame into the
+histories under its number, NaN where a metric was not recorded, and `frame` one
+place back, since a frame records the time of the one before it. The top of a
+graph is the least of 0.01, 0.02, 0.05, 0.1, ... ms (1, 2, 5, ... for a gauge)
+that held the history when the numbers were last read; `frame` keeps 33.4 ms, or
+its budget if longer. A bar over the budget by more than 1 ms is red. Each graph
+is one `egui::Mesh` of rectangles (`panel/graph.rs`), and one out of view makes
+none.
+
+Every run keeps a copy of what the metrics' side and the map showed (the rows
+and their histories, the tick and the map). `freeze` holds that copy, which the
+panel shows while the live data goes on, and `resume` drops it. A press on a bar
+of the large graph, or on a worst value, picks a frame by its number and
+freezes; it is looked up in the copy, that is, in the bars that were on the
+screen. The columns then show that frame's values, `-` for what it did not
+record. The GPU's times (`gpu.*`) arrive some frames late (ADR 0041): their
+graphs pick nothing and a picked frame has no value for them. The settings are
+never frozen.
+
+Laying it out costs far more than painting
 it, so `DebugPanel` (`client/debug.rs`) keeps what it last drew and the window
 paints that again until the panel is due (`DebugPanel::due`): it was touched,
 the time egui asked for has passed, or 100 ms (`REDRAW`) have. What touches it
@@ -1041,11 +1070,10 @@ reaches the game. The settings structs it is given are under `Tuning`
 (`client/tuning.rs`), which lays the game's values and the player's over them.
 A changed parameter reaches the game through
 `Runner::input_param` on the next tick; a changed setting is applied with
-`Renderer::apply_settings`. The panel graphs the frame times
-(`client/history.rs`, `FrameHistory`), a bar each, with the frame budget as a
-line: the budget of the metric `frame`, 16.7 ms by default, in the settings
-group `frame` (`FrameSettings`). A bar more than 1 ms over it is red, since
-vsync at 60 Hz varies around the budget itself. On the web alone there is the
+`Renderer::apply_settings`. The frame budget is that of the metric `frame`,
+16.7 ms by default, in the settings group `frame` (`FrameSettings`,
+`client/history.rs`); the margin of a millisecond over it before a bar is red is
+because vsync at 60 Hz varies around the budget itself. On the web alone there is the
 settings group `jobs` (`client/jobs.rs`, `JobSettings`), whose toggle
 `web workers` is applied with `Jobs::set_workers` before the frame's jobs are
 run; it is no `Setting` of the Game API. For a streamed world a third window,

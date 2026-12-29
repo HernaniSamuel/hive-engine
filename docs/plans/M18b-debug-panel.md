@@ -312,7 +312,7 @@ Dependencies: none.
     settings' column alone, as the metrics have a row named `save` (from the review).
 
 ## 5. feat(hive): graph every metric and freeze them
-- Status: todo
+- Status: done
 - Changes: the histories in `readings.rs`, `panel/graph.rs`, `panel/metrics.rs`; `FrameHistory` goes
   away; ARCHITECTURE.md.
 - Tests: the test on places takes in the graphs; histories with gaps, over more than 240 frames,
@@ -321,6 +321,55 @@ Dependencies: none.
   that was there; one on `gpu.*` picks none; frozen numbers, graphs, tick and map stay while the
   live ones change, and `resume` shows those; the values of a picked frame, `-` for `gpu.*`. The
   commit body has the numbers and what `take` costs a frame.
+- Decisions:
+  - `Readings` holds no ring of its own: `taken`, the count of frames given to `take`, numbers
+    them, and a row's history is a ring under that number. Times are `f32` milliseconds, gauges
+    `f32` counts (exact up to 2^24). `KNOWN` rows cost some 43 KiB.
+  - A metric missing from `KNOWN` now gets its row in the frame that first records it, not at the
+    next read (which step 3 decided), so that its history is whole. It shows `-` until the read.
+  - A row's `top` is worked out at each read, in `f64` steps (the tens of 0.01 drift in `f32`).
+    The graph's top is `top.max(budget)`, for `frame` `33.4.max(budget)` as before, in the small
+    graphs too: the budget's line is then always inside, and the red bars compare the same way.
+  - The mean line is of a timing that is not idle. A gauge has none: `GaugeStats` has no mean, and
+    the last second is not known from the histories, which count frames.
+  - The large graph's column of the newest frame of `frame` is empty (not measured yet). The picked
+    bar is white, and the line of text over the graph names the metric and its top
+    (`frame, up to 33.4 ms`), since the graph has no axis.
+  - What the panel shows is a `View` (readings, tick, map): the live data or the `Snapshot`. The
+    copy and the frozen one are the same value (`PanelState::drawn`): while frozen it is not
+    replaced. So the map moved into `PanelData`, and `panel::show` draws it, not `DebugPanel`. The
+    run that freezes or resumes still shows what it showed; the next one (egui asks for it after
+    any event) shows the change.
+  - A press is `primary_pressed` over the graph or button. It looks the frame up in the copy, the
+    column or the worst index against the copy's own histories; a column with no bar picks
+    nothing. While frozen, a press picks another frame from the same copy. `freeze` and `resume`
+    are clicks, and `resume` also drops the pick.
+  - With a picked frame the head reads `picked`, the second column is blank, a value over its
+    budget is red, and a row the frame did not record (every `gpu.*`) is grey with `-`. The line
+    reads `N frames before the last: frame X ms`, `-` if the frame's time is not measured yet.
+  - A row senses a click over its whole width, on top of its labels (which would take it to select
+    text). The three worst are buttons with monospace, padded text, so that they keep their width.
+  - To fit the small graph in 330 points the number columns are 7 characters, not 10 (`999.999`
+    still fits; the first is 9, its head `mean/last`, to which `picked` is padded so that a pick
+    moves no column; from the review), and the columns 4 points apart, not 8.
+  - The shared size of the scenes is 1280×1360: at 1320 the error of `reload` pushed the last row
+    off.
+  - `render.ui` missed its target with the graphs (0.131 ms, medians of three; the target is
+    0.12), so the Design's fallback is in: `UiFrame::unchanged`, set by `DebugPanel` once a render
+    took the kept frame. The painter keeps its buffers only if they were made for the same target
+    size and scale, and forgets them on any call with a changed frame, a skipped one too
+    (`apply_sets`, which every call makes), so a changed frame that was never drawn is not taken
+    for uploaded.
+  - Desktop, `--benchmark --panel`, medians of three, on the machine of step 1, scale 100 %: `ui`
+    0.0083 ms averaged over all frames (target 0.10), 1.64 ms over the 598 frames that ran the
+    panel (**target 1.5, missed**), `render.ui` 0.0034 ms (target 0.12; 0.131 before the
+    fallback), `gpu.ui` 0.0425 ms (target 0.06), `frame.work` 0.46 ms, frame mean 0.51 ms, 99th
+    percentile 0.86 ms. `take`, measured by a temporary timing in `FrameTimer::end`: 0.0054 ms a
+    frame on average, 0.105 ms at most.
+  - The page, `node scripts/web-benchmark.mjs benchmark panel`, medians of three, scale 100 %: `ui`
+    0.204 ms averaged over all frames (target 0.51), 2.09 ms over the frames that ran it (96 or 97
+    of 998), `render.ui` 0.051 ms (0.274 in step 2), `gpu.ui` 0.196 ms (0.122 in step 2; the graphs
+    add triangles), `frame.work` 0.84 ms.
 
 ## 6. feat(hive): fold and search the settings
 - Status: todo

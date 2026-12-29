@@ -10,8 +10,10 @@
 //! between the panel and the game, and [`app`] connects them to the window.
 //! The panel is two columns, the metrics at the left and the settings at the
 //! right, or the tabs of one window on a narrow screen. It lists a row per
-//! metric that stays in its place ([`readings`]) and graphs the last frame
-//! times against a budget ([`history`]); the rows and the groups of settings
+//! metric that stays in its place ([`readings`]), each with a small graph of its
+//! last frames, one of them large on top, and a frame picked there freezes the
+//! panel; the group `frame` holds the frame's budget ([`history`]). The rows
+//! and the groups of settings
 //! scroll inside their windows. For a streamed world a window of its own maps
 //! the state of the chunks around the camera ([`map`]).
 //! The key left of `1` hides and shows all of them.
