@@ -605,6 +605,35 @@ run. It has no number, so that what already says "phase 4" stays right.
   at once. Its planner settles the file format, which must be one that artists'
   tools write, and how a hit finds a part of the body. *You see:* an animal that
   walks, looks at you and carries something
+- Physical bodies with joints: bodies that turn, fall, roll and rest on the
+  blocks, and joints that tie them together, with limits to how far each bends:
+  debris, ropes, a hanging bridge, a door torn off. Today the engine moves only
+  upright boxes, one at a time (ADR 0026), which stays the way players and most
+  entities move. The voxel structures that move need the same base, so it is
+  designed for both. A body is one of two kinds: for the eye only, worked out by
+  each client, neither saved nor sent; or part of the simulation, moved in the
+  tick, able to push others, and the same on every machine (ADR 0004), which
+  costs much more. The first kind comes first. Its planner weighs a physics
+  library against one of our own, by determinism on native and web, speed and
+  collision with blocks, and settles the target in numbers, when a body at rest
+  sleeps and what wakes it (a block broken under it), and bodies that reach a
+  chunk that is not loaded. Probably more than one milestone. *You see:* blow up
+  a wall and watch its pieces roll down the hill, and walk under a chain that
+  swings
+- Ragdolls with muscles: the skeleton of an animated model becomes bodies with
+  joints, so that a character falls as the ground and the blow make it fall.
+  Each joint may also have a muscle, which pulls it towards a pose with a
+  strength the game sets at any moment: none is a limp body, full is the
+  animation, and between them a character is hit in the arm and goes on walking.
+  The engine gives the bodies, the muscles and the blend with the animation;
+  when to fall, how to keep balance, what to grab or protect is the game's, so
+  that behaviour like that of Euphoria, the system of GTA IV, can be a mod, with
+  every value open to other mods. After animated models and physical bodies with
+  joints. Its planner settles what a module reads and writes of a skeleton, in
+  batches (poses, contacts, strengths), how a character gets up again into an
+  animation, how many fall at once, and what a server decides when the fall
+  matters to the game. *You see:* knock a character down a staircase, limp; then
+  raise the strength on a slider and watch it try to hold its pose
 - Entities placed by generation: a stage says that a villager lives here or a
   car is parked there, and the engine hands it to the game once, not each time
   the chunk loads again. Its planner settles how a save remembers it, and what
