@@ -328,9 +328,16 @@ chosen:
   the game nothing of what it changed, and millions of blocks cannot be told one
   by one; and what is worked out from the place, such as the tint of a biome,
   instead of stored. What does not fit a short list of states, such as the
-  contents of a chest, is the item "Data kept with a block" below. The behaviour
-  of entities can follow the same idea later. *You see:* set fire to a field and
-  watch it spread, burn out and grow green again where it is watered
+  contents of a chest, is the item "Data kept with a block" below. Redstone made
+  by a mod is the test of the design: a power from 0 to 15 that spreads from
+  block to block, repeaters that wait some ticks, and circuits of thousands of
+  blocks, so what a module is told and what it reads and writes go in batches,
+  never one call a block. Its planner also says who moves the blocks a piston
+  pushes, which slide on the screen and push the bodies in front, or leaves it
+  to a later item. The behaviour of entities can follow the same idea later.
+  *You see:* set fire to a field and watch it spread, burn out and grow green
+  again where it is watered; then a lever that lights a lamp at the end of a
+  long wire, after a delay
 - Block shapes: a block that is not a full cube, such as stairs, a slab, a
   fence, a door, a torch, a flower or a rail. The game declares the shape as
   data, for each state (ADR 0012), in up to three parts: what is drawn, what
@@ -338,15 +345,18 @@ chosen:
   that is not air is a full solid cube to bodies and rays (ADR 0022, 0026), and
   a mesh holds only rectangles of whole blocks (ADR 0042), so shapes need a mesh
   format and a pipeline of their own beside it, and full cubes must not get
-  dearer. A body climbs a low step without jumping. After block states, since
-  stairs have a direction; before level of detail, occlusion culling and the
-  lighting and GPU voxels of phase 3, which would otherwise be built for cubes
-  alone. Its planner settles the form of a shape (boxes, or any quads), how it
-  hides the faces of its neighbours and they hide its own, shapes that depend on
-  the neighbours (a fence that joins the next one), those that reach outside
-  their block, and what distant terrain shows of them. Probably more than one
+  dearer. A body climbs a low step without jumping. A game learns, in one call,
+  which blocks a body is inside and which it touches, for any block: a cobweb
+  that slows it, a fire, a cactus, a pressure plate, a portal, and later a
+  liquid. What follows is the game's rule. After block states, since stairs have
+  a direction; before level of detail, occlusion culling and the lighting and
+  GPU voxels of phase 3, which would otherwise be built for cubes alone. Its
+  planner settles the form of a shape (boxes, or any quads), how it hides the
+  faces of its neighbours and they hide its own, shapes that depend on the
+  neighbours (a fence that joins the next one), those that reach outside their
+  block, and what distant terrain shows of them. Probably more than one
   milestone. *You see:* climb a staircase into a house with a fence, a door that
-  opens and flowers you walk through
+  opens, flowers you walk through and a cobweb that slows you
 - See-through and animated textures: today a picture with any transparent pixel
   is refused. Two kinds, declared by the game: cut out, where each pixel is
   there or not (leaves, tall grass, plain glass), and translucent, where what is
@@ -371,17 +381,17 @@ chosen:
   limit of size, and the new version of the save format (ADR 0030). *You see:*
   fill a chest, fly far away, restart, come back and find everything in it
 - Liquids: a block can be a liquid, which does not stop a body, which a game can
-  tell a body is in (to swim, to float, to burn), and which flows when its bank
-  is broken. The engine finds and moves what flows, in the tick and the same on
-  every machine (ADR 0004); the game declares its liquids and their rules (how
-  far, how fast, whether a source renews itself), so that lava or a mod's own
-  liquid is as easy as water (ADR 0012). Generated water lies still until
-  something disturbs it. Its planner settles the budget of a tick, since each
-  change remeshes chunks (ADR 0023), how a level lower than a full block is
-  stored, drawn and saved, whether rays stop at a liquid (ADR 0022), and what
-  happens where the flow meets a chunk that is not loaded. It draws them plainly;
-  their look is phase 3's. *You see:* swim across a river, then break its bank
-  and watch the water run out
+  tell a body is in, as with any block (to swim, to float, to burn), and which
+  flows when its bank is broken. The engine finds and moves what flows, in the
+  tick and the same on every machine (ADR 0004); the game declares its liquids
+  and their rules (how far, how fast, whether a source renews itself), so that
+  lava or a mod's own liquid is as easy as water (ADR 0012). Generated water
+  lies still until something disturbs it. Its planner settles the budget of a
+  tick, since each change remeshes chunks (ADR 0023), how a level lower than a
+  full block is stored, drawn and saved, whether rays stop at a liquid (ADR
+  0022), and what happens where the flow meets a chunk that is not loaded. It
+  draws them plainly; their look is phase 3's. *You see:* swim across a river,
+  then break its bank and watch the water run out
 - Caves, ores, plants and structures: the stages of generation after the terrain
   (ADR 0019) and the trees of M21. The engine ships the tools and the game
   declares the content as data (ADR 0012): how caves are carved, which ore lies
