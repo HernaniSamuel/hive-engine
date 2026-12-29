@@ -356,6 +356,20 @@ chosen:
   [Voxy](https://github.com/MCRcortex/voxy) does: it walks a tree of sections,
   leaves out the hidden ones, and goes into detail only where a section is large
   enough on the screen. Probably more than one milestone
+- Giant orders: one order (ADR 0045) thousands of blocks across, so that a game
+  asks for the largest bomb ever designed as it asks for TNT. Raising today's
+  limit, a radius of 128, is not enough: a ball of radius 4,000, about the
+  fireball of the Tsar Bomba, has some 30,000 times the volume, reaches 8 times
+  farther than the 512 m that can be loaded, and would have the engine generate
+  and save millions of chunks nobody sees. The way to weigh is to keep the order
+  itself in the save and apply it when a chunk is generated or loaded. ADR 0045
+  rejected that for ordinary orders, which would pile up in a world for good; a
+  few giant ones are another matter, so it needs an ADR. Its planner settles from
+  what size an order is kept, how it is ordered among the edits made before and
+  after it, how many a world may hold, and what a browser can bear. After level
+  of detail, without which such a crater cannot be seen whole. *You see:* a
+  crater kilometres wide from its rim, there after a restart, with a save that
+  hardly grew
 - Palette-compressed chunk storage
 - Occlusion culling: chunks hidden behind a mountain or a wall are not drawn,
   and the others are drawn nearest first (today in the order of their position).
