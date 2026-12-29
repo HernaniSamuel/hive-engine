@@ -169,29 +169,42 @@ fn loaded_state(world: &crate::WorldState, cache: &ChunkCache, pos: ChunkPos) ->
 /// `place.open` says; the centre's chunk outlined in both views: from above,
 /// north (−Z) up and east (+X) to the right, and under it from the south, up
 /// (+Y) up and east to the right.
+///
+/// The title is a header inside the window, not egui's title bar: in egui
+/// 0.38.1 the title bar of a folded `auto_sized` window takes no width
+/// (`title_ui`), so the window anchored at the right is as narrow as its
+/// margins and the title is drawn past it, under what stands there.
 pub(super) fn show(ctx: &egui::Context, map: &ChunkMap, place: MapPlace) {
     egui::Window::new("Chunks")
         .anchor(Align2::RIGHT_TOP, [-place.right, MARGIN])
-        // As wide as the views and the legend, not egui's default width.
+        .title_bar(false)
+        // As wide as the title, the views and the legend, not egui's default
+        // width.
         .auto_sized()
-        .default_open(place.open)
         .show(ctx, |ui| {
-            // A row of the side view grows upwards, one of the view from above
-            // towards the south.
-            grid(ui, map.reach, &map.above, 1.0);
-            // The two discs would otherwise touch at their poles.
-            ui.add_space(PITCH);
-            grid(ui, map.reach, &map.side, -1.0);
-            for state in State::ALL {
-                legend(ui, state.name(), |painter, square| {
-                    painter.rect_filled(square, 0.0, state.color());
-                });
-            }
-            legend(ui, "edited", |painter, square| {
-                painter.rect_filled(square, 0.0, DRAWN);
-                painter.circle_filled(square.center(), DOT_RADIUS, MARK);
-            });
+            egui::CollapsingHeader::new(egui::RichText::new("Chunks").heading())
+                .default_open(place.open)
+                .show_unindented(ui, |ui| views(ui, map));
         });
+}
+
+/// The two views, one over the other, and the legend.
+fn views(ui: &mut egui::Ui, map: &ChunkMap) {
+    // A row of the side view grows upwards, one of the view from above towards
+    // the south.
+    grid(ui, map.reach, &map.above, 1.0);
+    // The two discs would otherwise touch at their poles.
+    ui.add_space(PITCH);
+    grid(ui, map.reach, &map.side, -1.0);
+    for state in State::ALL {
+        legend(ui, state.name(), |painter, square| {
+            painter.rect_filled(square, 0.0, state.color());
+        });
+    }
+    legend(ui, "edited", |painter, square| {
+        painter.rect_filled(square, 0.0, DRAWN);
+        painter.circle_filled(square.center(), DOT_RADIUS, MARK);
+    });
 }
 
 /// The squares of one view, `down` being the screen's direction of its second

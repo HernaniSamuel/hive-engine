@@ -296,9 +296,9 @@ Dependencies: none.
   - What failed is drawn in the order game, shaders, textures, over one separator, and takes no
     space without any.
   - `map::show` takes a `MapPlace` from `panel::map_place`, so that the widths stay in one module.
-    The map folds through egui's `default_open`, decided at its first run: a window made narrower
-    later does not fold it, and the title does either way. Both limits are strict: 1000 points are
-    wide, 1200 have the map open.
+    The map folds through the `default_open` of its header, decided at its first run: a window made
+    narrower later does not fold it, and the title does either way. Both limits are strict: 1000
+    points are wide, 1200 have the map open.
   - The shared size of the scenes is 1280×1320: the tallest column, the metrics of `reload` under
     its error, ends some 1280 points down. `rooms` takes it too. `narrow` cuts the rows after
     `render.submit`, which scroll, and shows only a corner of the cube of the chosen block.
@@ -310,6 +310,13 @@ Dependencies: none.
     size without a world.
   - The order `parameters`, then `save`, has a test of its own, which looks for the texts in the
     settings' column alone, as the metrics have a row named `save` (from the review).
+  - The map's title is a `CollapsingHeader` inside a window without egui's title bar (from the
+    owner's check). In egui 0.38.1 the title bar of a folded `auto_sized` window takes no width
+    (`title_ui` in `containers/window.rs`), so the window, anchored at its right edge, was 2
+    points wide and drew its title under the settings. The header takes its width and folds on one
+    click anywhere on it; it has no line under it and no highlight of the window on top. A window
+    that is not `auto_sized` would keep the widest view distance it ever showed, and an offset by
+    the title's width would hold the drawing on egui's internals.
 
 ## 5. feat(hive): graph every metric and freeze them
 - Status: done

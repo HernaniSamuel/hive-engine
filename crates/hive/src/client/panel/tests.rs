@@ -2307,6 +2307,72 @@ fn the_map_starts_folded_under_1200_points_and_stands_at_the_edge_when_narrow() 
     }
 }
 
+/// Where the text `wanted` of `output` is, all of it.
+fn text_rect(output: &egui::FullOutput, wanted: &str) -> Option<Rect> {
+    fn find(shape: &Shape, wanted: &str) -> Option<Rect> {
+        match shape {
+            Shape::Text(text) if text.galley.text() == wanted => {
+                Some(text.galley.rect.translate(text.pos.to_vec2()))
+            }
+            Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, wanted)),
+            _ => None,
+        }
+    }
+    output
+        .shapes
+        .iter()
+        .find_map(|clipped| find(&clipped.shape, wanted))
+}
+
+#[test]
+fn the_maps_title_is_whole_beside_the_other_windows_folded_and_unfolded() {
+    let map = ChunkMap::empty(16 + 2);
+    let readings = Readings::new();
+    // The owner's window, the width of `panel`, one that starts folded and a
+    // narrow one.
+    for (width, height) in [
+        (1920.0, 1027.0),
+        (1280.0, 720.0),
+        (1100.0, 720.0),
+        (800.0, 720.0),
+    ] {
+        let mut all = Everything::new();
+        let mut screen = Screen::new(width, height);
+        let mut output = screen.settled(&mut all, &readings, Some(&map));
+        let mut open = width >= MAP_FOLDED_UNDER;
+        // As it starts, after a click on its title and after another.
+        for clicks in 0..3 {
+            let at = format!("{width} points after {clicks} clicks");
+            let window = window_of(&screen.ctx, "Chunks").unwrap();
+            assert_eq!(window.height() > 300.0, open, "{at}: {window:?}");
+            let title = text_rect(&output, "Chunks").expect("the title");
+            assert!(window.contains_rect(title), "{at}: {title:?} in {window:?}");
+            let others = ["HIVE debug", "Settings"].map(|title| window_of(&screen.ctx, title));
+            for other in others.into_iter().flatten() {
+                assert!(!window.intersects(other), "{at}: {window:?} on {other:?}");
+            }
+            let right = others[1].map_or(width, |settings| settings.left());
+            assert!(
+                (right - MARGIN - window.right()).abs() < 1.0,
+                "{at}: {window:?}"
+            );
+
+            let on_title = title.center();
+            screen.run(
+                vec![Event::PointerMoved(on_title)],
+                &mut all,
+                &readings,
+                Some(&map),
+            );
+            screen.run(click_at(on_title), &mut all, &readings, Some(&map));
+            // Away, so that the next run draws no hover.
+            screen.run(vec![Event::PointerGone], &mut all, &readings, Some(&map));
+            output = screen.settled(&mut all, &readings, Some(&map));
+            open = !open;
+        }
+    }
+}
+
 /// The only text of `output` that is `wanted`.
 fn text_at(output: &egui::FullOutput, wanted: &str) -> Option<Pos2> {
     drawn(output)
