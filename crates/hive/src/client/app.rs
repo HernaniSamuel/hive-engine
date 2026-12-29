@@ -1356,8 +1356,9 @@ mod tests {
         }
     }
 
+    // No keyboard case: winit's `KeyEvent` cannot be built outside winit.
     #[test]
-    fn the_keyboard_and_the_mouse_are_the_users_input_and_a_redraw_is_not() {
+    fn the_mouse_is_the_users_input_and_a_redraw_is_not() {
         let device_id = DeviceId::dummy();
         for event in [
             WindowEvent::CursorMoved {
