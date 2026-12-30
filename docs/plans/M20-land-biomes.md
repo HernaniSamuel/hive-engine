@@ -1,0 +1,253 @@
+# Plan: M20 Land biomes
+
+Status: Approved
+ADRs: 0049, 0050 (builds on 0012, 0019, 0025, 0031, 0033, 0036, 0043)
+Implementer model: sonnet
+Goal: a game declares biomes as data; the engine places them by climate and blends
+the land where two meet.
+
+You see:
+`cargo run -p sandbox -- --world biomes`, or `?world=biomes` on the page, opens a world
+of plains, desert, mountains with snow at the top and tundra. Fly from one to the other
+with no seam. Beside the map of the chunks, a map of the biomes shows some 4 km around
+the camera, far beyond what is loaded. Sliders change the seed, the size of the zones and
+the width of the blend. Agents screenshot the new scenes `biomes` (a border between
+biomes, no panel) and `biome-map` (the same with the panel, at the size of `panel`), also
+with `--hosted`.
+
+Done when:
+- Every committed hash of a chunk is unchanged and `GENERATOR_VERSION` is still 1; new
+  cases of biomes give the same hashes on native and in `worldgen-wasm`.
+- `load/hills` (step 1: one thread generates the 9171 chunks within 13 of the centre)
+  takes at most half of its time before step 1. Prototype, blocks written: 271 → 82 ms.
+- `load/biomes` (step 3: the same chunks, of the biomes in the table below, seed 7, size
+  1024, blend 0.12) takes at most the time `load/hills` had before step 1. Prototype: 165
+  against 271 ms, with 29 % of the columns in mountains.
+- `node scripts/web-benchmark.mjs benchmark` (hills, three runs each, medians): `loaded`
+  and the 99th percentile of a frame's work are no worse than on `Base` beyond the spread
+  of the runs. The same with `world=biomes` is reported, with no target.
+- Across biome borders the height never jumps (test, step 3), and a biome added far away
+  in climate changes no bit of a column (test).
+- The scenes `terrain` and `mountains` are pixel by pixel those of `Base`; `streaming`
+  and `panel`, whose panels show measured times, are the same to the eye but for those.
+  The reference images pass unchanged; the committed save opens with its edits.
+- `scripts/check.sh` passes.
+- Manual: the owner flies across all four biomes on desktop and in a browser, reads the
+  map, moves the three sliders, builds something, restarts and finds it.
+
+Out of scope:
+- Trees: M21. Sea, rivers, beaches, the region map: M22. Caves, ores, small plants: their
+  roadmap items.
+- Existing worlds that keep the biomes they were born with (ADR 0049), and choosing which
+  biomes a dimension has: "Mods and entities".
+- A game asking for the biome of a place: a new import, with its first user.
+- A tint by biome (ADR 0039); a sky or sounds that follow the biome.
+- Sending all chunks of a column to one Web Worker: only if the web's numbers ask.
+- Floating tips of far mountains (issue 27): level of detail.
+
+Defaults taken without asking:
+- The window and the page go on opening `terrain`. The world `biomes` has a save of its
+  own, as each world has.
+- The border between two surfaces and the snow line are sharp, not scattered.
+- Textures are 16×16, drawn by a script that is not committed, like `scorched.png`. No
+  key chooses the new blocks; the middle button copies them. Sand, snow and frost sound
+  and echo as dirt, sandstone as stone.
+- A setting out of range is clamped and a NaN becomes the minimum, as in `TerrainDef`.
+- No reference image: nothing new is drawn by `hive-render`.
+
+## Design
+
+**`hive-worldgen`** (layer 2).
+
+```rust
+pub struct WorldGenDef { pub seed: u64, pub land: Land } // Clone, no longer Copy
+pub enum Land {
+    Hills(TerrainDef),
+    Biomes { layout: BiomeLayout, biomes: Biomes },
+}
+pub struct BiomeLayout {
+    pub size: f32,  // wavelength of the climate's first octave, blocks, 64..=65 536
+    pub blend: f32, // in units of climate, 0.01..=1
+}
+pub struct Biomes(Arc<[Biome]>); // new() clamps, sorts by name, panics unless 1..=256
+                                 // biomes, none repeated: its caller has checked
+pub struct Biome {
+    pub name: String,
+    pub temperature: f32, pub humidity: f32, // 0..=1
+    pub land: TerrainDef,
+    pub high: Option<HighGround>,
+}
+pub struct HighGround { pub from: f32, pub surface: BlockId, pub soil: BlockId }
+pub struct Ground { pub height: i64, pub biome: Option<usize> } // index in Biomes
+impl Generator { pub fn ground(&self, x: i64, z: i64) -> Option<Ground>; }
+```
+
+`from` is a height, -65 536..=65 536: a column at least that high uses the two blocks of
+`high`. `ground` works out that one column, neither reading nor filling the kept ones
+below; it is `None` for a generator made by `with_stages`.
+
+`Hills` runs the stage `hive:terrain` as today. `Biomes` runs `hive:biomes` instead, with
+stage seed `S`, all in `f64`:
+- Temperature and humidity are `clamp(0.5 + 0.9 * noise, 0, 1)`, each a `Fractal` of 3
+  octaves, roughness 0.5 and wavelength `size`, seeded `stage_seed(S, "temperature")` and
+  `stage_seed(S, "humidity")`. 0.9 spreads the noise, which keeps near 0; in the
+  prototype 1 % of the land was clamped.
+- A biome's noise is a `Fractal` of its `land`, seeded `stage_seed(S, name)`. A biome
+  name has a `:`, so it is never one of the two above.
+- Weights as in ADR 0050, summed in the order of names, skipping those of 0; a tie for
+  the nearest goes to the first name. The mean of `base_height + amplitude * noise` is
+  clamped to the lowest and highest of the heights that weigh, against rounding, then
+  floored.
+- Surface, soil, `soil_depth` and rock are the nearest biome's.
+
+**Kept columns** (`columns.rs`), for both lands. `Column` holds the 1024 heights of a
+chunk's columns (`i32`), the biome of each (`u8`), and the lowest and highest height: 5
+KB. A `Generator` keeps the 1024 made last, first in, first out, in a `Mutex` around a
+`BTreeMap` by chunk x and z: 5 MB, more than the 1009 columns that view distance 16 can
+hold. The lock is held to look up and to insert, not to compute, so two threads may make
+the same one. The stage first uses the bounds of all heights, as today, then the
+column's own: above the highest it writes nothing; below the lowest, less the deepest
+soil of the biomes concerned (all of them, then the column's), it fills with rock, if
+those biomes share one; if not, it goes on. An owed order (ADR 0045) keeps its terrain's
+generator alive, so `request` empties the store of the generator it replaces: what is
+left is what the jobs still to run make. The rule in `stage.rs` that a stage keeps no
+state becomes: none that changes what it writes.
+
+In a Web Worker each job decodes a generator of its own, which would keep nothing.
+`GenerateChunk::decode` (`streaming.rs`) keeps the last definition and its generator in a
+static and reuses it when equal. Each worker then makes a column once: 1765 columns
+instead of 529 with 4 workers in the prototype, against 4585 with nothing kept.
+`WorldGenDef::encode` writes the biomes too.
+
+**`hive-api`** (layer 5's contract; ABI 2). `Land`, `BiomeLayout` and `HighGround` as
+above, with the API's `BlockId`; `Land::Biomes(BiomeLayout)` has no list, so `WorldGenDef`
+stays `Copy`. `BiomeDef { name, color, climate: Climate { temperature, humidity }, land,
+high }`. `Setup::biome(BiomeDef) -> Result<(), SetupError>` checks the name (valid, not
+repeated, not `hive:`), then the number (`TooManyBiomes`), then that every block is air or
+was declared in this setup (`UnknownBlock`, with the biome's name, as `UnknownTexture` has
+the block's). `Declarations::biomes`. `StreamError::NoBiomes`.
+
+**`hive`** (layer 4). `WorldState` keeps the engine's `Biomes`, their colors in the same
+order, and joins them to the layout in `stream`; a reload replaces them, and equal ones
+regenerate nothing. What a module declares is checked again as its other declarations are,
+by the same `Setup` on the engine's side (`module_game.rs`): a list it refuses is a
+`SetupError`, never a panic. `Biomes::new` is called only on a checked list that is not
+empty. Two equal climates are logged as a warning at `init`. In
+`terrain_record`, `Hills` keeps the nine names `terrain.*`, so existing saves find their
+edits. `Biomes` writes `biomes.size`, `biomes.blend` and, for each,
+`biome.<name>.` and `temperature`, `humidity`, the nine names of its land and, only with
+`high`, `high.from`, `high.surface`, `high.soil`.
+
+**The map** (`client/biome_map.rs`). In the window of the chunks' map, under it, a header
+`Biomes`, only in a world of biomes; there `Chunks` starts folded, and the window scrolls
+when taller than the screen. 128×128 samples, north up, one every 8, 16, 32 (default) or
+64 blocks, each in its biome's color, shaded by the slope to the next samples; a mark on
+the centre, a circle at the view distance, and a legend with the names. It is one egui
+texture, made by 8 portable jobs of 16 rows each through `Generator::ground` (0.5 ms a
+job by the prototype), only while unfolded. It is made again when the
+definition, a biome's color or the scale changes, or when the centre is 8 samples from the
+middle; the old picture stays, shifted, until all 8 are done, and results of an older
+request are dropped. A screenshot with the panel runs a first pass of it, waits for the
+map's jobs, and then takes the picture.
+
+**The sandbox.** `TerrainWorld` gains which land it asks for, so flying, landing, editing
+and flights work as in `terrain`. The biomes live in `biomes.rs`, apart, to become a mod.
+Four blocks after the existing ones, in every world: `sandbox:sand`, `sandstone`, `snow`,
+`frost` (white top, frosted side, dirt under it). The values start from the prototype's;
+the implementer tunes them by eye and records them:
+
+| | climate (t, h) | base ± amplitude, wavelength, octaves, roughness | surface / soil / rock |
+|---|---|---|---|
+| plains | 0.55, 0.60 | 68 ± 10, 220, 4, 0.45 | grass / dirt / stone |
+| desert | 0.85, 0.20 | 72 ± 16, 140, 3, 0.40 | sand / sandstone / stone |
+| mountains | 0.35, 0.35 | 150 ± 130, 420, 6, 0.50 | stone / stone / stone; snow / snow from 170 |
+| tundra | 0.12, 0.60 | 70 ± 14, 260, 4, 0.45 | frost / dirt / stone |
+
+The benchmark `load/biomes` keeps the table's values whatever the tuning, so that its
+numbers stay comparable.
+
+Parameters: `sandbox:seed`, `sandbox:biome_size` 256..=8192 (1024), `sandbox:biome_blend`
+0.01..=0.5 (0.12), `sandbox:view_distance`. The camera starts above 280, the highest
+ground, where two biomes or more are in view. The saved state's world byte is 3.
+
+Native and web run the same code; only the reuse of the worker's generator is the web's.
+Dimensions and structures that move: a generator still belongs to one world. Large
+scales: positions are `i64` until the noise, as in ADR 0024.
+
+Dependencies: none.
+
+## 1. perf(worldgen): keep the heights of a chunk's columns
+- Status: todo
+- Changes: `columns.rs`, `streaming.rs` (`request` empties the old store), `terrain.rs`,
+  `generator.rs`, `stage.rs` (the rule), `benches/generate.rs` (group `load`: a new
+  generator each time, chunks nearest first around chunk (0, 4, 0)); ARCHITECTURE.md.
+  The commit body has `load/hills` before (the benchmark on the old code) and after.
+- Tests: hashes unchanged; chunks of a column give the same blocks in any order, from one
+  generator or from new ones, and from several threads; the column's shortcuts equal the
+  blocks computed one by one; the store never passes 1024, an evicted column comes back
+  equal, and a new definition empties the old one's.
+
+## 2. perf(hive): reuse the generator of a worker's last job
+- Status: todo
+- Changes: `streaming.rs`; ARCHITECTURE.md. The commit body has the web benchmark before
+  step 1 and after this one.
+- Tests: two jobs of one definition decode to the same generator, one of another does
+  not, and each gives the chunk that its own definition gives.
+
+## 3. feat(worldgen): generate blended biomes
+- Status: todo
+- Changes: `biomes.rs`, `Land` in `generator.rs`, `Generator::ground`, the encoding, the
+  crate docs, `load/biomes`, new fingerprint cases (a border, a snow line, negative and
+  far positions); in `hive`, `convert.rs` wraps today's definition in `Hills`,
+  `terrain_record` names both lands, and `streaming.rs` clones the definition where it was
+  copied; ARCHITECTURE.md.
+- Tests: along lines over four seeds that cross borders, the height before flooring
+  changes by less than 0.01 over 0.001 block (the prototype's steepest slope is 4.2);
+  one biome alone gives `floor(base + amplitude * noise)`; the order given changes
+  nothing; adding a biome leaves equal, bit for bit, every column where it weighs
+  nothing, and changes some other; `ground` agrees with the generated chunk; blocks above
+  and below `high.from`; two rocks under a border; clamping and NaN; the ends of the world
+  do not overflow; the bytes round-trip; the record of `Hills` is the old one, and that of
+  `Biomes` changes with each setting.
+
+## 4. feat(api): let games declare biomes
+- Status: todo
+- Changes: `hive-api` (`biome.rs`, `terrain.rs`, `setup.rs`, `world.rs`, the wire, `ABI`
+  2); `hive` (`convert.rs`, `module_game.rs`, `world.rs`, `simulation.rs`, the reload);
+  callers of `WorldGenDef`; ARCHITECTURE.md, contract 6.
+- Tests: each refusal of `Setup::biome`, also when a module's bytes carry the bad list
+  (a repeated name, one without `:`, 257 biomes, an unknown block); `NoBiomes` leaving
+  the request in force; the encodings; linked and hosted games get the same world; a
+  reload with equal biomes keeps chunks and edits in view, one with a changed biome
+  regenerates, and changing it back brings the edits back; a changed color regenerates
+  nothing; a save of a biome world opens with its edits.
+
+## 5. feat(sandbox): add sand, sandstone, snow and frost
+- Status: todo
+- Changes: the five textures, `Blocks`, sounds, echo, `saving.rs` (`choices`), README.
+- Tests: ids of the old blocks unchanged; every block has a color, a texture, a sound and
+  a hardness; each new one can be saved as chosen.
+
+## 6. feat(sandbox): a world of biomes
+- Status: todo
+- Changes: `sandbox-game` (`biomes.rs`, `terrain.rs`, `lib.rs`, `saving.rs`); the launcher
+  (`--world biomes`; `--benchmark` takes `--world terrain`, its default, or `biomes`, with
+  each of its flights, still refuses the other worlds, and names `biomes` in the report;
+  `world=<name>` in the page's address, with `benchmark` or without, which takes `terrain`
+  and `biomes`, refuses others with a message, and names the save; the scene `biomes`);
+  `scripts/web-benchmark.mjs` (the word `world=`); README, CLAUDE.md (the scene).
+- Tests: the declared biomes and parameters; what `--benchmark` takes and refuses; the
+  four biomes are all found within 4 km of the start; the player lands; the page's words
+  match the desktop's options; the state round-trips; the scene linked and hosted.
+
+## 7. feat(hive): map the biomes on the debug panel
+- Status: todo
+- Changes: `client/biome_map.rs`, `map.rs`, `panel.rs`, `debug.rs`, `streaming.rs` (the
+  request's generator and centre), `screenshot.rs` (the wait); the scene `biome-map`;
+  README, CLAUDE.md, ARCHITECTURE.md. The commit body has `ui` with the map open and
+  folded.
+- Tests: a sample has the color of the biome `ground` gives; north is up and east right;
+  it is made again only for the reasons above; a late result of an old request is
+  dropped; folded, or in a world of hills, no job is submitted; a reload that only
+  recolors a biome recolors the map; the screenshot has the whole map; the job's bytes
+  round-trip.
