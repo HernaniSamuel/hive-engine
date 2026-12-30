@@ -29,7 +29,9 @@ use hive_api::{MAX_STREAM_RADIUS, StreamArea, StreamError};
 use hive_jobs::{Finished, JobGroup, Jobs, PortableJob};
 use hive_persistence::{Save, Setting, TerrainId, TerrainRecord};
 use hive_world::{BlockId, BlockRegistry, Chunk, ChunkBlocks, ChunkPos, Fill};
-use hive_worldgen::{GENERATOR_VERSION, Generator, TerrainDef, WorldGenDef};
+use hive_worldgen::{
+    BiomeLayout, GENERATOR_VERSION, Generator, HighGround, Land, TerrainDef, WorldGenDef,
+};
 
 use crate::convert;
 
@@ -332,7 +334,7 @@ fn decoded_generator(def: &WorldGenDef) -> Arc<Generator> {
         Some((last_def, generator)) if last_def == def => Arc::clone(generator),
         _ => {
             let generator = Arc::new(Generator::new(def));
-            *last = Some((*def, Arc::clone(&generator)));
+            *last = Some((def.clone(), Arc::clone(&generator)));
             generator
         }
     })
@@ -363,10 +365,11 @@ impl PortableJob for GenerateChunk {
             bytes = rest;
             i64::from_le_bytes(coordinate)
         });
+        let generator = decoded_generator(&def);
         Self {
             def,
             pos: ChunkPos::new(x, y, z).expect("the position of a chunk"),
-            generator: decoded_generator(&def),
+            generator,
         }
     }
 
@@ -426,48 +429,82 @@ fn submit_chunk(
 
 /// What a save calls the terrain of `def`, which must be clamped and hold only
 /// blocks of `registry` (ADR 0031). The names of the settings are part of the
-/// format.
+/// format: `terrain.*` for the hills, and `biomes.*` with a `biome.<name>.*`
+/// group each for a world of biomes. A biome's name has no `.`, so no two
+/// settings can be one.
 pub(crate) fn terrain_record(def: &WorldGenDef, registry: &BlockRegistry) -> TerrainRecord {
-    // Taken apart whole, so that a new setting does not compile until it has a
-    // name here (and old records a value: see `Save::terrain`).
-    let TerrainDef {
-        base_height,
-        amplitude,
-        wavelength,
-        octaves,
-        roughness,
-        soil_depth,
-        surface,
-        soil,
-        rock,
-    } = def.terrain;
     // The save compares bits, and the game's `-0.0` is the same terrain as its
     // `0.0`: adding `0.0` turns the first into the second.
     let number = |value: f32| Setting::F32(value + 0.0);
-    let whole = |value: u8| Setting::U32(value.into());
     let block = |id: BlockId| {
         let name = registry
             .name(id)
             .expect("the request's blocks were checked against this registry");
         Setting::Block(name.to_owned())
     };
-    let settings = [
-        ("terrain.amplitude", number(amplitude)),
-        ("terrain.base_height", number(base_height)),
-        ("terrain.octaves", whole(octaves)),
-        ("terrain.rock", block(rock)),
-        ("terrain.roughness", number(roughness)),
-        ("terrain.soil", block(soil)),
-        ("terrain.soil_depth", whole(soil_depth)),
-        ("terrain.surface", block(surface)),
-        ("terrain.wavelength", number(wavelength)),
-    ];
+    // The nine settings of a land, under `prefix`.
+    let land = |prefix: &str, def: &TerrainDef, settings: &mut Vec<(String, Setting)>| {
+        // Taken apart whole, so that a new setting does not compile until it
+        // has a name here (and old records a value: see `Save::terrain`).
+        let TerrainDef {
+            base_height,
+            amplitude,
+            wavelength,
+            octaves,
+            roughness,
+            soil_depth,
+            surface,
+            soil,
+            rock,
+        } = *def;
+        let whole = |value: u8| Setting::U32(value.into());
+        let named = [
+            ("amplitude", number(amplitude)),
+            ("base_height", number(base_height)),
+            ("octaves", whole(octaves)),
+            ("rock", block(rock)),
+            ("roughness", number(roughness)),
+            ("soil", block(soil)),
+            ("soil_depth", whole(soil_depth)),
+            ("surface", block(surface)),
+            ("wavelength", number(wavelength)),
+        ];
+        settings.extend(
+            named
+                .into_iter()
+                .map(|(name, value)| (format!("{prefix}{name}"), value)),
+        );
+    };
+    let mut settings = Vec::new();
+    match &def.land {
+        Land::Hills(terrain) => land("terrain.", terrain, &mut settings),
+        Land::Biomes { layout, biomes } => {
+            let BiomeLayout { size, blend } = *layout;
+            settings.push(("biomes.blend".to_owned(), number(blend)));
+            settings.push(("biomes.size".to_owned(), number(size)));
+            for biome in biomes.as_slice() {
+                let prefix = format!("biome.{}.", biome.name);
+                let named = |name: &str, value| (format!("{prefix}{name}"), value);
+                settings.push(named("humidity", number(biome.humidity)));
+                settings.push(named("temperature", number(biome.temperature)));
+                land(&prefix, &biome.land, &mut settings);
+                if let Some(HighGround {
+                    from,
+                    surface,
+                    soil,
+                }) = biome.high
+                {
+                    settings.push(named("high.from", number(from)));
+                    settings.push(named("high.soil", block(soil)));
+                    settings.push(named("high.surface", block(surface)));
+                }
+            }
+        }
+    }
     TerrainRecord {
         generator: GENERATOR_VERSION,
         seed: def.seed,
-        settings: settings
-            .map(|(name, value)| (name.to_owned(), value))
-            .to_vec(),
+        settings,
     }
 }
 
@@ -587,7 +624,7 @@ impl Streaming {
         def: &WorldGenDef,
         area: &StreamArea,
     ) -> Result<(), StreamError> {
-        let def = def.clamped();
+        let def = def.clone().clamped();
         if area.radius > MAX_STREAM_RADIUS {
             return Err(StreamError::RadiusTooLarge);
         }
@@ -600,10 +637,10 @@ impl Streaming {
             }
             self.unsaved.clear();
             self.request = Some(Request {
-                def,
-                revision: 1,
                 terrain: save.terrain(terrain_record(&def, world.registry())),
                 generator: Arc::new(Generator::new(&def)),
+                def,
+                revision: 1,
                 center,
                 radius: area.radius,
                 offsets: offsets(area.radius),
@@ -616,7 +653,7 @@ impl Streaming {
             return Ok(());
         };
         if request.def != def {
-            request.def = def;
+            request.def = def.clone();
             request.revision += 1;
             request.terrain = save.terrain(terrain_record(&def, world.registry()));
             // The orders still owed to the old terrain keep its generator
@@ -791,13 +828,13 @@ impl Streaming {
                 .owed
                 .entry((request.terrain, pos))
                 .or_insert_with(|| Owed {
-                    def: request.def,
+                    def: request.def.clone(),
                     revision: request.revision,
                     generator: Arc::clone(&request.generator),
                     orders: Vec::new(),
                 });
             // The same terrain, maybe asked for again since.
-            owed.def = request.def;
+            owed.def = request.def.clone();
             owed.revision = request.revision;
             owed.generator = Arc::clone(&request.generator);
             owed.orders.push(Arc::clone(fill));
@@ -1109,7 +1146,7 @@ impl Streaming {
                 pos,
                 terrain,
                 owed.revision,
-                owed.def,
+                owed.def.clone(),
                 &owed.generator,
             );
         }
@@ -1147,7 +1184,7 @@ impl Streaming {
                 pos,
                 request.terrain,
                 request.revision,
-                request.def,
+                request.def.clone(),
                 &request.generator,
             );
         }
@@ -1869,6 +1906,156 @@ mod tests {
         assert_eq!(bits(&record), 0);
         def.terrain.base_height = 0.0;
         assert_eq!(bits(&record_of(&def)), 0);
+    }
+
+    /// The engine's ids of the Game API's.
+    fn engine_ids(registry: &BlockRegistry, ids: [BlockId; 3]) -> [hive_world::BlockId; 3] {
+        let def = convert::engine_world_gen(registry, &hills(ids)).expect("declared");
+        let Land::Hills(land) = def.land else {
+            panic!("hills");
+        };
+        [land.surface, land.soil, land.rock]
+    }
+
+    /// A world of two biomes, one with high ground.
+    fn two_biomes([surface, soil, rock]: [hive_world::BlockId; 3]) -> hive_worldgen::WorldGenDef {
+        let land = hive_worldgen::TerrainDef {
+            base_height: 64.0,
+            amplitude: 10.0,
+            wavelength: 160.0,
+            octaves: 4,
+            roughness: 0.5,
+            soil_depth: 3,
+            surface,
+            soil,
+            rock,
+        };
+        let biome = |name: &str, temperature, humidity| hive_worldgen::Biome {
+            name: name.to_owned(),
+            temperature,
+            humidity,
+            land,
+            high: None,
+        };
+        let mut high = biome("test:b", 0.25, 0.75);
+        high.high = Some(HighGround {
+            from: 90.0,
+            surface: soil,
+            soil: rock,
+        });
+        hive_worldgen::WorldGenDef {
+            seed: 7,
+            land: Land::Biomes {
+                layout: BiomeLayout {
+                    size: 1024.0,
+                    blend: 0.12,
+                },
+                biomes: hive_worldgen::Biomes::new(vec![high, biome("test:a", 0.5, -0.0)]),
+            },
+        }
+    }
+
+    #[test]
+    fn the_record_of_biomes_names_every_setting() {
+        let (registry, ids) = blocks();
+        let record = terrain_record(&two_biomes(engine_ids(&registry, ids)), &registry);
+        let mut names: Vec<_> = record
+            .settings
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        names.sort_unstable();
+        let nine = [
+            "amplitude",
+            "base_height",
+            "humidity",
+            "octaves",
+            "rock",
+            "roughness",
+            "soil",
+            "soil_depth",
+            "surface",
+            "temperature",
+            "wavelength",
+        ];
+        let mut expected: Vec<String> = ["test:a", "test:b"]
+            .iter()
+            .flat_map(|biome| nine.iter().map(move |n| format!("biome.{biome}.{n}")))
+            .collect();
+        expected.extend(["from", "soil", "surface"].map(|n| format!("biome.test:b.high.{n}")));
+        expected.extend(["biomes.blend", "biomes.size"].map(str::to_owned));
+        expected.sort_unstable();
+        assert_eq!(names, expected);
+        assert_eq!(record.seed, 7);
+    }
+
+    #[test]
+    fn the_record_of_biomes_changes_with_each_setting() {
+        let (registry, ids) = blocks();
+        let base = two_biomes(engine_ids(&registry, ids));
+        let record = |def: &hive_worldgen::WorldGenDef| {
+            // Through a save, which tells terrains apart.
+            let mut save = Save::new();
+            let first = save.terrain(terrain_record(&base, &registry));
+            save.terrain(terrain_record(def, &registry)) != first
+        };
+        assert!(!record(&base.clone()));
+
+        let Land::Biomes { layout, biomes } = &base.land else {
+            panic!("biomes");
+        };
+        let with = |layout: BiomeLayout, change: &dyn Fn(&mut Vec<hive_worldgen::Biome>)| {
+            let mut list = biomes.as_slice().to_vec();
+            change(&mut list);
+            hive_worldgen::WorldGenDef {
+                seed: base.seed,
+                land: Land::Biomes {
+                    layout,
+                    biomes: hive_worldgen::Biomes::new(list),
+                },
+            }
+        };
+        let layout = *layout;
+        assert!(record(&with(
+            BiomeLayout {
+                size: 512.0,
+                ..layout
+            },
+            &|_| ()
+        )));
+        assert!(record(&with(
+            BiomeLayout {
+                blend: 0.5,
+                ..layout
+            },
+            &|_| ()
+        )));
+        let changes: [fn(&mut Vec<hive_worldgen::Biome>); 15] = [
+            |b| b[0].name = "test:c".to_owned(),
+            |b| b[0].temperature = 0.75,
+            |b| b[0].humidity = 0.5,
+            |b| b[0].land.base_height = 1.0,
+            |b| b[0].land.amplitude = 1.0,
+            |b| b[0].land.wavelength = 1.0,
+            |b| b[0].land.octaves = 1,
+            |b| b[0].land.roughness = 0.0,
+            |b| b[0].land.soil_depth = 0,
+            |b| b[0].land.surface = b[0].land.rock,
+            |b| b[0].land.soil = b[0].land.rock,
+            |b| b[0].land.rock = b[0].land.soil,
+            |b| b[1].high = None,
+            |b| b[1].high.as_mut().expect("high").from = 91.0,
+            |b| {
+                let high = b[1].high.as_mut().expect("high");
+                std::mem::swap(&mut high.surface, &mut high.soil);
+            },
+        ];
+        for (i, change) in changes.iter().enumerate() {
+            assert!(record(&with(layout, change)), "change {i}");
+        }
+        let mut seeded = base.clone();
+        seeded.seed += 1;
+        assert!(record(&seeded));
     }
 
     #[test]
@@ -2675,14 +2862,14 @@ mod tests {
         for case in CASES {
             let (def, pos, ..) = case.request();
             let job = GenerateChunk {
-                def,
+                def: def.clone(),
                 pos,
                 generator: Arc::new(Generator::new(&def)),
             };
             let mut bytes = Vec::new();
             job.encode(&mut bytes);
             let sent = GenerateChunk::decode(&bytes);
-            assert_eq!((sent.def, sent.pos), (def, pos), "{}", case.name);
+            assert_eq!((&sent.def, sent.pos), (&def, pos), "{}", case.name);
 
             let blocks = sent.run();
             assert_eq!(hash(&blocks), case.expected, "{}", case.name);
@@ -2702,33 +2889,33 @@ mod tests {
         let fixture = Fixture::new();
         let registry = fixture.world.inner().registry().clone();
         let first = convert::engine_world_gen(&registry, &hills(fixture.ids)).expect("declared");
-        let mut second = first;
+        let mut second = first.clone();
         second.seed += 1;
         let pos = chunk(0, 0, 0);
-        let decode = |def: hive_worldgen::WorldGenDef| {
+        let decode = |def: &hive_worldgen::WorldGenDef| {
             let job = GenerateChunk {
-                def,
+                def: def.clone(),
                 pos,
-                generator: Arc::new(Generator::new(&def)),
+                generator: Arc::new(Generator::new(def)),
             };
             let mut bytes = Vec::new();
             job.encode(&mut bytes);
             GenerateChunk::decode(&bytes)
         };
-        let generated = |def: hive_worldgen::WorldGenDef| {
+        let generated = |def: &hive_worldgen::WorldGenDef| {
             let mut blocks = ChunkBlocks::new();
-            Generator::new(&def).generate(pos, &mut blocks);
+            Generator::new(def).generate(pos, &mut blocks);
             blocks
         };
-        assert!(generated(first) != generated(second), "the seeds differ");
+        assert!(generated(&first) != generated(&second), "the seeds differ");
 
-        let jobs = [first, first, second, first].map(decode);
+        let jobs = [&first, &first, &second, &first].map(decode);
         assert!(Arc::ptr_eq(&jobs[0].generator, &jobs[1].generator));
         assert!(!Arc::ptr_eq(&jobs[1].generator, &jobs[2].generator));
         // Only the last definition is kept.
         assert!(!Arc::ptr_eq(&jobs[0].generator, &jobs[3].generator));
         for job in &jobs {
-            assert!(job.run() == generated(job.def), "{:?}", job.def);
+            assert!(job.run() == generated(&job.def), "{:?}", job.def);
         }
     }
 

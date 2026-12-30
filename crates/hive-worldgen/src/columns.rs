@@ -1,4 +1,5 @@
-//! The heights of the block columns of a chunk, and the ones a generator keeps:
+//! The height and biome of the block columns of a chunk, and the ones a
+//! generator keeps:
 //! the chunks stacked over one another share them, so the noise of a column is
 //! worked out once for all of them instead of once for each.
 //!
@@ -15,15 +16,19 @@ use hive_world::CHUNK_SIZE;
 const SIDE: usize = CHUNK_SIZE as usize;
 
 /// The most chunk columns kept, first in, first out. The chunks within the
-/// largest view distance, 16 chunks, and the one around it that streaming also
-/// loads (ADR 0025), stand on 1009 of them; 1024 columns of 4 KB are 4 MB.
+/// largest view distance, 16 chunks, and the two around it, where streaming
+/// keeps what it loaded before it unloads it (ADR 0025), stand on 1009 of
+/// them; 1024 columns of 5 KB are 5 MB.
 pub(crate) const CAPACITY: usize = 1024;
 
-/// The height of each of the 1024 block columns of a chunk, which are those of
-/// every chunk above and below it.
+/// The height and biome of each of the 1024 block columns of a chunk, which
+/// are those of every chunk above and below it.
 pub(crate) struct Column {
     /// By `z`, then `x`.
     heights: [i32; SIDE * SIDE],
+    /// The index of each one's biome, in the same order; 0 where there are no
+    /// biomes.
+    biomes: [u8; SIDE * SIDE],
     /// The lowest of the heights.
     low: i32,
     /// The highest of the heights.
@@ -31,24 +36,40 @@ pub(crate) struct Column {
 }
 
 impl Column {
-    /// The column whose height at local `(x, z)` is `height(x, z)`, asked for
-    /// once each, `x` fastest.
-    pub(crate) fn new(mut height: impl FnMut(u8, u8) -> i32) -> Self {
+    /// The column whose height and biome at local `(x, z)` are
+    /// `ground(x, z)`, asked for once each, `x` fastest.
+    pub(crate) fn new(mut ground: impl FnMut(u8, u8) -> (i32, u8)) -> Self {
         let mut heights = [0; SIDE * SIDE];
+        let mut biomes = [0; SIDE * SIDE];
         let (mut low, mut high) = (i32::MAX, i32::MIN);
-        for (index, slot) in heights.iter_mut().enumerate() {
+        for (index, (slot, biome)) in heights.iter_mut().zip(&mut biomes).enumerate() {
             // Both below 32.
             let (x, z) = ((index % SIDE) as u8, (index / SIDE) as u8);
-            *slot = height(x, z);
+            (*slot, *biome) = ground(x, z);
             low = low.min(*slot);
             high = high.max(*slot);
         }
-        Self { heights, low, high }
+        Self {
+            heights,
+            biomes,
+            low,
+            high,
+        }
     }
 
     /// The height at local `(x, z)`, both below 32.
     pub(crate) fn height(&self, x: u8, z: u8) -> i32 {
         self.heights[usize::from(z) * SIDE + usize::from(x)]
+    }
+
+    /// The biome's index at local `(x, z)`, both below 32.
+    pub(crate) fn biome(&self, x: u8, z: u8) -> u8 {
+        self.biomes[usize::from(z) * SIDE + usize::from(x)]
+    }
+
+    /// Every column's biome.
+    pub(crate) fn biomes(&self) -> &[u8] {
+        &self.biomes
     }
 
     /// The lowest height.
@@ -124,15 +145,16 @@ mod tests {
 
     /// A column that tells its key apart from the others.
     fn marked(mark: i32) -> Column {
-        Column::new(|x, z| mark + i32::from(x) + 100 * i32::from(z))
+        Column::new(|x, z| (mark + i32::from(x) + 100 * i32::from(z), x ^ z))
     }
 
     #[test]
-    fn a_column_has_each_height_and_their_bounds() {
+    fn a_column_has_each_height_biome_and_their_bounds() {
         let column = marked(-50);
         for z in 0..32 {
             for x in 0..32 {
                 assert_eq!(column.height(x, z), -50 + i32::from(x) + 100 * i32::from(z));
+                assert_eq!(column.biome(x, z), x ^ z);
             }
         }
         assert_eq!((column.low(), column.high()), (-50, -50 + 31 + 3100));

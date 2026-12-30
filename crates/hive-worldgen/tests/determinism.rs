@@ -4,9 +4,10 @@
 
 mod fingerprint;
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use hive_world::BlockId;
+use hive_world::{BlockId, ChunkBlocks, LocalPos};
 use hive_worldgen::GENERATOR_VERSION;
 
 use fingerprint::{CASES, HASHES_VERSION, Kind, hash};
@@ -39,6 +40,21 @@ fn every_case_has_its_committed_hash() {
     );
 }
 
+/// The blocks with air right above them in the chunk: what is on top of the
+/// ground there.
+fn tops_of(blocks: &ChunkBlocks) -> BTreeSet<BlockId> {
+    let mut top = BTreeSet::new();
+    for (local, id) in blocks.blocks() {
+        if id != BlockId::AIR
+            && let Some(above) = LocalPos::new(local.x(), local.y() + 1, local.z())
+            && blocks.get(above) == BlockId::AIR
+        {
+            top.insert(id);
+        }
+    }
+    top
+}
+
 #[test]
 fn every_case_is_the_kind_of_chunk_it_says() {
     for case in CASES {
@@ -52,6 +68,14 @@ fn every_case_is_the_kind_of_chunk_it_says() {
             }
             Kind::Sky => assert_eq!(count(BlockId::AIR), all, "{}", case.name),
             Kind::Deep => assert_eq!(count(rock), all, "{}", case.name),
+            Kind::Mixed(tops) => {
+                let top = tops_of(&blocks);
+                for &id in tops {
+                    let id = BlockId::from_bits(id);
+                    assert!(top.contains(&id), "{}: no {id:?} on top", case.name);
+                }
+                assert!(count(BlockId::AIR) > 0, "{}: no air", case.name);
+            }
         }
     }
 }
@@ -59,7 +83,10 @@ fn every_case_is_the_kind_of_chunk_it_says() {
 #[test]
 fn the_cases_cover_enough_and_no_two_surfaces_are_alike() {
     assert!(CASES.len() >= 8);
-    let surfaces: Vec<_> = CASES.iter().filter(|c| c.kind == Kind::Surface).collect();
+    let surfaces: Vec<_> = CASES
+        .iter()
+        .filter(|c| !matches!(c.kind, Kind::Sky | Kind::Deep))
+        .collect();
     // Two alike would mean a seed, a setting or a position was ignored, or a
     // hash that tells chunks apart badly.
     for (i, a) in surfaces.iter().enumerate() {

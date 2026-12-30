@@ -4,7 +4,7 @@
 //! This crate is layer 2 and depends on `hive-world` only. It fills a
 //! [`hive_world::ChunkBlocks`], which its caller hands to
 //! [`hive_world::World::replace_chunk`] (contract 1 of
-//! `docs/ARCHITECTURE.md`). It follows ADRs 0019 and 0025. Entry point: build
+//! `docs/ARCHITECTURE.md`). It follows ADRs 0019, 0025, 0049 and 0050. Entry point: build
 //! a [`Generator`] from a [`WorldGenDef`] with [`Generator::new`], or from
 //! [`Stage`]s of its own with [`Generator::with_stages`], and call
 //! [`Generator::generate`] for each chunk. [`GENERATOR_VERSION`] names what
@@ -13,12 +13,19 @@
 //! # What it does
 //!
 //! - [`Generator`]: an ordered list of stages run over one chunk.
-//! - [`WorldGenDef`] and [`TerrainDef`]: the seed and the settings of the
-//!   engine's stages, as plain data.
-//! - The stage `hive:terrain`: hills from gradient noise, a surface block over
-//!   soil over rock.
-//! - It keeps the heights of the last 1024 chunk columns it worked out
-//!   (about 4 MB a generator), which the chunks stacked over one another
+//! - [`WorldGenDef`], [`Land`], [`TerrainDef`], [`BiomeLayout`] and
+//!   [`Biomes`]: the seed and the settings of the engine's stages, as plain
+//!   data.
+//! - The stage `hive:terrain`, of [`Land::Hills`]: hills from gradient noise,
+//!   a surface block over soil over rock.
+//! - The stage `hive:biomes`, of [`Land::Biomes`]: noise gives each column a
+//!   temperature and a humidity, the nearest biome's climate gives its blocks,
+//!   and its height is the mean of those of the biomes near in climate, so
+//!   that it never jumps (ADR 0050).
+//! - [`Generator::ground`] says the height and biome of one column without
+//!   making its chunk.
+//! - It keeps the heights and biomes of the last 1024 chunk columns it worked
+//!   out (about 5 MB a generator), which the chunks stacked over one another
 //!   share. [`Generator::forget_columns`] frees them.
 //! - [`Stage`] and [`StageContext`]: a named step of generation, and what it
 //!   sees: the chunk's position and two seeds of its own.
@@ -36,7 +43,7 @@
 //! - It uses no thread, clock or file, and builds for the web like everything
 //!   else.
 //! - Its terrain is a heightmap, one height per column: no overhangs, caves,
-//!   ores, structures, biomes or water.
+//!   ores, structures or water.
 //!
 //! # Invariants
 //!
@@ -53,11 +60,16 @@
 //! - A stage's seeds depend on the world's seed, the stage's name and, for
 //!   [`StageContext::chunk_seed`], the position: adding, removing or
 //!   reordering stages never changes another stage's seeds.
+//! - In a world of biomes a column is a function of its x and z alone, and the
+//!   noise of a biome's land is seeded by its name: the order biomes are given
+//!   in changes nothing, and a new one changes only the columns whose climate
+//!   is near its own (ADR 0050).
 //! - A stage writes only the chunk it is given.
 //! - A chunk's blocks do not depend on what was generated before it, on which
 //!   generator of the same definition made it, or on the thread: what a
 //!   generator keeps changes the time and never the blocks.
 
+mod biomes;
 mod columns;
 mod generator;
 mod noise;
@@ -65,7 +77,8 @@ mod seed;
 mod stage;
 mod terrain;
 
-pub use generator::{Generator, WorldGenDef};
+pub use biomes::{Biome, BiomeLayout, Biomes, HighGround};
+pub use generator::{Generator, Ground, Land, WorldGenDef};
 pub use stage::{Stage, StageContext};
 pub use terrain::TerrainDef;
 

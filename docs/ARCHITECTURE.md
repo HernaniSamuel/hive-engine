@@ -1431,13 +1431,19 @@ run their tests under Miri.
   bytes in WebAssembly.
 - `hive_worldgen::Generator` (`crates/hive-worldgen/src/generator.rs`): runs
   named `Stage`s over one chunk, each with seeds of its own (ADR 0019).
-  `Generator::new` takes a `WorldGenDef` (ADR 0025) and runs the terrain stage
-  (`src/terrain.rs`, noise in `src/noise.rs`). It keeps the heights of the
-  last 1024 chunk columns it worked out (`src/columns.rs`, about 4 MB), which
-  the chunks stacked over one another share and which change no block.
-  `cargo bench -p hive-worldgen` times a chunk and, in `load/hills`, the
-  9171 within 13 chunks of one. `hive` drives it from `crates/hive/src/streaming.rs`
-  (`World::stream`). That native and web generate the same
+  `Generator::new` takes a `WorldGenDef` (ADR 0025), a seed and a `Land`, and
+  runs the stage for it: `hive:terrain`, the hills (`src/terrain.rs`, noise in
+  `src/noise.rs`), or `hive:biomes`, which places biomes by climate and blends
+  their heights (`src/biomes.rs`, ADRs 0049 and 0050). `Generator::ground`
+  says the height and biome of one column without its chunk. It keeps the
+  heights and biomes of the last 1024 chunk columns it worked out
+  (`src/columns.rs`, about 5 MB), which the chunks stacked over one another
+  share and which change no block.
+  `cargo bench -p hive-worldgen` times a chunk and, in `load/hills` and
+  `load/biomes`, the 9171 within 13 chunks of one. `hive` drives it from
+  `crates/hive/src/streaming.rs` (`World::stream`), which also names each
+  setting of a land in the save's terrain record; a game can ask for the hills
+  only, for now. That native and web generate the same
   chunks is checked against hashes of fixed cases
   (`crates/hive-worldgen/tests/fingerprint/mod.rs`), by
   `tests/determinism.rs` and by the gate `worldgen-wasm`

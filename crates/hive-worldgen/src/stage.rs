@@ -9,7 +9,7 @@ use crate::seed;
 ///
 /// A stage must write the same blocks whenever it gets the same context and
 /// the same blocks, on every platform: it keeps no state between chunks that
-/// changes what it writes (the engine's terrain keeps what it has computed, to
+/// changes what it writes (the engine's stages keep what they have computed, to
 /// compute it once), takes randomness from the context's seeds only, and
 /// follows the float and container rules of the crate's docs. The order in
 /// which chunks are generated is not fixed, and several threads may generate

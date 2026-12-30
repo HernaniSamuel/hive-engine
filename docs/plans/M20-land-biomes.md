@@ -238,7 +238,7 @@ Dependencies: none.
     0.53-0.56 ms, work 99th percentile 2.50 ms, page 3.30-3.50 ms.
 
 ## 3. feat(worldgen): generate blended biomes
-- Status: todo
+- Status: done
 - Changes: `biomes.rs`, `Land` in `generator.rs`, `Generator::ground`, the encoding, the
   crate docs, `load/biomes`, new fingerprint cases (a border, a snow line, negative and
   far positions); in `hive`, `convert.rs` wraps today's definition in `Hills`,
@@ -252,6 +252,48 @@ Dependencies: none.
   and below `high.from`; two rocks under a border; clamping and NaN; the ends of the world
   do not overflow; the bytes round-trip; the record of `Hills` is the old one, and that of
   `Biomes` changes with each setting.
+- Decisions:
+  - `biomes.rs` holds the data (`BiomeLayout`, `Biomes`, `Biome`, `HighGround`), the
+    field of noise (`BiomeField`) and the stage (`BiomeStage`), its tests in
+    `biomes/tests.rs`; `Land` and `Ground` are in `generator.rs`, as the step says.
+    `Biomes::as_slice` is the only way to read the list: what `Ground::biome` indexes.
+  - `BiomeField` builds the noise of the climate and of each biome. The stage makes one
+    for each column it computes, from the context's seed, as the hills build theirs; the
+    generator keeps one, and for the hills a `Terrain` and its noise (`Survey`), so that
+    `ground` builds no noise per call (the map of step 7 asks for thousands).
+  - A `Column` of the hills has biome 0 in every column, unread, so that one type and one
+    store serve both lands.
+  - The shortcuts' soil depth and shared rock are `Underground`, worked out once for
+    all biomes and, only when a chunk is below the column's lowest height, for the
+    biomes of the column.
+  - `Biomes::new` does not check that a name is `namespace:name`: the Design gives its
+    panics, and step 4's `Setup::biome` checks names. `Biome::name` says why it matters
+    (a name without `:` could be that of a climate noise).
+  - The bytes of a definition: the seed, a byte naming the land, then the hills'
+    settings as before, or the layout, a `u16` count and, for each biome, its name with a
+    `u32` length, climate, land, a byte for `high` and, with it, its three values.
+    `TerrainDef::encode` and `decode` now serve both.
+  - The terrain record names a biome's land `biome.<name>.amplitude` and so on: the nine
+    names without their `terrain.` prefix. A name has no `.`, so no two settings can
+    share one.
+  - The fingerprint cases of biomes use the Design's table with `test:` names, seed 7,
+    size 1024 and blend 0.12: a border of desert and plains, a snow line, mountains and
+    plains at a negative position, and plains and tundra beyond `i32`. They have a kind
+    of their own, `Mixed`, which checks the blocks on top of the chunk's ground. The
+    chunks were found with `Generator::ground`.
+  - The continuity test uses the Design's layout, size 1024: smaller zones make a
+    narrower blend and steeper slopes (at size 128 the height changes by more than 0.01
+    over 0.001 block). It samples two lines of 8000 blocks for each of four seeds, and
+    bisects to every change of biome.
+  - `generate/surface` 111 us, `load/hills` 73 ms and `load/biomes` 161 ms on the machine
+    of this step, against the limit of 247 ms; 29 % of a sample of columns around the
+    origin are in mountains.
+  - From the review: `ground` of the hills is tested against the top blocks of generated
+    chunks, and the clamp of the mean against three flat biomes of one height, whose
+    weighted means otherwise round below it in places.
+  - The doc of `CAPACITY` (`columns.rs`) now says that the 1009 columns are those within
+    view distance 16 and two more, where chunks stay until they unload: a finding of the
+    review of step 1.
 
 ## 4. feat(api): let games declare biomes
 - Status: todo

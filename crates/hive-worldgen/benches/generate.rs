@@ -17,6 +17,10 @@
 //! - `load/hills`: a new generator, so that nothing is kept from the last
 //!   time, generates the 9171 chunks within 13 chunks of chunk (0, 4, 0),
 //!   where the camera starts, nearest first, as streaming asks for them.
+//! - `load/biomes`: the same chunks of a world of the four biomes of the plan
+//!   of M20, which must take at most the time `load/hills` had before the
+//!   kept columns. Its values do not follow the sandbox's tuning, so that its
+//!   numbers stay comparable.
 
 // The criterion macros generate undocumented public items.
 #![allow(missing_docs)]
@@ -28,7 +32,9 @@ use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use hive_world::{BlockId, BlockProperties, ChunkBlocks, ChunkPos, RegistryBuilder};
-use hive_worldgen::{Generator, TerrainDef, WorldGenDef};
+use hive_worldgen::{
+    Biome, BiomeLayout, Biomes, Generator, HighGround, Land, TerrainDef, WorldGenDef,
+};
 
 /// The sandbox's default settings (the plan of M6).
 fn definition() -> WorldGenDef {
@@ -43,7 +49,7 @@ fn definition() -> WorldGenDef {
     });
     WorldGenDef {
         seed: 7,
-        terrain: TerrainDef {
+        land: Land::Hills(TerrainDef {
             base_height: 64.0,
             amplitude: 56.0,
             wavelength: 160.0,
@@ -53,6 +59,96 @@ fn definition() -> WorldGenDef {
             surface,
             soil,
             rock,
+        }),
+    }
+}
+
+/// The plan of M20's table of biomes, seed 7, zones of 1024 blocks, blend
+/// 0.12.
+fn biomes_definition() -> WorldGenDef {
+    let mut builder = RegistryBuilder::new();
+    let [grass, dirt, stone, sand, sandstone, snow, frost] = [
+        "bench:grass",
+        "bench:dirt",
+        "bench:stone",
+        "bench:sand",
+        "bench:sandstone",
+        "bench:snow",
+        "bench:frost",
+    ]
+    .map(|name| {
+        let properties = BlockProperties {
+            color: [0.5; 3],
+            opaque: true,
+            textures: None,
+        };
+        builder.register(name, properties).unwrap()
+    });
+    let biome = |name: &str,
+                 [temperature, humidity]: [f32; 2],
+                 (base_height, amplitude, wavelength): (f32, f32, f32),
+                 (octaves, roughness): (u8, f32),
+                 [surface, soil]: [BlockId; 2]| Biome {
+        name: name.to_owned(),
+        temperature,
+        humidity,
+        land: TerrainDef {
+            base_height,
+            amplitude,
+            wavelength,
+            octaves,
+            roughness,
+            soil_depth: 3,
+            surface,
+            soil,
+            rock: stone,
+        },
+        high: None,
+    };
+    let mut mountains = biome(
+        "bench:mountains",
+        [0.35, 0.35],
+        (150.0, 130.0, 420.0),
+        (6, 0.5),
+        [stone, stone],
+    );
+    mountains.high = Some(HighGround {
+        from: 170.0,
+        surface: snow,
+        soil: snow,
+    });
+    let biomes = vec![
+        biome(
+            "bench:plains",
+            [0.55, 0.60],
+            (68.0, 10.0, 220.0),
+            (4, 0.45),
+            [grass, dirt],
+        ),
+        biome(
+            "bench:desert",
+            [0.85, 0.20],
+            (72.0, 16.0, 140.0),
+            (3, 0.4),
+            [sand, sandstone],
+        ),
+        mountains,
+        biome(
+            "bench:tundra",
+            [0.12, 0.60],
+            (70.0, 14.0, 260.0),
+            (4, 0.45),
+            [frost, dirt],
+        ),
+    ];
+    WorldGenDef {
+        seed: 7,
+        land: Land::Biomes {
+            layout: BiomeLayout {
+                size: 1024.0,
+                blend: 0.12,
+            },
+            biomes: Biomes::new(biomes),
         },
     }
 }
@@ -118,21 +214,22 @@ fn bench_generate(c: &mut Criterion) {
 }
 
 fn bench_load(c: &mut Criterion) {
-    let def = definition();
     let positions = load_positions();
     assert_eq!(positions.len(), 9171);
     let mut blocks = ChunkBlocks::new();
     let mut group = c.benchmark_group("load");
     // One pass takes a good part of a second: criterion's fewest samples.
     group.sample_size(10);
-    group.bench_function("hills", |b| {
-        b.iter(|| {
-            let generator = Generator::new(black_box(&def));
-            for &pos in &positions {
-                generator.generate(pos, black_box(&mut blocks));
-            }
+    for (name, def) in [("hills", definition()), ("biomes", biomes_definition())] {
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                let generator = Generator::new(black_box(&def));
+                for &pos in &positions {
+                    generator.generate(pos, black_box(&mut blocks));
+                }
+            });
         });
-    });
+    }
     group.finish();
 }
 

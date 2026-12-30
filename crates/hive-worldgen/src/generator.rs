@@ -5,61 +5,78 @@ use std::sync::Arc;
 
 use hive_world::{BlockId, ChunkBlocks, ChunkPos, is_valid_name};
 
+use crate::biomes::{BiomeField, BiomeLayout, BiomeStage, Biomes};
 use crate::columns::Columns;
+use crate::noise::Fractal;
 use crate::seed;
 use crate::stage::{Stage, StageContext};
 use crate::terrain::{Terrain, TerrainDef};
 
-/// What a game says about the world to generate: the seed and each engine
-/// stage's settings, as plain data (ADR 0025).
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// What a game says about the world to generate: the seed and the land, as
+/// plain data (ADR 0025).
+#[derive(Debug, Clone, PartialEq)]
 pub struct WorldGenDef {
     /// The world's seed: every stage's seeds come from it.
     pub seed: u64,
-    /// The settings of the stage `hive:terrain`.
-    pub terrain: TerrainDef,
+    /// What the land is made of.
+    pub land: Land,
 }
+
+/// What the land of a world is made of (ADR 0049), which picks the engine's
+/// stage.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Land {
+    /// The hills of the stage `hive:terrain`.
+    Hills(TerrainDef),
+    /// The biomes of the stage `hive:biomes`.
+    Biomes {
+        /// The size of the climate's zones and the width of the blend.
+        layout: BiomeLayout,
+        /// Every biome of the world.
+        biomes: Biomes,
+    },
+}
+
+/// The bytes that say which [`Land`] follows.
+const HILLS: u8 = 0;
+const BIOMES: u8 = 1;
 
 impl WorldGenDef {
     /// This definition with every setting brought into its range, a NaN
-    /// becoming the minimum. Two definitions that clamp to the same one
-    /// generate the same world.
+    /// becoming the minimum ([`Biomes`] are so from the start). Two
+    /// definitions that clamp to the same one generate the same world.
     #[must_use]
     pub fn clamped(self) -> Self {
-        Self {
-            terrain: self.terrain.clamped(),
-            ..self
-        }
+        let land = match self.land {
+            Land::Hills(terrain) => Land::Hills(terrain.clamped()),
+            Land::Biomes { layout, biomes } => Land::Biomes {
+                layout: layout.clamped(),
+                biomes,
+            },
+        };
+        Self { land, ..self }
     }
 
     /// Appends the definition to `out` as bytes, to send to another copy of
     /// the program (ADR 0043). The blocks are bare numbers
     /// ([`BlockId::to_bits`]), so the bytes are no format: never store them.
     pub fn encode(&self, out: &mut Vec<u8>) {
-        // Taken apart whole, so that a new setting does not compile until it
-        // is encoded.
-        let Self {
-            seed,
-            terrain:
-                TerrainDef {
-                    base_height,
-                    amplitude,
-                    wavelength,
-                    octaves,
-                    roughness,
-                    soil_depth,
-                    surface,
-                    soil,
-                    rock,
-                },
-        } = *self;
+        let Self { seed, land } = self;
         out.extend_from_slice(&seed.to_le_bytes());
-        for number in [base_height, amplitude, wavelength, roughness] {
-            out.extend_from_slice(&number.to_le_bytes());
-        }
-        out.extend_from_slice(&[octaves, soil_depth]);
-        for block in [surface, soil, rock] {
-            out.extend_from_slice(&block.to_bits().to_le_bytes());
+        match land {
+            Land::Hills(terrain) => {
+                out.push(HILLS);
+                terrain.encode(out);
+            }
+            Land::Biomes { layout, biomes } => {
+                // Taken apart whole, so that a new setting does not compile
+                // until it is encoded.
+                let BiomeLayout { size, blend } = *layout;
+                out.push(BIOMES);
+                out.extend_from_slice(&size.to_le_bytes());
+                out.extend_from_slice(&blend.to_le_bytes());
+                biomes.encode(out);
+            }
         }
     }
 
@@ -72,30 +89,24 @@ impl WorldGenDef {
     pub fn decode(bytes: &mut &[u8]) -> Self {
         // The fields are read in the order `encode` writes them.
         let seed = u64::from_le_bytes(take(bytes));
-        let [base_height, amplitude, wavelength, roughness] =
-            std::array::from_fn(|_| f32::from_le_bytes(take(bytes)));
-        let [octaves, soil_depth] = take(bytes);
-        let [surface, soil, rock] =
-            std::array::from_fn(|_| BlockId::from_bits(u16::from_le_bytes(take(bytes))));
-        Self {
-            seed,
-            terrain: TerrainDef {
-                base_height,
-                amplitude,
-                wavelength,
-                octaves,
-                roughness,
-                soil_depth,
-                surface,
-                soil,
-                rock,
-            },
-        }
+        let land = match take(bytes) {
+            [HILLS] => Land::Hills(TerrainDef::decode(bytes)),
+            [BIOMES] => {
+                let size = f32::from_le_bytes(take(bytes));
+                let blend = f32::from_le_bytes(take(bytes));
+                Land::Biomes {
+                    layout: BiomeLayout { size, blend },
+                    biomes: Biomes::decode(bytes),
+                }
+            }
+            [other] => panic!("bytes that `encode` wrote: land {other}"),
+        };
+        Self { seed, land }
     }
 }
 
 /// The next `N` bytes of `bytes`, which moves past them.
-fn take<const N: usize>(bytes: &mut &[u8]) -> [u8; N] {
+pub(crate) fn take<const N: usize>(bytes: &mut &[u8]) -> [u8; N] {
     let (&head, rest) = bytes
         .split_first_chunk()
         .expect("bytes that `encode` wrote");
@@ -103,27 +114,89 @@ fn take<const N: usize>(bytes: &mut &[u8]) -> [u8; N] {
     head
 }
 
+/// The ground of one block column: what [`Generator::ground`] answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ground {
+    /// The height of the surface block.
+    pub height: i64,
+    /// The index of the column's biome in [`Biomes::as_slice`]; `None` in the
+    /// hills.
+    pub biome: Option<usize>,
+}
+
+/// What answers [`Generator::ground`], with its noise built once.
+enum Survey {
+    Hills(Terrain, Fractal),
+    Biomes(BiomeField),
+}
+
 /// Generates chunks by running an ordered list of [`Stage`]s over each one.
 pub struct Generator {
     /// Each stage with its seed, in running order.
     stages: Vec<(u64, Box<dyn Stage>)>,
-    /// What the engine's terrain stage keeps of the columns it has worked
-    /// out; empty, and unused, in a generator of other stages.
+    /// What the engine's stage keeps of the columns it has worked out; empty,
+    /// and unused, in a generator of other stages.
     columns: Arc<Columns>,
+    /// `None` in a generator of other stages.
+    survey: Option<Survey>,
 }
 
 impl Generator {
-    /// A generator that runs the engine's stages with the settings of `def`,
-    /// clamped to their ranges ([`WorldGenDef::clamped`]).
+    /// A generator that runs the engine's stage for the land of `def`, with
+    /// its settings clamped to their ranges ([`WorldGenDef::clamped`]).
     ///
-    /// It keeps the heights of the last 1024 chunk columns it worked out,
-    /// about 4 MB, for the chunks above and below them; they change no block.
+    /// It keeps the heights and biomes of the last 1024 chunk columns it
+    /// worked out, about 5 MB, for the chunks above and below them; they
+    /// change no block.
     pub fn new(def: &WorldGenDef) -> Self {
-        let terrain = Terrain::new(def.terrain);
-        let columns = terrain.columns();
-        let mut generator = Self::with_stages(def.seed, vec![Box::new(terrain)]);
+        let (stage, columns): (Box<dyn Stage>, _) = match &def.land {
+            Land::Hills(terrain) => {
+                let stage = Terrain::new(*terrain);
+                let columns = stage.columns();
+                (Box::new(stage), columns)
+            }
+            Land::Biomes { layout, biomes } => {
+                let stage = BiomeStage::new(*layout, biomes.clone());
+                let columns = stage.columns();
+                (Box::new(stage), columns)
+            }
+        };
+        let mut generator = Self::with_stages(def.seed, vec![stage]);
         generator.columns = columns;
+        // The seed the stage is given, so that the two agree.
+        let stage_seed = generator.stages[0].0;
+        generator.survey = Some(match &def.land {
+            Land::Hills(terrain) => {
+                let terrain = Terrain::new(*terrain);
+                let noise = terrain.noise(stage_seed);
+                Survey::Hills(terrain, noise)
+            }
+            Land::Biomes { layout, biomes } => {
+                Survey::Biomes(BiomeField::new(stage_seed, layout.clamped(), biomes))
+            }
+        });
         generator
+    }
+
+    /// The ground of the block column `(x, z)`, the same as the chunks have,
+    /// worked out for that column alone: the kept columns are neither read nor
+    /// filled. `None` in a generator made by
+    /// [`with_stages`](Self::with_stages), which knows nothing of its stages'
+    /// ground.
+    pub fn ground(&self, x: i64, z: i64) -> Option<Ground> {
+        self.survey.as_ref().map(|survey| match survey {
+            Survey::Hills(terrain, noise) => Ground {
+                height: terrain.height(noise, x, z),
+                biome: None,
+            },
+            Survey::Biomes(field) => {
+                let (height, biome) = field.at(x, z);
+                Ground {
+                    height,
+                    biome: Some(biome),
+                }
+            }
+        })
     }
 
     /// A generator that runs `stages` in the order given, in the world of seed
@@ -155,22 +228,23 @@ impl Generator {
         Self {
             stages,
             columns: Arc::default(),
+            survey: None,
         }
     }
 
-    /// Throws away the kept column heights, to free their memory: for a
+    /// Throws away the kept columns, to free their memory: for a
     /// generator that stays alive with few chunks left to make. What it
     /// generates does not change.
     pub fn forget_columns(&self) {
         self.columns.clear();
     }
 
-    /// The number of chunk columns whose heights are kept now, at most 1024.
+    /// The number of chunk columns kept now, at most 1024.
     pub fn kept_columns(&self) -> usize {
         self.columns.len()
     }
 
-    /// The store of those heights, for tests to look into.
+    /// The store of them, for tests to look into.
     #[cfg(test)]
     pub(crate) fn columns(&self) -> &Columns {
         &self.columns
@@ -269,7 +343,7 @@ mod tests {
         // that are not integers, and ones out of range, which `encode` keeps.
         let def = WorldGenDef {
             seed: 0x0123_4567_89ab_cdef,
-            terrain: TerrainDef {
+            land: Land::Hills(TerrainDef {
                 base_height: -10.5,
                 amplitude: 5000.25,
                 wavelength: 97.3,
@@ -279,7 +353,7 @@ mod tests {
                 surface,
                 soil,
                 rock: BlockId::AIR,
-            },
+            }),
         };
         let mut bytes = Vec::new();
         def.encode(&mut bytes);
@@ -288,7 +362,10 @@ mod tests {
         let back = WorldGenDef::decode(&mut rest);
         assert_eq!(rest, [0xBB]);
         assert_eq!(back, def);
-        assert_eq!(back.terrain.roughness.to_bits(), (-0.0_f32).to_bits());
+        let Land::Hills(terrain) = back.land else {
+            panic!("hills");
+        };
+        assert_eq!(terrain.roughness.to_bits(), (-0.0_f32).to_bits());
     }
 
     #[test]

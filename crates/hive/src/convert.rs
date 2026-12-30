@@ -107,7 +107,7 @@ pub(crate) fn engine_world_gen(
     } = def.terrain;
     Ok(hive_worldgen::WorldGenDef {
         seed: def.seed,
-        terrain: hive_worldgen::TerrainDef {
+        land: hive_worldgen::Land::Hills(hive_worldgen::TerrainDef {
             base_height,
             amplitude,
             wavelength,
@@ -117,7 +117,7 @@ pub(crate) fn engine_world_gen(
             surface: engine_block(registry, surface)?,
             soil: engine_block(registry, soil)?,
             rock: engine_block(registry, rock)?,
-        },
+        }),
     })
 }
 
