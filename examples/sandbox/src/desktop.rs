@@ -468,9 +468,9 @@ pub(crate) fn benchmark_of(
 }
 
 /// The first line of a benchmark's report: which flight, the world if it was
-/// not the terrain, that culling was off if it was, that the mesher was the culling one if it was, that the panel
-/// was shown if it was and the values set, if any, so that saved reports are
-/// told apart.
+/// not the terrain, that culling was off if it was, that the mesher was the
+/// culling one if it was, that the panel was shown if it was and the values
+/// set, if any, so that saved reports are told apart.
 fn report_heading(
     flight: &str,
     world: WorldKind,
@@ -614,8 +614,8 @@ fn parse_command(
 /// Reads what is left without `--set` and `--view`: `--tick-rate <hz>`, `--world <name>` and
 /// `--save <name>` or `--no-save` for the window, or one of
 /// `--screenshot <scene> [--hosted]`,
-/// `--benchmark [vertical | blasts] [--no-culling] [--mesher culling] [--panel]`
-/// and `--record <file>` alone.
+/// `--benchmark [vertical | blasts] [--world <name>] [--no-culling]
+/// [--mesher culling] [--panel]` and `--record <file>` alone.
 fn parse_without_options(mut args: Vec<String>) -> Result<Command, UsageError> {
     if !args.iter().any(|arg| arg == "--screenshot") {
         if args.iter().any(|arg| arg == "--benchmark") {

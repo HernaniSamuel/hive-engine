@@ -128,16 +128,16 @@ Each is defined (in code, with docs) by the milestone listed.
    answers cost the page's thread. Workers are never required: one that cannot
    start or fails is dropped and its jobs return to the queue, `wait_next`
    runs here what they hold, and a job that panics in one panics the page,
-   with its message, when its result is taken. `hive`'s generation and
-   meshing are such jobs
-   (`GenerateChunk` in `streaming.rs`, `MeshChunk` in
-   `client/chunks/streamed.rs`); the encodings lie with the data they read
+   with its message, when its result is taken. `hive`'s generation, meshing and
+   map of the biomes are such jobs (`GenerateChunk` in `streaming.rs`,
+   `MeshChunk` in `client/chunks/streamed.rs`, `Band` in
+   `client/biome_map.rs`); the encodings lie with the data they read
    (`hive-world`, `WorldGenDef` in `hive-worldgen`, `ChunkSnapshot` and
    `ChunkMesh` in `hive-mesh`), and the gate `mesh-wasm` meshes from bytes in
    WebAssembly with every import throwing. Decoding a saved edit stays a
-   closure. A worker keeps the generator of the job it decoded last and reuses
-   it while the definition is the same, so that the column heights it keeps
-   serve the other chunks of a column.
+   closure. A worker keeps the generator of the job it decoded last, a chunk's
+   or a band of the map's, and reuses it while the definition is the same, so
+   that the column heights it keeps serve the other chunks of a column.
 3. **Render graph** (`hive-render`, phase 3; a fixed pass list until then).
    Every visual feature is a pass that declares what it reads and writes. A
    feature can be turned off, replaced or measured on its own.
@@ -626,8 +626,8 @@ the biomes, and the area a centre and a radius in chunks, at most 16. The world
 state keeps the engine's copy of the declared biomes, sorted by name, with their
 map colors, and joins them to the layout; a reload replaces them, and equal ones
 regenerate nothing, since the colors are no part of the definition. Two biomes of
-one climate are logged as a warning, where there is a client to log it. The unit is the **chunk**, and the shape a sphere. The call
-only records the request (`streaming.rs`), and `Simulation::step` does the rest
+one climate are logged as a warning, where there is a client to log it. The unit
+is the **chunk**, and the shape a sphere. The call only records the request (`streaming.rs`), and `Simulation::step` does the rest
 around `Game::tick`: before it, the chunks whose jobs are done come into the
 world (`World::replace_chunk`), until 64 of them are stored as an array of
 blocks (a single-block one, air included, costs almost nothing and does not
@@ -1472,9 +1472,8 @@ run their tests under Miri.
   `cargo bench -p hive-worldgen` times a chunk and, in `load/hills` and
   `load/biomes`, the 9171 within 13 chunks of one. `hive` drives it from
   `crates/hive/src/streaming.rs` (`World::stream`), which also names each
-  setting of a land in the save's terrain record; a game can ask for the hills
-  only, for now. That native and web generate the same
-  chunks is checked against hashes of fixed cases
+  setting of a land in the save's terrain record. That native and web generate
+  the same chunks is checked against hashes of fixed cases
   (`crates/hive-worldgen/tests/fingerprint/mod.rs`), by
   `tests/determinism.rs` and by the gate `worldgen-wasm`
   (`scripts/wasm-fingerprint.mjs`).

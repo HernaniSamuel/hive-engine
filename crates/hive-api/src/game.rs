@@ -32,9 +32,10 @@ pub trait Game: 'static {
     /// Called once, before the first tick: declares the game's actions
     /// ([`Setup::action`]), parameters ([`Setup::param`]), textures
     /// ([`Setup::texture`]), blocks ([`Setup::block`]), sounds
-    /// ([`Setup::sound`]) and biomes ([`Setup::biome`]) and keeps the [`ActionId`](crate::ActionId)s,
-    /// [`ParamId`](crate::ParamId)s, [`TextureId`](crate::TextureId)s,
-    /// [`BlockId`](crate::BlockId)s and [`SoundId`](crate::SoundId)s.
+    /// ([`Setup::sound`]) and biomes ([`Setup::biome`]) and keeps the
+    /// [`ActionId`](crate::ActionId)s, [`ParamId`](crate::ParamId)s,
+    /// [`TextureId`](crate::TextureId)s, [`BlockId`](crate::BlockId)s and
+    /// [`SoundId`](crate::SoundId)s.
     ///
     /// # Errors
     ///

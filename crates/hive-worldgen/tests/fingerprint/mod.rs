@@ -249,8 +249,8 @@ pub(crate) const CASES: &[Case] = {
         case("finest noise at the ends of the world", Surface, 42, FINEST, [MAX, 0, MIN], 0x9274e6d6b4fdd325),
         case("the last chunk of the world", Sky, 7, HILLS, [MAX, MAX, MAX], 0xeb05052ea5b62325),
         case("the first chunk of the world", Deep, 7, HILLS, [MIN, MIN, MIN], 0x6f2b1c315cc02325),
-        // Biomes (ADRs 0049 and 0050): borders of each pair of tops, a snow
-        // line, negative and far positions.
+        // Biomes (ADRs 0049 and 0050): borders of desert, mountains and tundra
+        // with plains, a snow line, negative and far positions.
         biome_case("a border of desert and plains", Mixed(&[GRASS, SAND]), 7, [-200, 2, -140], 0x33ea54ac16e02c9d),
         biome_case("a snow line", Mixed(&[STONE, SNOW]), 7, [-200, 5, -116], 0xf0889e11569cbf56),
         biome_case("mountains meeting plains", Mixed(&[GRASS, STONE]), 7, [-600, 3, -585], 0x4c0935f07a3b81ef),

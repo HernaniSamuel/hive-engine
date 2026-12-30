@@ -86,7 +86,9 @@
 //! on its first tick, before any of the terrain had loaded. The scene `sky`
 //! is the terrain under the window's sky, turned to its black hole, borders
 //! off; every other scene has a flat background. The scene `biomes` is the
-//! world of biomes from its start view, borders off. Every
+//! world of biomes from its start view, borders off. The scene `biome-map` is
+//! that view with the panel, in a picture of the size of `panel`, the map of
+//! the chunks folded and that of the biomes under it. Every
 //! scene leaves out the chunks outside its view, as the window does, which
 //! does not change the picture.
 //! `--screenshot` is desktop only; with `--hosted` after the scene it takes the

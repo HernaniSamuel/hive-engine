@@ -260,13 +260,14 @@ and `~/Library/Application Support/HIVE/saves/sandbox/<name>` on macOS. In a
 browser it is kept in the site's storage, which the browser may delete by its
 own rules.
 
-In the terrain, on desktop and in the browser, F plays a recorded flight, a
+In the terrain and in the world of biomes, on desktop and in the browser, F plays a recorded flight, a
 minute long and repeating, and stops it, leaving the camera where it is, and
 you flying. While
 it plays, the movement keys and the mouse do nothing, and there is no editing,
 outline, crosshair or cube. These are desktop
 only, each alone on the command line but for `--set`, which `--record` refuses
-(it and `--benchmark` refuse `--view`):
+(it and `--benchmark` refuse `--view`), and for the `--world` that `--benchmark`
+takes:
 
 ```sh
 cargo run --release -p sandbox -- --benchmark             # fly it, print the frame times

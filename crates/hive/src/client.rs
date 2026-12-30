@@ -15,7 +15,8 @@
 //! panel; the group `frame` holds the frame's budget ([`history`]). The rows
 //! and the groups of settings
 //! scroll inside their windows. For a streamed world a window of its own maps
-//! the state of the chunks around the camera ([`map`]).
+//! the state of the chunks around the camera ([`map`]); in a world of biomes
+//! it also holds, under that, a map of the biomes ([`biome_map`]).
 //! The key left of `1` hides and shows all of them.
 //!
 //! A left click outside the panel captures the mouse for mouse look and Escape

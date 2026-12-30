@@ -1650,7 +1650,7 @@ mod tests {
     /// Only the terrain and the biomes have a flight for the benchmark's
     /// opening to fly; it starts where the flight does.
     #[test]
-    fn the_benchmark_opening_flies_the_recorded_flight_in_the_terrain() {
+    fn the_benchmark_opening_flies_the_recorded_flight_in_the_terrain_and_the_biomes() {
         let start = Flight::embedded().first();
         for world in WorldKind::ALL {
             let game = create(&options(world, Opening::Benchmark));
