@@ -298,7 +298,7 @@ builds on them; they measure what they cost the scenes that exist today.
   *Risks for the planner:*
   - How a mod adds a biome to another's list, and what becomes of a world's edits when an update changes a biome (today they stay with the old terrain, ADR 0031).
   - Room for M22: the climate must be able to come from a region map later without changing how a biome is declared.
-- [ ] **M21 Simple trees.** Trees made of full blocks, their leaves opaque until see-through textures arrive: the game declares them as data, and which biomes they grow in and how densely. The centre is the rule for what crosses the border of a chunk, since today a stage writes only its own chunk (ADR 0019): the result must be the same whatever the order the chunks are made in. It needs an ADR, on which the structures below, the building templates and the stages written by mods ("Mods and entities") also stand.
+- [x] **M21 Simple trees.** Trees made of full blocks, their leaves opaque until see-through textures arrive: the game declares them as data, and which biomes they grow in and how densely. The centre is the rule for what crosses the border of a chunk, since today a stage writes only its own chunk (ADR 0019): the result must be the same whatever the order the chunks are made in. It needs an ADR, on which the structures below, the building templates and the stages written by mods ("Mods and entities") also stand.
   *You see:* walk through a forest whose trees are whole across the borders of the chunks, with the borders drawn.
   *Risks for the planner:*
   - The rule must also serve things much larger than a tree, or say where it stops.
