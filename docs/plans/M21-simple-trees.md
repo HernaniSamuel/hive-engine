@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0051, 0052 (builds on 0012, 0019, 0031, 0033, 0043, 0049, 0050)
 Implementer model: sonnet
+Base: 5d3f3f3
 Goal: a game declares trees as data, and the engine grows them whole across the borders of
 chunks, the same whatever the order the chunks are made in.
 
@@ -164,7 +165,7 @@ follow from the definition, as the land does.
 Dependencies: none.
 
 ## 1. fix(api): limit names to 128 bytes
-- Status: todo
+- Status: done
 - Changes: issue 59: a long name can panic the engine as the terrain is recorded, and trees
   add more such names. `is_valid_name` in `hive-world` and its twin in `hive-api` refuse
   names above 128 bytes, for every kind of declaration; `SetupError`'s text says so, and
@@ -172,6 +173,21 @@ Dependencies: none.
 - Tests: 128 bytes pass and 129 do not, in both (the test in `convert.rs` compares them); a
   module that declares a block or a biome of 65 520 bytes gets a `SetupError`; a save that
   names such a block is refused as damaged.
+- Decisions:
+  - The limit is a private `MAX_NAME_LEN` in `hive-world`'s `name.rs` and another in
+    `hive-api`'s `setup.rs`: the two rules are already twins that a test of `hive` compares,
+    and no caller needs the number.
+  - It counts the bytes of the whole name, namespace and `:` included, as the format's limit
+    on a string does.
+  - `RegistryError::InvalidName`'s text states the limit too, or it would be wrong; it still
+    shows the name whole, as a game only sees the `SetupError` made of it.
+  - `SetupError::InvalidName` shows a name of more than 128 bytes as its first 32 characters
+    (not bytes: a refused name may hold any text) and its length. The other variants carry
+    names that passed the rule.
+  - A save that names a parameter or a block above 128 bytes, which `Base` could write, is now
+    damaged: the same rule reads them, and no real name comes near it.
+  - The fixture module of `module_game/tests.rs` takes as many memory pages as its reply needs,
+    since one of 64 KiB does not hold a name of 65 520 bytes.
 
 ## 2. feat(worldgen): grow trees across the borders of chunks
 - Status: todo

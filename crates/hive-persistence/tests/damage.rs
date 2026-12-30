@@ -304,6 +304,26 @@ fn chunks_that_are_out_of_range_or_incomplete_are_refused() {
 }
 
 #[test]
+fn a_block_name_above_128_bytes_is_refused() {
+    let name = |len: usize| format!("game:{}", "a".repeat(len - 5));
+    let listed = |len: usize| region_of(&[names(&[&name(len)])]);
+    let in_terrain = |len: usize| {
+        file(
+            1,
+            &[
+                region(1, [0; 3]),
+                terrain(1, 2, &[("terrain.rock", 2, hand::string(&name(len)))]),
+                names(&[]),
+            ],
+        )
+    };
+    assert!(open(REGION, listed(128)).is_ok());
+    damaged(REGION, listed(129), "invalid block name");
+    assert!(open("region.1.0.0.0.hive", in_terrain(128)).is_ok());
+    damaged("region.1.0.0.0.hive", in_terrain(129), "invalid block name");
+}
+
+#[test]
 fn a_region_outside_the_world_is_refused() {
     // The chunks are 2^58 either way; a region holds 16 of them.
     let edge = (1_i64 << 58) / 16;

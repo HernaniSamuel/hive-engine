@@ -379,10 +379,12 @@ impl Text {
             ..
         } = self;
         let len = self.declared.len();
+        // Pages of 64 KiB: one, or as many as a long reply at 4096 needs.
+        let pages = (4096 + len).div_ceil(65_536);
         let text = format!(
             r#"(module
                 {imports}
-                (memory (export "memory") 1)
+                (memory (export "memory") {pages})
                 (data (i32.const 4096) "{data}")
                 (data (i32.const 8192) "{request}")
                 (func (export "hive_abi") (result i32) (i32.const {abi}))
@@ -578,6 +580,34 @@ fn a_list_of_biomes_a_setup_refuses_stops_the_start() {
         assert_eq!(
             module.start().expect_err("refused"),
             GameFault::Setup(error)
+        );
+    }
+}
+
+/// A name too long to be saved is a mistake in the declarations, not a panic
+/// later on (issue 59).
+#[test]
+fn a_module_with_a_name_of_65520_bytes_gets_a_setup_error() {
+    let long = format!("test:{}", "a".repeat(65_515));
+    let blocks = Declarations {
+        blocks: vec![BlockDef::new(long.clone())],
+        ..Declarations::default()
+    };
+    let biomes = Declarations {
+        blocks: vec![BlockDef::new("test:stone")],
+        biomes: vec![biome(&long, ONE)],
+        ..Declarations::default()
+    };
+    for declared in [blocks, biomes] {
+        let mut bytes = Vec::new();
+        Ok::<_, SetupError>(declared).encode(&mut bytes);
+        let module = Text {
+            declared: bytes,
+            ..Text::default()
+        };
+        assert_eq!(
+            module.start().expect_err("refused"),
+            GameFault::Setup(SetupError::InvalidName(long.clone()))
         );
     }
 }

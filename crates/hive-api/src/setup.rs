@@ -18,6 +18,12 @@ const MAX_TEXTURES: usize = 256;
 /// a byte (ADR 0049).
 const MAX_BIOMES: usize = 256;
 
+/// The longest the name of anything a game declares may be, in bytes. The same
+/// limit as `hive-world`'s: a save writes a name beside a few words of its own,
+/// in a string of at most 65 535 bytes, and 128 is far above what any real name
+/// needs.
+const MAX_NAME_LEN: usize = 128;
+
 /// An action as declared: its name and the button it is bound to by default.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActionDef {
@@ -92,7 +98,7 @@ impl BlockDef {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SetupError {
     /// The name is not `namespace:name` with both parts non-empty and made of
-    /// `[a-z0-9_]`.
+    /// `[a-z0-9_]`, or is longer than 128 bytes.
     InvalidName(String),
     /// A declaration of this kind has the name already: actions and parameters
     /// share one namespace; blocks, textures, sounds and biomes each have their
@@ -131,8 +137,10 @@ impl fmt::Display for SetupError {
         match self {
             Self::InvalidName(name) => write!(
                 f,
-                "invalid name {name:?}: expected `namespace:name`, \
-                 both parts non-empty and made of a-z, 0-9 and _"
+                "invalid name {}: expected `namespace:name`, \
+                 both parts non-empty and made of a-z, 0-9 and _, \
+                 at most {MAX_NAME_LEN} bytes in all",
+                Shown(name)
             ),
             Self::DuplicateName(name) => {
                 write!(
@@ -184,6 +192,27 @@ impl fmt::Display for SetupError {
 }
 
 impl std::error::Error for SetupError {}
+
+/// How many characters of a name too long to be one an error shows: enough to
+/// find it in the game's code.
+const SHOWN_CHARS: usize = 32;
+
+/// A refused name as an error shows it: quoted and whole, or, past
+/// [`MAX_NAME_LEN`], its start and its length, so that the message stays
+/// readable.
+struct Shown<'a>(&'a str);
+
+impl fmt::Display for Shown<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = self.0;
+        if name.len() <= MAX_NAME_LEN {
+            return write!(f, "{name:?}");
+        }
+        // By characters: a refused name may hold any text.
+        let start: String = name.chars().take(SHOWN_CHARS).collect();
+        write!(f, "{start:?}... ({} bytes)", name.len())
+    }
+}
 
 /// The names of the blocks and textures a world already has, each in the order
 /// of its ids: what `init` is started with on a reload, so that a name keeps its
@@ -523,8 +552,9 @@ impl Setup {
 }
 
 /// Whether `name` is `namespace:name`, both parts non-empty and made of
-/// `[a-z0-9_]` (ADR 0012). The engine's own registry has the same rule, which
-/// a test of `hive` holds this one to.
+/// `[a-z0-9_]` (ADR 0012), at most [`MAX_NAME_LEN`] bytes in all. The
+/// engine's own registry has the same rule, which a test of `hive` holds this
+/// one to.
 fn is_valid_name(name: &str) -> bool {
     let part_ok = |part: &str| {
         !part.is_empty()
@@ -532,8 +562,10 @@ fn is_valid_name(name: &str) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
     };
-    name.split_once(':')
-        .is_some_and(|(namespace, name)| part_ok(namespace) && part_ok(name))
+    name.len() <= MAX_NAME_LEN
+        && name
+            .split_once(':')
+            .is_some_and(|(namespace, name)| part_ok(namespace) && part_ok(name))
 }
 
 /// The rule of the name of a block or a texture: well formed and not in the
@@ -597,6 +629,61 @@ mod tests {
             .map(|biome| biome.name)
             .collect();
         assert_eq!(names, ["game:b", "game:stone"]);
+    }
+
+    #[test]
+    fn a_name_of_every_kind_is_at_most_128_bytes() {
+        let name = |len: usize| format!("g:{}", "a".repeat(len - 2));
+        // Each kind has its own names, but an action and a parameter share
+        // one, so the parameter's differs in its last byte.
+        let other = |len: usize| format!("g:{}b", "a".repeat(len - 3));
+        let declare = |len: usize| {
+            let mut s = setup();
+            let texture = TextureDef {
+                name: name(len),
+                png: Vec::new(),
+                path: None,
+            };
+            let sound = SoundDef {
+                name: name(len),
+                wav: Vec::new(),
+            };
+            [
+                s.action(&name(len), Button::Space).map(drop),
+                s.param(&other(len), 0.0..=1.0, 0.0).map(drop),
+                s.texture(&texture).map(drop),
+                s.sound(&sound).map(drop),
+                s.block(&BlockDef::new(name(len))).map(drop),
+                s.biome(biome(&name(len), BlockId::AIR)),
+            ]
+        };
+        assert_eq!(declare(128), [const { Ok(()) }; 6]);
+        let refused = |name: String| Err(SetupError::InvalidName(name));
+        assert_eq!(
+            declare(129),
+            [
+                refused(name(129)),
+                refused(other(129)),
+                refused(name(129)),
+                refused(name(129)),
+                refused(name(129)),
+                refused(name(129)),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_error_shows_a_name_whole_up_to_128_bytes_and_its_start_past_them() {
+        let text = |name: &str| SetupError::InvalidName(name.to_owned()).to_string();
+        let longest = "a".repeat(128);
+        assert!(text(&longest).contains(&format!("{longest:?}:")));
+        assert!(text(&longest).contains("at most 128 bytes"));
+        let huge = text(&"a".repeat(65_520));
+        assert!(huge.contains(&format!("{:?}... (65520 bytes)", "a".repeat(32))));
+        assert!(huge.len() < 250, "{huge}");
+        // Cut between characters, not bytes.
+        let accents = text(&"é".repeat(100));
+        assert!(accents.contains(&format!("{:?}... (200 bytes)", "é".repeat(32))));
     }
 
     #[test]

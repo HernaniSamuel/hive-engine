@@ -502,14 +502,20 @@ mod tests {
     /// The API's `Setup` checks what the registry checks, by rules of its own.
     #[test]
     fn setup_and_the_registry_agree_on_names_and_limits() {
+        // 128 bytes is the longest name; 129 is one too many.
+        let longest = format!("a:{}", "b".repeat(126));
+        let too_long = format!("a:{}", "b".repeat(127));
         for name in [
-            "a:b", "g_1:j_2", "", "a", ":b", "a:", "A:b", "a:b:c", "a b:c", "a:é",
+            "a:b", "g_1:j_2", "", "a", ":b", "a:", "A:b", "a:b:c", "a b:c", "a:é", &longest,
+            &too_long,
         ] {
             let accepted = Setup::new(TickRate::DEFAULT)
                 .block(&BlockDef::new(name))
                 .is_ok();
             assert_eq!(accepted, hive_world::is_valid_name(name), "{name:?}");
         }
+        assert!(hive_world::is_valid_name(&longest));
+        assert!(!hive_world::is_valid_name(&too_long));
 
         let texture = |i: usize| TextureDef {
             name: format!("t:t{i}"),
