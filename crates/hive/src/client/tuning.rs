@@ -8,8 +8,9 @@
 //!
 //! It is also the one place that knows which values are changed (ADR 0047):
 //! [`Tuning::read`] gives the state and the default of each, [`Tuning::reset`]
-//! puts some back, and [`Tuning::set`] writes the values given at the start by
-//! name. The last two write to the structs themselves.
+//! puts some back, [`Tuning::write`] writes one state by name (undo and redo)
+//! and [`Tuning::set`] writes the values given at the start by name. The last
+//! three write to the structs themselves.
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -68,6 +69,26 @@ pub(super) struct ValueState {
     /// What putting it back gives: the struct's default, the parameter's as
     /// declared or, for a value a game asks for, what the game asks for now.
     pub(super) default: Value,
+}
+
+impl ValueState {
+    /// The value's name (ADR 0047), `params` being the game's parameters in
+    /// the order they were read.
+    ///
+    /// # Panics
+    ///
+    /// If it is of a parameter that `params` does not have.
+    pub(super) fn name(&self, params: &[ParamDef]) -> String {
+        match self.key {
+            Key::Param(index) => params[index].name.clone(),
+            // A budget's key is its metric's name, and its name follows the
+            // label that is drawn.
+            Key::Field(group, metric) if matches!(self.default, Value::Time(_)) => {
+                field_name(group, &budget_label(metric))
+            }
+            Key::Field(group, label) => field_name(group, label),
+        }
+    }
 }
 
 /// Which values to put back to not changed.
@@ -262,21 +283,80 @@ impl Tuning {
         groups: &mut [&mut dyn Settings],
         runner: &mut Runner<P>,
     ) {
-        let mut restore = Restore {
-            tuning: self,
-            group: "",
-            reset,
-        };
-        for group in groups {
-            restore.group = group.name();
-            group.visit(&mut restore);
-        }
+        self.put(Target::Reset(reset), groups);
         for index in 0..runner.simulation().params().len() {
             if reset.covers(Key::Param(index)) {
                 let default = runner.simulation().params()[index].default;
                 // A game declares at most 32 parameters, so this fits.
                 runner.input_param(ParamId::new(index as u8), default);
             }
+        }
+    }
+
+    /// [`read`](Self::read) of the structs themselves, not under the player's
+    /// hold, and of every one of the game's parameters.
+    pub(super) fn read_structs<P: Program>(
+        &self,
+        groups: &mut [&mut dyn Settings],
+        runner: &Runner<P>,
+        into: &mut Vec<ValueState>,
+    ) {
+        let mut layered: Vec<Layered<'_>> = groups
+            .iter_mut()
+            .map(|group| self.over(&mut **group))
+            .collect();
+        let mut layered: Vec<&mut dyn Settings> = layered
+            .iter_mut()
+            .map(|group| group as &mut dyn Settings)
+            .collect();
+        let params = runner.simulation().params();
+        let values: Vec<f32> = (0..params.len())
+            // A game declares at most 32 parameters, so this fits.
+            .map(|index| runner.param_value(ParamId::new(index as u8)))
+            .collect();
+        self.read(&mut layered, (params, &values), None, into);
+    }
+
+    /// Writes `state` into the value called `name`: `None` lets go of a held
+    /// value or writes the default, `Some` holds or writes. A name that no
+    /// field and no parameter has, as of a parameter gone after a reload, is
+    /// passed over.
+    ///
+    /// `groups` are to be the structs themselves, as for
+    /// [`reset`](Self::reset); a parameter is given to the game through
+    /// `runner`, for the next tick.
+    pub(super) fn write<P: Program>(
+        &self,
+        name: &str,
+        state: State,
+        groups: &mut [&mut dyn Settings],
+        runner: &mut Runner<P>,
+    ) {
+        let params = runner.simulation().params();
+        let Some(index) = params.iter().position(|param| param.name == name) else {
+            self.put(Target::Name(name, state), groups);
+            return;
+        };
+        let value = match state {
+            None => params[index].default,
+            Some(Value::Number(number)) => number,
+            // A parameter's state is a number.
+            Some(_) => return,
+        };
+        // A game declares at most 32 parameters, so this fits.
+        runner.input_param(ParamId::new(index as u8), value);
+    }
+
+    /// Writes into the fields of `groups` what `target` says.
+    fn put(&self, target: Target<'_>, groups: &mut [&mut dyn Settings]) {
+        let mut put = Put {
+            tuning: self,
+            group: "",
+            target,
+        };
+        for group in groups {
+            put.group = group.name();
+            group.visit(&mut put);
         }
     }
 
@@ -477,41 +557,57 @@ impl SettingsVisitor for Read<'_> {
     }
 }
 
-/// Puts back each field that `reset` covers.
-struct Restore<'a> {
-    tuning: &'a Tuning,
-    group: &'static str,
-    reset: Reset,
+/// Which fields [`Put`] writes, and what.
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    /// The fields a reset covers, not changed.
+    Reset(Reset),
+    /// The field of this name, in this state.
+    Name(&'a str, State),
 }
 
-impl Restore<'_> {
-    /// The default to write into the field `label`, other than a slider, if
-    /// it is to be put back.
-    fn default(&self, label: &'static str) -> Option<Value> {
+/// Writes into each field that `target` says, of the group being visited.
+struct Put<'a> {
+    tuning: &'a Tuning,
+    group: &'static str,
+    target: Target<'a>,
+}
+
+impl Put<'_> {
+    /// The state to write into the field `key`, drawn as `text`; `None` to
+    /// leave it alone.
+    fn state(&self, key: Key, text: &str) -> Option<State> {
+        match self.target {
+            Target::Reset(reset) => reset.covers(key).then_some(None),
+            Target::Name(name, state) => (field_name(self.group, text) == name).then_some(state),
+        }
+    }
+
+    /// The value to write into the field kept as `label` and drawn as `text`,
+    /// of those whose default is the struct's: all but the sliders.
+    fn value(&self, label: &'static str, text: &str) -> Option<Value> {
         let key = Key::Field(self.group, label);
-        self.reset
-            .covers(key)
-            .then(|| self.tuning.default_of(key))
-            .flatten()
+        self.state(key, text)?
+            .or_else(|| self.tuning.default_of(key))
     }
 }
 
-impl SettingsVisitor for Restore<'_> {
+impl SettingsVisitor for Put<'_> {
     fn toggle(&mut self, label: &'static str, value: &mut bool) {
-        if let Some(Value::Toggle(default)) = self.default(label) {
-            *value = default;
+        if let Some(Value::Toggle(on)) = self.value(label, label) {
+            *value = on;
         }
     }
 
     fn quality(&mut self, label: &'static str, value: &mut Quality) {
-        if let Some(Value::Quality(default)) = self.default(label) {
-            *value = default;
+        if let Some(Value::Quality(level)) = self.value(label, label) {
+            *value = level;
         }
     }
 
     fn budget(&mut self, metric: Metric, value: &mut Duration) {
-        if let Some(Value::Time(default)) = self.default(metric.name()) {
-            *value = default;
+        if let Some(Value::Time(time)) = self.value(metric.name(), &budget_label(metric.name())) {
+            *value = time;
         }
     }
 
@@ -521,25 +617,37 @@ impl SettingsVisitor for Restore<'_> {
         options: &'static [&'static str],
         selected: &mut usize,
     ) {
+        let Some(Value::Choice(wanted)) = self.value(label, label) else {
+            return;
+        };
         // By name: a large world offers fewer options than the default struct.
-        if let Some(Value::Choice(default)) = self.default(label)
-            && let Some(index) = options.iter().position(|&option| option == default)
-        {
+        // One no longer offered meets the end of a pick that stops being
+        // offered, the default.
+        let index = |wanted| options.iter().position(|&option| option == wanted);
+        let default = || match self.tuning.default_of(Key::Field(self.group, label)) {
+            Some(Value::Choice(default)) => index(default),
+            _ => None,
+        };
+        if let Some(index) = index(wanted).or_else(default) {
             *selected = index;
         }
     }
 
     fn slider(&mut self, slider: &Slider, value: &mut f32) {
-        if !self.reset.covers(Key::Field(self.group, slider.label)) {
+        let Some(state) = self.state(Key::Field(self.group, slider.label), slider.label) else {
             return;
-        }
+        };
+        let number = match state {
+            Some(Value::Number(number)) => Some(number),
+            _ => None,
+        };
         let here = (self.group, slider.label);
         match Setting::ALL.into_iter().find(|&s| place(s) == here) {
             Some(setting) => {
-                self.tuning.held[setting as usize].set(None);
-                *value = self.tuning.game[setting as usize];
+                self.tuning.held[setting as usize].set(number);
+                *value = number.unwrap_or(self.tuning.game[setting as usize]);
             }
-            None => *value = slider.default,
+            None => *value = number.unwrap_or(slider.default),
         }
     }
 }
@@ -581,7 +689,7 @@ impl SettingsVisitor for Write<'_> {
     }
 
     fn budget(&mut self, metric: Metric, value: &mut Duration) {
-        if let Some(Value::Time(time)) = self.read(&budget_label(metric), &Kind::Time) {
+        if let Some(Value::Time(time)) = self.read(&budget_label(metric.name()), &Kind::Time) {
             *value = time;
         }
     }
@@ -963,6 +1071,21 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_written_that_is_no_longer_offered_gives_the_default() {
+        let mut all = All::default();
+        all.chunks.offer(WorldKind::Large);
+        all.chunks.drawing = ChunkDrawing::CullingMesh;
+        // As an undo does with a pick made while the world was small.
+        Tuning::default().write(
+            "chunks.drawing",
+            Some(Value::Choice("naive")),
+            &mut all.groups(),
+            &mut runner(Speed::default()),
+        );
+        assert_eq!(all.chunks.drawing, ChunkDrawing::GreedyMesh);
+    }
+
+    #[test]
     fn other_fields_pass_as_they_are() {
         let tuning = Tuning::default();
         let mut group = Group::default();
@@ -1076,7 +1199,7 @@ mod tests {
         }
 
         fn budget(&mut self, metric: Metric, _: &mut Duration) {
-            self.add(&budget_label(metric));
+            self.add(&budget_label(metric.name()));
         }
 
         fn choice(&mut self, label: &'static str, options: &'static [&'static str], _: &mut usize) {

@@ -105,7 +105,9 @@ on the dot puts that value back (the tooltip says to what), the header's `reset`
 the group's, and `reset all` every one. `changed` lists only the changed values
 (a field stays while it is dragged or typed into);
 with it, or with text in the search, the groups have no `reset`. A reset of the
-microphone turns it off, and nothing turns it on but its own switch.
+microphone turns it off, and nothing turns it on but its own switch. `undo` and
+`redo` walk through the last 100 changes, a drag or what was typed into one
+field being one change and a reset being one too.
 
 Each metric's row has a small graph of its last 240 frames; a click on the row
 shows it large on top, with the mean of the last second, the frame's budget and

@@ -166,6 +166,10 @@ const GAME_GROUP: &str = "game";
 pub(super) enum Action {
     /// Put some values back to not changed.
     Reset(Reset),
+    /// Take back the last change.
+    Undo,
+    /// Do again the last change taken back.
+    Redo,
 }
 
 /// Everything the panel shows and may change.
@@ -185,6 +189,8 @@ pub(super) struct PanelData<'a, 's, 'v> {
     /// The state and the default of every value as they were before this run
     /// ([`Tuning::read`](super::tuning::Tuning::read)).
     pub(super) states: &'a [ValueState],
+    /// Whether there is a change to undo and one to redo.
+    pub(super) history: (bool, bool),
     /// The simulation's rate.
     pub(super) tick_rate: TickRate,
     /// The number of the next tick.
@@ -364,6 +370,15 @@ pub(super) fn map_place(ctx: &egui::Context) -> MapPlace {
     }
 }
 
+/// The field of a value that has the keyboard: the search field is none.
+pub(super) fn value_field_focus(ctx: &egui::Context) -> Option<egui::Id> {
+    if !ctx.text_edit_focused() {
+        return None;
+    }
+    ctx.memory(egui::Memory::focused)
+        .filter(|&id| id != egui::Id::unique(settings::SEARCH_ID))
+}
+
 /// Draws the panel into `ctx`: the metrics' window in the top-left corner and
 /// the settings' in the top-right one, or, on a screen under `NARROW` points
 /// wide, one window at the left with the two as tabs. Each window is as tall
@@ -446,7 +461,7 @@ fn settings_side(
     action: &mut Option<Action>,
 ) {
     settings::search_field(ui, search);
-    settings::buttons(ui, data.states, changed_only, action);
+    settings::buttons(ui, data.states, data.history, changed_only, action);
     scrolled(ui, "groups", |ui| {
         settings::show(ui, data, search, *changed_only, action);
     });

@@ -529,7 +529,19 @@ as the panel is given them, so that a held value is changed even if equal to
 the game's. `Tuning::reset` puts back one value, a group or all of them: it
 writes to the structs themselves, lets go of what is held, and gives a
 parameter its default through `Runner::input_param`. The microphone is turned
-off by it and never on.
+off by it and never on. `Tuning::write` writes one state into the value of a
+name the same way, and passes over a name that nothing has.
+
+**Undo and redo** (`client/edits.rs`). A run of the panel reads the states
+before it draws and again after, and what differs is an edit (name, before,
+after); a reset's edits are read by the window around it. An edit joins the
+last step only if that one is of the same value and still open: a step stays
+open while the primary button is down or the field it started in has the
+keyboard (the search field is none), so a drag or a typed number is one step
+and two clicks are two. A reset is one step. A new edit empties redo, 100
+steps are kept, and undo and redo write by name, so a parameter gone after a
+reload is passed over. The microphone is in no step. Values given at the start
+are none either. `DebugPanel` keeps the steps; the window takes from them.
 
 **Values by name** (ADR 0047). Every value has one name: a parameter its own, a
 field `<group>.<label>`, as the panel draws it, without a unit
@@ -1049,7 +1061,8 @@ listed, the chosen metric, what is frozen), shared by the window and by
 to the screen: what is on top stays (frames per second, tick, the button
 `freeze`, the large graph of the chosen metric, its three worst values and the
 line of the picked frame; the settings' search field, its `clear` and the
-buttons `changed` and `reset all`, grey when they have nothing to do) and the
+buttons `undo`, `redo`, `changed` and `reset all`, in two rows, grey when
+they have nothing to do) and the
 rest scrolls under it. The settings are the groups in their
 order, then `parameters` (the game's), then `save`, each a header that folds,
 open at the start. While the search has text, a field is drawn only if the text

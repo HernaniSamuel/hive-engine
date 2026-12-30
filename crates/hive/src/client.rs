@@ -86,6 +86,7 @@ mod chunks;
 mod debug;
 mod devices;
 mod drawing;
+mod edits;
 mod history;
 mod jobs;
 mod map;

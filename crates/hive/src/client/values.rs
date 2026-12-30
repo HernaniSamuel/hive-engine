@@ -10,7 +10,7 @@ use std::ops::RangeInclusive;
 use std::str::FromStr;
 use std::time::Duration;
 
-use hive_diagnostics::{Metric, Quality};
+use hive_diagnostics::Quality;
 
 /// The microphone has no name in text (ADR 0047): only its own switch turns
 /// it on. This is the name its field would have, by which it is refused.
@@ -122,8 +122,8 @@ pub(super) fn field_name(group: &str, label: &str) -> String {
 }
 
 /// The label of a budget's field, which the panel draws and its name follows.
-pub(super) fn budget_label(metric: Metric) -> String {
-    format!("{} budget", metric.name())
+pub(super) fn budget_label(metric: &str) -> String {
+    format!("{metric} budget")
 }
 
 /// What a field takes, and so how its value reads.
@@ -249,6 +249,7 @@ fn read_time(text: &str) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hive_diagnostics::Metric;
 
     #[test]
     fn a_list_is_read_in_order_and_written_as_it_was() {
@@ -296,7 +297,7 @@ mod tests {
         ] {
             assert_eq!(field_name(group, label), name);
         }
-        let frame = budget_label(Metric::new("frame"));
+        let frame = budget_label(Metric::new("frame").name());
         assert_eq!(field_name("frame", &frame), "frame.frame_budget");
     }
 

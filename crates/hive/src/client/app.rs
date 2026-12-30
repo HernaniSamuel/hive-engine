@@ -64,6 +64,7 @@ use super::debug::{
     touches_panel,
 };
 use super::drawing::{self, ChunkSettings, WorldKind};
+use super::edits;
 use super::history::FrameSettings;
 use super::jobs::JobSettings;
 use super::modules::Hosting;
@@ -72,7 +73,8 @@ use super::saving::{SaveSettings, Saving};
 use super::scene::scene_of;
 use super::stats::FrameStats;
 use super::textures;
-use super::tuning::Tuning;
+use super::tuning::{Tuning, ValueState};
+use super::values::State;
 use super::{RunError, SendEvent, UserEvent, Values};
 use crate::math::Vec2;
 use crate::{Frame, Program, Runner, TextureDef, TickRate};
@@ -466,10 +468,39 @@ impl<P: Program> App<P> {
     fn act(&mut self, action: Action) {
         match action {
             Action::Reset(reset) => {
+                let before = self.states_of_every_group();
                 self.every_group(|tuning, groups, runner| tuning.reset(reset, groups, runner));
+                let after = self.states_of_every_group();
+                let params = self.runner.simulation().params();
+                let step = edits::differences(&before, &after, params);
+                self.panel.edits().reset(step);
+            }
+            Action::Undo => {
+                for edit in self.panel.edits().undo().unwrap_or_default() {
+                    self.write(&edit.name, edit.before);
+                }
+            }
+            Action::Redo => {
+                for edit in self.panel.edits().redo().unwrap_or_default() {
+                    self.write(&edit.name, edit.after);
+                }
             }
         }
         self.panel.touch();
+    }
+
+    /// The state of every value, of the structs the panel does not show too.
+    fn states_of_every_group(&mut self) -> Vec<ValueState> {
+        let mut states = Vec::new();
+        self.every_group(|tuning, groups, runner| {
+            tuning.read_structs(groups, runner, &mut states);
+        });
+        states
+    }
+
+    /// Writes `state` into the value called `name`.
+    fn write(&mut self, name: &str, state: State) {
+        self.every_group(|tuning, groups, runner| tuning.write(name, state, groups, runner));
     }
 
     /// Holds the values given at the start against what the world can draw, in
@@ -1316,6 +1347,8 @@ mod tests {
     use hive_platform::window::winit::event::{MouseScrollDelta, TouchPhase};
     use hive_render::FrustumCulling;
 
+    use super::super::edits::Edit;
+    use super::super::values::Value;
     use super::*;
     use crate::client::benchmark::Benchmark;
     use crate::client::drawing::ChunkDrawing;
@@ -1608,6 +1641,244 @@ mod tests {
             let value = app.runner.param_value(ParamId::new(index as u8));
             assert_eq!(value.to_bits(), default.to_bits(), "{index}");
         }
+    }
+
+    /// A panel of [`Asking`] after its first tick, its windows laid out.
+    fn asking() -> App<Asking> {
+        let mut app = app_of(Asking);
+        app.runner.step();
+        app.settle();
+        for _ in 0..4 {
+            press_panel(&mut app, vec![]);
+        }
+        app
+    }
+
+    /// Where the text `wanted` is, a little into it.
+    fn at(app: &mut App<Asking>, wanted: &str) -> egui::Pos2 {
+        press_panel(app, vec![])
+            .into_iter()
+            .find(|(text, _)| text == wanted)
+            .unwrap_or_else(|| panic!("no {wanted}"))
+            .1
+            + egui::vec2(3.0, 4.0)
+    }
+
+    /// The box of the value of the slider drawn with `label`: the text next to
+    /// it on its left.
+    fn value_box(app: &mut App<Asking>, label: &str) -> egui::Pos2 {
+        let texts = press_panel(app, vec![]);
+        let label = texts
+            .iter()
+            .find(|(text, _)| text == label)
+            .unwrap_or_else(|| panic!("no {label}"))
+            .1;
+        texts
+            .iter()
+            .filter(|(_, pos)| (pos.y - label.y).abs() < 2.0 && pos.x < label.x)
+            .map(|&(_, pos)| pos)
+            .max_by(|a, b| a.x.total_cmp(&b.x))
+            .expect("the value")
+            + egui::vec2(3.0, 4.0)
+    }
+
+    fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// A press and release on `at`, in a run of its own after one that moves
+    /// the pointer there.
+    fn click(app: &mut App<Asking>, at: egui::Pos2) {
+        press_panel(app, vec![egui::Event::PointerMoved(at)]);
+        press_panel(app, vec![button(at, true), button(at, false)]);
+    }
+
+    fn click_on(app: &mut App<Asking>, text: &str) {
+        let at = at(app, text);
+        click(app, at);
+    }
+
+    /// From a slider's value back into the left half of its 100 point rail.
+    const BACK: f32 = 60.0;
+
+    /// Presses the rail of the slider drawn with `label`, `back` points left
+    /// of its value, and drags further left over several runs.
+    fn drag(app: &mut App<Asking>, label: &str, back: f32) {
+        let from = value_box(app, label) - egui::vec2(back, 0.0);
+        press_panel(app, vec![egui::Event::PointerMoved(from)]);
+        press_panel(app, vec![button(from, true)]);
+        let mut to = from;
+        for _ in 0..5 {
+            to.x -= 8.0;
+            press_panel(app, vec![egui::Event::PointerMoved(to)]);
+        }
+        press_panel(app, vec![button(to, false)]);
+    }
+
+    /// Types `text` into the box of the slider drawn with `label`, a key at a
+    /// time, and leaves it with Enter.
+    fn type_into(app: &mut App<Asking>, label: &str, text: &str) {
+        let at = value_box(app, label);
+        click(app, at);
+        press_panel(app, vec![]);
+        assert!(app.panel.text_field_focused(), "{label}");
+        for key in text.chars() {
+            press_panel(app, vec![egui::Event::Text(key.to_string())]);
+        }
+        press_panel(
+            app,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        press_panel(app, vec![]);
+        assert!(!app.panel.text_field_focused(), "{label}");
+    }
+
+    fn param(app: &App<Asking>, index: u8) -> u32 {
+        app.runner.param_value(ParamId::new(index)).to_bits()
+    }
+
+    #[test]
+    fn a_drag_over_several_runs_is_one_step_and_two_clicks_on_a_box_are_two() {
+        let mut app = asking();
+        drag(&mut app, "test:speed", BACK);
+        assert_ne!(param(&app, 0), 5.0_f32.to_bits());
+        click_on(&mut app, "undo");
+        assert_eq!(param(&app, 0), 5.0_f32.to_bits());
+        assert!(!app.panel.edits().can_undo());
+
+        click_on(&mut app, "textures");
+        click_on(&mut app, "textures");
+        assert_eq!(app.render_settings, RenderSettings::default());
+        click_on(&mut app, "undo");
+        assert_ne!(app.render_settings, RenderSettings::default());
+        click_on(&mut app, "undo");
+        assert_eq!(app.render_settings, RenderSettings::default());
+        assert!(!app.panel.edits().can_undo());
+        click_on(&mut app, "redo");
+        assert_ne!(app.render_settings, RenderSettings::default());
+    }
+
+    #[test]
+    fn a_drag_and_then_another_slider_dragged_or_typed_into_are_two_steps() {
+        // The search field keeps the keyboard through a drag, and is no field
+        // of a value.
+        for searching in [false, true] {
+            let mut app = asking();
+            if searching {
+                click_on(&mut app, "search");
+                press_panel(&mut app, vec![egui::Event::Text("test:".to_owned())]);
+            }
+            drag(&mut app, "test:speed", BACK);
+            let first = param(&app, 0);
+            // The same slider again, from further right: another step.
+            drag(&mut app, "test:speed", BACK - 30.0);
+            let speed = param(&app, 0);
+            assert_ne!(speed, first);
+            assert_eq!(app.panel.text_field_focused(), searching);
+            click_on(&mut app, "undo");
+            assert_eq!(param(&app, 0), first, "{searching}");
+            click_on(&mut app, "redo");
+            drag(&mut app, "test:size", BACK);
+            assert_ne!(param(&app, 1), 2.0_f32.to_bits());
+            click_on(&mut app, "undo");
+            assert_eq!(param(&app, 1), 2.0_f32.to_bits(), "{searching}");
+            assert_eq!(param(&app, 0), speed, "{searching}");
+        }
+
+        let mut app = asking();
+        drag(&mut app, "test:speed", BACK);
+        let speed = param(&app, 0);
+        type_into(&mut app, "test:size", "3.5");
+        assert_eq!(param(&app, 1), 3.5_f32.to_bits());
+        click_on(&mut app, "undo");
+        // The whole of what was typed.
+        assert_eq!(param(&app, 1), 2.0_f32.to_bits());
+        assert_eq!(param(&app, 0), speed);
+        click_on(&mut app, "undo");
+        assert_eq!(param(&app, 0), 5.0_f32.to_bits());
+    }
+
+    #[test]
+    fn undoing_the_first_change_of_a_value_the_game_asks_for_lets_go_of_it() {
+        let mut app = asking();
+        drag(&mut app, "echo level", BACK);
+        let held = app.audio_settings.echo_level;
+        assert_ne!(held.to_bits(), ASKED.to_bits());
+        assert!(!app.tuning.holds_nothing());
+
+        click_on(&mut app, "undo");
+        assert!(app.tuning.holds_nothing());
+        assert_eq!(app.audio_settings.echo_level.to_bits(), ASKED.to_bits());
+        click_on(&mut app, "redo");
+        assert!(!app.tuning.holds_nothing());
+        assert_eq!(app.audio_settings.echo_level.to_bits(), held.to_bits());
+    }
+
+    #[test]
+    fn a_reset_is_undone_whole_and_the_microphone_is_not_touched() {
+        let mut app = asking();
+        // `jobs` is not on the desktop's panel, and a reset reaches it.
+        let values = "render.textures=off,chunks.drawing=culling,frame.frame_budget=8.25,\
+                      audio.echo_level=2,jobs.web_workers=off,test:size=3";
+        app.set_values(&values.parse().unwrap()).unwrap();
+        app.audio_settings.microphone = true;
+        app.settle();
+        let render = app.render_settings;
+        let chunks = app.chunk_settings;
+        let frame = app.frame_settings;
+        let audio = app.audio_settings;
+        assert!(!app.panel.edits().can_undo(), "no hand did that");
+
+        click_on(&mut app, "reset all");
+        assert_eq!(app.render_settings, RenderSettings::default());
+        click_on(&mut app, "undo");
+        assert!(!app.panel.edits().can_undo(), "one step");
+        assert_eq!(app.render_settings, render);
+        assert_eq!(app.chunk_settings, chunks);
+        assert_eq!(app.frame_settings, frame);
+        assert!(!app.job_settings.web_workers);
+        assert_eq!(param(&app, 1), 3.0_f32.to_bits());
+        // Off by the reset, and undo does not turn it on.
+        let off = AudioSettings {
+            microphone: false,
+            ..audio
+        };
+        assert_eq!(app.audio_settings, off);
+
+        click_on(&mut app, "redo");
+        assert_eq!(app.render_settings, RenderSettings::default());
+        assert!(app.job_settings.web_workers);
+        assert_eq!(param(&app, 1), 2.0_f32.to_bits());
+        assert!(app.tuning.holds_nothing());
+    }
+
+    #[test]
+    fn a_step_passes_over_a_parameter_gone_after_a_reload() {
+        let mut app = asking();
+        let edit = |name: &str| Edit {
+            name: name.to_owned(),
+            before: Some(Value::Number(4.0)),
+            after: None,
+        };
+        app.panel
+            .edits()
+            .reset(vec![edit("test:gone"), edit("test:size")]);
+        app.act(Action::Undo);
+        assert_eq!(param(&app, 0), 5.0_f32.to_bits());
+        assert_eq!(param(&app, 1), 4.0_f32.to_bits());
+        app.act(Action::Redo);
+        assert_eq!(param(&app, 1), 2.0_f32.to_bits());
     }
 
     #[test]

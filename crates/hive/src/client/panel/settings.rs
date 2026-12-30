@@ -4,8 +4,9 @@
 //!
 //! A changed value (ADR 0047) has a dot in the gutter at the left of its field
 //! and counts in its group's header; the dot, the header's `reset` and the
-//! button `reset all` over the groups put it back. They only say so, as an
-//! [`Action`] that the caller carries out.
+//! button `reset all` over the groups put it back, and `undo` and `redo` walk
+//! through the changes. They only say so, as an [`Action`] that the caller
+//! carries out.
 //!
 //! While the search has text, only the fields whose label or group name holds
 //! it are drawn, their groups open, and while `changed` is pressed only the
@@ -26,6 +27,12 @@ use crate::ParamDef;
 
 /// The button in a group's header that puts its values back.
 pub(super) const RESET: &str = "reset";
+
+/// The button over the groups that takes back the last change.
+pub(super) const UNDO: &str = "undo";
+
+/// The button over the groups that does again the last change taken back.
+pub(super) const REDO: &str = "redo";
 
 /// The button over the groups that puts every value back.
 pub(super) const RESET_ALL: &str = "reset all";
@@ -55,7 +62,7 @@ pub(super) const CLEAR: &str = "clear";
 
 /// The id of the search field: a fixed one, so that it keeps the focus when
 /// what is above it, such as a failed reload, comes or goes.
-const SEARCH_ID: &str = "settings search";
+pub(super) const SEARCH_ID: &str = "settings search";
 
 /// Where egui keeps the fields in use from one run to the next.
 const HELD_ID: &str = "settings held";
@@ -101,16 +108,26 @@ pub(super) fn search_field(ui: &mut egui::Ui, search: &mut String) {
     });
 }
 
-/// Draws the buttons that act on the changed values: `changed`, which lists
-/// only those, and `reset all`. Both are always there, grey when they have
-/// nothing to do, so that nothing under them moves.
+/// Draws the two rows of buttons over the groups: `undo` and `redo`, and
+/// `changed`, which lists only the changed values, and `reset all`. All are
+/// always there, grey when they have nothing to do, so that nothing under them
+/// moves. `history` says whether there is a change to undo and one to redo.
 pub(super) fn buttons(
     ui: &mut egui::Ui,
     states: &[ValueState],
+    (undo, redo): (bool, bool),
     changed_only: &mut bool,
     action: &mut Option<Action>,
 ) {
     let any = states.iter().any(|value| value.state.is_some());
+    ui.horizontal(|ui| {
+        if ui.add_enabled(undo, egui::Button::new(UNDO)).clicked() {
+            *action = Some(Action::Undo);
+        }
+        if ui.add_enabled(redo, egui::Button::new(REDO)).clicked() {
+            *action = Some(Action::Redo);
+        }
+    });
     ui.horizontal(|ui| {
         // Still pressable while pressed, to show all again.
         ui.add_enabled_ui(any || *changed_only, |ui| {
@@ -419,7 +436,7 @@ impl SettingsVisitor for Matches<'_> {
     }
 
     fn budget(&mut self, metric: Metric, _: &mut Duration) {
-        self.look(&budget_label(metric), metric.name());
+        self.look(&budget_label(metric.name()), metric.name());
     }
 
     fn slider(&mut self, slider: &Slider, _: &mut f32) {
@@ -487,7 +504,7 @@ impl SettingsVisitor for PanelVisitor<'_> {
     }
 
     fn budget(&mut self, metric: Metric, value: &mut Duration) {
-        let text = budget_label(metric);
+        let text = budget_label(metric.name());
         self.field(&text, metric.name(), |ui| {
             let mut ms = value.as_secs_f64() * 1000.0;
             let before = ms;

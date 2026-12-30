@@ -395,12 +395,39 @@ Dependencies:
     ones of the old `reset sliders` and `*` were replaced.
 
 ## 6. feat(hive): undo and redo changes of values
-- Status: todo
+- Status: done
 - Changes: `edits.rs`, `debug.rs`, `app.rs`, `panel/settings.rs`; ARCHITECTURE.md.
 - Tests: a drag over several runs is one step; two clicks on one box are two; a drag of one slider and
   then of another, and a drag and then typing in another field, are two; undoing the first change of a
   value the game asks for lets go of it; a reset is undone whole; redo, and an edit after an undo;
   the 101st step; the microphone is not touched; a parameter gone after a reload is passed over.
+- Decisions:
+  - `Edits` (`client/edits.rs`) belongs to `DebugPanel`: it reads the states
+    before and after, and the window's `App::act` takes from it through
+    `DebugPanel::edits`. A screenshot's panel has one that stays empty.
+  - A step keeps each value by name, made by `ValueState::name` only for what
+    differs; a budget is told by its `Value::Time`, since its key is the
+    metric's name and its name follows the label (`budget_label` now takes
+    that name, not the `Metric`).
+  - The search field does not keep a step open, unlike other text fields: egui
+    surrenders its focus only on a click, so it stays through a drag, and two
+    drags of one slider would be one step.
+  - A step that ends where it began (a drag back to the start) is dropped when
+    it closes; redo is already empty by then. A reset that changes nothing is
+    no step and keeps redo. Hiding the panel closes the open step.
+  - A reset's step is the difference of two reads of all seven structs around
+    it (`Tuning::read_structs`, which lays the hold over them), so a value of
+    `jobs` that `--set` gave is in it on desktop too.
+  - `Tuning::write` and `Tuning::reset` share one visitor (`Put`, replacing
+    `Restore`). A step's state is written typed, not through its text. A choice
+    that is no longer offered writes the default, the end the Design gives such
+    a pick.
+  - `undo` and `redo` are a row over `changed` and `reset all`; `A`, `B`,
+    `drop` and `copy state` come with steps 7 and 9. README says what they do,
+    though the step did not list it.
+  - The steps' rules are tested on `Edits` alone (with 101 steps and redo), and
+    drags, clicks, typing, the hold, a reset and a missing parameter on the
+    app's own panel wiring.
 
 ## 7. feat(hive): compare two sets of values
 - Status: todo

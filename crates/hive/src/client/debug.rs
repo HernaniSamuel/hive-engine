@@ -23,6 +23,7 @@ use hive_render::UiFrame;
 use hive_render::egui::{self, ClippedPrimitive, TexturesDelta};
 
 use super::chunks::ChunkCache;
+use super::edits::{self, Edits};
 use super::map::ChunkMap;
 use super::modules::GameStatus;
 use super::panel::{
@@ -266,9 +267,12 @@ pub(super) struct DebugPanel {
     /// their storage.
     before: Vec<f32>,
     after: Vec<f32>,
-    /// The state of every value before the panel ran; kept to reuse its
-    /// storage.
+    /// The state of every value before the panel ran and after it; kept to
+    /// reuse their storage.
     states: Vec<ValueState>,
+    states_after: Vec<ValueState>,
+    /// The steps of undo and redo.
+    edits: Edits,
 }
 
 impl DebugPanel {
@@ -287,6 +291,8 @@ impl DebugPanel {
             before: Vec::new(),
             after: Vec::new(),
             states: Vec::new(),
+            states_after: Vec::new(),
+            edits: Edits::default(),
         }
     }
 
@@ -303,9 +309,17 @@ impl DebugPanel {
     /// Shows or hides the panel. Either way what was drawn is dropped and the
     /// panel is due: it is stale by the time it is shown again.
     pub(super) fn set_visible(&mut self, visible: bool) {
+        // What a hand did before the panel went is a step of its own.
+        self.edits.close();
         self.visible = visible;
         self.kept = None;
         self.touch();
+    }
+
+    /// The steps of undo and redo, which whoever carries out an [`Action`]
+    /// takes from and adds to.
+    pub(super) fn edits(&mut self) -> &mut Edits {
+        &mut self.edits
     }
 
     /// Whether the panel should [`run`](Self::run) at `now`, instead of
@@ -430,6 +444,7 @@ impl DebugPanel {
             params: runner.simulation().params(),
             values: &mut self.after,
             states: &self.states,
+            history: (self.edits.can_undo(), self.edits.can_redo()),
             tick_rate: self.tick_rate,
             tick: runner.tick(),
             shader_errors: shown.failed.shaders,
@@ -441,6 +456,22 @@ impl DebugPanel {
         let output = self.ctx.run_ui(input, |ui| {
             action = action.or(panel::show(ui.ctx(), &mut self.state, &mut data));
         });
+        // What a hand changed is what differs from the states read before.
+        let save: Option<&mut dyn Settings> = match &mut data.save {
+            Some(save) => Some(&mut *save.settings),
+            None => None,
+        };
+        let params = (runner.simulation().params(), &*data.values);
+        shown
+            .tuning
+            .read(data.settings, params, save, &mut self.states_after);
+        let params = runner.simulation().params();
+        for edit in edits::differences(&self.states, &self.states_after, params) {
+            self.edits.edit(edit);
+        }
+        let down = self.ctx.input(|input| input.pointer.primary_down());
+        self.edits
+            .end_run(down, panel::value_field_focus(&self.ctx));
         for (index, value) in changed(&self.before, &self.after) {
             runner.input_param(param_id(index), value);
         }
@@ -480,6 +511,7 @@ mod tests {
     use super::super::chunks::ChunkCache;
     use super::super::drawing::ChunkSettings;
     use super::super::readings::Kind;
+    use super::super::values::Value;
     use super::*;
     use crate::Game;
     use crate::{
@@ -859,6 +891,25 @@ mod tests {
         assert!(!key_to_game(KeyCode::Space, true, true));
         // Tab is the game's own.
         assert!(key_to_game(KeyCode::Tab, true, false));
+    }
+
+    #[test]
+    fn hiding_the_panel_closes_the_open_step() {
+        let mut panel = DebugPanel::new(TickRate::DEFAULT);
+        let edit = |before, after| edits::Edit {
+            name: "test:speed".to_owned(),
+            before: Some(Value::Number(before)),
+            after: Some(Value::Number(after)),
+        };
+        // Hidden in the middle of a drag, then shown and changed again.
+        panel.edits().edit(edit(1.0, 2.0));
+        panel.edits().end_run(true, None);
+        panel.set_visible(false);
+        panel.set_visible(true);
+        panel.edits().edit(edit(2.0, 3.0));
+        panel.edits().end_run(true, None);
+        assert_eq!(panel.edits().undo(), Some(vec![edit(2.0, 3.0)]));
+        assert_eq!(panel.edits().undo(), Some(vec![edit(1.0, 2.0)]));
     }
 
     #[test]
