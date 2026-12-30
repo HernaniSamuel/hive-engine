@@ -486,6 +486,20 @@ only, ...) and its quality levels to the panel.
   an edit is still spreading
 - Sky and atmosphere, fog: the sky of M19 worked out from the air instead of
   painted, driven by the same values of the game
+- Stars behind the air, which hides them by day and shows them at night and on the
+  way up. They turn with the sky as the game says, and are what a black hole bends
+- Bloom: what is brighter than white (HDR color) spills light around it, as in a
+  camera: the sun, the ring of a black hole, lava
+- A realistic black hole, light years away, after the sky and the stars. The one
+  of the sandbox is called Rêverie. An accretion disc turns around it, and the
+  path of the light is followed near it, so that the far side of the disc shows
+  over and under the hole. Only the stars and the disc bend: clouds pass in front
+  of it, straight, and by day the lit air in front gives its dark the color of the
+  sky, as with the Moon. New settings of the game: the disc's tilt, size,
+  brightness and speed. The painted one of M19, which bends the sky and the clouds
+  around it, stays as a style that a game can choose. *You see:* Rêverie over the
+  hills at dusk, pale as the sky, then black among bent stars at night, with its
+  disc arching over it
 - World as a GPU voxel structure. Its planner weighs NAADF ([Ulschmid et al.,
   2026](https://www.cg.tuwien.ac.at/research/publications/2026/ulschmid-2026-naadf/ulschmid-2026-naadf-paper.pdf)):
   three layers of cells, each empty one knowing how far a ray can jump. Its
