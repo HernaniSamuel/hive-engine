@@ -1,0 +1,236 @@
+# Plan: M19 Sky
+
+Status: Approved
+ADRs: 0048
+Implementer model: sonnet
+Base: f2e1be8
+Goal: a sky behind the world, with a gradient, clouds moved by the wind and a sun or a black hole,
+whose values the game chooses while it runs.
+
+You see:
+Open the sandbox, on desktop or in a browser: a blue sky, clouds that drift, and a black hole with a
+bright ring, the sky and the clouds bent around it. In the panel, unfold `sky`: every value is a
+slider. `body hole` and `body bend` at 0 make it a sun; `body heading` and `body elevation` move it,
+and the light on the blocks turns with it; fly up through the clouds. The hole is ahead and up when the
+player lands (the landing levels the view), so the light now comes from in front: the sides of the
+blocks that face the start are in shade, which is new. `sky.amount` at 0 gives the old
+background back. Agents check the new scene `sky`, alone, `--hosted` and with
+`--set sky.body_hole=0,sky.body_bend=0`, and that `terrain` and `editing` look as before.
+
+Done when:
+- A test: with `SkyAmount` 0 the picture is, byte for byte, the one of a scene without a sky.
+- The scenes that exist today keep their flat background: `terrain`, `editing`, `chunk` and
+  `mountains` differ from those of f2e1be8 by at most 1 of 255 in a channel (the light's direction is
+  now a uniform), compared pixel by pixel with a throwaway script, its result in the commit body
+  of step 1. No existing reference image changes.
+- A module that asks for no sky setting runs unchanged, and `wire::ABI` is still 1.
+- `--benchmark`, medians of three runs taken in turns with f2e1be8, on the development machine
+  (RTX 3060, 1920×1080): `gpu.scene` without a sky within the runs' own spread. With
+  `--set sky.amount=1` it is reported, on desktop and on the page (`scripts/web-benchmark.mjs`).
+- The worst case, which the flight, looking down, does not show: a sky that fills 1920×1080, with
+  clouds and a black hole of 10 degrees and bend 2 in the middle, takes at most 0.5 ms of `gpu.scene`
+  over an empty scene on the same machine. An ignored test of `hive-render` prints it (step 3).
+- `ui` with `--benchmark --panel` at most 15 % over f2e1be8, the group `sky` folded.
+- The quality gate passes, and the owner has accepted `tests/golden/sky.png`.
+- Manual: the owner does what "You see" says on desktop and in a browser.
+
+Out of scope:
+- Scattering in the air, fog, darkness on the way up, stars, clouds with volume or shadows, the
+  light's color and strength, brightness beyond white (phase 3).
+- Weather that differs from place to place: a request with a place (phase 3, ADR 0048).
+- A cycle of day and night in the sandbox: no milestone; a game can already move the body.
+- The floating tips of far mountains (issue #27): fog, phase 3.
+- Quality levels for the sky: `sky.amount` at 0 turns it off, and one shader is all there is.
+
+Defaults taken without asking:
+- The sky is part of the scene pass, not a pass of its own, which would have to keep the depth buffer
+  between passes. Its cost is the difference in `gpu.scene` with and without it.
+- Every world of the sandbox has the sky in the window, and the turning hue is seen only at
+  `sky.amount` 0. Screenshots, the benchmark and a recording in progress (red) stay flat.
+- The group `sky` starts folded, unlike the others: 21 rows would push the rest off the screen and
+  cost every run of the panel.
+- Below the horizon the sky has the horizon's color.
+- Clouds pass in front of a sun, and behind a black hole's disc and ring.
+- Changing `cloud size` scales the pattern about the world's origin, so far from it the clouds rush by
+  while the slider moves. The alternative, scaling about the camera, would give the same place other
+  clouds depending on the way there.
+- No open issue is worth solving first.
+
+## Design
+
+Layers 3 (`hive-render`), 4 (`hive`), 5 and 6 (sandbox), and `hive-api`. No new dependency. Native and
+web run the same code. Contract 6 gains settings; contract 4 gains the group `sky`.
+
+**The renderer** (new `sky.rs`, `sky.wgsl`; `scene.rs`, `frame.rs`). `Scene` gains two fields, plain
+data, so that several views or worlds can each have their own:
+
+```rust
+pub sky: Option<SceneSky>,   // None: the clear color, and no draw
+pub light: SceneLight,       // Default: today's fixed sun, strength 1
+
+pub struct SceneLight { pub direction: [f32; 3], pub strength: f32 }  // towards the light, unit; 0..=1
+pub struct SceneSky {
+    pub amount: f32,                                  // 0..=1 over `Scene::clear`
+    pub horizon: [f32; 3], pub zenith: [f32; 3],      // linear
+    pub clouds: SceneClouds, pub body: SceneBody,
+}
+pub struct SceneClouds { pub cover: f32, pub height: f32, pub size: f32,
+                         pub brightness: f32,         // linear; the setting is sRGB
+                         pub drift: [f64; 2] }        // cells (blocks / size), along x and z
+pub struct SceneBody { pub direction: [f32; 3], pub radius: f32,   // radians; 0: no body
+                       pub color: [f32; 3], pub hole: f32, pub bend: f32 }
+```
+
+One triangle over the whole target at depth 0 (infinity, reverse-Z), test `GreaterEqual`, no depth
+write, drawn right after the fill of the cubes and the meshes, so that it costs only the pixels no
+block covers and the x-ray, boxes, borders and crosshair stay over it. It has a uniform of its own:
+the camera's axes, scaled by the field of view and the aspect (sanitised as `view_projection` does, by
+one shared function), the size of a pixel, and the sky. `sky` joins `SHADER_FILES` and hot reload.
+`Scene` is public, so the new types say in their docs what a bad value gives, as `SceneCamera` does:
+a sky with a number that is not finite is `None`, such a light is the default one, others are
+clamped to the ranges below, and a
+direction is normalized, straight up if it is shorter than 1e-3.
+
+The fragment shader, for a pixel's unit direction `d`. It was tried in a prototype on the CPU, whose
+picture held up; the constants are starting points, tuned by eye and kept in the shader:
+
+1. *Bend.* `t` is the angle from `d` to the body, `e = bend * radius`. The direction the light came
+   from is at the angle `t - min(e² / t, π) * fade` from the body, in the same plane, where `fade`
+   falls from 1 at `min(4 e, 2)` to 0 at `min(8 e, 3)` radians, before the point opposite the body.
+   This is the lens equation of a point mass. `d` becomes it. With `e` 0, or `t` under 1e-4, where
+   there is no plane, `d` stays.
+2. *Gradient.* From the horizon's color to the zenith's by `1 - (1 - max(d.y, 0))³`.
+3. *Sun*, by `t`, all times `1 - hole`. A disc of `radius`, its edge one pixel soft, of `color`, and
+   outside it a glow added, `0.5 * color * exp(-(t - radius) / (0.8 radius))`. With `radius` 0 this
+   and part 5 draw nothing.
+4. *Clouds.* The point where the ray meets the plane at `height`, if it does (from below or above),
+   over `size`, less the drift, gives cells. Five octaves of value noise, each half the size and the
+   weight of the one before, hashed with `u32` arithmetic, never `sin`, so that every GPU agrees. An
+   octave fades to its mean as a pixel's footprint on the plane, times the bend's stretching
+   `1 + e²/t²` (1 where part 1 leaves `d` alone), grows from a quarter to a whole cell of it: no shimmer
+   at the horizon or the ring.
+   Where the noise, 0..=1, passes a threshold of `0.75 - 0.62 cover` over a width of 0.12 there is
+   cloud, a grey of `brightness` mixed over what is behind by up to 0.95; `cover` 0 is
+   no cloud at all and 1 no gap. Clouds fade with the distance by
+   `exp(-1 / (15 |d.y|))`, and within a quarter of `size` of the layer's height, where the plane is
+   seen edge-on.
+5. *Hole*, by `t`, all times `hole`. The same disc in black over everything, and a ring added,
+   `1.3 * color * exp(-((t - 1.15 radius) / (0.12 radius))²)`.
+6. `mix(clear, sky, amount)`.
+
+The cells' origin (the camera's x and z over `size`, less the drift) is reduced modulo 256, the
+noise's period, in `f64` on the CPU, so that clouds do not lose detail far from the origin or after
+hours.
+
+*Light.* `CameraUniform` grows from 80 to 96 bytes with a `vec4`: the direction and the strength, which
+multiplies `DIFFUSE`. `SUN_DIRECTION` leaves `cube.wgsl` and `mesh.wgsl` and becomes the default of
+`SceneLight`; `lines.wgsl` goes on reading only the matrix.
+
+**The Game API** (`hive-api/src/setting.rs`). 21 variants at the end of `Setting`. Colors are sRGB
+channels in 0..=1:
+
+| Setting | Label in `sky` | Range | Default |
+|---|---|---|---|
+| `SkyAmount` | amount | 0..=1 | 0 |
+| `HorizonRed`, `Green`, `Blue` | horizon red, ... | 0..=1 | 0.72, 0.84, 0.95 |
+| `ZenithRed`, `Green`, `Blue` | zenith red, ... | 0..=1 | 0.16, 0.36, 0.72 |
+| `CloudCover` | cloud cover | 0..=1 | 0.4 |
+| `CloudHeight` | cloud height (m) | 0..=4096 | 800 |
+| `CloudSize` | cloud size (m) | 50..=2000 | 400 |
+| `CloudBrightness` | cloud brightness | 0..=1 | 0.95 |
+| `WindX`, `WindZ` | wind x (m/s), wind z (m/s) | -100..=100 | 0 |
+| `BodyHeading` | body heading (deg) | -180..=180 | -149.04 |
+| `BodyElevation` | body elevation (deg) | -180..=180 | 59.75 |
+| `BodySize` | body size (deg) | 0..=30 | 2 |
+| `BodyRed`, `Green`, `Blue` | body red, ... | 0..=1 | 1, 0.85, 0.6 |
+| `BodyHole` | body hole | 0..=1 | 0 |
+| `BodyBend` | body bend | 0..=4 | 0 |
+
+`CloudHeight` is an altitude of the world, and `BodySize` the disc's radius as an angle. The heading is
+that of the sandbox's yaw: 0 is −Z and positive turns left. The elevation goes all the way round, past
+the zenith and down the other side, so that an orbit is one growing number and never flips the heading;
+the game wraps it, since a value out of range is clamped. The two defaults are the fixed light's
+direction, (0.3, 1, 0.5), so that a game that asks only for `SkyAmount` keeps its light.
+
+**The client** (`hive`, new `client/sky.rs`; `tuning.rs`, `settings.rs`, `scene.rs`).
+
+- `SettingRequests` keeps the values of the tick before beside the latest: `reset` moves them.
+  `Tuning::follow` also takes `alpha`, and gives the settings of the sky the value between the two,
+  the angles by the short way round. What the player holds is laid over that and does not glide. The
+  panel then shows the glided value as the game's.
+- `SkySettings`, a settings struct like `ChunkSettings`, has the 21 sliders and joins every list of
+  groups: the window's, the screenshot's and `Tuning::default`'s. It says what `SceneSky` and
+  `SceneLight` are: colors to linear, angles to a direction. At `amount` 0 the sky is `None`. A
+  picture taken with `alpha` 0, as a screenshot is, shows the sky of the tick before the last, as it
+  does positions, so after one tick there is none yet.
+- The light's direction goes from the fixed one to the body's by `amount`, normalized (the fixed one
+  where the sum is shorter than 1e-3), and its strength is 1 for a body higher than 0.1 (the sine of its
+  elevation), 0 for one lower than -0.1 and smooth between, mixed with 1 by `amount` too.
+- `CloudDrift`, once a frame, adds the wind of that frame (glided or held) over `cloud size`, times the
+  simulation's time since the last call, `(tick + alpha) / rate` in `f64`. Cells, not blocks, so that
+  a change of size does not multiply hours of drift. The winds of the other ticks of a long frame are
+  not seen (ADR 0048). While no tick runs (hidden, asleep, or a module at fault) the clouds stand
+  still; the sandbox's P only stops its hue. A screenshot calls it once, after its ticks.
+- `scene_of` takes the two. The panel folds a group at the start if it is `sky`.
+
+**The sandbox** (`sandbox-game/src/sky.rs`). In the window's opening, and in a new opening `sky`, it
+asks on every tick, in one `set_settings`, for `SkyAmount` 1, a wind of (8, 3) m/s and a black hole:
+heading 25, elevation 28, size 4, hole 1, bend 2. Everything else is the engine's default. While R
+records it asks for nothing. The scene `sky` is the terrain from (0, 140, 200), yaw 25 degrees and pitch
+0.2 rad: the body in the upper half and the hills at the bottom. 1280×720, borders off.
+
+## 1. feat(render): take the light's direction from the scene
+- Status: todo
+- Changes: `hive-render` (`scene.rs`, `cube.rs`, `cube.wgsl`, `mesh.wgsl`, `frame.rs`), `hive`
+  (`client/scene.rs` gives the default), ARCHITECTURE.md (the uniform, the scene pass).
+- Tests: a cube and a mesh lit from another direction have the shades computed for it, the same in
+  both; strength 0 leaves the ambient light on every face; a light
+  that is not finite is the default one; with the default the existing reference
+  images pass unchanged.
+
+## 2. feat(render): paint a sky with a sun or a black hole
+- Status: todo
+- Changes: `hive-render` (`sky.rs`, `sky.wgsl`, `scene.rs`, `frame.rs`, `shaders.rs`, `renderer.rs`,
+  `offscreen.rs`, `lib.rs`), `hive` (`client/scene.rs` gives `None`), ARCHITECTURE.md (the passes, the
+  list of shaders). All parts of the shader but 4.
+- Tests: `None` and `amount` 0 give the same bytes; a cube's pixels do not change when a sky is put
+  behind it, and the crosshair and the borders stay over it; looking up gives the zenith's color and
+  level the horizon's; the disc is `color` for a sun and black for a hole, where the camera's matrix
+  puts the body, for three cameras, one rolled; with `bend` 0 the pixels past the glow are those with
+  no body; the pixels at the body's middle and opposite it, and a sky with radius 0 and bend 4, are
+  finite and near their neighbours; each bad value gives what its docs say; a broken camera gives a
+  picture; a reload of `sky` swaps or is refused.
+
+## 3. feat(render): draw clouds in the sky
+- Status: todo
+- Changes: `hive-render` (`sky.rs`, `sky.wgsl`), ARCHITECTURE.md. New `tests/golden/sky.png`, 320×180,
+  gradient, clouds and a black hole (38 KB in the prototype; the limit is 50). The gate fails until the
+  owner accepts it, so the step stops there for them.
+- Tests: the reference image; with `cover` 0 the bytes are the same whatever the clouds' size,
+  brightness and drift, and with 1 there is no gap overhead; a drift of 256 cells gives the same
+  picture, and moving the camera by a vector the same as drifting by its opposite over `size`; a cloud
+  covers a sun and not a hole, and the middle of a sun under clouds is finite; from above the layer
+  the clouds are below the horizon and none
+  above; the reduced origin (a pure function) is right 2^40 blocks from the origin.
+  The ignored test of "Done when", which prints the time of the worst case.
+
+## 4. feat(hive): let games ask for the sky
+- Status: todo
+- Changes: `hive-api` (`setting.rs`), `hive` (`settings.rs`, `world.rs`, `client/sky.rs`,
+  `client/tuning.rs`, `client/scene.rs`, `client/app.rs`, `client/screenshot.rs`,
+  `client/panel/settings.rs`), ARCHITECTURE.md (contract 6, the settings a game asked for, the panel's
+  groups), README (the names for `--set`).
+- Tests: the first seven settings keep their numbers on the wire; a value glides between two ticks, an
+  angle from 170 to -170 passes 180, `EchoLevel` does not glide, a held value stands still; the
+  default heading and elevation give the fixed light's direction within 1e-3, and `amount` 0 exactly
+  it; the light's strength above, at and below the horizon; a constant wind drifts the same in one
+  frame or in ten, a drift stands while no tick runs and does not jump when the size changes; the list of
+  every value's name; a screenshot, after two ticks or more, of a game that asks for a sky differs from
+  one that does not, linked and hosted alike.
+
+## 5. feat(sandbox): a blue sky with a black hole
+- Status: todo
+- Changes: `sandbox-game` (`sky.rs`, `lib.rs`), `sandbox` (`desktop.rs`: the scene `sky`), README,
+  CLAUDE.md (the list of scenes). The commit body has the numbers of "Done when".
+- Tests: the window's opening asks for the sky in every world and the other openings but `sky` ask for
+  none; nothing is asked for while recording; the scene `sky` is the same linked and hosted.
