@@ -80,10 +80,13 @@ uses them does not apply.
   scene `panel` with the panel's group `game` and a failed build of the game's
   module), `blast` (the view of `terrain` after a crater and a
   ball of brick were ordered before the terrain had loaded), `rooms` (the brick room of the world of two rooms
-  from inside, with the panel, at the size of `panel`, borders off) and `sky`
+  from inside, with the panel, at the size of `panel`, borders off), `sky`
   (the terrain under the window's sky, turned to its black hole, borders off;
-  the other scenes have a flat background). Every scene
-  has the crosshair and the cube of the chosen block.
+  the other scenes have a flat background), `biomes` (the world of biomes
+  from its start view, where mountains with snow, tundra, desert and plains
+  meet, borders off) and `biome-map` (the same with the panel, at the size of
+  `panel`, the map of the chunks folded and that of the biomes under it). Every
+  scene has the crosshair and the cube of the chosen block.
   `--hosted` after the scene plays the game as a WebAssembly module and writes
   `target/screenshots/<scene>-hosted.png`. `--set <name=value,...>`, in any
   place, sets values first (README) and writes `<scene>-changed.png`

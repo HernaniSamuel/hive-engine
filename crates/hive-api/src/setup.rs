@@ -1,18 +1,22 @@
 //! What a game declares before its first tick: its actions, parameters,
-//! textures, blocks and sounds.
+//! textures, blocks, sounds and biomes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::RangeInclusive;
 
 use crate::{
-    ActionId, BlockId, BlockTextures, Button, Color, MAX_ACTIONS, MAX_PARAMS, MAX_SOUNDS, ParamDef,
-    ParamId, SoundDef, SoundId, TextureId, TickRate,
+    ActionId, BiomeDef, BlockId, BlockTextures, Button, Color, MAX_ACTIONS, MAX_PARAMS, MAX_SOUNDS,
+    ParamDef, ParamId, SoundDef, SoundId, TextureId, TickRate,
 };
 
 /// The most textures a game declares: the layers of one texture array (ADR
 /// 0016).
 const MAX_TEXTURES: usize = 256;
+
+/// The most biomes a game declares: the engine keeps the biome of a column in
+/// a byte (ADR 0049).
+const MAX_BIOMES: usize = 256;
 
 /// An action as declared: its name and the button it is bound to by default.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,11 +95,11 @@ pub enum SetupError {
     /// `[a-z0-9_]`.
     InvalidName(String),
     /// A declaration of this kind has the name already: actions and parameters
-    /// share one namespace; blocks, textures and sounds each have their own
-    /// (ADR 0012, 0027).
+    /// share one namespace; blocks, textures, sounds and biomes each have their
+    /// own (ADR 0012, 0027, 0049).
     DuplicateName(String),
-    /// The name of a block, a texture or a sound is in the `hive` namespace,
-    /// which is the engine's.
+    /// The name of a block, a texture, a sound or a biome is in the `hive`
+    /// namespace, which is the engine's.
     ReservedNamespace(String),
     /// The default button is already the default of another action.
     DuplicateButton(Button),
@@ -115,6 +119,11 @@ pub enum SetupError {
     /// The block with this name has a face with a texture that was not
     /// declared.
     UnknownTexture(String),
+    /// More than 256 biomes.
+    TooManyBiomes,
+    /// The biome with this name names a block that is neither `hive:air` nor
+    /// one declared before it.
+    UnknownBlock(String),
 }
 
 impl fmt::Display for SetupError {
@@ -129,7 +138,7 @@ impl fmt::Display for SetupError {
                 write!(
                     f,
                     "{name:?} is declared twice (actions and parameters share names, \
-                     blocks, textures and sounds each have their own)"
+                     blocks, textures, sounds and biomes each have their own)"
                 )
             }
             Self::ReservedNamespace(name) => {
@@ -163,6 +172,12 @@ impl fmt::Display for SetupError {
             }
             Self::UnknownTexture(name) => {
                 write!(f, "block {name:?} names a texture that was not declared")
+            }
+            Self::TooManyBiomes => {
+                write!(f, "more than {MAX_BIOMES} biomes declared")
+            }
+            Self::UnknownBlock(name) => {
+                write!(f, "biome {name:?} names a block that was not declared")
             }
         }
     }
@@ -198,11 +213,13 @@ pub struct Declarations {
     pub blocks: Vec<BlockDef>,
     /// The sounds, by [`SoundId`].
     pub sounds: Vec<SoundDef>,
+    /// The biomes, in declaration order; the engine orders them by name.
+    pub biomes: Vec<BiomeDef>,
 }
 
 /// The engine's side of [`Game::init`](crate::Game::init): where a game
-/// declares its actions, parameters, textures, blocks and sounds and learns
-/// the tick rate.
+/// declares its actions, parameters, textures, blocks, sounds and biomes and
+/// learns the tick rate.
 ///
 /// A block or a texture with one of the [`KnownNames`] it was made with gets the
 /// id of that name; each other takes the next id after all of them, in
@@ -226,6 +243,9 @@ pub struct Setup {
     next_texture: usize,
     /// The texture ids given in this setup, which alone a block may name.
     texture_ids: BTreeSet<usize>,
+    /// The block ids given in this setup, which alone a biome may name, with
+    /// `hive:air`.
+    block_ids: BTreeSet<usize>,
 }
 
 impl Setup {
@@ -258,6 +278,7 @@ impl Setup {
             next_block: known.blocks.len() + 1,
             next_texture: known.textures.len(),
             texture_ids: BTreeSet::new(),
+            block_ids: BTreeSet::new(),
         }
     }
 
@@ -454,8 +475,44 @@ impl Setup {
             self.next_block += 1;
         }
         self.block_names.insert(name.to_owned());
+        self.block_ids.insert(usize::from(id));
         self.declared.blocks.push(def.clone());
         Ok(BlockId::new(id))
+    }
+
+    /// Declares a biome (ADR 0049), which every world whose terrain asks for
+    /// [`Land::Biomes`](crate::Land::Biomes) is made of.
+    ///
+    /// No handle comes back: a biome is named. Biomes have their own names:
+    /// one may share its name with anything of another kind. The order they
+    /// are declared in changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`SetupError::InvalidName`] if the name is malformed,
+    /// [`SetupError::ReservedNamespace`] if it is in the `hive` namespace,
+    /// [`SetupError::DuplicateName`] if a biome has it already,
+    /// [`SetupError::TooManyBiomes`] past 256 biomes,
+    /// [`SetupError::UnknownBlock`] if the land or the high ground names a
+    /// block that is neither `hive:air` nor one declared here already. They are
+    /// checked in that order.
+    pub fn biome(&mut self, def: BiomeDef) -> Result<(), SetupError> {
+        let name = def.name.as_str();
+        check_name(name)?;
+        if self.declared.biomes.iter().any(|biome| biome.name == name) {
+            return Err(SetupError::DuplicateName(name.to_owned()));
+        }
+        if self.declared.biomes.len() >= MAX_BIOMES {
+            return Err(SetupError::TooManyBiomes);
+        }
+        let known = |id: BlockId| id == BlockId::AIR || self.block_ids.contains(&id.index());
+        let land = [def.land.surface, def.land.soil, def.land.rock];
+        let high = def.high.iter().flat_map(|high| [high.surface, high.soil]);
+        if !land.into_iter().chain(high).all(known) {
+            return Err(SetupError::UnknownBlock(name.to_owned()));
+        }
+        self.declared.biomes.push(def);
+        Ok(())
     }
 
     /// Whether an action or a parameter already has `name`.
@@ -495,9 +552,125 @@ fn check_name(name: &str) -> Result<(), SetupError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Climate, HighGround, TerrainDef};
 
     fn setup() -> Setup {
         Setup::new(TickRate::DEFAULT)
+    }
+
+    /// A biome all of `block`.
+    fn biome(name: &str, block: BlockId) -> BiomeDef {
+        BiomeDef {
+            name: name.to_owned(),
+            color: Color::default(),
+            climate: Climate {
+                temperature: 0.5,
+                humidity: 0.5,
+            },
+            land: TerrainDef {
+                base_height: 1.0,
+                amplitude: 0.0,
+                wavelength: 64.0,
+                octaves: 1,
+                roughness: 0.5,
+                soil_depth: 1,
+                surface: block,
+                soil: block,
+                rock: block,
+            },
+            high: None,
+        }
+    }
+
+    #[test]
+    fn biomes_are_declared_in_any_order_with_air_or_declared_blocks() {
+        let mut s = setup();
+        let stone = s.block(&BlockDef::new("game:stone")).unwrap();
+        s.block(&BlockDef::new("game:air")).unwrap();
+        s.biome(biome("game:b", stone)).unwrap();
+        // Air, and a name that is also a block's.
+        s.biome(biome("game:stone", BlockId::AIR)).unwrap();
+        let names: Vec<_> = s
+            .into_declarations()
+            .biomes
+            .into_iter()
+            .map(|biome| biome.name)
+            .collect();
+        assert_eq!(names, ["game:b", "game:stone"]);
+    }
+
+    #[test]
+    fn a_biome_with_a_bad_name_is_refused() {
+        let mut s = setup();
+        for name in ["plains", "game:", "Game:plains", "a:b:c"] {
+            assert_eq!(
+                s.biome(biome(name, BlockId::AIR)),
+                Err(SetupError::InvalidName(name.to_owned())),
+                "{name:?}"
+            );
+        }
+        assert_eq!(
+            s.biome(biome("hive:plains", BlockId::AIR)),
+            Err(SetupError::ReservedNamespace("hive:plains".to_owned()))
+        );
+        s.biome(biome("game:plains", BlockId::AIR)).unwrap();
+        assert_eq!(
+            s.biome(biome("game:plains", BlockId::AIR)),
+            Err(SetupError::DuplicateName("game:plains".to_owned()))
+        );
+        assert_eq!(s.into_declarations().biomes.len(), 1);
+    }
+
+    #[test]
+    fn a_biome_naming_a_block_not_declared_is_refused() {
+        let mut s = setup();
+        let stone = s.block(&BlockDef::new("game:stone")).unwrap();
+        let other = BlockId::new(7);
+        let unknown = Err(SetupError::UnknownBlock("game:a".to_owned()));
+        for field in 0..5 {
+            let mut def = biome("game:a", stone);
+            let mut high = HighGround {
+                from: 9.0,
+                surface: stone,
+                soil: stone,
+            };
+            let land = &mut def.land;
+            *[
+                &mut land.surface,
+                &mut land.soil,
+                &mut land.rock,
+                &mut high.surface,
+                &mut high.soil,
+            ][field] = other;
+            def.high = Some(high);
+            assert_eq!(s.biome(def), unknown, "{field}");
+        }
+        assert!(s.into_declarations().biomes.is_empty());
+    }
+
+    #[test]
+    fn the_257th_biome_is_refused_after_its_name_and_before_its_blocks() {
+        let mut s = setup();
+        for i in 0..256 {
+            s.biome(biome(&format!("t:b{i}"), BlockId::AIR)).unwrap();
+        }
+        assert_eq!(
+            s.biome(biome("t:last", BlockId::new(9))),
+            Err(SetupError::TooManyBiomes)
+        );
+        assert_eq!(
+            s.biome(biome("t:b0", BlockId::AIR)),
+            Err(SetupError::DuplicateName("t:b0".to_owned()))
+        );
+        assert_eq!(
+            s.biome(biome("bad", BlockId::AIR)),
+            Err(SetupError::InvalidName("bad".to_owned()))
+        );
+        assert!(
+            SetupError::TooManyBiomes.to_string().contains("256"),
+            "{}",
+            SetupError::TooManyBiomes
+        );
     }
 
     #[test]

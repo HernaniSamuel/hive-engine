@@ -31,7 +31,8 @@ const AHEAD: f32 = 64.0;
 /// between orders.
 ///
 /// The ball's middle is at the height of the middle of the hills, whatever the
-/// camera's.
+/// camera's, over the biomes too, where the upper parts of mountains stay above
+/// the hole.
 pub(super) fn due(moving: u64, hz: u32, camera: Vec3, yaw: f32) -> Option<Fill> {
     let period = u64::from(PERIOD_SECONDS * hz);
     if moving == 0 || !moving.is_multiple_of(period) {

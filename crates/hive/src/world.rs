@@ -10,18 +10,18 @@ use std::time::Duration;
 
 use glam::Vec3;
 use hive_api::{
-    BlockId, BoxMove, EditError, Fill, FillError, Host, MoveStart, Moved, PlayError, Ray, RayHit,
-    Setting, SettingError, SoundPlay, StreamArea, StreamError, WorldGenDef, WorldPos,
+    BiomeDef, BlockId, BoxMove, EditError, Fill, FillError, Host, MoveStart, Moved, PlayError, Ray,
+    RayHit, Setting, SettingError, SoundPlay, StreamArea, StreamError, WorldGenDef, WorldPos,
 };
 use hive_jobs::Jobs;
 use hive_persistence::{Save, SaveFile, TerrainId};
 use hive_world::{BlockRegistry, ChunkPos, WorldError};
 use hive_worldgen::GENERATOR_VERSION;
 
-use crate::convert;
+use crate::convert::{self, WorldBiomes};
 use crate::settings::SettingRequests;
 use crate::sound::SoundRequests;
-use crate::streaming::{ChangeLog, ChunkStatus, Slice, Streaming};
+use crate::streaming::{ChangeLog, ChunkStatus, Slice, Streaming, TerrainInView};
 
 /// A box [`World::move_box`] moved in the latest tick, for the debug view of
 /// collision boxes (ADR 0026).
@@ -67,6 +67,9 @@ pub struct WorldState {
     /// How many times a reload replaced the registry, so that whoever built
     /// something from it knows to look again.
     registry_number: u64,
+    /// The biomes the game declared, if any, which a request for a land of
+    /// biomes takes (ADR 0049).
+    biomes: Option<WorldBiomes>,
 }
 
 impl WorldState {
@@ -85,22 +88,40 @@ impl WorldState {
             settings: SettingRequests::default(),
             batch: Vec::new(),
             registry_number: 0,
+            biomes: None,
         }
     }
 
     /// Replaces the registry with `registry`, which has every block of the
     /// current one under the same ids, for a game that declares `sounds` sounds
-    /// (ADR 0036). Chunks, edits and the stream stay; the sounds asked for and
-    /// not taken are dropped.
+    /// and `biomes` (ADR 0036, 0049). Chunks, edits and the stream stay, and
+    /// the next request with biomes that changed regenerates; the sounds asked
+    /// for and not taken are dropped.
     ///
     /// # Panics
     ///
-    /// As [`hive_world::World::replace_registry`].
-    pub(crate) fn reload(&mut self, registry: BlockRegistry, sounds: usize) {
+    /// As [`hive_world::World::replace_registry`], and as
+    /// [`with_biomes`](Self::with_biomes).
+    pub(crate) fn reload(&mut self, registry: BlockRegistry, sounds: usize, biomes: &[BiomeDef]) {
         self.streaming.set_registry(Arc::new(registry.clone()));
         self.inner.replace_registry(registry);
         self.sounds = SoundRequests::new(sounds);
         self.registry_number += 1;
+        self.set_biomes(biomes);
+    }
+
+    /// Takes the biomes `declared`, warning of two of one climate.
+    fn set_biomes(&mut self, declared: &[BiomeDef]) {
+        self.biomes = convert::engine_biomes(self.inner.registry(), declared);
+        #[cfg(feature = "client")]
+        if let Some(world) = &self.biomes {
+            for (biome, first) in convert::equal_climates(&world.biomes) {
+                log::warn!(
+                    "the biomes {first:?} and {biome:?} have the same climate: \
+                     both shape the height, but only {first:?} gives its blocks"
+                );
+            }
+        }
     }
 
     /// A number that grows each time the registry is replaced.
@@ -126,6 +147,25 @@ impl WorldState {
     pub(crate) fn with_sounds(mut self, declared: usize) -> Self {
         self.sounds = SoundRequests::new(declared);
         self
+    }
+
+    /// The same world for a game that declared `declared` biomes; without
+    /// this, none.
+    ///
+    /// # Panics
+    ///
+    /// As [`convert::engine_biomes`], for a list not checked against these
+    /// blocks.
+    pub(crate) fn with_biomes(mut self, declared: &[BiomeDef]) -> Self {
+        self.set_biomes(declared);
+        self
+    }
+
+    /// The biomes the game declared, which the map of the biomes colors.
+    // Only the client (feature `client`) reads it outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn biomes(&self) -> Option<&WorldBiomes> {
+        self.biomes.as_ref()
     }
 
     /// The value of `setting` asked for in the latest tick, clamped to its
@@ -278,6 +318,13 @@ impl WorldState {
         self.streaming.center()
     }
 
+    /// What the stream is generating, as [`Streaming::terrain_in_view`].
+    // Only the client (feature `client`) reads it outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn terrain_in_view(&self) -> Option<TerrainInView<'_>> {
+        self.streaming.terrain_in_view()
+    }
+
     /// Whether the chunk at `pos` is loaded, as [`is_loaded`](Self::is_loaded).
     // Only the client (feature `client`) reads it outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
@@ -354,8 +401,7 @@ impl WorldState {
         def: &WorldGenDef,
         area: &StreamArea,
     ) -> Result<(), StreamError> {
-        let def = convert::engine_world_gen(self.inner.registry(), def)
-            .map_err(StreamError::UnknownBlock)?;
+        let def = convert::engine_world_gen(self.inner.registry(), self.biomes.as_ref(), def)?;
         self.streaming
             .request(&mut self.inner, &mut self.save, &def, area)
     }
@@ -521,7 +567,7 @@ impl Host for WorldState {
 mod tests {
     use super::*;
     use crate::convert::{api_block, engine_pos};
-    use crate::{Over, Shape, SoundId, TerrainDef, World};
+    use crate::{Land, Over, Shape, SoundId, TerrainDef, World};
     use hive_api::MAX_FILL_RADIUS;
     use hive_world::{BlockProperties, RegistryBuilder};
 
@@ -559,7 +605,7 @@ mod tests {
     fn flat(stone: BlockId) -> WorldGenDef {
         WorldGenDef {
             seed: 1,
-            terrain: TerrainDef {
+            land: Land::Hills(TerrainDef {
                 base_height: 16.0,
                 amplitude: 0.0,
                 wavelength: 64.0,
@@ -569,7 +615,7 @@ mod tests {
                 surface: stone,
                 soil: stone,
                 rock: stone,
-            },
+            }),
         }
     }
 
@@ -693,7 +739,7 @@ mod tests {
         state.play_sound(&play(0)).expect("declared");
         let registry = state.inner().registry().clone();
 
-        state.reload(registry, 2);
+        state.reload(registry, 2, &[]);
         state.play_sound(&play(1)).expect("declared now");
         let mut taken = Vec::new();
         state.take_sounds(&mut taken);
@@ -717,7 +763,9 @@ mod tests {
             assert_eq!(api.set_blocks(&[(at, stone), (at, made_up)]), refused);
             for field in 0..3 {
                 let mut def = flat(stone);
-                let terrain = &mut def.terrain;
+                let Land::Hills(terrain) = &mut def.land else {
+                    panic!("hills");
+                };
                 *[&mut terrain.surface, &mut terrain.soil, &mut terrain.rock][field] = made_up;
                 assert_eq!(
                     api.stream(&def, &area),

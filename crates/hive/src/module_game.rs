@@ -224,6 +224,9 @@ fn redeclare(
     for sound in &declared.sounds {
         setup.sound(sound)?;
     }
+    for biome in &declared.biomes {
+        setup.biome(biome.clone())?;
+    }
     Ok(setup.into_declarations())
 }
 

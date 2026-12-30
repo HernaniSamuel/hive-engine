@@ -339,8 +339,8 @@ mod tests {
     use crate::Setting;
     use crate::streaming::terrain_record;
     use crate::{
-        BlockDef, BlockId, Fill, Frame, Over, PresentInput, RestoreError, Setup, SetupError, Shape,
-        StreamArea, TerrainDef, TickInput, World, WorldGenDef, WorldPos,
+        BlockDef, BlockId, Fill, Frame, Land, Over, PresentInput, RestoreError, Setup, SetupError,
+        Shape, StreamArea, TerrainDef, TickInput, World, WorldGenDef, WorldPos,
     };
 
     /// What the fake storage was asked to do, and what it answers.
@@ -614,7 +614,7 @@ mod tests {
     fn solid(seed: u64, block: BlockId) -> WorldGenDef {
         WorldGenDef {
             seed,
-            terrain: TerrainDef {
+            land: Land::Hills(TerrainDef {
                 base_height: 0.0,
                 amplitude: 0.0,
                 wavelength: 64.0,
@@ -624,7 +624,7 @@ mod tests {
                 surface: block,
                 soil: block,
                 rock: block,
-            },
+            }),
         }
     }
 
@@ -735,7 +735,7 @@ mod tests {
         let old = save.terrain(TerrainRecord {
             generator: GENERATOR_VERSION + 1,
             ..terrain_record(
-                &crate::convert::engine_world_gen(registry, &solid(1, stone)).unwrap(),
+                &crate::convert::engine_world_gen(registry, None, &solid(1, stone)).unwrap(),
                 registry,
             )
         });

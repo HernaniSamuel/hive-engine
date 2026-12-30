@@ -323,6 +323,71 @@ fn held_buttons_and_waiting_sounds_are_forgotten() {
     assert_eq!(runner.tick(), Tick(8));
 }
 
+/// Reloads `runner` with biomes and no more writes, then ticks and loads.
+fn reload_biomes(runner: &mut Runner<ModuleGame>, extra: &[(&'static str, &'static str)]) {
+    let mut pairs = vec![
+        ("terrain", "fixture:stone"),
+        ("land", "biomes"),
+        ("calls", "0"),
+    ];
+    pairs.extend_from_slice(extra);
+    assert_eq!(reload(runner, &pairs), Ok(()));
+    runner.step();
+    runner.finish_loading();
+    assert_eq!(runner.fault(), None);
+}
+
+#[test]
+fn a_reload_regenerates_only_for_biomes_that_changed() {
+    const SAME: (&str, &str) = ("biomes", "fixture:low=-4,fixture:high=-4");
+    let mut runner = start(&[("terrain", "fixture:stone"), ("land", "biomes"), SAME]);
+    runner.step();
+    runner.finish_loading();
+    steps(&mut runner, 3);
+    runner.finish_loading();
+    assert_eq!(runner.fault(), None);
+    // An edit above the ground, and the ground.
+    let (written, ground) = (WorldPos::new(1, 0, 0), WorldPos::new(5, -10, 5));
+    let both = |runner: &Runner<ModuleGame>| {
+        let world = runner.world();
+        (world.block(written), world.block(ground))
+    };
+    let red = |runner: &Runner<ModuleGame>| {
+        let biomes = runner.world().biomes().expect("declared");
+        biomes.colors[0].r.to_bits()
+    };
+    assert_eq!(both(&runner), (ONE, ONE));
+    let before = chunks(&runner);
+    let generated = runner.world().chunks_generated();
+
+    reload_biomes(&mut runner, &[SAME]);
+    assert_eq!(chunks(&runner), before);
+    assert_eq!(runner.world().chunks_generated(), generated);
+    assert_eq!(both(&runner), (ONE, ONE));
+    assert_eq!(red(&runner), 1.0_f32.to_bits());
+
+    reload_biomes(&mut runner, &[SAME, ("color", "0.5")]);
+    assert_eq!(chunks(&runner), before);
+    assert_eq!(runner.world().chunks_generated(), generated);
+    assert_eq!(red(&runner), 0.5_f32.to_bits());
+
+    // None declared: the request in force stays.
+    reload_biomes(&mut runner, &[]);
+    assert!(runner.world().biomes().is_none());
+    assert_eq!(chunks(&runner), before);
+    assert_eq!(both(&runner), (ONE, ONE));
+
+    reload_biomes(
+        &mut runner,
+        &[("biomes", "fixture:low=-40,fixture:high=-40")],
+    );
+    assert!(runner.world().chunks_generated() > generated);
+    assert_eq!(both(&runner), (BlockId::AIR, BlockId::AIR));
+
+    reload_biomes(&mut runner, &[SAME]);
+    assert_eq!(both(&runner), (ONE, ONE));
+}
+
 #[test]
 fn a_reload_keeps_the_settings_until_the_next_tick() {
     let pairs = [("echo", "1.5")];

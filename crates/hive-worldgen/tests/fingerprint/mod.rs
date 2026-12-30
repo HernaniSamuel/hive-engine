@@ -9,7 +9,9 @@
 //! with it.
 
 use hive_world::{BlockId, BlockProperties, ChunkBlocks, ChunkPos, RegistryBuilder};
-use hive_worldgen::{Generator, TerrainDef, WorldGenDef};
+use hive_worldgen::{
+    Biome, BiomeLayout, Biomes, Generator, HighGround, Land, TerrainDef, WorldGenDef,
+};
 
 /// The terrain settings of a case: a [`TerrainDef`] without its blocks.
 struct Settings {
@@ -62,6 +64,87 @@ const FINEST: Settings = Settings {
     soil_depth: 3,
 };
 
+/// The blocks of every case, by id: a registry gives ids in declaration order.
+pub(crate) const GRASS: u16 = 1;
+const DIRT: u16 = 2;
+pub(crate) const STONE: u16 = 3;
+pub(crate) const SAND: u16 = 4;
+const SANDSTONE: u16 = 5;
+pub(crate) const SNOW: u16 = 6;
+pub(crate) const FROST: u16 = 7;
+
+/// A biome of the cases: one of the table of the plan of M20.
+struct BiomeSettings {
+    name: &'static str,
+    climate: [f32; 2],
+    settings: Settings,
+    surface: u16,
+    soil: u16,
+    /// The height, surface and soil of the high ground.
+    high: Option<(f32, u16, u16)>,
+}
+
+/// The settings of a biome's land, each with three blocks of soil.
+const fn shape(
+    base_height: f32,
+    amplitude: f32,
+    wavelength: f32,
+    octaves: u8,
+    roughness: f32,
+) -> Settings {
+    Settings {
+        base_height,
+        amplitude,
+        wavelength,
+        octaves,
+        roughness,
+        soil_depth: 3,
+    }
+}
+
+/// The four biomes of the plan of M20, in every case of biomes.
+const BIOMES: [BiomeSettings; 4] = [
+    BiomeSettings {
+        name: "test:plains",
+        climate: [0.55, 0.60],
+        settings: shape(68.0, 10.0, 220.0, 4, 0.45),
+        surface: GRASS,
+        soil: DIRT,
+        high: None,
+    },
+    BiomeSettings {
+        name: "test:desert",
+        climate: [0.85, 0.20],
+        settings: shape(72.0, 16.0, 140.0, 3, 0.40),
+        surface: SAND,
+        soil: SANDSTONE,
+        high: None,
+    },
+    BiomeSettings {
+        name: "test:mountains",
+        climate: [0.35, 0.35],
+        settings: shape(150.0, 130.0, 420.0, 6, 0.50),
+        surface: STONE,
+        soil: STONE,
+        high: Some((170.0, SNOW, SNOW)),
+    },
+    BiomeSettings {
+        name: "test:tundra",
+        climate: [0.12, 0.60],
+        settings: shape(70.0, 14.0, 260.0, 4, 0.45),
+        surface: FROST,
+        soil: DIRT,
+        high: None,
+    },
+];
+
+/// The land of a case.
+enum CaseLand {
+    Hills(Settings),
+    /// The [`BIOMES`], in zones of the plan's size and blend.
+    Biomes,
+}
+
 /// What a case's chunk holds, so that a case cannot come to pin another path
 /// of the stage than the one it is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +155,9 @@ pub(crate) enum Kind {
     Sky,
     /// Below every column's soil: all rock.
     Deep,
+    /// The surface of biomes crosses it, with each of these blocks, by id, on
+    /// top of some column: a border, or a snow line.
+    Mixed(&'static [u16]),
 }
 
 /// One chunk and the hash it must have.
@@ -81,7 +167,7 @@ pub(crate) struct Case {
     pub(crate) name: &'static str,
     pub(crate) kind: Kind,
     seed: u64,
-    settings: Settings,
+    land: CaseLand,
     chunk: [i64; 3],
     pub(crate) expected: u64,
 }
@@ -98,7 +184,24 @@ const fn case(
         name,
         kind,
         seed,
-        settings,
+        land: CaseLand::Hills(settings),
+        chunk,
+        expected,
+    }
+}
+
+const fn biome_case(
+    name: &'static str,
+    kind: Kind,
+    seed: u64,
+    chunk: [i64; 3],
+    expected: u64,
+) -> Case {
+    Case {
+        name,
+        kind,
+        seed,
+        land: CaseLand::Biomes,
         chunk,
         expected,
     }
@@ -125,7 +228,7 @@ pub(crate) const HASHES_VERSION: u32 = 1;
 // The hashes are pasted as the native test prints them, without separators.
 #[allow(clippy::unreadable_literal)]
 pub(crate) const CASES: &[Case] = {
-    use Kind::{Deep, Sky, Surface};
+    use Kind::{Deep, Mixed, Sky, Surface};
     &[
         case("hills", Surface, 7, HILLS, [0, 1, 0], 0x65a17d653e01a89e),
         case("hills at a negative position", Surface, 7, HILLS, [-3, 1, -5], 0x7813ba269bfef196),
@@ -146,16 +249,30 @@ pub(crate) const CASES: &[Case] = {
         case("finest noise at the ends of the world", Surface, 42, FINEST, [MAX, 0, MIN], 0x9274e6d6b4fdd325),
         case("the last chunk of the world", Sky, 7, HILLS, [MAX, MAX, MAX], 0xeb05052ea5b62325),
         case("the first chunk of the world", Deep, 7, HILLS, [MIN, MIN, MIN], 0x6f2b1c315cc02325),
+        // Biomes (ADRs 0049 and 0050): borders of desert, mountains and tundra
+        // with plains, a snow line, negative and far positions.
+        biome_case("a border of desert and plains", Mixed(&[GRASS, SAND]), 7, [-200, 2, -140], 0x33ea54ac16e02c9d),
+        biome_case("a snow line", Mixed(&[STONE, SNOW]), 7, [-200, 5, -116], 0xf0889e11569cbf56),
+        biome_case("mountains meeting plains", Mixed(&[GRASS, STONE]), 7, [-600, 3, -585], 0x4c0935f07a3b81ef),
+        biome_case("a border beyond i32", Mixed(&[GRASS, FROST]), 7, [1 << 30, 2, 1_073_741_923], 0x4b8ffa413150d886),
     ]
 };
 
 impl Case {
     /// What the case generates: the definition and the chunk's position, and
-    /// the id its settings give the surface and rock.
+    /// the ids of grass and stone, the surface and rock of the hills.
     pub(crate) fn request(&self) -> (WorldGenDef, ChunkPos, BlockId, BlockId) {
-        // The ids are 1, 2 and 3: a registry gives them in declaration order.
         let mut builder = RegistryBuilder::new();
-        let [surface, soil, rock] = ["test:grass", "test:dirt", "test:stone"].map(|name| {
+        let ids = [
+            "test:grass",
+            "test:dirt",
+            "test:stone",
+            "test:sand",
+            "test:sandstone",
+            "test:snow",
+            "test:frost",
+        ]
+        .map(|name| {
             let properties = BlockProperties {
                 color: [0.5; 3],
                 opaque: true,
@@ -163,27 +280,53 @@ impl Case {
             };
             builder.register(name, properties).expect("a new name")
         });
-        let settings = &self.settings;
+        let block = |id: u16| ids[usize::from(id - 1)];
+        let terrain = |settings: &Settings, surface, soil| TerrainDef {
+            base_height: settings.base_height,
+            amplitude: settings.amplitude,
+            wavelength: settings.wavelength,
+            octaves: settings.octaves,
+            roughness: settings.roughness,
+            soil_depth: settings.soil_depth,
+            surface: block(surface),
+            soil: block(soil),
+            rock: block(STONE),
+        };
+        let land = match &self.land {
+            CaseLand::Hills(settings) => Land::Hills(terrain(settings, GRASS, DIRT)),
+            CaseLand::Biomes => Land::Biomes {
+                layout: BiomeLayout {
+                    size: 1024.0,
+                    blend: 0.12,
+                },
+                biomes: Biomes::new(
+                    BIOMES
+                        .iter()
+                        .map(|biome| Biome {
+                            name: biome.name.to_owned(),
+                            temperature: biome.climate[0],
+                            humidity: biome.climate[1],
+                            land: terrain(&biome.settings, biome.surface, biome.soil),
+                            high: biome.high.map(|(from, surface, soil)| HighGround {
+                                from,
+                                surface: block(surface),
+                                soil: block(soil),
+                            }),
+                        })
+                        .collect(),
+                ),
+            },
+        };
         let def = WorldGenDef {
             seed: self.seed,
-            terrain: TerrainDef {
-                base_height: settings.base_height,
-                amplitude: settings.amplitude,
-                wavelength: settings.wavelength,
-                octaves: settings.octaves,
-                roughness: settings.roughness,
-                soil_depth: settings.soil_depth,
-                surface,
-                soil,
-                rock,
-            },
+            land,
         };
         let [x, y, z] = self.chunk;
         let pos = ChunkPos::new(x, y, z).expect("a case's chunk is in range");
-        (def, pos, surface, rock)
+        (def, pos, block(GRASS), block(STONE))
     }
 
-    /// The case's chunk, and the id its settings give the surface and rock.
+    /// The case's chunk, and the ids of grass and stone.
     pub(crate) fn generate(&self) -> (ChunkBlocks, BlockId, BlockId) {
         let (def, pos, surface, rock) = self.request();
         let mut blocks = ChunkBlocks::new();

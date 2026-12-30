@@ -56,8 +56,8 @@ const POS: [&[u8]; 3] = [
 ];
 
 #[test]
-fn the_abi_is_the_first() {
-    assert_eq!(ABI, 1);
+fn the_abi_is_the_second() {
+    assert_eq!(ABI, 2);
 }
 
 #[test]
@@ -287,6 +287,7 @@ fn the_declarations() {
             name: "s:s".to_owned(),
             wav: vec![7],
         }],
+        biomes: vec![biome(None)],
     };
     check(
         &declared,
@@ -312,8 +313,82 @@ fn the_declarations() {
             &[1, 0, 0, 0, 3, 0, 0, 0],
             b"s:s",
             &[1, 0, 0, 0, 7],
+            &[1, 0, 0, 0],
+            &BIOME.concat(),
+            &[0],
         ],
     );
+}
+
+fn biome(high: Option<HighGround>) -> BiomeDef {
+    BiomeDef {
+        name: "b:b".to_owned(),
+        color: color(1.0, 2.0, 0.5),
+        climate: Climate {
+            temperature: 0.5,
+            humidity: 1.0,
+        },
+        land: TerrainDef {
+            base_height: 1.0,
+            amplitude: 2.0,
+            wavelength: 0.5,
+            octaves: 3,
+            roughness: 1.0,
+            soil_depth: 4,
+            surface: BlockId::new(1),
+            soil: BlockId::new(2),
+            rock: BlockId::new(3),
+        },
+        high,
+    }
+}
+
+/// The bytes of [`biome`] before its `high`.
+const BIOME: [&[u8]; 14] = [
+    &[3, 0, 0, 0],
+    b"b:b",
+    &ONE,
+    &TWO,
+    &HALF,
+    // The climate, then the land.
+    &HALF,
+    &ONE,
+    &ONE,
+    &TWO,
+    &HALF,
+    &[3],
+    &ONE,
+    &[4],
+    &[1, 0, 2, 0, 3, 0],
+];
+
+#[test]
+fn a_biome_with_and_without_high_ground() {
+    check(&biome(None), &[&BIOME.concat(), &[0]]);
+    let high = HighGround {
+        from: 2.0,
+        surface: BlockId::new(4),
+        soil: BlockId::new(5),
+    };
+    check(
+        &biome(Some(high)),
+        &[&BIOME.concat(), &[1], &TWO, &[4, 0, 5, 0]],
+    );
+}
+
+#[test]
+fn the_land_of_biomes() {
+    check(
+        &WorldGenDef {
+            seed: 1,
+            land: Land::Biomes(BiomeLayout {
+                size: 2.0,
+                blend: 0.5,
+            }),
+        },
+        &[&[1, 0, 0, 0, 0, 0, 0, 0], &[1], &TWO, &HALF],
+    );
+    assert_eq!(Land::decode(&[2]), Err(WireError::BadTag));
 }
 
 #[test]
@@ -392,7 +467,7 @@ fn what_the_operations_take_and_give() {
         &(
             WorldGenDef {
                 seed: 1,
-                terrain: TerrainDef {
+                land: Land::Hills(TerrainDef {
                     base_height: 1.0,
                     amplitude: 2.0,
                     wavelength: 0.5,
@@ -402,7 +477,7 @@ fn what_the_operations_take_and_give() {
                     surface: BlockId::new(1),
                     soil: BlockId::new(2),
                     rock: BlockId::new(3),
-                },
+                }),
             },
             StreamArea {
                 center: pos(),
@@ -411,6 +486,7 @@ fn what_the_operations_take_and_give() {
         ),
         &[
             &[1, 0, 0, 0, 0, 0, 0, 0],
+            &[0],
             &ONE,
             &TWO,
             &HALF,
@@ -444,6 +520,7 @@ fn the_errors() {
     );
     check(&StreamError::UnknownBlock(id), &[&[0, 9, 0]]);
     check(&StreamError::RadiusTooLarge, &[&[1]]);
+    check(&StreamError::NoBiomes, &[&[2]]);
     check(&PlayError::UnknownSound(SoundId::new(9)), &[&[0, 9, 0]]);
     check(&PlayError::NotFinite, &[&[1]]);
     check(&RestoreError("no".to_owned()), &[&[2, 0, 0, 0], b"no"]);
@@ -456,6 +533,7 @@ fn the_errors() {
         (SetupError::ReservedNamespace(name()), 2),
         (SetupError::InvalidRange(name()), 5),
         (SetupError::UnknownTexture(name()), 10),
+        (SetupError::UnknownBlock(name()), 12),
     ] {
         check(&error, &[&[tag], named[0], named[1]]);
     }
@@ -466,6 +544,7 @@ fn the_errors() {
         (SetupError::TooManyBlocks, 7),
         (SetupError::TooManyTextures, 8),
         (SetupError::TooManySounds, 9),
+        (SetupError::TooManyBiomes, 11),
     ] {
         check(&error, &[&[tag]]);
     }
@@ -531,9 +610,9 @@ fn bytes_that_are_no_value_are_refused_by_what_is_wrong() {
     assert_eq!(Button::decode(&[66]), Err(WireError::BadTag));
     assert_eq!(MoveStart::decode(&[4]), Err(WireError::BadTag));
     assert_eq!(EditError::decode(&[2]), Err(WireError::BadTag));
-    assert_eq!(StreamError::decode(&[2]), Err(WireError::BadTag));
+    assert_eq!(StreamError::decode(&[3]), Err(WireError::BadTag));
     assert_eq!(PlayError::decode(&[2]), Err(WireError::BadTag));
-    assert_eq!(SetupError::decode(&[11]), Err(WireError::BadTag));
+    assert_eq!(SetupError::decode(&[13]), Err(WireError::BadTag));
     assert_eq!(String::decode(&[1, 0, 0, 0, 0xFF]), Err(WireError::NotUtf8));
     assert_eq!(TickRate::decode(&[0, 0, 0, 0]), Err(WireError::BadValue));
     assert_eq!(TickRate::decode(&[241, 0, 0, 0]), Err(WireError::BadValue));

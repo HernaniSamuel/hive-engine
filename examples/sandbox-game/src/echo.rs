@@ -43,11 +43,20 @@ const LEVEL: (f32, f32) = (0.4, 1.2);
 const SHORTEST: (f32, f32) = (0.3, 1.0);
 const PER_METRE: (f32, f32) = (0.1, 0.4);
 
-/// How hard `block` sounds, from 0 for soil to 1 for stone.
-fn hardness(blocks: Blocks, block: BlockId) -> f32 {
-    if block == blocks.stone || block == blocks.brick {
+/// How hard `block` sounds, from 0 for soil, sand and snow to 1 for stone.
+pub(super) fn hardness(blocks: Blocks, block: BlockId) -> f32 {
+    let hard = [blocks.stone, blocks.brick, blocks.sandstone];
+    let soft = [
+        blocks.dirt,
+        blocks.grass,
+        blocks.scorched,
+        blocks.sand,
+        blocks.snow,
+        blocks.frost,
+    ];
+    if hard.contains(&block) {
         1.0
-    } else if block == blocks.dirt || block == blocks.grass || block == blocks.scorched {
+    } else if soft.contains(&block) {
         0.0
     } else {
         NEUTRAL
@@ -222,13 +231,17 @@ mod tests {
         let blocks = runner(30).simulation().game().blocks.unwrap();
         // What the engine adds for a block of a save that the game no longer
         // declares, drawn magenta: an id after the game's.
-        let magenta = BlockId::new(6);
+        let magenta = BlockId::new(10);
         for (block, want) in [
             (blocks.stone, 1.0),
             (blocks.brick, 1.0),
             (blocks.dirt, 0.0),
             (blocks.grass, 0.0),
             (blocks.scorched, 0.0),
+            (blocks.sand, 0.0),
+            (blocks.sandstone, 1.0),
+            (blocks.snow, 0.0),
+            (blocks.frost, 0.0),
             (magenta, 0.5),
         ] {
             assert_eq!(hardness(blocks, block).to_bits(), f32::to_bits(want));

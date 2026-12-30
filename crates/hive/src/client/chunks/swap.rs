@@ -724,7 +724,8 @@ mod tests {
         edit(&mut f, 20, 14, 20, BlockId::AIR);
         pass(&mut f);
         let old = f.cache.streamed.swaps.current.as_ref().map(|s| s.number);
-        f.world.reload(rocks_colored([0.5, 0.5], &["test:new"]), 0);
+        f.world
+            .reload(rocks_colored([0.5, 0.5], &["test:new"]), 0, &[]);
         f.cache
             .update(&f.world, ChunkSettings::default(), &mut Metrics::new());
         let new = f.cache.streamed.swaps.current.as_ref().map(|s| s.number);
@@ -800,7 +801,7 @@ mod tests {
         assert!(drawn(&f) == meshed_now(&f));
 
         let mut f = swapping();
-        f.world.reload(rocks_colored([0.9, 0.1], &[]), 0);
+        f.world.reload(rocks_colored([0.9, 0.1], &[]), 0, &[]);
         settle(&mut f);
         assert!(!f.swapping());
         assert!(drawn(&f) == meshed_now(&f));

@@ -6,7 +6,8 @@
 // (`hive::benchmark_served`).
 //
 //   node scripts/web-benchmark.mjs [benchmark] [blasts] [heavy] [panel]
-//       [ticks=<n>] [workers=0] [set=<values>] [view=<view>] [--slowed <n>]
+//       [ticks=<n>] [workers=0] [world=<name>] [set=<values>] [view=<view>]
+//       [--slowed <n>]
 //       [--forbid-workers] [--picture <file>]
 //
 // The words are those of the page's address. `--slowed` slows the page's thread
@@ -62,8 +63,9 @@ function parseArguments(args) {
     const arg = args[i];
     const ticks = /^ticks=([1-9]\d*)$/.exec(arg);
     const words = ["benchmark", "blasts", "heavy", "panel", "workers=0"];
-    // The page reads the values and the view and refuses the wrong ones.
-    if (words.includes(arg) || arg.startsWith("set=") || arg.startsWith("view=")) {
+    // The page reads the world, the values and the view and refuses the wrong
+    // ones.
+    if (words.includes(arg) || /^(world|set|view)=/.test(arg)) {
       request.words.push(arg);
     } else if (ticks) {
       request.words.push(arg);

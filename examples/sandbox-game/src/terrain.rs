@@ -1,11 +1,13 @@
-//! The sandbox's terrain world: the area it asks the engine to stream around
-//! the camera, the sliders that shape it and say how far it reaches, and where
-//! its camera starts. The engine does the generating (ADR 0025); the game only
-//! says what and where, on every tick.
+//! The sandbox's generated worlds, `terrain` (hills) and `biomes`: the area
+//! each asks the engine to stream around the camera, the sliders that shape it
+//! and say how far it reaches, and where its camera starts. The engine does the
+//! generating (ADR 0025); the game only says what and where, on every tick. The
+//! biomes themselves are declared by `biomes.rs`.
 
 use hive_api::math::Vec3;
 use hive_api::{
-    ParamId, Setup, SetupError, StreamArea, TerrainDef, TickInput, World, WorldGenDef, WorldPos,
+    BiomeLayout, Land, ParamId, Setup, SetupError, StreamArea, TerrainDef, TickInput, World,
+    WorldGenDef, WorldPos,
 };
 
 use super::{Blocks, Start};
@@ -28,6 +30,12 @@ const WAVELENGTH: (f32, f32, f32) = (32.0, 2048.0, 160.0);
 const OCTAVES: (f32, f32, f32) = (1.0, 8.0, 5.0);
 const ROUGHNESS: (f32, f32, f32) = (0.0, 1.0, 0.5);
 
+/// Ranges and defaults of `sandbox:biome_size`, the width in blocks of the
+/// largest zones of climate, and `sandbox:biome_blend`, how far in climate
+/// another biome still shapes the ground (the M20 plan's values).
+const BIOME_SIZE: (f32, f32, f32) = (256.0, 8192.0, 1024.0);
+const BIOME_BLEND: (f32, f32, f32) = (0.01, 0.5, 0.12);
+
 /// Range and default of `sandbox:view_distance`, in chunks, set by the M7 plan:
 /// 12 chunks are 384 m. An integer behind a slider of `f32`, rounded.
 const VIEW_DISTANCE: (f32, f32, f32) = (4.0, 16.0, 12.0);
@@ -41,6 +49,17 @@ pub(super) const START: Start = Start {
     speed: 25.0,
 };
 
+/// Where the camera of the world `biomes` starts: above the highest ground,
+/// 280 (the mountains' 150 + 130), over the tundra and looking south-east at a
+/// mountain with snow, the desert beyond it to the right and plains around
+/// them, with the default seed (chosen by looking at pictures). It flies as
+/// fast as in `terrain`.
+pub(super) const BIOMES_START: Start = Start {
+    position: Vec3::new(-100.0, 300.0, 80.0),
+    target: Vec3::new(228.0, 126.0, 230.0),
+    speed: 25.0,
+};
+
 /// The view of the scene `mountains`, set by the M8b plan: with its sliders
 /// ([`TerrainWorld::mountains`]) and the default seed, the ground under the
 /// camera is near y = -100 and the heights in view run from about -100 to 130
@@ -51,90 +70,166 @@ pub(super) const MOUNTAINS: Start = Start {
     speed: 25.0,
 };
 
-/// The parameters the world declares in `init`.
+/// A slider of a generated world.
 #[derive(Clone, Copy, Debug)]
-struct Params {
-    seed: ParamId,
-    amplitude: ParamId,
-    wavelength: ParamId,
-    octaves: ParamId,
-    roughness: ParamId,
-    view_distance: ParamId,
+struct Slider {
+    /// Its value as of the last tick that changed it.
+    value: f32,
+    /// Declared by [`TerrainWorld::declare`]; `None` before it.
+    id: Option<ParamId>,
 }
 
-/// The sliders' values as of the last tick that changed them.
+impl Slider {
+    /// The slider of `range` (its ends and default), not yet declared.
+    fn new((_, _, default): (f32, f32, f32)) -> Self {
+        Self {
+            value: default,
+            id: None,
+        }
+    }
+
+    /// Declares it as `name`, with the value it holds as the default, which the
+    /// first tick hands back.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Setup::param`].
+    fn declare(
+        &mut self,
+        setup: &mut Setup,
+        name: &str,
+        (min, max, _): (f32, f32, f32),
+    ) -> Result<(), SetupError> {
+        self.id = Some(setup.param(name, min..=max, self.value)?);
+        Ok(())
+    }
+
+    /// Takes its value, if it changed.
+    fn read(&mut self, input: &TickInput) {
+        if let Some(changed) = self.id.and_then(|id| input.param(id)) {
+            self.value = changed;
+        }
+    }
+}
+
+/// The land a generated world asks for, with the sliders that shape it.
+#[derive(Debug)]
+enum Shape {
+    /// The world `terrain`.
+    Hills {
+        amplitude: Slider,
+        wavelength: Slider,
+        octaves: Slider,
+        roughness: Slider,
+    },
+    /// The world `biomes`.
+    Biomes { size: Slider, blend: Slider },
+}
+
+/// A world the engine generates, and the sliders' values as of the last tick
+/// that changed them.
 #[derive(Debug)]
 pub(super) struct TerrainWorld {
-    seed: f32,
-    amplitude: f32,
-    wavelength: f32,
-    octaves: f32,
-    roughness: f32,
-    view_distance: f32,
-    /// Declared by `declare`; `None` before it.
-    params: Option<Params>,
+    seed: Slider,
+    view_distance: Slider,
+    shape: Shape,
     /// Set in the scene `blast` until the first tick has given its orders.
     pub(super) blast: bool,
 }
 
 impl TerrainWorld {
-    /// The sliders at their defaults, not yet declared.
-    pub(super) fn new() -> Self {
+    /// The world `terrain`: hills, with the sliders at their defaults, not yet
+    /// declared.
+    pub(super) fn hills() -> Self {
+        Self::of(Shape::Hills {
+            amplitude: Slider::new(AMPLITUDE),
+            wavelength: Slider::new(WAVELENGTH),
+            octaves: Slider::new(OCTAVES),
+            roughness: Slider::new(ROUGHNESS),
+        })
+    }
+
+    /// The world `biomes`, with the sliders at their defaults, not yet
+    /// declared.
+    pub(super) fn biomes() -> Self {
+        Self::of(Shape::Biomes {
+            size: Slider::new(BIOME_SIZE),
+            blend: Slider::new(BIOME_BLEND),
+        })
+    }
+
+    fn of(shape: Shape) -> Self {
         Self {
-            seed: SEED.2,
-            amplitude: AMPLITUDE.2,
-            wavelength: WAVELENGTH.2,
-            octaves: OCTAVES.2,
-            roughness: ROUGHNESS.2,
-            view_distance: VIEW_DISTANCE.2,
-            params: None,
+            seed: Slider::new(SEED),
+            view_distance: Slider::new(VIEW_DISTANCE),
+            shape,
             blast: false,
         }
     }
 
-    /// The sliders of the scene `mountains`: amplitude 400 and wavelength
-    /// 1024 (the M8b plan), the others at their defaults.
+    /// Whether this is the world `terrain`, of hills.
+    pub(super) fn is_hills(&self) -> bool {
+        matches!(self.shape, Shape::Hills { .. })
+    }
+
+    /// The sliders of the scene `mountains`, a world of hills with amplitude
+    /// 400 and wavelength 1024 (the M8b plan), the others at their defaults.
     pub(super) fn mountains() -> Self {
-        Self {
-            amplitude: 400.0,
-            wavelength: 1024.0,
-            ..Self::new()
+        let mut world = Self::hills();
+        if let Shape::Hills {
+            amplitude,
+            wavelength,
+            ..
+        } = &mut world.shape
+        {
+            amplitude.value = 400.0;
+            wavelength.value = 1024.0;
         }
+        world
     }
 
     /// Makes the values given the sliders' defaults, each brought into its
-    /// slider's range, before [`declare`](Self::declare) declares them.
+    /// slider's range, before [`declare`](Self::declare) declares them. A world
+    /// of biomes has no octaves.
     pub(super) fn start_at(&mut self, octaves: Option<f32>, view_distance: Option<f32>) {
-        if let Some(value) = octaves {
-            self.octaves = value.clamp(OCTAVES.0, OCTAVES.1);
+        if let (Some(value), Shape::Hills { octaves, .. }) = (octaves, &mut self.shape) {
+            octaves.value = value.clamp(OCTAVES.0, OCTAVES.1);
         }
         if let Some(value) = view_distance {
-            self.view_distance = value.clamp(VIEW_DISTANCE.0, VIEW_DISTANCE.1);
+            self.view_distance.value = value.clamp(VIEW_DISTANCE.0, VIEW_DISTANCE.1);
         }
     }
 
-    /// Declares the six sliders, each with the value the world holds as its
-    /// default, which the first tick hands back.
+    /// Declares the world's sliders: `sandbox:seed`, those of its land, and
+    /// `sandbox:view_distance`.
     ///
     /// # Errors
     ///
     /// Those of [`Setup::param`].
     pub(super) fn declare(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
-        let mut param = |name: &str, (min, max, _): (f32, f32, f32), default: f32| {
-            setup.param(name, min..=max, default)
-        };
-        self.params = Some(Params {
-            seed: param("sandbox:seed", SEED, self.seed)?,
-            amplitude: param("sandbox:amplitude", AMPLITUDE, self.amplitude)?,
-            wavelength: param("sandbox:wavelength", WAVELENGTH, self.wavelength)?,
-            octaves: param("sandbox:octaves", OCTAVES, self.octaves)?,
-            roughness: param("sandbox:roughness", ROUGHNESS, self.roughness)?,
-            view_distance: param("sandbox:view_distance", VIEW_DISTANCE, self.view_distance)?,
-        });
-        Ok(())
+        self.seed.declare(setup, "sandbox:seed", SEED)?;
+        match &mut self.shape {
+            Shape::Hills {
+                amplitude,
+                wavelength,
+                octaves,
+                roughness,
+            } => {
+                amplitude.declare(setup, "sandbox:amplitude", AMPLITUDE)?;
+                wavelength.declare(setup, "sandbox:wavelength", WAVELENGTH)?;
+                octaves.declare(setup, "sandbox:octaves", OCTAVES)?;
+                roughness.declare(setup, "sandbox:roughness", ROUGHNESS)?;
+            }
+            Shape::Biomes { size, blend } => {
+                size.declare(setup, "sandbox:biome_size", BIOME_SIZE)?;
+                blend.declare(setup, "sandbox:biome_blend", BIOME_BLEND)?;
+            }
+        }
+        self.view_distance
+            .declare(setup, "sandbox:view_distance", VIEW_DISTANCE)
     }
 
-    /// Takes the sliders that changed and asks for the terrain they describe
+    /// Takes the sliders that changed and asks for the world they describe
     /// around `camera`.
     ///
     /// It asks on every tick: the engine loads what is missing around the
@@ -146,22 +241,27 @@ impl TerrainWorld {
         camera: Vec3,
         world: &mut World,
     ) {
-        if let Some(params) = self.params {
-            for (value, id) in [
-                (&mut self.seed, params.seed),
-                (&mut self.amplitude, params.amplitude),
-                (&mut self.wavelength, params.wavelength),
-                (&mut self.octaves, params.octaves),
-                (&mut self.roughness, params.roughness),
-                (&mut self.view_distance, params.view_distance),
-            ] {
-                if let Some(changed) = input.param(id) {
-                    *value = changed;
+        self.seed.read(input);
+        self.view_distance.read(input);
+        match &mut self.shape {
+            Shape::Hills {
+                amplitude,
+                wavelength,
+                octaves,
+                roughness,
+            } => {
+                for slider in [amplitude, wavelength, octaves, roughness] {
+                    slider.read(input);
                 }
             }
+            Shape::Biomes { size, blend } => {
+                size.read(input);
+                blend.read(input);
+            }
         }
-        // The blocks are declared and the slider stops at 16, the largest
-        // radius the engine takes, so neither of the two refusals can happen.
+        // The blocks and the biomes are declared and the slider stops at 16,
+        // the largest radius the engine takes, so none of the refusals can
+        // happen.
         let asked = world.stream(&self.def(blocks), &self.area(camera));
         debug_assert!(asked.is_ok(), "{asked:?}");
     }
@@ -170,27 +270,40 @@ impl TerrainWorld {
     fn area(&self, camera: Vec3) -> StreamArea {
         StreamArea {
             center: WorldPos::from(camera.floor().as_i64vec3()),
-            radius: self.view_distance.round() as u32,
+            radius: self.view_distance.value.round() as u32,
         }
     }
 
-    /// The definition the sliders describe, with grass over dirt over stone.
+    /// The definition the sliders describe: hills of grass over dirt over
+    /// stone, or the declared biomes.
     pub(super) fn def(&self, blocks: Blocks) -> WorldGenDef {
-        WorldGenDef {
-            // The engine keeps a slider within its range, so the casts of the
-            // rounded values are exact.
-            seed: self.seed.round() as u64,
-            terrain: TerrainDef {
+        let land = match &self.shape {
+            Shape::Hills {
+                amplitude,
+                wavelength,
+                octaves,
+                roughness,
+            } => Land::Hills(TerrainDef {
                 base_height: BASE_HEIGHT,
-                amplitude: self.amplitude,
-                wavelength: self.wavelength,
-                octaves: self.octaves.round() as u8,
-                roughness: self.roughness,
+                amplitude: amplitude.value,
+                wavelength: wavelength.value,
+                octaves: octaves.value.round() as u8,
+                roughness: roughness.value,
                 soil_depth: SOIL_DEPTH,
                 surface: blocks.grass,
                 soil: blocks.dirt,
                 rock: blocks.stone,
-            },
+            }),
+            Shape::Biomes { size, blend } => Land::Biomes(BiomeLayout {
+                size: size.value,
+                blend: blend.value,
+            }),
+        };
+        WorldGenDef {
+            // The engine keeps a slider within its range, so the casts of the
+            // rounded values are exact.
+            seed: self.seed.value.round() as u64,
+            land,
         }
     }
 }
@@ -245,18 +358,36 @@ pub(crate) mod tests {
         terrain_of(r).def(r.simulation().game().blocks.unwrap())
     }
 
+    fn hills_of(def: WorldGenDef) -> TerrainDef {
+        let Land::Hills(terrain) = def.land else {
+            panic!("the hills");
+        };
+        terrain
+    }
+
+    /// The sliders of the world, in the order they are declared in.
+    fn sliders(world: &TerrainWorld) -> Vec<Slider> {
+        let land = match world.shape {
+            Shape::Hills {
+                amplitude,
+                wavelength,
+                octaves,
+                roughness,
+            } => vec![amplitude, wavelength, octaves, roughness],
+            Shape::Biomes { size, blend } => vec![size, blend],
+        };
+        [world.seed]
+            .into_iter()
+            .chain(land)
+            .chain([world.view_distance])
+            .collect()
+    }
+
     pub(crate) fn id_of(r: &Runner<Sandbox>, name: &str) -> ParamId {
         let params = r.simulation().params();
-        let params_of = terrain_of(r).params.unwrap();
-        let ids = [
-            params_of.seed,
-            params_of.amplitude,
-            params_of.wavelength,
-            params_of.octaves,
-            params_of.roughness,
-            params_of.view_distance,
-        ];
-        ids.into_iter()
+        sliders(terrain_of(r))
+            .into_iter()
+            .filter_map(|slider| slider.id)
             .find(|id| params[id.index()].name == name)
             .unwrap()
     }
@@ -285,7 +416,7 @@ pub(crate) mod tests {
     fn octaves_and_radius(r: &Runner<Sandbox>) -> (u8, u32) {
         let terrain = terrain_of(r);
         let area = terrain.area(START.position);
-        (def_of(r).terrain.octaves, area.radius)
+        (hills_of(def_of(r)).octaves, area.radius)
     }
 
     #[test]
@@ -312,6 +443,87 @@ pub(crate) mod tests {
                 (OCTAVES.2 as u8, VIEW_DISTANCE.2 as u32),
                 "{text}"
             );
+        }
+    }
+
+    fn biomes_runner() -> Runner<Sandbox> {
+        Runner::new(Sandbox::new(WorldKind::Biomes), TickRate::DEFAULT).unwrap()
+    }
+
+    fn layout_of(def: WorldGenDef) -> BiomeLayout {
+        let Land::Biomes(layout) = def.land else {
+            panic!("the biomes");
+        };
+        layout
+    }
+
+    #[test]
+    fn the_biomes_world_declares_its_parameters_after_the_others() {
+        let r = biomes_runner();
+        let params = r.simulation().params();
+        assert_eq!(params.len(), 13);
+        for (def, (name, min, max, default)) in params.iter().skip(7).zip([
+            ("sandbox:seed", 0.0, 999.0, 7.0),
+            ("sandbox:biome_size", 256.0, 8192.0, 1024.0),
+            ("sandbox:biome_blend", 0.01, 0.5, 0.12),
+            ("sandbox:view_distance", 4.0, 16.0, 12.0),
+            ("sandbox:shout", 1.0, 100.0, 20.0),
+            ("sandbox:blast", 2.0, 128.0, 16.0),
+        ]) {
+            assert_eq!(def.name, name);
+            assert_eq!((def.min, def.max, def.default), (min, max, default));
+        }
+    }
+
+    /// Each slider of the biomes reaches the definition asked for, the seed
+    /// rounded, and a new one regenerates the ground around the camera.
+    #[test]
+    fn each_slider_of_the_biomes_reaches_the_definition() {
+        // 8 chunks reach the ground from the start's height.
+        let mut r = biomes_runner();
+        r.input_param(id_of(&r, "sandbox:view_distance"), 8.0);
+        r.step();
+        r.finish_loading();
+        let before = def_of(&r);
+        assert_eq!(before.seed, 7);
+        let layout = layout_of(before);
+        assert_eq!((layout.size, layout.blend), (1024.0, 0.12));
+        // Over the tundra of the start, above what it and the mountains near it
+        // reach.
+        let ground = |r: &Runner<Sandbox>| -> Vec<BlockId> {
+            let at = BIOMES_START.position.floor().as_i64vec3();
+            (0..320)
+                .map(|y| r.world().block(WorldPos::new(at.x, y, at.z)))
+                .collect()
+        };
+        let first = ground(&r);
+        assert!(first.iter().any(|&block| block != BlockId::AIR));
+        r.input_param(id_of(&r, "sandbox:seed"), 8.4);
+        r.input_param(id_of(&r, "sandbox:biome_size"), 2048.0);
+        r.input_param(id_of(&r, "sandbox:biome_blend"), 0.3);
+        r.step();
+        r.finish_loading();
+        let after = def_of(&r);
+        let layout = layout_of(after);
+        assert_eq!((after.seed, layout.size, layout.blend), (8, 2048.0, 0.3));
+        assert_ne!(ground(&r), first);
+    }
+
+    /// The options of a biomes game take the view distance; it has no octaves,
+    /// no scene of mountains, no blast and no view of the sky of its own.
+    #[test]
+    fn the_biomes_take_the_view_distance_and_no_scene_of_the_hills() {
+        for opening in [Opening::Mountains, Opening::Blast, Opening::Sky] {
+            let options = crate::options(WorldKind::Biomes, opening)
+                .with("octaves", "8")
+                .with("view_distance", "6");
+            let game = crate::create(&options);
+            assert_eq!(game.position, BIOMES_START.position, "{opening:?}");
+            let Scenery::Terrain(terrain) = &game.scenery else {
+                panic!("the biomes are generated");
+            };
+            assert!(!terrain.is_hills() && !terrain.blast, "{opening:?}");
+            assert_eq!(terrain.area(game.position).radius, 6);
         }
     }
 
@@ -474,10 +686,10 @@ pub(crate) mod tests {
                 8.0,
                 (|d: WorldGenDef| d.seed as f32) as fn(WorldGenDef) -> f32,
             ),
-            ("sandbox:amplitude", 20.0, |d| d.terrain.amplitude),
-            ("sandbox:wavelength", 64.0, |d| d.terrain.wavelength),
-            ("sandbox:octaves", 1.0, |d| f32::from(d.terrain.octaves)),
-            ("sandbox:roughness", 1.0, |d| d.terrain.roughness),
+            ("sandbox:amplitude", 20.0, |d| hills_of(d).amplitude),
+            ("sandbox:wavelength", 64.0, |d| hills_of(d).wavelength),
+            ("sandbox:octaves", 1.0, |d| f32::from(hills_of(d).octaves)),
+            ("sandbox:roughness", 1.0, |d| hills_of(d).roughness),
         ] {
             let mut r = runner();
             load(&mut r);
@@ -500,7 +712,7 @@ pub(crate) mod tests {
         r.step();
         let def = def_of(&r);
         assert_eq!(
-            (def.seed, def.terrain.amplitude, def.terrain.wavelength),
+            (def.seed, hills_of(def).amplitude, hills_of(def).wavelength),
             (7, 400.0, 1024.0)
         );
         assert_eq!(camera_of(&r, 1.0, Vec2::ZERO).position, MOUNTAINS.position);

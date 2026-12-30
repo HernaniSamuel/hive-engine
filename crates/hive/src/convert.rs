@@ -9,9 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hive_api::{
-    BlockDef, BlockId, BlockTextures, BoxMove, Fill, FillError, KnownNames, MAX_FILL_RADIUS,
-    MoveStart, Moved, Over, Ray, RayHit, SetupError, Shape, TerrainDef, TextureDef, WorldGenDef,
-    WorldPos,
+    BiomeDef, BiomeLayout, BlockDef, BlockId, BlockTextures, BoxMove, Color, Fill, FillError,
+    HighGround, KnownNames, Land, MAX_FILL_RADIUS, MoveStart, Moved, Over, Ray, RayHit, SetupError,
+    Shape, StreamError, TerrainDef, TextureDef, WorldGenDef, WorldPos,
 };
 use hive_persistence::SaveError;
 use hive_world::{BlockProperties, BlockRegistry, RegistryBuilder, RegistryError};
@@ -88,12 +88,25 @@ pub(crate) fn engine_fill(
     Ok(hive_world::Fill { shape, block, over })
 }
 
-/// The engine's definition of the terrain of `def`, or the first of its blocks
+/// The biomes a game declared, as the engine holds them.
+#[derive(Debug)]
+pub(crate) struct WorldBiomes {
+    /// Sorted by name.
+    pub(crate) biomes: hive_worldgen::Biomes,
+    /// The colors of the debug map, in the order of `biomes`.
+    // Only the client (feature `client`) reads them outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) colors: Vec<Color>,
+}
+
+/// The engine's land of the blocks a game names, or the first of them
 /// (surface, soil, rock) that `registry` does not have.
-pub(crate) fn engine_world_gen(
+fn engine_terrain(
     registry: &BlockRegistry,
-    def: &WorldGenDef,
-) -> Result<hive_worldgen::WorldGenDef, BlockId> {
+    def: &TerrainDef,
+) -> Result<hive_worldgen::TerrainDef, BlockId> {
+    // Taken apart whole, so that a new setting does not compile until it is
+    // passed on.
     let TerrainDef {
         base_height,
         amplitude,
@@ -104,20 +117,111 @@ pub(crate) fn engine_world_gen(
         surface,
         soil,
         rock,
-    } = def.terrain;
+    } = *def;
+    Ok(hive_worldgen::TerrainDef {
+        base_height,
+        amplitude,
+        wavelength,
+        octaves,
+        roughness,
+        soil_depth,
+        surface: engine_block(registry, surface)?,
+        soil: engine_block(registry, soil)?,
+        rock: engine_block(registry, rock)?,
+    })
+}
+
+/// The engine's biomes of those declared, or `None` if there are none.
+///
+/// # Panics
+///
+/// If the list is one a [`hive_api::Setup`] would refuse, or names a block
+/// `registry` does not have: what comes from a game has been through one with
+/// these blocks.
+pub(crate) fn engine_biomes(
+    registry: &BlockRegistry,
+    declared: &[BiomeDef],
+) -> Option<WorldBiomes> {
+    const CHECKED: &str = "a biome's blocks were checked as it was declared";
+    if declared.is_empty() {
+        return None;
+    }
+    // `Biomes::new` sorts by name too, so the colors are in its order.
+    let mut sorted: Vec<&BiomeDef> = declared.iter().collect();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name));
+    let colors = sorted.iter().map(|biome| biome.color).collect();
+    let biomes = sorted
+        .iter()
+        .map(|biome| hive_worldgen::Biome {
+            name: biome.name.clone(),
+            temperature: biome.climate.temperature,
+            humidity: biome.climate.humidity,
+            land: engine_terrain(registry, &biome.land).expect(CHECKED),
+            high: biome.high.map(
+                |HighGround {
+                     from,
+                     surface,
+                     soil,
+                 }| hive_worldgen::HighGround {
+                    from,
+                    surface: engine_block(registry, surface).expect(CHECKED),
+                    soil: engine_block(registry, soil).expect(CHECKED),
+                },
+            ),
+        })
+        .collect();
+    Some(WorldBiomes {
+        biomes: hive_worldgen::Biomes::new(biomes),
+        colors,
+    })
+}
+
+/// Each biome whose climate is that of one before it, by name, with the first
+/// of that climate. Both shape the height, and only the first gives its blocks
+/// (ADR 0050).
+// A build without the client has no log to warn in.
+#[cfg(any(test, feature = "client"))]
+pub(crate) fn equal_climates(biomes: &hive_worldgen::Biomes) -> Vec<(&str, &str)> {
+    let climate = |biome: &hive_worldgen::Biome| (biome.temperature, biome.humidity);
+    let biomes = biomes.as_slice();
+    biomes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, biome)| {
+            let first = biomes[..index]
+                .iter()
+                .find(|earlier| climate(earlier) == climate(biome))?;
+            Some((biome.name.as_str(), first.name.as_str()))
+        })
+        .collect()
+}
+
+/// The engine's definition of the terrain of `def`, for a world whose game
+/// declared `biomes`.
+///
+/// # Errors
+///
+/// [`StreamError::UnknownBlock`] with the first block of the hills (surface,
+/// soil, rock) that `registry` does not have, and [`StreamError::NoBiomes`]
+/// for a land of biomes without any.
+pub(crate) fn engine_world_gen(
+    registry: &BlockRegistry,
+    biomes: Option<&WorldBiomes>,
+    def: &WorldGenDef,
+) -> Result<hive_worldgen::WorldGenDef, StreamError> {
+    let land = match def.land {
+        Land::Hills(terrain) => hive_worldgen::Land::Hills(
+            engine_terrain(registry, &terrain).map_err(StreamError::UnknownBlock)?,
+        ),
+        Land::Biomes(BiomeLayout { size, blend }) => hive_worldgen::Land::Biomes {
+            layout: hive_worldgen::BiomeLayout { size, blend },
+            // Cheap: the list is shared.
+            biomes: biomes.ok_or(StreamError::NoBiomes)?.biomes.clone(),
+        },
+    };
     Ok(hive_worldgen::WorldGenDef {
         seed: def.seed,
-        terrain: hive_worldgen::TerrainDef {
-            base_height,
-            amplitude,
-            wavelength,
-            octaves,
-            roughness,
-            soil_depth,
-            surface: engine_block(registry, surface)?,
-            soil: engine_block(registry, soil)?,
-            rock: engine_block(registry, rock)?,
-        },
+        land,
     })
 }
 
@@ -507,6 +611,72 @@ mod tests {
         assert_eq!(
             add_saved_blocks(&mut full, ["game:glass"]),
             Err(SaveError::TooManyBlocks)
+        );
+    }
+
+    /// A biome all of air, of the climate and color given.
+    fn biome(name: &str, temperature: f32, red: f32) -> BiomeDef {
+        BiomeDef {
+            name: name.to_owned(),
+            color: Color {
+                r: red,
+                g: 0.0,
+                b: 0.0,
+            },
+            climate: hive_api::Climate {
+                temperature,
+                humidity: 0.5,
+            },
+            land: TerrainDef {
+                base_height: 1.0,
+                amplitude: 2.0,
+                wavelength: 64.0,
+                octaves: 3,
+                roughness: 0.5,
+                soil_depth: 2,
+                surface: BlockId::AIR,
+                soil: BlockId::AIR,
+                rock: BlockId::AIR,
+            },
+            high: Some(HighGround {
+                from: 9.0,
+                surface: BlockId::AIR,
+                soil: BlockId::AIR,
+            }),
+        }
+    }
+
+    #[test]
+    fn the_biomes_and_their_colors_are_in_the_order_of_their_names() {
+        let registry = RegistryBuilder::new().build();
+        assert!(engine_biomes(&registry, &[]).is_none());
+        let declared = [biome("t:c", 0.1, 3.0), biome("t:a", 0.2, 1.0)];
+        let world = engine_biomes(&registry, &declared).expect("two");
+        let biomes = world.biomes.as_slice();
+        assert_eq!(biomes[0].name, "t:a");
+        assert_eq!(biomes[0].temperature.to_bits(), 0.2_f32.to_bits());
+        assert_eq!(biomes[0].land.octaves, 3);
+        assert_eq!(
+            biomes[1].high.expect("high").from.to_bits(),
+            9.0_f32.to_bits()
+        );
+        let reds: Vec<f32> = world.colors.iter().map(|color| color.r).collect();
+        assert_eq!(reds, [1.0, 3.0]);
+    }
+
+    #[test]
+    fn a_climate_that_two_biomes_have_is_found_after_clamping() {
+        let registry = RegistryBuilder::new().build();
+        let declared = [
+            biome("t:a", 1.0, 0.0),
+            biome("t:b", 0.5, 0.0),
+            biome("t:c", 7.0, 0.0),
+            biome("t:d", 2.0, 0.0),
+        ];
+        let world = engine_biomes(&registry, &declared).expect("four");
+        assert_eq!(
+            equal_climates(&world.biomes),
+            [("t:c", "t:a"), ("t:d", "t:a")]
         );
     }
 }

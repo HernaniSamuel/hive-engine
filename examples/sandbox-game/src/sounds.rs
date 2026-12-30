@@ -5,7 +5,8 @@
 //! `tick`, with `World::play_sound`; the engine makes it heard from the camera.
 //! The files are written by `scripts/make-sounds.mjs`: for each of stone, dirt,
 //! brick and grass two steps and the sound of its breaking, and the blast. The
-//! scorched block of a crater has the sounds of dirt.
+//! scorched block of a crater, sand, snow and frost have the sounds of dirt,
+//! and sandstone those of stone.
 
 use hive_api::math::{I64Vec3, Vec2, Vec3};
 use hive_api::{
@@ -40,7 +41,7 @@ const BLAST_HEARD: f32 = 30.0;
 
 /// The sounds of one block.
 #[derive(Clone, Copy, Debug)]
-struct Material {
+pub(super) struct Material {
     block: BlockId,
     /// Its two steps, which alternate.
     steps: [SoundId; 2],
@@ -48,14 +49,14 @@ struct Material {
     broken: SoundId,
 }
 
-/// The sounds of the game's five blocks.
+/// The sounds of the game's nine blocks.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Materials([Material; 5]);
+pub(super) struct Materials([Material; 9]);
 
 impl Materials {
     /// Declares the twelve sounds, in the order stone, dirt, brick, grass, each
-    /// with its two steps and then its breaking. The scorched block shares
-    /// those of dirt.
+    /// with its two steps and then its breaking. The scorched block, sand,
+    /// snow and frost share those of dirt, and sandstone those of stone.
     ///
     /// # Errors
     ///
@@ -107,11 +108,27 @@ impl Materials {
                 block: blocks.scorched,
                 ..dirt
             },
+            Material {
+                block: blocks.sand,
+                ..dirt
+            },
+            Material {
+                block: blocks.sandstone,
+                ..stone
+            },
+            Material {
+                block: blocks.snow,
+                ..dirt
+            },
+            Material {
+                block: blocks.frost,
+                ..dirt
+            },
         ]))
     }
 
     /// The sounds of `block`; none for air.
-    fn of(self, block: BlockId) -> Option<Material> {
+    pub(super) fn of(self, block: BlockId) -> Option<Material> {
         self.0.into_iter().find(|material| material.block == block)
     }
 
@@ -568,6 +585,21 @@ mod tests {
         assert_eq!(name, "sandbox:grass_break");
         assert_eq!(play.position, Vec3::new(3.5, 1.5, 16.5));
         assert_eq!((play.volume, play.pitch), (1.0, PLACE_PITCH));
+    }
+
+    #[test]
+    fn sandstone_sounds_as_stone_and_sand_snow_and_frost_as_dirt() {
+        let game = runner(Sandbox::new(WorldKind::Shapes), 30);
+        let blocks = game.simulation().game().blocks.unwrap();
+        let materials = game.simulation().game().sounds.as_ref().unwrap().materials;
+        let sounds = |block| {
+            let material = materials.of(block).unwrap();
+            (material.steps, material.broken)
+        };
+        assert_eq!(sounds(blocks.sandstone), sounds(blocks.stone));
+        for block in [blocks.sand, blocks.snow, blocks.frost] {
+            assert_eq!(sounds(block), sounds(blocks.dirt));
+        }
     }
 
     #[test]

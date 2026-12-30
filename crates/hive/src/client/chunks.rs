@@ -453,12 +453,12 @@ mod tests {
         for drawing in MODES {
             let settings = ChunkSettings::drawing(drawing);
             assert_eq!(cache.update(&world, settings, &mut metrics), 1);
-            world.reload(registry(1.0, true), 0);
+            world.reload(registry(1.0, true), 0, &[]);
             assert_eq!(cache.update(&world, settings, &mut metrics), 0);
-            world.reload(registry(0.25, true), 0);
+            world.reload(registry(0.25, true), 0, &[]);
             assert_eq!(cache.update(&world, settings, &mut metrics), 1);
             assert_eq!(cache.update(&world, settings, &mut metrics), 0);
-            world.reload(registry(1.0, true), 0);
+            world.reload(registry(1.0, true), 0, &[]);
         }
     }
 

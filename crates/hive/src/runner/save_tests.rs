@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use super::*;
 use crate::{
-    BlockDef, BlockId, CHUNK_SIZE, Game, PresentInput, Setup, StreamArea, TerrainDef, TickInput,
-    World, WorldGenDef, WorldPos,
+    BlockDef, BlockId, CHUNK_SIZE, Game, Land, PresentInput, Setup, StreamArea, TerrainDef,
+    TickInput, World, WorldGenDef, WorldPos,
 };
 
 /// What the test has the game do, and what the game was asked to restore.
@@ -64,7 +64,7 @@ impl Game for Keeper {
             // Far above the chunks of these tests, so each is full of rock.
             let def = WorldGenDef {
                 seed,
-                terrain: TerrainDef {
+                land: Land::Hills(TerrainDef {
                     base_height: 1000.0,
                     amplitude: 0.0,
                     wavelength: 64.0,
@@ -74,7 +74,7 @@ impl Game for Keeper {
                     surface: rock,
                     soil: rock,
                     rock,
-                },
+                }),
             };
             let area = StreamArea {
                 center: WorldPos::new(x * i64::from(CHUNK_SIZE), 0, 0),

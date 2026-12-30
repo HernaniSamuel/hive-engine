@@ -1,0 +1,478 @@
+//! Biomes (ADRs 0049 and 0050): what a game says of them, and the stage
+//! `hive:biomes`, which gives each column the biome whose climate is nearest
+//! and blends the heights of the ones near.
+
+use std::sync::Arc;
+
+use hive_world::{BlockId, CHUNK_SIZE, ChunkBlocks, LocalPos};
+
+use crate::columns::{Column, Columns};
+use crate::generator::take;
+use crate::noise::Fractal;
+use crate::seed;
+use crate::stage::{Stage, StageContext};
+use crate::terrain::{TerrainDef, clamp};
+
+/// The most biomes of a world (ADR 0049): a column keeps its biome in a byte.
+const MAX_BIOMES: usize = 256;
+
+/// Layers of the temperature and humidity noise, and each one's strength over
+/// the last's: enough to break the zones' round outlines, at a sixth of the
+/// noise a biome's land of six octaves takes (the plan of M20).
+const CLIMATE_OCTAVES: u8 = 3;
+const CLIMATE_ROUGHNESS: f64 = 0.5;
+
+/// How far the climate noise is stretched about 0.5: gradient noise summed
+/// over octaves keeps near 0, so that without it the biomes at the edges of
+/// the square would be rare. In the plan's prototype 1 % of the land was
+/// clamped.
+const CLIMATE_SPREAD: f64 = 0.9;
+
+/// The scale of the climate's zones and of the blend between biomes, which
+/// the game can change in any tick (ADR 0049).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BiomeLayout {
+    /// The wavelength of the first octave of the climate's noise, in blocks,
+    /// 64..=65 536.
+    pub size: f32,
+    /// How far in climate beyond the nearest biome another still weighs, in
+    /// units of climate, 0.01..=1.
+    pub blend: f32,
+}
+
+impl BiomeLayout {
+    /// The settings brought into their ranges, a NaN becoming the minimum.
+    pub(crate) fn clamped(self) -> Self {
+        Self {
+            size: clamp(self.size, 64.0, 65_536.0),
+            blend: clamp(self.blend, 0.01, 1.0),
+        }
+    }
+}
+
+/// The blocks of a biome's columns that reach a height, such as snow on the
+/// top of mountains.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HighGround {
+    /// The height, in blocks, -65 536..=65 536: a column at least this high
+    /// uses these blocks instead of its biome's surface and soil.
+    pub from: f32,
+    /// The top block of such a column.
+    pub surface: BlockId,
+    /// The blocks just under it, `soil_depth` of them.
+    pub soil: BlockId,
+}
+
+/// One biome: a climate, the shape and blocks of its land and, optionally,
+/// other blocks above a height.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Biome {
+    /// Its `namespace:name`, which orders the biomes and seeds its noise, so
+    /// that renaming one changes its hills. The caller checks it: a name
+    /// without `:` could be that of one of the climate's noises.
+    pub name: String,
+    /// 0..=1.
+    pub temperature: f32,
+    /// 0..=1.
+    pub humidity: f32,
+    /// The shape of its hills and the blocks of its land.
+    pub land: TerrainDef,
+    /// Other blocks above a height.
+    pub high: Option<HighGround>,
+}
+
+impl Biome {
+    fn clamped(self) -> Self {
+        Self {
+            temperature: clamp(self.temperature, 0.0, 1.0),
+            humidity: clamp(self.humidity, 0.0, 1.0),
+            land: self.land.clamped(),
+            high: self.high.map(|high| HighGround {
+                from: clamp(high.from, -65_536.0, 65_536.0),
+                ..high
+            }),
+            ..self
+        }
+    }
+}
+
+/// The biomes of a world, sorted by name, so that the order they were given
+/// in changes nothing. Cheap to clone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Biomes(Arc<[Biome]>);
+
+impl Biomes {
+    /// The biomes with every setting brought into its range, a NaN becoming
+    /// the minimum, sorted by name.
+    ///
+    /// # Panics
+    ///
+    /// If there are none, more than 256, or two of one name: the caller has
+    /// checked what a game gave.
+    pub fn new(biomes: Vec<Biome>) -> Self {
+        assert!(
+            (1..=MAX_BIOMES).contains(&biomes.len()),
+            "{} biomes: there must be 1 to {MAX_BIOMES}",
+            biomes.len()
+        );
+        let mut biomes: Vec<Biome> = biomes.into_iter().map(Biome::clamped).collect();
+        biomes.sort_by(|a, b| a.name.cmp(&b.name));
+        if let Some(pair) = biomes.windows(2).find(|pair| pair[0].name == pair[1].name) {
+            panic!("two biomes are named {:?}", pair[0].name);
+        }
+        Self(biomes.into())
+    }
+
+    /// The biomes, in the order of their names: the one [`Ground::biome`]
+    /// indexes.
+    ///
+    /// [`Ground::biome`]: crate::Ground::biome
+    pub fn as_slice(&self) -> &[Biome] {
+        &self.0
+    }
+
+    /// Appends the biomes to `out`, as [`WorldGenDef::encode`] does.
+    ///
+    /// [`WorldGenDef::encode`]: crate::WorldGenDef::encode
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
+        // At most 256, checked by `new`.
+        out.extend_from_slice(&(self.0.len() as u16).to_le_bytes());
+        for biome in self.0.iter() {
+            // Taken apart whole, so that a new setting does not compile until
+            // it is encoded.
+            let Biome {
+                name,
+                temperature,
+                humidity,
+                land,
+                high,
+            } = biome;
+            // A name is far shorter than 4 GB.
+            out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(&temperature.to_le_bytes());
+            out.extend_from_slice(&humidity.to_le_bytes());
+            land.encode(out);
+            out.push(u8::from(high.is_some()));
+            if let Some(HighGround {
+                from,
+                surface,
+                soil,
+            }) = *high
+            {
+                out.extend_from_slice(&from.to_le_bytes());
+                out.extend_from_slice(&surface.to_bits().to_le_bytes());
+                out.extend_from_slice(&soil.to_bits().to_le_bytes());
+            }
+        }
+    }
+
+    /// The biomes [`encode`](Self::encode) wrote at the start of `bytes`,
+    /// which moves past them.
+    ///
+    /// # Panics
+    ///
+    /// May panic on bytes that `encode` did not write.
+    pub(crate) fn decode(bytes: &mut &[u8]) -> Self {
+        let count = u16::from_le_bytes(take(bytes));
+        let biomes = (0..count)
+            .map(|_| {
+                let length = u32::from_le_bytes(take(bytes)) as usize;
+                let (name, rest) = bytes.split_at(length);
+                *bytes = rest;
+                let name = std::str::from_utf8(name)
+                    .expect("bytes that `encode` wrote")
+                    .to_owned();
+                let temperature = f32::from_le_bytes(take(bytes));
+                let humidity = f32::from_le_bytes(take(bytes));
+                let land = TerrainDef::decode(bytes);
+                let [has_high] = take(bytes);
+                let high = (has_high != 0).then(|| HighGround {
+                    from: f32::from_le_bytes(take(bytes)),
+                    surface: BlockId::from_bits(u16::from_le_bytes(take(bytes))),
+                    soil: BlockId::from_bits(u16::from_le_bytes(take(bytes))),
+                });
+                Biome {
+                    name,
+                    temperature,
+                    humidity,
+                    land,
+                    high,
+                }
+            })
+            .collect();
+        Self::new(biomes)
+    }
+}
+
+/// The noise of the climate and of each biome's land, in one world: what says
+/// the height and biome of any column.
+pub(crate) struct BiomeField {
+    biomes: Biomes,
+    /// Clamped.
+    blend: f64,
+    temperature: Fractal,
+    humidity: Fractal,
+    /// One per biome, in the same order.
+    land: Vec<Fractal>,
+}
+
+impl BiomeField {
+    /// The field of the world in which the stage has the seed `stage_seed`.
+    /// `layout` must be clamped.
+    pub(crate) fn new(stage_seed: u64, layout: BiomeLayout, biomes: &Biomes) -> Self {
+        let climate = |name| {
+            Fractal::new(
+                seed::stage_seed(stage_seed, name),
+                f64::from(layout.size),
+                CLIMATE_OCTAVES,
+                CLIMATE_ROUGHNESS,
+            )
+        };
+        Self {
+            blend: f64::from(layout.blend),
+            temperature: climate("temperature"),
+            humidity: climate("humidity"),
+            land: biomes
+                .as_slice()
+                .iter()
+                .map(|biome| {
+                    let land = biome.land;
+                    Fractal::new(
+                        seed::stage_seed(stage_seed, &biome.name),
+                        f64::from(land.wavelength),
+                        land.octaves,
+                        f64::from(land.roughness),
+                    )
+                })
+                .collect(),
+            biomes: biomes.clone(),
+        }
+    }
+
+    /// The temperature and humidity at `(x, z)`, each in 0..=1.
+    fn climate(&self, x: f64, z: f64) -> [f64; 2] {
+        [&self.temperature, &self.humidity]
+            .map(|noise| (0.5 + CLIMATE_SPREAD * noise.sample(x, z)).clamp(0.0, 1.0))
+    }
+
+    /// The height at `(x, z)` before it is floored to a block, and the index
+    /// of the biome whose climate is nearest, the first by name in a tie.
+    pub(crate) fn unfloored(&self, x: f64, z: f64) -> (f64, usize) {
+        let [temperature, humidity] = self.climate(x, z);
+        let distance = |biome: &Biome| {
+            let t = temperature - f64::from(biome.temperature);
+            let h = humidity - f64::from(biome.humidity);
+            (t * t + h * h).sqrt()
+        };
+        let biomes = self.biomes.as_slice();
+        let (mut nearest, mut least) = (0, f64::INFINITY);
+        for (index, biome) in biomes.iter().enumerate() {
+            let d = distance(biome);
+            if d < least {
+                (nearest, least) = (index, d);
+            }
+        }
+        // The nearest one weighs 1, so the total is never 0. Biomes that weigh
+        // nothing are skipped, so that one far away in climate leaves the sums
+        // bit for bit as they were.
+        let (mut sum, mut total) = (0.0, 0.0);
+        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        for (biome, noise) in biomes.iter().zip(&self.land) {
+            let beyond = distance(biome) - least;
+            if beyond >= self.blend {
+                continue;
+            }
+            let t = 1.0 - beyond / self.blend;
+            let weight = t * t * (3.0 - 2.0 * t);
+            let height = biome.land.height_at(noise.sample(x, z));
+            sum += weight * height;
+            total += weight;
+            low = low.min(height);
+            high = high.max(height);
+        }
+        // Against rounding: the weighted mean of equal heights can come out a
+        // hair below them, which floors a block down.
+        ((sum / total).clamp(low, high), nearest)
+    }
+
+    /// The height and biome of the block column `(x, z)`.
+    pub(crate) fn at(&self, x: i64, z: i64) -> (i64, usize) {
+        // Exact up to 2^53 blocks, as in the hills (ADR 0024).
+        let (height, biome) = self.unfloored(x as f64, z as f64);
+        (height.floor() as i64, biome)
+    }
+
+    /// The columns of the chunk that starts at `(x, z)`.
+    fn column(&self, x: i64, z: i64) -> Column {
+        Column::new(|local_x, local_z| {
+            let (height, biome) = self.at(x + i64::from(local_x), z + i64::from(local_z));
+            (
+                // Within 65 536 + 4096 of zero, once clamped.
+                i32::try_from(height).expect("a clamped height"),
+                // At most 256 biomes.
+                u8::try_from(biome).expect("an index of a biome"),
+            )
+        })
+    }
+}
+
+/// What lies under the soil of some biomes.
+#[derive(Debug, Clone, Copy)]
+struct Underground {
+    /// The deepest soil of them, in blocks.
+    depth: i64,
+    /// Their rock, if they all have the same one.
+    rock: Option<BlockId>,
+}
+
+impl Underground {
+    /// `lands` must not be empty.
+    fn of<'a>(lands: impl Iterator<Item = &'a TerrainDef>) -> Self {
+        let mut depth = 0;
+        let mut rocks = None;
+        let mut shared = true;
+        for land in lands {
+            depth = depth.max(i64::from(land.soil_depth));
+            shared &= *rocks.get_or_insert(land.rock) == land.rock;
+        }
+        Self {
+            depth,
+            rock: rocks.filter(|_| shared),
+        }
+    }
+}
+
+/// The biomes stage.
+pub(crate) struct BiomeStage {
+    /// Clamped.
+    layout: BiomeLayout,
+    biomes: Biomes,
+    /// No column is lower than this or higher than `highest`: the bounds of
+    /// every biome's heights, which the weighted mean stays between.
+    lowest: i64,
+    highest: i64,
+    /// Under every biome.
+    underground: Underground,
+    /// The columns worked out so far, shared with the generator, which can
+    /// throw them away. Its one seed gives every one of them.
+    columns: Arc<Columns>,
+}
+
+impl BiomeStage {
+    pub(crate) fn new(layout: BiomeLayout, biomes: Biomes) -> Self {
+        let lands = biomes.as_slice().iter().map(|biome| &biome.land);
+        let bound = |land: &TerrainDef, value| land.height_at(value).floor() as i64;
+        let lowest = lands.clone().map(|land| bound(land, -1.0)).min();
+        let highest = lands.clone().map(|land| bound(land, 1.0)).max();
+        let underground = Underground::of(lands);
+        Self {
+            layout: layout.clamped(),
+            lowest: lowest.expect("at least one biome"),
+            highest: highest.expect("at least one biome"),
+            underground,
+            biomes,
+            columns: Arc::default(),
+        }
+    }
+
+    /// The store of the columns this stage keeps.
+    pub(crate) fn columns(&self) -> Arc<Columns> {
+        Arc::clone(&self.columns)
+    }
+
+    /// Under the biomes that `column` has.
+    fn underground_of(&self, column: &Column) -> Underground {
+        let mut present = [false; MAX_BIOMES];
+        for &biome in column.biomes() {
+            present[usize::from(biome)] = true;
+        }
+        Underground::of(
+            self.biomes
+                .as_slice()
+                .iter()
+                .zip(present)
+                .filter(|&(_, present)| present)
+                .map(|(biome, _)| &biome.land),
+        )
+    }
+}
+
+impl Stage for BiomeStage {
+    // The trait ties the name to `self`; other stages may build theirs.
+    #[allow(clippy::unnecessary_literal_bound)]
+    fn name(&self) -> &str {
+        "hive:biomes"
+    }
+
+    fn run(&self, context: &StageContext, blocks: &mut ChunkBlocks) {
+        let position = context.position();
+        let origin = position.origin();
+        let bottom = origin.y;
+        // Not `bottom + 32 - 1`, which overflows in the last chunk of the world.
+        let top = bottom + i64::from(CHUNK_SIZE - 1);
+        // A chunk wholly above or below every column needs no noise.
+        if bottom > self.highest {
+            return;
+        }
+        let Underground { depth, rock } = self.underground;
+        if top < self.lowest - depth
+            && let Some(rock) = rock
+        {
+            blocks.fill(rock);
+            return;
+        }
+        let column = self.columns.get_or_make([position.x(), position.z()], || {
+            BiomeField::new(context.stage_seed(), self.layout, &self.biomes)
+                .column(origin.x, origin.z)
+        });
+        // The same two shortcuts, with the bounds of this column's heights and
+        // the biomes it has.
+        if bottom > i64::from(column.high()) {
+            return;
+        }
+        if top < i64::from(column.low()) {
+            let Underground { depth, rock } = self.underground_of(&column);
+            if top < i64::from(column.low()) - depth
+                && let Some(rock) = rock
+            {
+                blocks.fill(rock);
+                return;
+            }
+        }
+        let biomes = self.biomes.as_slice();
+        let side = CHUNK_SIZE as u8;
+        for z in 0..side {
+            for x in 0..side {
+                let height = i64::from(column.height(x, z));
+                let biome = &biomes[usize::from(column.biome(x, z))];
+                let (surface, soil) = match biome.high {
+                    Some(high) if height as f64 >= f64::from(high.from) => {
+                        (high.surface, high.soil)
+                    }
+                    _ => (biome.land.surface, biome.land.soil),
+                };
+                let depth = i64::from(biome.land.soil_depth);
+                for y in 0..side {
+                    let block_y = bottom + i64::from(y);
+                    if block_y > height {
+                        break;
+                    }
+                    let id = if block_y == height {
+                        surface
+                    } else if block_y >= height - depth {
+                        soil
+                    } else {
+                        biome.land.rock
+                    };
+                    let local = LocalPos::new(x, y, z).expect("below the chunk's side");
+                    blocks.set(local, id);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "biomes/tests.rs"]
+mod tests;

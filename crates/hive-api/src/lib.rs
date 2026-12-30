@@ -27,7 +27,9 @@
 //!   [`CHUNK_SIZE`];
 //! - rays and boxes: [`Ray`], [`RayHit`], [`BoxMove`], [`Moved`] and
 //!   [`MoveStart`] (ADR 0022, 0026);
-//! - terrain: [`WorldGenDef`] and [`TerrainDef`] (ADR 0025);
+//! - terrain: [`WorldGenDef`], [`Land`], [`TerrainDef`] and [`BiomeLayout`]
+//!   (ADR 0025, 0049);
+//! - biomes: [`BiomeDef`], [`Climate`] and [`HighGround`] (ADR 0049, 0050);
 //! - input: [`Button`], [`Tick`], [`TickInput`], [`ActionId`], [`ActionSet`],
 //!   [`Look`], [`Loudness`] and [`PresentInput`] (ADR 0005, 0007, 0009, 0029);
 //! - parameters: [`ParamDef`], [`ParamId`] and [`ParamChanges`] (ADR 0007);
@@ -68,6 +70,7 @@
 //! - The only `unsafe` code is the module's side calling its imports, and the
 //!   `no_mangle` of [`module!`]'s exports.
 
+mod biome;
 mod block;
 mod coords;
 mod dispatch;
@@ -90,6 +93,7 @@ mod tick_rate;
 pub mod wire;
 mod world;
 
+pub use biome::{BiomeDef, Climate, HighGround};
 pub use block::{BlockId, BlockTextures, TextureId};
 pub use coords::{CHUNK_SIZE, ChunkPos, LocalPos, WorldPos};
 pub use dispatch::{Op, PANIC_IMPORT, dispatch};
@@ -105,7 +109,7 @@ pub use physics::{BoxMove, MoveStart, Moved, Ray, RayHit};
 pub use setting::{Setting, SettingError};
 pub use setup::{ActionDef, BlockDef, Declarations, KnownNames, Setup, SetupError, TextureDef};
 pub use sound::{MAX_SOUNDS, PlayError, SoundDef, SoundId, SoundPlay};
-pub use terrain::{TerrainDef, WorldGenDef};
+pub use terrain::{BiomeLayout, Land, TerrainDef, WorldGenDef};
 pub use tick_rate::TickRate;
 pub use world::{
     EditError, Fill, FillError, Host, MAX_FILL_RADIUS, MAX_STREAM_RADIUS, Over, Shape, StreamArea,

@@ -7,7 +7,10 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use hive_api::wire::{ABI, Wire};
-use hive_api::{BlockDef, BlockTextures, Declarations, TextureId};
+use hive_api::{
+    BiomeDef, BlockDef, BlockTextures, Climate, Color, Declarations, HighGround, TerrainDef,
+    TextureId,
+};
 use hive_jobs::Jobs;
 
 use super::*;
@@ -503,6 +506,147 @@ fn declarations_that_do_not_decode_or_are_refused_stop_the_start() {
         unknown.start().expect_err("refused"),
         GameFault::Setup(SetupError::UnknownTexture("test:stone".to_owned()))
     );
+}
+
+/// A biome all of `block`.
+fn biome(name: &str, block: BlockId) -> BiomeDef {
+    BiomeDef {
+        name: name.to_owned(),
+        color: Color::default(),
+        climate: Climate {
+            temperature: 0.5,
+            humidity: 0.5,
+        },
+        land: TerrainDef {
+            base_height: 1.0,
+            amplitude: 0.0,
+            wavelength: 64.0,
+            octaves: 1,
+            roughness: 0.5,
+            soil_depth: 1,
+            surface: block,
+            soil: block,
+            rock: block,
+        },
+        high: None,
+    }
+}
+
+#[test]
+fn a_list_of_biomes_a_setup_refuses_stops_the_start() {
+    let name = |name: &str| name.to_owned();
+    let mut unknown_high = biome("test:a", ONE);
+    unknown_high.high = Some(HighGround {
+        from: 0.0,
+        surface: ONE,
+        soil: BlockId::new(9),
+    });
+    let many = (0..257)
+        .map(|i| biome(&format!("test:b{i}"), ONE))
+        .collect();
+    for (biomes, error) in [
+        (
+            vec![biome("test:a", ONE), biome("test:a", ONE)],
+            SetupError::DuplicateName(name("test:a")),
+        ),
+        (
+            vec![biome("plains", ONE)],
+            SetupError::InvalidName(name("plains")),
+        ),
+        (
+            vec![biome("hive:plains", ONE)],
+            SetupError::ReservedNamespace(name("hive:plains")),
+        ),
+        (many, SetupError::TooManyBiomes),
+        (
+            vec![biome("test:a", BlockId::new(2))],
+            SetupError::UnknownBlock(name("test:a")),
+        ),
+        (vec![unknown_high], SetupError::UnknownBlock(name("test:a"))),
+    ] {
+        let declared = Declarations {
+            blocks: vec![BlockDef::new("test:stone")],
+            biomes,
+            ..Declarations::default()
+        };
+        let mut bytes = Vec::new();
+        Ok::<_, SetupError>(declared).encode(&mut bytes);
+        let module = Text {
+            declared: bytes,
+            ..Text::default()
+        };
+        assert_eq!(
+            module.start().expect_err("refused"),
+            GameFault::Setup(error)
+        );
+    }
+}
+
+/// The options of a fixture whose terrain is two biomes of the stone.
+const BIOMES: &[(&str, &str)] = &[
+    ("terrain", "fixture:stone"),
+    ("land", "biomes"),
+    ("biomes", "fixture:low=-4,fixture:high=8"),
+];
+
+#[test]
+fn a_hosted_game_and_a_linked_one_give_the_same_world_of_biomes() {
+    let mut hosted = start(BIOMES);
+    let mut linked = Runner::with_jobs(
+        fixture::create(&options(BIOMES)),
+        TickRate::DEFAULT,
+        Jobs::inline(),
+    )
+    .expect("the game starts");
+    for steps_of in [1, 39] {
+        steps(&mut hosted, steps_of);
+        steps(&mut linked, steps_of);
+        hosted.finish_loading();
+        linked.finish_loading();
+    }
+    assert_eq!(hosted.fault(), None);
+    let (mut air, mut stone) = (0, 0);
+    for x in -32..32 {
+        for z in -32..32 {
+            for y in -8..12 {
+                let at = WorldPos::new(x, y, z);
+                let block = hosted.world().block(at);
+                assert_eq!(block, linked.world().block(at), "{at:?}");
+                air += u32::from(block == BlockId::AIR);
+                stone += u32::from(block == ONE);
+            }
+        }
+    }
+    // Ground of both heights.
+    assert!(air > 0 && stone > 0);
+    assert_eq!(files(&mut hosted), files(&mut linked));
+}
+
+#[test]
+fn a_save_of_a_world_of_biomes_opens_with_its_edits() {
+    let pairs = [BIOMES[0], BIOMES[1], ("biomes", "fixture:low=-4")];
+    let mut runner = start(&pairs);
+    runner.step();
+    runner.finish_loading();
+    steps(&mut runner, 3);
+    let files = files(&mut runner);
+    // Written above the ground, so only the edit has it.
+    let written = WorldPos::new(1, 0, 0);
+    let open = |pairs: &[(&str, &str)]| {
+        let mut runner =
+            Runner::open(game(pairs), TickRate::DEFAULT, files.clone()).expect("it opens");
+        runner.step();
+        runner.finish_loading();
+        assert_eq!(runner.fault(), None);
+        runner
+    };
+    let runner = open(&pairs);
+    assert_eq!(runner.world().block(written), ONE);
+    assert_eq!(runner.world().block(WorldPos::new(1, 0, 1)), BlockId::AIR);
+    assert_eq!(runner.world().block(WorldPos::new(5, -10, 5)), ONE);
+    // Other biomes are another terrain, without the edit.
+    let other = [BIOMES[0], BIOMES[1], ("biomes", "fixture:low=-5")];
+    assert_eq!(open(&other).world().block(written), BlockId::AIR);
 }
 
 #[test]

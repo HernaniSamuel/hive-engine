@@ -2,7 +2,7 @@
 
 use crate::BlockId;
 
-/// The seed of a world and the settings of the engine's stages of generation.
+/// The seed of a world and what its land is made of.
 ///
 /// Two definitions that differ only in settings brought to the same value by
 /// their ranges generate the same world.
@@ -10,8 +10,34 @@ use crate::BlockId;
 pub struct WorldGenDef {
     /// The world's seed: every stage's seeds come from it.
     pub seed: u64,
-    /// The settings of the stage `hive:terrain`.
-    pub terrain: TerrainDef,
+    /// What the land is made of.
+    pub land: Land,
+}
+
+/// What the land of a world is made of (ADR 0049), which picks the engine's
+/// stage of generation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Land {
+    /// Hills of one kind everywhere, from these settings.
+    Hills(TerrainDef),
+    /// Every biome the game declared
+    /// ([`Setup::biome`](crate::Setup::biome)), placed at this scale. A game
+    /// that declared none gets
+    /// [`StreamError::NoBiomes`](crate::StreamError::NoBiomes).
+    Biomes(BiomeLayout),
+}
+
+/// The scale of the climate's zones and of the blend between biomes, which can
+/// change in any tick. A setting outside its range is clamped to it, and a NaN
+/// becomes the minimum.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BiomeLayout {
+    /// The width of the largest zones of climate, in blocks, 64..=65 536: the
+    /// wavelength of the first octave of its noise.
+    pub size: f32,
+    /// How far in climate beyond the nearest biome another still shapes the
+    /// ground, in units of climate, 0.01..=1.
+    pub blend: f32,
 }
 
 /// The settings of the terrain stage: hills of one height per column.

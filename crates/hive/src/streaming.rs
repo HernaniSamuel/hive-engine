@@ -19,6 +19,7 @@
 //! request and on the edits; *when* it arrives depends on the machine, since it
 //! arrives when its job is done.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
@@ -28,7 +29,9 @@ use hive_api::{MAX_STREAM_RADIUS, StreamArea, StreamError};
 use hive_jobs::{Finished, JobGroup, Jobs, PortableJob};
 use hive_persistence::{Save, Setting, TerrainId, TerrainRecord};
 use hive_world::{BlockId, BlockRegistry, Chunk, ChunkBlocks, ChunkPos, Fill};
-use hive_worldgen::{GENERATOR_VERSION, Generator, TerrainDef, WorldGenDef};
+use hive_worldgen::{
+    BiomeLayout, GENERATOR_VERSION, Generator, HighGround, Land, TerrainDef, WorldGenDef,
+};
 
 use crate::convert;
 
@@ -300,14 +303,58 @@ struct Owed {
     orders: Vec<Arc<Fill>>,
 }
 
+/// What a stream is generating now, for the debug panel's map of the biomes.
+// Only the client (feature `client`) reads it outside the tests.
+#[cfg_attr(not(feature = "client"), allow(dead_code))]
+pub(crate) struct TerrainInView<'a> {
+    /// The definition of the request, clamped.
+    pub(crate) def: &'a WorldGenDef,
+    /// Its generator.
+    pub(crate) generator: &'a Arc<Generator>,
+    /// The chunk the request is centred on.
+    pub(crate) center: ChunkPos,
+    /// The view distance, in chunks.
+    pub(crate) radius: u32,
+}
+
 /// The job that generates one chunk, portable (ADR 0043). A saved edit is
 /// decoded by a closure instead, since that needs the names of the blocks.
 struct GenerateChunk {
     def: WorldGenDef,
     pos: ChunkPos,
     /// The generator of `def`. The jobs of one request share it; a decoded
-    /// job makes its own.
+    /// job shares the one of the job decoded before it, if that had the same
+    /// definition ([`decoded_generator`]).
     generator: Arc<Generator>,
+}
+
+thread_local! {
+    /// The definition of the job decoded last, and its generator.
+    static LAST_DECODED: RefCell<Option<(WorldGenDef, Arc<Generator>)>> =
+        const { RefCell::new(None) };
+}
+
+/// The generator of `def` for a decoded job: that of the job decoded before on
+/// this thread if it had the same definition, else a new one, which replaces
+/// it.
+///
+/// The jobs of the biomes' map use it too, so that a worker builds no noise
+/// again for each.
+///
+/// Only a Web Worker, which has one thread, decodes jobs (tests aside). A
+/// generator of its own for each job would keep no column heights
+/// ([`Generator::new`]), so the chunks of a column would compute its noise
+/// again each. A worker holds one such generator, so two definitions whose
+/// jobs alternate (an edit owed to an old terrain) only lose the reuse.
+pub(crate) fn decoded_generator(def: &WorldGenDef) -> Arc<Generator> {
+    LAST_DECODED.with_borrow_mut(|last| match last {
+        Some((last_def, generator)) if last_def == def => Arc::clone(generator),
+        _ => {
+            let generator = Arc::new(Generator::new(def));
+            *last = Some((def.clone(), Arc::clone(&generator)));
+            generator
+        }
+    })
 }
 
 impl PortableJob for GenerateChunk {
@@ -335,10 +382,11 @@ impl PortableJob for GenerateChunk {
             bytes = rest;
             i64::from_le_bytes(coordinate)
         });
+        let generator = decoded_generator(&def);
         Self {
             def,
             pos: ChunkPos::new(x, y, z).expect("the position of a chunk"),
-            generator: Arc::new(Generator::new(&def)),
+            generator,
         }
     }
 
@@ -398,48 +446,82 @@ fn submit_chunk(
 
 /// What a save calls the terrain of `def`, which must be clamped and hold only
 /// blocks of `registry` (ADR 0031). The names of the settings are part of the
-/// format.
+/// format: `terrain.*` for the hills, and `biomes.*` with a `biome.<name>.*`
+/// group each for a world of biomes. A biome's name has no `.`, so no two
+/// settings can be one.
 pub(crate) fn terrain_record(def: &WorldGenDef, registry: &BlockRegistry) -> TerrainRecord {
-    // Taken apart whole, so that a new setting does not compile until it has a
-    // name here (and old records a value: see `Save::terrain`).
-    let TerrainDef {
-        base_height,
-        amplitude,
-        wavelength,
-        octaves,
-        roughness,
-        soil_depth,
-        surface,
-        soil,
-        rock,
-    } = def.terrain;
     // The save compares bits, and the game's `-0.0` is the same terrain as its
     // `0.0`: adding `0.0` turns the first into the second.
     let number = |value: f32| Setting::F32(value + 0.0);
-    let whole = |value: u8| Setting::U32(value.into());
     let block = |id: BlockId| {
         let name = registry
             .name(id)
             .expect("the request's blocks were checked against this registry");
         Setting::Block(name.to_owned())
     };
-    let settings = [
-        ("terrain.amplitude", number(amplitude)),
-        ("terrain.base_height", number(base_height)),
-        ("terrain.octaves", whole(octaves)),
-        ("terrain.rock", block(rock)),
-        ("terrain.roughness", number(roughness)),
-        ("terrain.soil", block(soil)),
-        ("terrain.soil_depth", whole(soil_depth)),
-        ("terrain.surface", block(surface)),
-        ("terrain.wavelength", number(wavelength)),
-    ];
+    // The nine settings of a land, under `prefix`.
+    let land = |prefix: &str, def: &TerrainDef, settings: &mut Vec<(String, Setting)>| {
+        // Taken apart whole, so that a new setting does not compile until it
+        // has a name here (and old records a value: see `Save::terrain`).
+        let TerrainDef {
+            base_height,
+            amplitude,
+            wavelength,
+            octaves,
+            roughness,
+            soil_depth,
+            surface,
+            soil,
+            rock,
+        } = *def;
+        let whole = |value: u8| Setting::U32(value.into());
+        let named = [
+            ("amplitude", number(amplitude)),
+            ("base_height", number(base_height)),
+            ("octaves", whole(octaves)),
+            ("rock", block(rock)),
+            ("roughness", number(roughness)),
+            ("soil", block(soil)),
+            ("soil_depth", whole(soil_depth)),
+            ("surface", block(surface)),
+            ("wavelength", number(wavelength)),
+        ];
+        settings.extend(
+            named
+                .into_iter()
+                .map(|(name, value)| (format!("{prefix}{name}"), value)),
+        );
+    };
+    let mut settings = Vec::new();
+    match &def.land {
+        Land::Hills(terrain) => land("terrain.", terrain, &mut settings),
+        Land::Biomes { layout, biomes } => {
+            let BiomeLayout { size, blend } = *layout;
+            settings.push(("biomes.blend".to_owned(), number(blend)));
+            settings.push(("biomes.size".to_owned(), number(size)));
+            for biome in biomes.as_slice() {
+                let prefix = format!("biome.{}.", biome.name);
+                let named = |name: &str, value| (format!("{prefix}{name}"), value);
+                settings.push(named("humidity", number(biome.humidity)));
+                settings.push(named("temperature", number(biome.temperature)));
+                land(&prefix, &biome.land, &mut settings);
+                if let Some(HighGround {
+                    from,
+                    surface,
+                    soil,
+                }) = biome.high
+                {
+                    settings.push(named("high.from", number(from)));
+                    settings.push(named("high.soil", block(soil)));
+                    settings.push(named("high.surface", block(surface)));
+                }
+            }
+        }
+    }
     TerrainRecord {
         generator: GENERATOR_VERSION,
         seed: def.seed,
-        settings: settings
-            .map(|(name, value)| (name.to_owned(), value))
-            .to_vec(),
+        settings,
     }
 }
 
@@ -559,7 +641,7 @@ impl Streaming {
         def: &WorldGenDef,
         area: &StreamArea,
     ) -> Result<(), StreamError> {
-        let def = def.clamped();
+        let def = def.clone().clamped();
         if area.radius > MAX_STREAM_RADIUS {
             return Err(StreamError::RadiusTooLarge);
         }
@@ -572,10 +654,10 @@ impl Streaming {
             }
             self.unsaved.clear();
             self.request = Some(Request {
-                def,
-                revision: 1,
                 terrain: save.terrain(terrain_record(&def, world.registry())),
                 generator: Arc::new(Generator::new(&def)),
+                def,
+                revision: 1,
                 center,
                 radius: area.radius,
                 offsets: offsets(area.radius),
@@ -588,9 +670,12 @@ impl Streaming {
             return Ok(());
         };
         if request.def != def {
-            request.def = def;
+            request.def = def.clone();
             request.revision += 1;
             request.terrain = save.terrain(terrain_record(&def, world.registry()));
+            // The orders still owed to the old terrain keep its generator
+            // alive: it starts over with only the columns they need.
+            request.generator.forget_columns();
             request.generator = Arc::new(Generator::new(&def));
             request.cursor = 0;
         }
@@ -639,6 +724,18 @@ impl Streaming {
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn center(&self) -> Option<ChunkPos> {
         self.request.as_ref().map(|request| request.center)
+    }
+
+    /// What the request generates and where; `None` without a request.
+    // Only the client (feature `client`) reads it outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn terrain_in_view(&self) -> Option<TerrainInView<'_>> {
+        self.request.as_ref().map(|request| TerrainInView {
+            def: &request.def,
+            generator: &request.generator,
+            center: request.center,
+            radius: request.radius,
+        })
     }
 
     /// The chunks that arrived or left, the newest last. Empty without a
@@ -760,13 +857,13 @@ impl Streaming {
                 .owed
                 .entry((request.terrain, pos))
                 .or_insert_with(|| Owed {
-                    def: request.def,
+                    def: request.def.clone(),
                     revision: request.revision,
                     generator: Arc::clone(&request.generator),
                     orders: Vec::new(),
                 });
             // The same terrain, maybe asked for again since.
-            owed.def = request.def;
+            owed.def = request.def.clone();
             owed.revision = request.revision;
             owed.generator = Arc::clone(&request.generator);
             owed.orders.push(Arc::clone(fill));
@@ -1078,7 +1175,7 @@ impl Streaming {
                 pos,
                 terrain,
                 owed.revision,
-                owed.def,
+                owed.def.clone(),
                 &owed.generator,
             );
         }
@@ -1116,7 +1213,7 @@ impl Streaming {
                 pos,
                 request.terrain,
                 request.revision,
-                request.def,
+                request.def.clone(),
                 &request.generator,
             );
         }
@@ -1153,6 +1250,14 @@ mod tests {
         TickInput, TickRate, World, WorldGenDef, WorldPos, WorldState,
     };
     use crate::{Fill, Over, Shape};
+
+    /// The settings of a definition of hills, to change them.
+    fn hills_of(def: &mut WorldGenDef) -> &mut TerrainDef {
+        let crate::Land::Hills(terrain) = &mut def.land else {
+            panic!("hills");
+        };
+        terrain
+    }
 
     const SIZE: i64 = CHUNK_SIZE as i64;
 
@@ -1221,7 +1326,7 @@ mod tests {
     fn solid(rock: BlockId) -> WorldGenDef {
         WorldGenDef {
             seed: 1,
-            terrain: TerrainDef {
+            land: crate::Land::Hills(TerrainDef {
                 base_height: 1000.0,
                 amplitude: 0.0,
                 wavelength: 64.0,
@@ -1231,7 +1336,7 @@ mod tests {
                 surface: rock,
                 soil: rock,
                 rock,
-            },
+            }),
         }
     }
 
@@ -1239,8 +1344,8 @@ mod tests {
     /// block.
     fn steep(rock: BlockId) -> WorldGenDef {
         let mut def = solid(rock);
-        def.terrain.base_height = 0.0;
-        def.terrain.amplitude = 4096.0;
+        hills_of(&mut def).base_height = 0.0;
+        hills_of(&mut def).amplitude = 4096.0;
         def
     }
 
@@ -1417,7 +1522,7 @@ mod tests {
         let area = around(0, 0, 0, 1);
         f.load(rock, area);
         let (registry, new) = with_a_new_block();
-        f.world.reload(registry, 0);
+        f.world.reload(registry, 0, &[]);
         let pos = block_of(0, 0, 0);
         f.world.set_block(pos, new).expect("loaded");
         f.load(rock, around(20, 0, 0, 1));
@@ -1441,7 +1546,7 @@ mod tests {
         assert!(!f.world.streaming().generating.is_empty());
         assert!(!f.world.is_loaded(pos));
 
-        f.world.reload(with_a_new_block().0, 0);
+        f.world.reload(with_a_new_block().0, 0, &[]);
         f.world.finish_loading();
         assert_eq!(f.world.block(pos), grass);
         assert_eq!(f.world.block(block_of(0, -1, 0)), rock);
@@ -1794,7 +1899,7 @@ mod tests {
         let (registry, [grass, dirt, stone]) = blocks();
         let mut def = WorldGenDef {
             seed: 7,
-            terrain: TerrainDef {
+            land: crate::Land::Hills(TerrainDef {
                 base_height: -0.0,
                 amplitude: 56.0,
                 wavelength: 160.0,
@@ -1804,7 +1909,7 @@ mod tests {
                 surface: grass,
                 soil: dirt,
                 rock: stone,
-            },
+            }),
         };
         let number = |name: &str, value| (name.to_owned(), Setting::F32(value));
         let whole = |name: &str, value| (name.to_owned(), Setting::U32(value));
@@ -1825,7 +1930,7 @@ mod tests {
             ],
         };
         let record_of = |def: &WorldGenDef| {
-            let def = convert::engine_world_gen(&registry, def).expect("declared");
+            let def = convert::engine_world_gen(&registry, None, def).expect("declared");
             terrain_record(&def, &registry)
         };
         let record = record_of(&def);
@@ -1836,8 +1941,158 @@ mod tests {
             _ => panic!("a number"),
         };
         assert_eq!(bits(&record), 0);
-        def.terrain.base_height = 0.0;
+        hills_of(&mut def).base_height = 0.0;
         assert_eq!(bits(&record_of(&def)), 0);
+    }
+
+    /// The engine's ids of the Game API's.
+    fn engine_ids(registry: &BlockRegistry, ids: [BlockId; 3]) -> [hive_world::BlockId; 3] {
+        let def = convert::engine_world_gen(registry, None, &hills(ids)).expect("declared");
+        let Land::Hills(land) = def.land else {
+            panic!("hills");
+        };
+        [land.surface, land.soil, land.rock]
+    }
+
+    /// A world of two biomes, one with high ground.
+    fn two_biomes([surface, soil, rock]: [hive_world::BlockId; 3]) -> hive_worldgen::WorldGenDef {
+        let land = hive_worldgen::TerrainDef {
+            base_height: 64.0,
+            amplitude: 10.0,
+            wavelength: 160.0,
+            octaves: 4,
+            roughness: 0.5,
+            soil_depth: 3,
+            surface,
+            soil,
+            rock,
+        };
+        let biome = |name: &str, temperature, humidity| hive_worldgen::Biome {
+            name: name.to_owned(),
+            temperature,
+            humidity,
+            land,
+            high: None,
+        };
+        let mut high = biome("test:b", 0.25, 0.75);
+        high.high = Some(HighGround {
+            from: 90.0,
+            surface: soil,
+            soil: rock,
+        });
+        hive_worldgen::WorldGenDef {
+            seed: 7,
+            land: Land::Biomes {
+                layout: BiomeLayout {
+                    size: 1024.0,
+                    blend: 0.12,
+                },
+                biomes: hive_worldgen::Biomes::new(vec![high, biome("test:a", 0.5, -0.0)]),
+            },
+        }
+    }
+
+    #[test]
+    fn the_record_of_biomes_names_every_setting() {
+        let (registry, ids) = blocks();
+        let record = terrain_record(&two_biomes(engine_ids(&registry, ids)), &registry);
+        let mut names: Vec<_> = record
+            .settings
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        names.sort_unstable();
+        let nine = [
+            "amplitude",
+            "base_height",
+            "humidity",
+            "octaves",
+            "rock",
+            "roughness",
+            "soil",
+            "soil_depth",
+            "surface",
+            "temperature",
+            "wavelength",
+        ];
+        let mut expected: Vec<String> = ["test:a", "test:b"]
+            .iter()
+            .flat_map(|biome| nine.iter().map(move |n| format!("biome.{biome}.{n}")))
+            .collect();
+        expected.extend(["from", "soil", "surface"].map(|n| format!("biome.test:b.high.{n}")));
+        expected.extend(["biomes.blend", "biomes.size"].map(str::to_owned));
+        expected.sort_unstable();
+        assert_eq!(names, expected);
+        assert_eq!(record.seed, 7);
+    }
+
+    #[test]
+    fn the_record_of_biomes_changes_with_each_setting() {
+        let (registry, ids) = blocks();
+        let base = two_biomes(engine_ids(&registry, ids));
+        let record = |def: &hive_worldgen::WorldGenDef| {
+            // Through a save, which tells terrains apart.
+            let mut save = Save::new();
+            let first = save.terrain(terrain_record(&base, &registry));
+            save.terrain(terrain_record(def, &registry)) != first
+        };
+        assert!(!record(&base.clone()));
+
+        let Land::Biomes { layout, biomes } = &base.land else {
+            panic!("biomes");
+        };
+        let with = |layout: BiomeLayout, change: &dyn Fn(&mut Vec<hive_worldgen::Biome>)| {
+            let mut list = biomes.as_slice().to_vec();
+            change(&mut list);
+            hive_worldgen::WorldGenDef {
+                seed: base.seed,
+                land: Land::Biomes {
+                    layout,
+                    biomes: hive_worldgen::Biomes::new(list),
+                },
+            }
+        };
+        let layout = *layout;
+        assert!(record(&with(
+            BiomeLayout {
+                size: 512.0,
+                ..layout
+            },
+            &|_| ()
+        )));
+        assert!(record(&with(
+            BiomeLayout {
+                blend: 0.5,
+                ..layout
+            },
+            &|_| ()
+        )));
+        let changes: [fn(&mut Vec<hive_worldgen::Biome>); 15] = [
+            |b| b[0].name = "test:c".to_owned(),
+            |b| b[0].temperature = 0.75,
+            |b| b[0].humidity = 0.5,
+            |b| b[0].land.base_height = 1.0,
+            |b| b[0].land.amplitude = 1.0,
+            |b| b[0].land.wavelength = 1.0,
+            |b| b[0].land.octaves = 1,
+            |b| b[0].land.roughness = 0.0,
+            |b| b[0].land.soil_depth = 0,
+            |b| b[0].land.surface = b[0].land.rock,
+            |b| b[0].land.soil = b[0].land.rock,
+            |b| b[0].land.rock = b[0].land.soil,
+            |b| b[1].high = None,
+            |b| b[1].high.as_mut().expect("high").from = 91.0,
+            |b| {
+                let high = b[1].high.as_mut().expect("high");
+                std::mem::swap(&mut high.surface, &mut high.soil);
+            },
+        ];
+        for (i, change) in changes.iter().enumerate() {
+            assert!(record(&with(layout, change)), "change {i}");
+        }
+        let mut seeded = base.clone();
+        seeded.seed += 1;
+        assert!(record(&seeded));
     }
 
     #[test]
@@ -1846,7 +2101,7 @@ mod tests {
         let [_, dirt, stone] = f.ids;
         let mut save = Save::new();
         let registry = f.world.inner().registry().clone();
-        let def = convert::engine_world_gen(&registry, &solid(stone)).unwrap();
+        let def = convert::engine_world_gen(&registry, None, &solid(stone)).unwrap();
         let record = terrain_record(&def, &registry);
         let old = save.terrain(TerrainRecord {
             generator: GENERATOR_VERSION + 1,
@@ -1933,13 +2188,34 @@ mod tests {
         let foreign = foreign_block();
         for field in 0..3 {
             let mut def = solid(stone);
-            let terrain = &mut def.terrain;
+            let terrain = hills_of(&mut def);
             *[&mut terrain.surface, &mut terrain.soil, &mut terrain.rock][field] = foreign;
             assert_eq!(ask(def, 1), Err(StreamError::UnknownBlock(foreign)));
         }
         f.tick(|_| ());
         assert_eq!(f.loaded(), ball([0, 0, 0], 2));
         assert_eq!(f.world.stream(&solid(stone), &around(0, 0, 0, 16)), Ok(()));
+    }
+
+    #[test]
+    fn biomes_without_any_declared_are_refused_and_the_stream_stays() {
+        let mut f = Fixture::new();
+        let stone = f.ids[2];
+        f.load(stone, around(0, 0, 0, 1));
+        let biomes = WorldGenDef {
+            seed: 1,
+            land: crate::Land::Biomes(crate::BiomeLayout {
+                size: 1024.0,
+                blend: 0.12,
+            }),
+        };
+        assert_eq!(
+            f.world.stream(&biomes, &around(5, 5, 5, 1)),
+            Err(StreamError::NoBiomes)
+        );
+        f.tick(|_| ());
+        assert_eq!(f.loaded(), ball([0, 0, 0], 2));
+        assert_eq!(f.world.block(block_of(0, 0, 0)), stone);
     }
 
     /// What the walk relies on: every chunk before the cursor is loaded with
@@ -2360,7 +2636,7 @@ mod tests {
         let [_, dirt, stone] = f.ids;
         // A NaN is clamped to the minimum, so it compares equal to itself.
         let mut def = solid(stone);
-        def.terrain.amplitude = f32::NAN;
+        hills_of(&mut def).amplitude = f32::NAN;
         f.world.stream(&def, &around(0, 0, 0, 1)).unwrap();
         f.world.stream(&def, &around(0, 0, 0, 1)).unwrap();
         let revision = |f: &Fixture| f.world.streaming().request.as_ref().unwrap().revision;
@@ -2432,7 +2708,7 @@ mod tests {
         let [grass, dirt, stone] = f.ids;
         let def = |amplitude| WorldGenDef {
             seed: 7,
-            terrain: TerrainDef {
+            land: crate::Land::Hills(TerrainDef {
                 base_height: 64.0,
                 amplitude,
                 wavelength: 160.0,
@@ -2442,7 +2718,7 @@ mod tests {
                 surface: grass,
                 soil: dirt,
                 rock: stone,
-            },
+            }),
         };
         let area = StreamArea {
             center: WorldPos::new(0, 64, 200),
@@ -2567,11 +2843,11 @@ mod tests {
 
         fn tick(&mut self, input: &TickInput, world: &mut World) {
             let mut def = solid(self.blocks[2]);
-            def.terrain.surface = self.blocks[0];
-            def.terrain.soil = self.blocks[1];
-            def.terrain.base_height = 40.0;
-            def.terrain.amplitude = 30.0;
-            def.terrain.octaves = 3;
+            hills_of(&mut def).surface = self.blocks[0];
+            hills_of(&mut def).soil = self.blocks[1];
+            hills_of(&mut def).base_height = 40.0;
+            hills_of(&mut def).amplitude = 30.0;
+            hills_of(&mut def).octaves = 3;
             let x = i64::try_from(input.tick.0.min(3)).expect("small");
             world.stream(&def, &around(x, 1, 0, 2)).expect("valid");
         }
@@ -2644,14 +2920,14 @@ mod tests {
         for case in CASES {
             let (def, pos, ..) = case.request();
             let job = GenerateChunk {
-                def,
+                def: def.clone(),
                 pos,
                 generator: Arc::new(Generator::new(&def)),
             };
             let mut bytes = Vec::new();
             job.encode(&mut bytes);
             let sent = GenerateChunk::decode(&bytes);
-            assert_eq!((sent.def, sent.pos), (def, pos), "{}", case.name);
+            assert_eq!((&sent.def, sent.pos), (&def, pos), "{}", case.name);
 
             let blocks = sent.run();
             assert_eq!(hash(&blocks), case.expected, "{}", case.name);
@@ -2666,15 +2942,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn decoded_jobs_of_one_definition_share_a_generator() {
+        let fixture = Fixture::new();
+        let registry = fixture.world.inner().registry().clone();
+        let first =
+            convert::engine_world_gen(&registry, None, &hills(fixture.ids)).expect("declared");
+        let mut second = first.clone();
+        second.seed += 1;
+        let pos = chunk(0, 0, 0);
+        let decode = |def: &hive_worldgen::WorldGenDef| {
+            let job = GenerateChunk {
+                def: def.clone(),
+                pos,
+                generator: Arc::new(Generator::new(def)),
+            };
+            let mut bytes = Vec::new();
+            job.encode(&mut bytes);
+            GenerateChunk::decode(&bytes)
+        };
+        let generated = |def: &hive_worldgen::WorldGenDef| {
+            let mut blocks = ChunkBlocks::new();
+            Generator::new(def).generate(pos, &mut blocks);
+            blocks
+        };
+        assert!(generated(&first) != generated(&second), "the seeds differ");
+
+        let jobs = [&first, &first, &second, &first].map(decode);
+        assert!(Arc::ptr_eq(&jobs[0].generator, &jobs[1].generator));
+        assert!(!Arc::ptr_eq(&jobs[1].generator, &jobs[2].generator));
+        // Only the last definition is kept.
+        assert!(!Arc::ptr_eq(&jobs[0].generator, &jobs[3].generator));
+        for job in &jobs {
+            assert!(job.run() == generated(&job.def), "{:?}", job.def);
+        }
+    }
+
     /// Hills of three blocks across height 0, so that the chunks around the
     /// origin are mixed.
     fn hills(ids: [BlockId; 3]) -> WorldGenDef {
         let mut def = solid(ids[2]);
-        def.terrain.surface = ids[0];
-        def.terrain.soil = ids[1];
-        def.terrain.base_height = 0.0;
-        def.terrain.amplitude = 24.0;
-        def.terrain.octaves = 3;
+        hills_of(&mut def).surface = ids[0];
+        hills_of(&mut def).soil = ids[1];
+        hills_of(&mut def).base_height = 0.0;
+        hills_of(&mut def).amplitude = 24.0;
+        hills_of(&mut def).octaves = 3;
         def
     }
 
@@ -2870,6 +3182,34 @@ mod tests {
     }
 
     #[test]
+    fn a_new_definition_empties_the_old_generator_s_columns() {
+        let mut f = Fixture::new();
+        let [grass, _, stone] = f.ids;
+        let area = around(0, 0, 0, 1);
+        f.tick(|world| world.stream(&steep(stone), &area))
+            .expect("valid");
+        f.world.finish_loading();
+        let generator = |f: &Fixture| {
+            let request = f.world.streaming().request.as_ref().expect("streaming");
+            Arc::clone(&request.generator)
+        };
+        let old = generator(&f);
+        let kept = old.kept_columns();
+        assert!(kept > 0);
+
+        // Moving keeps the generator, and what it kept.
+        f.tick(|world| world.stream(&steep(stone), &around(1, 0, 0, 1)))
+            .expect("valid");
+        assert!(Arc::ptr_eq(&old, &generator(&f)));
+        assert_eq!(old.kept_columns(), kept);
+
+        f.tick(|world| world.stream(&steep(grass), &area))
+            .expect("valid");
+        assert!(!Arc::ptr_eq(&old, &generator(&f)));
+        assert_eq!(old.kept_columns(), 0);
+    }
+
+    #[test]
     fn an_unchanged_owed_chunk_of_an_old_terrain_is_not_stored() {
         let mut f = Fixture::new();
         let [grass, dirt, stone] = f.ids;
@@ -2967,7 +3307,7 @@ mod tests {
             };
             builder.register(name, properties).expect("a new name");
         }
-        f.world.reload(builder.build(), 0);
+        f.world.reload(builder.build(), 0, &[]);
         f.load(stone, around(20, 0, 0, 0));
         assert_eq!(f.world.block(at), grass);
     }

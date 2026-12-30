@@ -128,14 +128,16 @@ Each is defined (in code, with docs) by the milestone listed.
    answers cost the page's thread. Workers are never required: one that cannot
    start or fails is dropped and its jobs return to the queue, `wait_next`
    runs here what they hold, and a job that panics in one panics the page,
-   with its message, when its result is taken. `hive`'s generation and
-   meshing are such jobs
-   (`GenerateChunk` in `streaming.rs`, `MeshChunk` in
-   `client/chunks/streamed.rs`); the encodings lie with the data they read
+   with its message, when its result is taken. `hive`'s generation, meshing and
+   map of the biomes are such jobs (`GenerateChunk` in `streaming.rs`,
+   `MeshChunk` in `client/chunks/streamed.rs`, `Band` in
+   `client/biome_map.rs`); the encodings lie with the data they read
    (`hive-world`, `WorldGenDef` in `hive-worldgen`, `ChunkSnapshot` and
    `ChunkMesh` in `hive-mesh`), and the gate `mesh-wasm` meshes from bytes in
    WebAssembly with every import throwing. Decoding a saved edit stays a
-   closure.
+   closure. A worker keeps the generator of the job it decoded last, a chunk's
+   or a band of the map's, and reuses it while the definition is the same, so
+   that the column heights it keeps serve the other chunks of a column.
 3. **Render graph** (`hive-render`, phase 3; a fixed pass list until then).
    Every visual feature is a pass that declares what it reads and writes. A
    feature can be turned off, replaced or measured on its own.
@@ -183,7 +185,19 @@ Each is defined (in code, with docs) by the milestone listed.
    at once, and one that is not is *owed* the order, in the terrain asked for,
    and gets it before it is loaded or, out of reach, in the save; until then it
    reads as not loaded. It crosses the module boundary as the import `fill`, a
-   new one, so `wire::ABI` stays 1.
+   new one, so it did not raise `wire::ABI`.
+
+   A game **declares biomes** (M20, ADR 0049) in `init`, as it does blocks:
+   `Setup::biome` with a `BiomeDef` (a `namespace:name`, a map color, a
+   `Climate`, the `TerrainDef` of its land and, optionally, the `HighGround`
+   above a height), at most 256. It refuses a name that is malformed, `hive:` or
+   repeated, then a 257th, then a block that is neither air nor declared before.
+   The terrain a game asks for in a tick is then `Land::Biomes(BiomeLayout)`, the
+   size of the climate's zones and the width of the blend, instead of
+   `Land::Hills(TerrainDef)`; with no biome declared it is
+   `StreamError::NoBiomes`. Since the bytes of `init`'s answer and of `stream`
+   changed, `wire::ABI` is 2, and a module built before is refused until built
+   again.
 
    A game also **asks for the engine's values** (ADR 0038): in `tick`,
    `World::set_setting` or `set_settings` (a batch, checked whole first) with a
@@ -607,9 +621,13 @@ clears them before `Game::tick`.
 
 A game gets **terrain** by asking for it in `tick` (ADR 0025):
 `World::stream(&WorldGenDef, &StreamArea)`, where the definition is the seed and
-the terrain's settings, blocks included, and the area a centre and a radius in
-chunks, at most 16. The unit is the **chunk**, and the shape a sphere. The call
-only records the request (`streaming.rs`), and `Simulation::step` does the rest
+the land (ADR 0049), either the hills' settings, blocks included, or the layout of
+the biomes, and the area a centre and a radius in chunks, at most 16. The world
+state keeps the engine's copy of the declared biomes, sorted by name, with their
+map colors, and joins them to the layout; a reload replaces them, and equal ones
+regenerate nothing, since the colors are no part of the definition. Two biomes of
+one climate are logged as a warning, where there is a client to log it. The unit
+is the **chunk**, and the shape a sphere. The call only records the request (`streaming.rs`), and `Simulation::step` does the rest
 around `Game::tick`: before it, the chunks whose jobs are done come into the
 world (`World::replace_chunk`), until 64 of them are stored as an array of
 blocks (a single-block one, air included, costs almost nothing and does not
@@ -639,7 +657,9 @@ wanted again its job decodes it
 instead of generating it. A different definition
 regenerates everything from the centre outwards, the old chunks staying until
 replaced; a write to one of them belongs to the old terrain, and asking for that
-definition again brings its edits back. An order (contract 6) that reaches
+definition again brings its edits back. The generator that is replaced forgets
+the column heights it kept, since the orders still owed to its terrain keep it
+alive. An order (contract 6) that reaches
 chunks that are not loaded leaves each owed it, under the requested terrain,
 with the definition it was given under (M18, ADR 0045). Before the walk, the
 owed chunks get jobs, at most 128 in flight, half of the 256, one a position
@@ -651,7 +671,8 @@ did not, it comes into the world only when its terrain is still the one asked
 for, and is not saved. It counts
 as 4 of the 64 mixed chunks a tick takes. No chunk loaded with a terrain is
 owed an order in it. A request is refused, leaving the previous
-one, when it names an unknown block or its radius is above 16 (`StreamError`). A
+one, when it names an unknown block, asks for biomes without any or its radius is
+above 16 (`StreamError`). A
 world that never calls `stream` is loaded everywhere. `Runner::run_jobs` runs
 the jobs where there are no threads (the window calls it each frame), on the
 web after sending the workers those that can leave, and
@@ -1243,7 +1264,19 @@ and z) and from the side (x and y, from the south, up is up) (`client/map.rs`,
 `ChunkMap`). Each chunk is waiting, generating, loaded and not meshed, drawn,
 or has nothing to draw (air, which the world does not hold, or an empty mesh),
 with a dot on those that hold edits and an outline on the centre's. The panel
-reads it while it runs, so its cost counts in `ui`. The loop
+reads it while it runs, so its cost counts in `ui`. In a world of biomes that
+window has under it a header `Biomes` (`client/biome_map.rs`), the chunks' map
+then starting folded and the window scrolling when taller than the screen: a
+map of 128×128 samples, north up, one every 8, 16, 32 (at first) or 64 blocks,
+each the color of its biome, shaded by the slope to the next samples, with a
+mark on the centre of the stream, a circle at the view distance and the names.
+It is far wider than what is loaded, so it is worked out with
+`Generator::ground` by 8 portable jobs of 16 rows on the world's pool, only
+while unfolded, and drawn as one egui texture. It is made again when the
+definition, a biome's color or the scale changes, or when the centre is 8
+samples from the picture's middle; until all 8 jobs are in, the old picture
+stays, shifted, and those of an older request are dropped. A screenshot with
+the panel waits for them after its first run of the panel. The loop
 records its own metrics (`frame`,
 `frame.work`, `sim`, `sim.ticks`, `worldgen.chunks`, `worldgen`, `chunks`,
 `jobs`, `jobs.in_flight`, `chunks.waiting`, `jobs.threads`, `jobs.messages`, `present`, `ui`,
@@ -1361,7 +1394,8 @@ run their tests under Miri.
 - `hive::benchmark` (`crates/hive/src/client/benchmark.rs`): a game run in a
   window and reported frame by frame, for performance numbers.
 - `hive::Game` (`crates/hive-api/src/game.rs`): what a game implements, with
-  `Setup`, `World`, `TickInput` and `Frame` (contract 6).
+  `Setup`, `World`, `TickInput` and `Frame` (contract 6). A biome it declares
+  is `biome.rs` beside it, and `convert.rs` of `hive` makes the engine's.
 - `crates/hive-api/src/wire.rs`: the bytes that cross between the engine and a
   game module, with their ABI number; `dispatch.rs` beside it answers a
   module's imports with a `Host` (ADR 0033), and `guest.rs` is the module's
@@ -1427,11 +1461,19 @@ run their tests under Miri.
   bytes in WebAssembly.
 - `hive_worldgen::Generator` (`crates/hive-worldgen/src/generator.rs`): runs
   named `Stage`s over one chunk, each with seeds of its own (ADR 0019).
-  `Generator::new` takes a `WorldGenDef` (ADR 0025) and runs the terrain stage
-  (`src/terrain.rs`, noise in `src/noise.rs`); `cargo bench -p hive-worldgen`
-  times it. `hive` drives it from `crates/hive/src/streaming.rs`
-  (`World::stream`). That native and web generate the same
-  chunks is checked against hashes of fixed cases
+  `Generator::new` takes a `WorldGenDef` (ADR 0025), a seed and a `Land`, and
+  runs the stage for it: `hive:terrain`, the hills (`src/terrain.rs`, noise in
+  `src/noise.rs`), or `hive:biomes`, which places biomes by climate and blends
+  their heights (`src/biomes.rs`, ADRs 0049 and 0050). `Generator::ground`
+  says the height and biome of one column without its chunk. It keeps the
+  heights and biomes of the last 1024 chunk columns it worked out
+  (`src/columns.rs`, about 5 MB), which the chunks stacked over one another
+  share and which change no block.
+  `cargo bench -p hive-worldgen` times a chunk and, in `load/hills` and
+  `load/biomes`, the 9171 within 13 chunks of one. `hive` drives it from
+  `crates/hive/src/streaming.rs` (`World::stream`), which also names each
+  setting of a land in the save's terrain record. That native and web generate
+  the same chunks is checked against hashes of fixed cases
   (`crates/hive-worldgen/tests/fingerprint/mod.rs`), by
   `tests/determinism.rs` and by the gate `worldgen-wasm`
   (`scripts/wasm-fingerprint.mjs`).
@@ -1469,11 +1511,14 @@ run their tests under Miri.
   `cargo bench` times it.
 - `examples/sandbox-game` (`examples/sandbox-game/src/lib.rs`): the smallest
   game, and the model for the next ones, made from the launcher's `Options` by
-  `create`; it declares five blocks and their six textures
-  (`examples/sandbox-game/assets/textures/`) and has three worlds. The
-  default, `terrain.rs`, asks the engine to stream hills around the camera,
-  shaped by five sliders (`--screenshot terrain`, and `mountains` with tall
-  ones); `--world shapes` writes one chunk
+  `create`; it declares nine blocks and their eleven textures
+  (`examples/sandbox-game/assets/textures/`) and four biomes over them
+  (`biomes.rs`, ADR 0049), and has four worlds. Two are generated by the
+  engine, asked for by `terrain.rs`: the default, hills streamed around the
+  camera, shaped by five sliders (`--screenshot terrain`, and `mountains` with
+  tall ones), and `--world biomes`, the four biomes, shaped by the seed, the
+  size of the climate's zones and the width of the blend
+  (`--screenshot biomes`); `--world shapes` writes one chunk
   of test shapes itself, `shapes.rs` (`--screenshot chunk`, `panel`,
   `wireframe`, `xray`; `collision` shows the player's collision box against
   the stairs); `--world rooms` writes two closed rooms, of brick and of dirt,
@@ -1494,7 +1539,7 @@ run their tests under Miri.
   recorded.
   `player.rs` walks and jumps the player's body with `World::move_box`
   (`walk`, a function of the body, the input and the tick), lands it on the
-  ground and brings it to the camera; the window's terrain starts by landing,
+  ground and brings it to the camera; the window's terrain and biomes start by landing,
   and G switches between walking and flying.
   `saving.rs` is what the game itself saves (`Game::save` and `restore`: where
   the player is and how it looks, the body, the hue, the pause, the
@@ -1507,7 +1552,8 @@ run their tests under Miri.
   flies, the engine's frame-time benchmark, and `--benchmark vertical` flies
   one computed there, down through the ground and up into the sky; `--no-culling`
   after either measures the same flight with every chunk drawn, and
-  `--mesher culling`, last, with the culling mesher instead of the greedy one.
+  `--mesher culling`, last, with the culling mesher instead of the greedy one;
+  `--world biomes`, in any place, flies over the biomes.
   `--benchmark blasts` flies the recorded flight with the game's option
   `blasts`, under which it orders a ball of air every 2 s (`blasts.rs`, ADR
   0045): what large edits cost the frames.
@@ -1520,7 +1566,7 @@ run their tests under Miri.
   renders the screenshot scenes
   (the `--screenshot` names above, `reload` being the panel with a failed
   build, and `--hosted` taking any of them of the game as a module), names the
-  window's save (`terrain`, `shapes` or `rooms`,
+  window's save (`terrain`, `biomes`, `shapes` or `rooms`,
   the same with `-<name>` after it with `--save <name>`, and none with
   `--no-save`) and writes what `--record` recorded.
 

@@ -1,8 +1,12 @@
 //! The stage `hive:terrain`: a heightmap of one height per column, from
 //! [`Fractal`] noise, filled with a surface block over soil over rock.
 
+use std::sync::Arc;
+
 use hive_world::{BlockId, CHUNK_SIZE, ChunkBlocks, LocalPos};
 
+use crate::columns::{Column, Columns};
+use crate::generator::take;
 use crate::noise::Fractal;
 use crate::stage::{Stage, StageContext};
 
@@ -40,11 +44,73 @@ pub struct TerrainDef {
     pub rock: BlockId,
 }
 
+/// `v` brought into `min..=max`, a NaN becoming `min`.
+pub(crate) fn clamp(v: f32, min: f32, max: f32) -> f32 {
+    // `f32::clamp` would keep a NaN.
+    if v.is_nan() { min } else { v.clamp(min, max) }
+}
+
 impl TerrainDef {
+    /// The height, before it is floored to a block, where the noise is
+    /// `value`. It never decreases as `value` grows, so the heights at -1 and
+    /// 1 bound every column's.
+    pub(crate) fn height_at(&self, value: f64) -> f64 {
+        f64::from(self.base_height) + f64::from(self.amplitude) * value
+    }
+
+    /// Appends the settings to `out`, as
+    /// [`WorldGenDef::encode`](crate::WorldGenDef::encode) does.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
+        // Taken apart whole, so that a new setting does not compile until it
+        // is encoded.
+        let Self {
+            base_height,
+            amplitude,
+            wavelength,
+            octaves,
+            roughness,
+            soil_depth,
+            surface,
+            soil,
+            rock,
+        } = *self;
+        for number in [base_height, amplitude, wavelength, roughness] {
+            out.extend_from_slice(&number.to_le_bytes());
+        }
+        out.extend_from_slice(&[octaves, soil_depth]);
+        for block in [surface, soil, rock] {
+            out.extend_from_slice(&block.to_bits().to_le_bytes());
+        }
+    }
+
+    /// The settings [`encode`](Self::encode) wrote at the start of `bytes`,
+    /// which moves past them.
+    ///
+    /// # Panics
+    ///
+    /// May panic on bytes that `encode` did not write.
+    pub(crate) fn decode(bytes: &mut &[u8]) -> Self {
+        // The fields are read in the order `encode` writes them.
+        let [base_height, amplitude, wavelength, roughness] =
+            std::array::from_fn(|_| f32::from_le_bytes(take(bytes)));
+        let [octaves, soil_depth] = take(bytes);
+        let [surface, soil, rock] =
+            std::array::from_fn(|_| BlockId::from_bits(u16::from_le_bytes(take(bytes))));
+        Self {
+            base_height,
+            amplitude,
+            wavelength,
+            octaves,
+            roughness,
+            soil_depth,
+            surface,
+            soil,
+            rock,
+        }
+    }
+
     /// The settings brought into their ranges.
     pub(crate) fn clamped(self) -> Self {
-        // `f32::clamp` would keep a NaN.
-        let clamp = |v: f32, min: f32, max: f32| if v.is_nan() { min } else { v.clamp(min, max) };
         Self {
             base_height: clamp(self.base_height, -65_536.0, 65_536.0),
             amplitude: clamp(self.amplitude, 0.0, 4096.0),
@@ -61,15 +127,26 @@ impl TerrainDef {
 pub(crate) struct Terrain {
     /// Clamped.
     def: TerrainDef,
+    /// The heights worked out so far, shared with the generator, which can
+    /// throw them away. Its one seed gives every one of them.
+    columns: Arc<Columns>,
 }
 
 impl Terrain {
     pub(crate) fn new(def: TerrainDef) -> Self {
-        Self { def: def.clamped() }
+        Self {
+            def: def.clamped(),
+            columns: Arc::default(),
+        }
+    }
+
+    /// The store of the heights this stage keeps.
+    pub(crate) fn columns(&self) -> Arc<Columns> {
+        Arc::clone(&self.columns)
     }
 
     /// The noise of the world in which this stage has the seed `stage_seed`.
-    fn noise(&self, stage_seed: u64) -> Fractal {
+    pub(crate) fn noise(&self, stage_seed: u64) -> Fractal {
         Fractal::new(
             stage_seed,
             f64::from(self.def.wavelength),
@@ -78,19 +155,28 @@ impl Terrain {
         )
     }
 
-    /// The height where the noise is `value`. It never decreases as `value`
-    /// grows, so the heights at -1 and 1 bound every column's.
+    /// The height of a block where the noise is `value`.
     fn height_at(&self, value: f64) -> i64 {
-        let base = f64::from(self.def.base_height);
-        (base + f64::from(self.def.amplitude) * value).floor() as i64
+        self.def.height_at(value).floor() as i64
     }
 
     /// The height of the block column `(x, z)`.
-    fn height(&self, noise: &Fractal, x: i64, z: i64) -> i64 {
+    pub(crate) fn height(&self, noise: &Fractal, x: i64, z: i64) -> i64 {
         // Exact up to 2^53 blocks; beyond that neighbouring columns round to
         // one `f64` and the terrain loses detail, the same way on every
         // platform (ADR 0024).
         self.height_at(noise.sample(x as f64, z as f64))
+    }
+
+    /// The heights of the block columns of the chunk that starts at
+    /// `(x, z)`, in the world in which this stage has the seed `stage_seed`.
+    fn column(&self, stage_seed: u64, x: i64, z: i64) -> Column {
+        let noise = self.noise(stage_seed);
+        Column::new(|local_x, local_z| {
+            let height = self.height(&noise, x + i64::from(local_x), z + i64::from(local_z));
+            // Within 65 536 + 4096 of zero, once clamped.
+            (i32::try_from(height).expect("a clamped height"), 0)
+        })
     }
 }
 
@@ -115,11 +201,22 @@ impl Stage for Terrain {
             blocks.fill(self.def.rock);
             return;
         }
-        let noise = self.noise(context.stage_seed());
+        let position = context.position();
+        let column = self.columns.get_or_make([position.x(), position.z()], || {
+            self.column(context.stage_seed(), origin.x, origin.z)
+        });
+        // The same two shortcuts, with the bounds of this column's heights.
+        if bottom > i64::from(column.high()) {
+            return;
+        }
+        if top < i64::from(column.low()) - depth {
+            blocks.fill(self.def.rock);
+            return;
+        }
         let side = CHUNK_SIZE as u8;
         for z in 0..side {
             for x in 0..side {
-                let height = self.height(&noise, origin.x + i64::from(x), origin.z + i64::from(z));
+                let height = i64::from(column.height(x, z));
                 for y in 0..side {
                     let block_y = bottom + i64::from(y);
                     if block_y > height {
@@ -147,7 +244,7 @@ mod tests {
     use hive_world::{BlockProperties, ChunkPos, RegistryBuilder, WorldPos};
 
     use super::*;
-    use crate::generator::{Generator, WorldGenDef};
+    use crate::generator::{Generator, Land, WorldGenDef};
 
     /// Surface, soil, rock and a block no terrain uses.
     fn blocks() -> [BlockId; 4] {
@@ -182,7 +279,7 @@ mod tests {
     fn generator(terrain: TerrainDef) -> Generator {
         Generator::new(&WorldGenDef {
             seed: SEED,
-            terrain,
+            land: Land::Hills(terrain),
         })
     }
 
@@ -414,6 +511,158 @@ mod tests {
         }
     }
 
+    /// Hills much taller than any one chunk column spans, so that a column's
+    /// own bounds are far inside those of the whole terrain.
+    fn tall(base_height: f32) -> TerrainDef {
+        TerrainDef {
+            wavelength: 512.0,
+            ..def(base_height, 200.0)
+        }
+    }
+
+    /// The lowest and highest height of the chunk column at `(cx, cz)`.
+    fn bounds(terrain: TerrainDef, cx: i64, cz: i64) -> (i64, i64) {
+        let generator = generator(terrain);
+        generate(&generator, pos(cx, 0, cz));
+        let column = generator
+            .columns()
+            .get_or_make([cx, cz], || panic!("chunk 0 needs the column"));
+        (i64::from(column.low()), i64::from(column.high()))
+    }
+
+    #[test]
+    fn a_column_s_own_shortcuts_give_the_blocks_computed_one_by_one() {
+        let (cx, cz) = (3, -5);
+        let depth = i64::from(tall(0.0).soil_depth);
+        let (low, high) = bounds(tall(0.0), cx, cz);
+        // The column spans a fraction of the 400 blocks of the terrain.
+        assert!(high - low < 64, "{low} {high}");
+        // Puts the column's highest block, and the lowest of its soil, on and
+        // one block either side of a border between chunks: 0 and 32.
+        for edge in [high, low - depth] {
+            for target in [-1, 0, 1, 31, 32, 33] {
+                let def = tall((target - edge) as f32);
+                let moved = bounds(def, cx, cz);
+                assert_eq!(moved, (low + target - edge, high + target - edge));
+                let generator = generator(def);
+                for cy in -4..=4 {
+                    let at = pos(cx, cy, cz);
+                    assert!(
+                        generate(&generator, at) == block_by_block(def, at),
+                        "base {} chunk {cy}",
+                        def.base_height
+                    );
+                }
+            }
+        }
+    }
+
+    /// The chunks of two columns, several chunks tall, whose blocks the
+    /// columns' heights decide.
+    fn stacked() -> Vec<ChunkPos> {
+        [(0, 0), (-1, 7)]
+            .into_iter()
+            .flat_map(|(cx, cz)| (-8..=8).map(move |cy| pos(cx, cy, cz)))
+            .collect()
+    }
+
+    #[test]
+    fn the_order_and_the_generator_do_not_change_a_column_s_chunks() {
+        let def = tall(10.0);
+        let chunks = stacked();
+        // Each from a generator that has made nothing.
+        let alone: Vec<_> = chunks
+            .iter()
+            .map(|&at| generate(&generator(def), at))
+            .collect();
+        assert!(
+            alone
+                .iter()
+                .any(|c| c.blocks().any(|(_, id)| id == def.soil))
+        );
+
+        let shared = generator(def);
+        for (at, expected) in chunks.iter().zip(&alone) {
+            assert!(generate(&shared, *at) == *expected, "{at:?} upwards");
+        }
+        assert_eq!(shared.columns().len(), 2);
+        let other = generator(def);
+        for (at, expected) in chunks.iter().zip(&alone).rev() {
+            assert!(generate(&other, *at) == *expected, "{at:?} downwards");
+        }
+        // Again, with the columns thrown away between chunks.
+        for (at, expected) in chunks.iter().zip(&alone) {
+            other.forget_columns();
+            assert!(generate(&other, *at) == *expected, "{at:?} forgotten");
+        }
+    }
+
+    #[test]
+    fn threads_share_a_generator() {
+        let def = tall(10.0);
+        let chunks = stacked();
+        let expected: Vec<_> = chunks
+            .iter()
+            .map(|&at| generate(&generator(def), at))
+            .collect();
+        let shared = generator(def);
+        std::thread::scope(|scope| {
+            for thread in 0..4 {
+                let (shared, chunks, expected) = (&shared, &chunks, &expected);
+                scope.spawn(move || {
+                    // Each starts at its own chunk, so that they meet at both
+                    // columns while they are being made.
+                    for i in 0..chunks.len() {
+                        let i = (i + thread * 9) % chunks.len();
+                        assert!(generate(shared, chunks[i]) == expected[i], "{i}");
+                    }
+                });
+            }
+        });
+        assert_eq!(shared.columns().len(), 2);
+    }
+
+    #[test]
+    fn a_column_evicted_from_a_generator_comes_back_equal() {
+        let def = tall(10.0);
+        let generator = generator(def);
+        let at = pos(0, 0, 0);
+        let first = generate(&generator, at);
+        for cx in 1..=1100 {
+            generate(&generator, pos(cx, 0, 0));
+        }
+        assert_eq!(generator.kept_columns(), 1024);
+        assert!(generate(&generator, at) == first);
+        assert_eq!(generator.kept_columns(), 1024);
+    }
+
+    #[test]
+    fn ground_is_the_top_block_of_the_generated_hills() {
+        // Tall enough that a wrong seed would give other heights.
+        let def = tall(10.0);
+        let generator = generator(def);
+        for (cx, cz) in [(0, 0), (-1, -1), (-40, 7), (5, -23)] {
+            let chunks: Vec<_> = (-7..=7)
+                .map(|cy| generate(&generator, pos(cx, cy, cz)))
+                .collect();
+            for x in 0..32_u8 {
+                for z in 0..32_u8 {
+                    let (world_x, world_z) = (cx * 32 + i64::from(x), cz * 32 + i64::from(z));
+                    let top = (-7 * 32..8 * 32_i64)
+                        .zip(chunks.iter().flat_map(|chunk| {
+                            (0..32).map(move |y| chunk.get(LocalPos::new(x, y, z).expect("local")))
+                        }))
+                        .filter(|&(_, id)| id != BlockId::AIR)
+                        .last()
+                        .expect("ground");
+                    let ground = generator.ground(world_x, world_z).expect("hills");
+                    assert_eq!(ground.biome, None);
+                    assert_eq!(top, (ground.height, def.surface), "{world_x} {world_z}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn amplitude_zero_is_flat() {
         let def = def(5.5, 0.0);
@@ -590,10 +839,10 @@ mod tests {
         // The public way in: the world's seed is kept, the terrain clamped.
         let def = WorldGenDef {
             seed: u64::MAX,
-            terrain: high,
+            land: Land::Hills(high),
         };
-        assert_eq!(def.clamped().seed, u64::MAX);
-        assert_eq!(def.clamped().terrain, maximum);
+        assert_eq!(def.clone().clamped().seed, u64::MAX);
+        assert_eq!(def.clamped().land, Land::Hills(maximum));
         // And `Generator::new` applies it.
         for cy in [-1, 0, 2000] {
             let at = pos(0, cy, 0);

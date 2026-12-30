@@ -180,6 +180,12 @@ enum Scene {
     /// in the upper half of the picture and the hills at its bottom, borders
     /// off.
     Sky,
+    /// The world of biomes from its start view, loaded whole, borders off: a
+    /// border between biomes.
+    Biomes,
+    /// `Biomes` with the debug panel, the map of the chunks folded and the map
+    /// of the biomes under it, in a picture of `PANEL_SIZE`.
+    BiomeMap,
 }
 
 /// Ticks of every scene, at `SCREENSHOT_HZ`; the first one fills the chunk of
@@ -208,7 +214,7 @@ const SCREENSHOT_HZ: u32 = 30;
 /// quickly.
 const SCREENSHOT_SIZE: (u32, u32) = (1280, 720);
 
-/// Size of the scenes `panel`, `saving`, `reload` and `rooms`: the width of
+/// Size of the scenes `panel`, `saving`, `reload`, `rooms` and `biome-map`: the width of
 /// the others, and a height at which both of the panel's columns are whole,
 /// the group `save` included.
 const PANEL_SIZE: (u32, u32) = (SCREENSHOT_SIZE.0, 1360);
@@ -247,7 +253,7 @@ fn screenshot_dir() -> PathBuf {
 }
 
 impl Scene {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 17] = [
         Self::Chunk,
         Self::Panel,
         Self::Wireframe,
@@ -263,6 +269,8 @@ impl Scene {
         Self::Rooms,
         Self::Blast,
         Self::Sky,
+        Self::Biomes,
+        Self::BiomeMap,
     ];
 
     /// The name on the command line and in the file name.
@@ -283,6 +291,8 @@ impl Scene {
             Self::Rooms => "rooms",
             Self::Blast => "blast",
             Self::Sky => "sky",
+            Self::Biomes => "biomes",
+            Self::BiomeMap => "biome-map",
         }
     }
 
@@ -311,6 +321,7 @@ impl Scene {
             | Self::Saving
             | Self::Reload => WorldKind::Shapes,
             Self::Rooms => WorldKind::Rooms,
+            Self::Biomes | Self::BiomeMap => WorldKind::Biomes,
         }
     }
 
@@ -335,7 +346,7 @@ impl Scene {
 
     fn spec(self) -> Screenshot {
         let (width, height) = match self {
-            Self::Panel | Self::Saving | Self::Reload | Self::Rooms => PANEL_SIZE,
+            Self::Panel | Self::Saving | Self::Reload | Self::Rooms | Self::BiomeMap => PANEL_SIZE,
             Self::Narrow => NARROW_SIZE,
             _ => SCREENSHOT_SIZE,
         };
@@ -358,6 +369,7 @@ impl Scene {
                     | Self::Saving
                     | Self::Reload
                     | Self::Rooms
+                    | Self::BiomeMap
             ),
             // Stated in every scene, so that a picture does not depend on the
             // build (`RenderSettings::chunk_borders` is on in debug only). The
@@ -419,9 +431,9 @@ impl Route {
         }
     }
 
-    /// What its game is made from.
-    fn options(self) -> Options {
-        let options = options(WorldKind::Terrain, Opening::View);
+    /// What its game is made from, flying over `world`.
+    fn options(self, world: WorldKind) -> Options {
+        let options = options(world, Opening::View);
         match self {
             Self::Recorded | Self::Vertical => options,
             Self::Blasts => options.with("blasts", "on"),
@@ -455,12 +467,13 @@ pub(crate) fn benchmark_of(
     }
 }
 
-/// The first line of a benchmark's report: which flight, that culling was off
-/// if it was, that the mesher was the culling one if it was, that the panel
-/// was shown if it was and the values set, if any, so that saved reports are
-/// told apart.
+/// The first line of a benchmark's report: which flight, the world if it was
+/// not the terrain, that culling was off if it was, that the mesher was the
+/// culling one if it was, that the panel was shown if it was and the values
+/// set, if any, so that saved reports are told apart.
 fn report_heading(
     flight: &str,
+    world: WorldKind,
     culling: FrustumCulling,
     drawing: ChunkDrawing,
     panel: bool,
@@ -483,7 +496,12 @@ fn report_heading(
     } else {
         format!(", set {values}")
     };
-    format!("flight: {flight}{off}{mesher}{panel}{set}")
+    // Nothing for the terrain, so that its reports read as they always have.
+    let world = match world {
+        WorldKind::Terrain => String::new(),
+        other => format!(", world {}", other.name()),
+    };
+    format!("flight: {flight}{world}{off}{mesher}{panel}{set}")
 }
 
 /// `options` with the game's option `view`, if one was given.
@@ -536,10 +554,12 @@ enum Command {
     Run(TickRate, WorldKind, Option<SaveName>),
     /// Render a scene to a file and exit; `hosted`, of the game as a module.
     Screenshot { scene: Scene, hosted: bool },
-    /// Fly a flight, with this culling and drawing of chunks, the debug panel
-    /// shown if `panel`, and print how long the frames took.
+    /// Fly a flight over `world`, the terrain or the biomes, with this culling
+    /// and drawing of chunks, the debug panel shown if `panel`, and print how
+    /// long the frames took.
     Benchmark {
         route: Route,
+        world: WorldKind,
         culling: FrustumCulling,
         drawing: ChunkDrawing,
         panel: bool,
@@ -594,13 +614,16 @@ fn parse_command(
 /// Reads what is left without `--set` and `--view`: `--tick-rate <hz>`, `--world <name>` and
 /// `--save <name>` or `--no-save` for the window, or one of
 /// `--screenshot <scene> [--hosted]`,
-/// `--benchmark [vertical | blasts] [--no-culling] [--mesher culling] [--panel]`
-/// and `--record <file>` alone.
-fn parse_without_options(args: Vec<String>) -> Result<Command, UsageError> {
+/// `--benchmark [vertical | blasts] [--world <name>] [--no-culling]
+/// [--mesher culling] [--panel]` and `--record <file>` alone.
+fn parse_without_options(mut args: Vec<String>) -> Result<Command, UsageError> {
     if !args.iter().any(|arg| arg == "--screenshot") {
         if args.iter().any(|arg| arg == "--benchmark") {
+            // Out of the way, so that the other words keep their places.
+            let world = take_option(&mut args, "--world", "a world: terrain or biomes")?
+                .map_or(Ok(WorldKind::Terrain), |name| flown_world(&name))?;
             let words: Vec<&str> = args.iter().map(String::as_str).collect();
-            return parse_benchmark(&words);
+            return parse_benchmark(&words, world);
         }
         if args.iter().any(|arg| arg == "--record") {
             return match args.as_slice() {
@@ -644,9 +667,21 @@ fn parse_without_options(args: Vec<String>) -> Result<Command, UsageError> {
     }
 }
 
+/// The world `--benchmark` flies over that `--world` names: one the engine
+/// generates.
+fn flown_world(name: &str) -> Result<WorldKind, UsageError> {
+    WorldKind::from_name(name)
+        .filter(|world| matches!(world, WorldKind::Terrain | WorldKind::Biomes))
+        .ok_or_else(|| {
+            UsageError(format!(
+                "--benchmark flies only the worlds terrain and biomes, not {name:?}"
+            ))
+        })
+}
+
 /// Reads `--benchmark [vertical | blasts] [--no-culling] [--mesher culling]
-/// [--panel]`, the words in that order.
-fn parse_benchmark(words: &[&str]) -> Result<Command, UsageError> {
+/// [--panel]`, the words in that order, over `world`.
+fn parse_benchmark(words: &[&str], world: WorldKind) -> Result<Command, UsageError> {
     /// Takes `option` off the front of `rest`, and says whether it was there.
     fn take<'a>(rest: &mut &'a [&'a str], option: &[&'a str]) -> bool {
         match rest.strip_prefix(option) {
@@ -681,13 +716,14 @@ fn parse_benchmark(words: &[&str]) -> Result<Command, UsageError> {
     if !benchmark || !rest.is_empty() {
         return Err(UsageError(
             "--benchmark takes only `vertical` or `blasts`, `--no-culling`, \
-             `--mesher culling` and `--panel`, in that order, `--set <values>` in any \
-             place and no other argument"
+             `--mesher culling` and `--panel`, in that order, `--world <world>` and \
+             `--set <values>` in any place and no other argument"
                 .to_owned(),
         ));
     }
     Ok(Command::Benchmark {
         route,
+        world,
         culling,
         drawing,
         panel,
@@ -798,6 +834,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         }
         Command::Benchmark {
             route,
+            world,
             culling,
             drawing,
             panel,
@@ -807,9 +844,9 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
                 values,
                 ..benchmark_of(&flight, culling, drawing, panel)
             };
-            let game = create(&route.options()).benchmarking(flight);
+            let game = create(&route.options(world)).benchmarking(flight);
             let report = hive::benchmark(game, &benchmark)?;
-            let heading = report_heading(name, culling, drawing, panel, &benchmark.values);
+            let heading = report_heading(name, world, culling, drawing, panel, &benchmark.values);
             writeln!(std::io::stdout(), "{heading}\n{report}")?;
         }
         Command::Record(path) => record(&path)?,
@@ -853,6 +890,7 @@ pub(crate) mod tests {
             (&[][..], TickRate::DEFAULT, WorldKind::Terrain),
             (&["--world", "shapes"], TickRate::DEFAULT, WorldKind::Shapes),
             (&["--world", "rooms"], TickRate::DEFAULT, WorldKind::Rooms),
+            (&["--world", "biomes"], TickRate::DEFAULT, WorldKind::Biomes),
             (
                 &["--world", "terrain"],
                 TickRate::DEFAULT,
@@ -901,6 +939,7 @@ pub(crate) mod tests {
             (&[][..], Some("terrain")),
             (&["--world", "shapes"], Some("shapes")),
             (&["--world", "rooms"], Some("rooms")),
+            (&["--world", "biomes"], Some("biomes")),
             (&["--save", "castle"], Some("terrain-castle")),
             (
                 &["--save", "castle", "--world", "shapes"],
@@ -1065,13 +1104,13 @@ pub(crate) mod tests {
     /// Every scene states its world, drawing, wireframe and borders, so none
     /// depends on a default: `xray` is the naive mesh with `x-ray` and the
     /// others the greedy one, `wireframe` has `on` and the rest `off`; only
-    /// `terrain`, `streaming`, `mountains`, `blast` and `sky` show the terrain;
-    /// the shapes have
+    /// `terrain`, `streaming`, `mountains`, `blast` and `sky` show the terrain,
+    /// and only `biomes` and `biome-map` the biomes; the shapes have
     /// borders but in `editing` and `collision`; only `streaming` is partly
     /// loaded.
     #[test]
     fn the_scenes_carry_their_drawing_and_wireframe() {
-        use WorldKind::{Rooms, Shapes, Terrain};
+        use WorldKind::{Biomes, Rooms, Shapes, Terrain};
         for scene in Scene::ALL {
             let world = match scene {
                 Scene::Terrain
@@ -1080,6 +1119,7 @@ pub(crate) mod tests {
                 | Scene::Blast
                 | Scene::Sky => Terrain,
                 Scene::Rooms => Rooms,
+                Scene::Biomes | Scene::BiomeMap => Biomes,
                 _ => Shapes,
             };
             let (drawing, wireframe) = match scene {
@@ -1208,6 +1248,17 @@ pub(crate) mod tests {
         assert_eq!(
             Scene::Sky.options(),
             options(WorldKind::Terrain, Opening::Sky)
+        );
+    }
+
+    /// The scene `biomes` is `terrain`'s picture of the other world: a border
+    /// between biomes from the start view.
+    #[test]
+    fn the_biomes_scene_is_the_terrain_scene_of_the_biomes() {
+        assert_eq!(Scene::Biomes.spec(), Scene::Terrain.spec());
+        assert_eq!(
+            Scene::Biomes.options(),
+            options(WorldKind::Biomes, Opening::View)
         );
     }
 
@@ -1340,6 +1391,7 @@ pub(crate) mod tests {
                 parse_command(args(line)).unwrap().0,
                 Command::Benchmark {
                     route,
+                    world: WorldKind::Terrain,
                     culling,
                     drawing,
                     panel: false
@@ -1352,6 +1404,7 @@ pub(crate) mod tests {
                 parse_command(args(&with_panel)).unwrap().0,
                 Command::Benchmark {
                     route,
+                    world: WorldKind::Terrain,
                     culling,
                     drawing,
                     panel: true
@@ -1366,7 +1419,23 @@ pub(crate) mod tests {
         for (line, want) in [
             (&["--record", "--benchmark"][..], "--benchmark takes only"),
             (&["--benchmark", "--tick-rate", "30"], "no other argument"),
-            (&["--world", "terrain", "--benchmark"], "no other argument"),
+            (&["--benchmark", "--world"], "--world expects a world"),
+            (
+                &["--benchmark", "--world", "shapes"],
+                "only the worlds terrain and biomes",
+            ),
+            (
+                &["--benchmark", "--world", "rooms"],
+                "only the worlds terrain and biomes",
+            ),
+            (
+                &["--benchmark", "--world", "moon"],
+                "only the worlds terrain and biomes",
+            ),
+            (
+                &["--world", "biomes", "--benchmark", "--world", "biomes"],
+                "--world is given twice",
+            ),
             (&["--benchmark", "--record", "a"], "no other argument"),
             (&["--benchmark", "--benchmark"], "no other argument"),
             (&["--benchmark", "sideways"], "no other argument"),
@@ -1426,6 +1495,51 @@ pub(crate) mod tests {
             let message = parse_command(args(line)).unwrap_err().to_string();
             assert!(message.contains(want), "{line:?}: {message}");
         }
+    }
+
+    /// `--world` goes in any place of a benchmark's line, each flight flies
+    /// over the biomes, and the report names them.
+    #[test]
+    fn the_benchmark_takes_the_world_of_the_terrain_or_the_biomes() {
+        for (flight, route) in [
+            (&[][..], Route::Recorded),
+            (&["vertical"], Route::Vertical),
+            (&["blasts"], Route::Blasts),
+        ] {
+            for (name, world) in [
+                ("terrain", WorldKind::Terrain),
+                ("biomes", WorldKind::Biomes),
+            ] {
+                let line: Vec<&str> = [&["--benchmark"][..], flight].concat();
+                for place in 0..=line.len() {
+                    let mut with = line.clone();
+                    with.splice(place..place, ["--world", name]);
+                    assert_eq!(
+                        parse_command(args(&with)).unwrap().0,
+                        Command::Benchmark {
+                            route,
+                            world,
+                            culling: FrustumCulling::On,
+                            drawing: ChunkDrawing::GreedyMesh,
+                            panel: false
+                        },
+                        "{with:?}"
+                    );
+                }
+            }
+        }
+        let none = Values::default();
+        assert_eq!(
+            report_heading(
+                "vertical",
+                WorldKind::Biomes,
+                FrustumCulling::Off,
+                ChunkDrawing::GreedyMesh,
+                true,
+                &none
+            ),
+            "flight: vertical, world biomes, culling off, panel on"
+        );
     }
 
     #[test]
@@ -1510,9 +1624,14 @@ pub(crate) mod tests {
     #[test]
     fn only_blasts_adds_an_option_to_the_benchmarks_game() {
         let plain = options(WorldKind::Terrain, Opening::View);
-        assert_eq!(Route::Recorded.options(), plain);
-        assert_eq!(Route::Vertical.options(), plain);
-        assert_eq!(Route::Blasts.options(), plain.with("blasts", "on"));
+        let terrain = WorldKind::Terrain;
+        assert_eq!(Route::Recorded.options(terrain), plain);
+        assert_eq!(Route::Vertical.options(terrain), plain);
+        assert_eq!(Route::Blasts.options(terrain), plain.with("blasts", "on"));
+        assert_eq!(
+            Route::Blasts.options(WorldKind::Biomes),
+            options(WorldKind::Biomes, Opening::View).with("blasts", "on")
+        );
         assert_eq!(Route::Blasts.flight().1, Route::Recorded.flight().1);
     }
 
@@ -1565,7 +1684,7 @@ pub(crate) mod tests {
         ] {
             let none = Values::default();
             assert_eq!(
-                report_heading(flight, culling, drawing, panel, &none),
+                report_heading(flight, WorldKind::Terrain, culling, drawing, panel, &none),
                 heading
             );
         }
@@ -1720,6 +1839,7 @@ pub(crate) mod tests {
         assert_eq!(
             report_heading(
                 "recorded",
+                WorldKind::Terrain,
                 FrustumCulling::On,
                 ChunkDrawing::GreedyMesh,
                 true,
