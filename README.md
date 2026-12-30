@@ -82,6 +82,10 @@ and `echo per metre (s)`, what each metre of the space adds to it.
 In a browser, sound starts with the first click or key. The
 sandbox's sounds are written by `node scripts/make-sounds.mjs`.
 
+The game also has blocks of sand, sandstone, snow and frost. No key chooses
+them: the middle button copies one you target. Sand, snow and frost sound and
+echo as dirt does, sandstone as stone.
+
 Wear headphones for the microphone: speakers feed the echo back into it, and in
 a large closed place it may howl. `microphone`, in the same group, is off at
 each start. Turn it on (a browser asks for permission) and speak in a closed

@@ -1500,7 +1500,7 @@ run their tests under Miri.
   `cargo bench` times it.
 - `examples/sandbox-game` (`examples/sandbox-game/src/lib.rs`): the smallest
   game, and the model for the next ones, made from the launcher's `Options` by
-  `create`; it declares five blocks and their six textures
+  `create`; it declares nine blocks and their eleven textures
   (`examples/sandbox-game/assets/textures/`) and has three worlds. The
   default, `terrain.rs`, asks the engine to stream hills around the camera,
   shaped by five sliders (`--screenshot terrain`, and `mountains` with tall

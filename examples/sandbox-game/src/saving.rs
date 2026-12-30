@@ -32,13 +32,17 @@ use super::{Blocks, MAX_PITCH, Mode, Sandbox, Scenery};
 const VERSION: u8 = 1;
 
 /// The blocks that can be saved as chosen, with their names in the bytes.
-fn choices(blocks: Blocks) -> [(&'static str, BlockId); 5] {
+fn choices(blocks: Blocks) -> [(&'static str, BlockId); 9] {
     [
         ("sandbox:stone", blocks.stone),
         ("sandbox:dirt", blocks.dirt),
         ("sandbox:brick", blocks.brick),
         ("sandbox:grass", blocks.grass),
         ("sandbox:scorched", blocks.scorched),
+        ("sandbox:sand", blocks.sand),
+        ("sandbox:sandstone", blocks.sandstone),
+        ("sandbox:snow", blocks.snow),
+        ("sandbox:frost", blocks.frost),
     ]
 }
 
@@ -71,7 +75,8 @@ impl Sandbox {
         put_f32(out, self.hue as f32 / self.turn as f32);
         out.extend([u8::from(self.paused), u8::from(self.interpolate)]);
         // A block that has no name here is saved as stone, the block a new game
-        // has. The scorched one has no key, but the middle button copies it.
+        // has. Only the first four have a key; the middle button copies the
+        // others.
         let name = self
             .blocks
             .zip(self.editing.as_ref())
@@ -81,7 +86,7 @@ impl Sandbox {
                     .find(|&(_, id)| id == editing.chosen())
             })
             .map_or("sandbox:stone", |(name, _)| name);
-        // The five names are a few bytes each.
+        // The nine names are a few bytes each.
         out.push(name.len() as u8);
         out.extend_from_slice(name.as_bytes());
         if let Scenery::Shapes { filled } | Scenery::Rooms { filled } = self.scenery {
@@ -692,19 +697,27 @@ mod tests {
             let again = open_over(WorldKind::Shapes, &state_of(&r)).unwrap();
             assert_eq!(chosen(&again), block);
         }
-        // The scorched block, which the middle button copies from a crater.
-        let mut scorched = state_of(&r);
-        let filled = scorched.pop().unwrap();
-        // Over the name of stone, the block chosen last, and its length.
-        scorched.truncate(scorched.len() - 1 - "sandbox:stone".len());
-        scorched.push("sandbox:scorched".len() as u8);
-        scorched.extend_from_slice(b"sandbox:scorched");
-        scorched.push(filled);
-        let again = open_over(WorldKind::Shapes, &scorched).unwrap();
-        assert_eq!(chosen(&again), blocks.scorched);
-        let mut saved = Vec::new();
-        again.simulation().game().save(&mut saved);
-        assert_eq!(saved, scorched);
+        // The blocks without a key, which the middle button copies.
+        for (name, block) in [
+            ("sandbox:scorched", blocks.scorched),
+            ("sandbox:sand", blocks.sand),
+            ("sandbox:sandstone", blocks.sandstone),
+            ("sandbox:snow", blocks.snow),
+            ("sandbox:frost", blocks.frost),
+        ] {
+            let mut state = state_of(&r);
+            let filled = state.pop().unwrap();
+            // Over the name of stone, the block chosen last, and its length.
+            state.truncate(state.len() - 1 - "sandbox:stone".len());
+            state.push(name.len() as u8);
+            state.extend_from_slice(name.as_bytes());
+            state.push(filled);
+            let again = open_over(WorldKind::Shapes, &state).unwrap();
+            assert_eq!(chosen(&again), block, "{name}");
+            let mut saved = Vec::new();
+            again.simulation().game().save(&mut saved);
+            assert_eq!(saved, state, "{name}");
+        }
 
         tap(&mut r, Button::Digit3);
         // The name is before the last byte, `filled`.

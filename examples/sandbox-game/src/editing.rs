@@ -820,6 +820,10 @@ pub(crate) mod tests {
                 brick: block("test:brick")?,
                 grass: block("test:grass")?,
                 scorched: block("test:scorched")?,
+                sand: block("test:sand")?,
+                sandstone: block("test:sandstone")?,
+                snow: block("test:snow")?,
+                frost: block("test:frost")?,
             });
             Ok(())
         }

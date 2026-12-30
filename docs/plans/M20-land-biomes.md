@@ -339,10 +339,26 @@ Dependencies: none.
     reload test covers it.
 
 ## 5. feat(sandbox): add sand, sandstone, snow and frost
-- Status: todo
+- Status: done
 - Changes: the five textures, `Blocks`, sounds, echo, `saving.rs` (`choices`), README.
 - Tests: ids of the old blocks unchanged; every block has a color, a texture, a sound and
   a hardness; each new one can be saved as chosen.
+- Decisions:
+  - The blocks have the ids 6 to 9, in the order sand, sandstone, snow, frost, and the
+    textures `sand`, `sandstone`, `snow`, `frost_top`, `frost_side` follow `scorched`, so
+    no earlier id moves.
+  - The textures are 16×16 RGB PNGs from a seeded script that is not committed, looked
+    at tiled and enlarged: sand is pale with slanting ripples, sandstone has wavering
+    beds, the same on every face, snow is near white, frost's top a bluer white with tips
+    of dead grass, and its side `dirt.png` under a ragged edge of the top.
+  - The colors with textures off are the textures' means, frost's of its top: sand
+    (0.84, 0.76, 0.54), sandstone (0.72, 0.58, 0.38), snow (0.94, 0.95, 0.97), frost
+    (0.80, 0.85, 0.87).
+  - The declaration of the textures and blocks moved from `Sandbox::init` to
+    `Blocks::declare`: `init` passed clippy's 100 lines.
+  - `echo::hardness` and `Materials::of` are `pub(super)`, for the one test that every
+    declared block has a color, textures, sounds and a hardness of 0 or 1.
+  - The README names the new blocks already, though no world has them until step 6.
 
 ## 6. feat(sandbox): a world of biomes
 - Status: todo
