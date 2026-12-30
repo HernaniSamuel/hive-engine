@@ -29,8 +29,9 @@
 //! # The game
 //!
 //! It has four worlds, [`WorldKind`]; all use the same blocks, and are lit by
-//! the engine's fixed sun, or in the window by the body of the sky. Each block has 16×16
-//! textures, the PNGs in `assets/textures/` (ADR 0016): the same one on every
+//! the engine's fixed sun, or in the window by the body of the sky. Each block has 128×128
+//! textures, the PNGs in `assets/textures/` (ADR 0016; `assets/CREDITS.md` says
+//! whose they are): the same one on every
 //! face, except for grass, with a green top, a grass-over-dirt side and a dirt
 //! bottom, and frost, with a white top, a frosted side and a dirt bottom. Each
 //! block also has a color of its own, shown when the panel's `textures` toggle
@@ -302,21 +303,20 @@ struct Blocks {
 }
 
 /// The colors of the blocks, in sRGB: what they show with textures off, and
-/// the color of the cube that shows the chosen block. Chosen by eye, clearly
-/// apart from each other and from the orange of the first sector of the
-/// background.
-const STONE_COLOR: (f32, f32, f32) = (0.55, 0.55, 0.58);
-const DIRT_COLOR: (f32, f32, f32) = (0.40, 0.26, 0.15);
-const BRICK_COLOR: (f32, f32, f32) = (0.70, 0.18, 0.18);
-const GRASS_COLOR: (f32, f32, f32) = (0.25, 0.65, 0.20);
-/// The mean of its texture: a dark ashen brown, clearly darker than dirt.
-const SCORCHED_COLOR: (f32, f32, f32) = (0.26, 0.20, 0.17);
-// Each the mean of its texture, frost's of its top. Frost is bluer and darker
-// than snow, to tell them apart without textures.
-const SAND_COLOR: (f32, f32, f32) = (0.84, 0.76, 0.54);
-const SANDSTONE_COLOR: (f32, f32, f32) = (0.72, 0.58, 0.38);
-const SNOW_COLOR: (f32, f32, f32) = (0.94, 0.95, 0.97);
-const FROST_COLOR: (f32, f32, f32) = (0.80, 0.85, 0.87);
+/// the color of the cube that shows the chosen block. Each is the mean of its
+/// texture, grass's and frost's of their tops, except for brick.
+const STONE_COLOR: (f32, f32, f32) = (0.53, 0.64, 0.65);
+const DIRT_COLOR: (f32, f32, f32) = (0.73, 0.50, 0.26);
+/// The color of its bricks: the mean, with the grey mortar, is close to dirt.
+const BRICK_COLOR: (f32, f32, f32) = (0.88, 0.48, 0.31);
+const GRASS_COLOR: (f32, f32, f32) = (0.18, 0.79, 0.44);
+/// A dark ashen brown, clearly darker than dirt.
+const SCORCHED_COLOR: (f32, f32, f32) = (0.21, 0.16, 0.15);
+const SAND_COLOR: (f32, f32, f32) = (0.90, 0.84, 0.70);
+const SANDSTONE_COLOR: (f32, f32, f32) = (0.82, 0.71, 0.51);
+const SNOW_COLOR: (f32, f32, f32) = (0.95, 0.99, 1.00);
+/// Bluer and darker than snow, to tell them apart without textures.
+const FROST_COLOR: (f32, f32, f32) = (0.76, 0.87, 0.93);
 
 impl Blocks {
     /// Declares the textures and then the blocks.
@@ -1845,7 +1845,7 @@ mod tests {
         assert_near(body.position, Vec3::new(9.7, 5.0, 7.5));
     }
 
-    /// The eleven textures, in the order of their ids, are 16×16 PNGs, each
+    /// The eleven textures, in the order of their ids, are 128×128 PNGs, each
     /// with the path of its file for hot reload in a debug build.
     #[test]
     fn the_game_declares_eleven_textures() {
@@ -1874,7 +1874,7 @@ mod tests {
             assert_eq!(&texture.png[..8], b"\x89PNG\r\n\x1a\n", "{}", texture.name);
             assert_eq!(
                 texture.png[16..24],
-                [0, 0, 0, 16, 0, 0, 0, 16],
+                [0, 0, 0, 128, 0, 0, 0, 128],
                 "{}",
                 texture.name
             );
