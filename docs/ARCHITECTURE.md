@@ -1528,8 +1528,8 @@ run their tests under Miri.
   cube a frame gets, and the fixed edits of `--screenshot editing`; its B and
   N give the large edits, a crater and a ball as orders of `World::fill`
   (`--screenshot blast`, the terrain with both ordered before it loaded).
-  `sounds.rs` declares its sounds (`assets/sounds/`, written by
-  `scripts/make-sounds.mjs`) and asks for them: the steps and landings of the
+  `sounds.rs` declares its sounds (`assets/sounds/`, made from
+  recordings, `assets/CREDITS.md`) and asks for them: the steps and landings of the
   walking player, the blocks broken and placed, the blast of B, and the beacon
   of T.
   `echo.rs` casts six rays from the camera on every tick and asks for the echo

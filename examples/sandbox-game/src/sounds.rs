@@ -3,7 +3,7 @@
 //!
 //! The game only says which sound, where, how loud and at what pitch, in
 //! `tick`, with `World::play_sound`; the engine makes it heard from the camera.
-//! The files are written by `scripts/make-sounds.mjs`: for each of stone, dirt,
+//! The files are made from recordings (`assets/CREDITS.md`): for each of stone, dirt,
 //! brick and grass two steps and the sound of its breaking, and the blast. The
 //! scorched block of a crater, sand, snow and frost have the sounds of dirt,
 //! and sandstone those of stone.
