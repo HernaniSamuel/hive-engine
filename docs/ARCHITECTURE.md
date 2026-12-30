@@ -682,13 +682,18 @@ screenshot does the same.
 phase 3). The *scene* pass clears the target to the scene's color and the depth
 buffer to 0, then draws the cubes: instanced, 36 vertices each generated from
 `vertex_index` in `cube.wgsl` (no vertex buffer), counter-clockwise front faces
-with back faces culled, lit by one fixed sun with flat per-face normals
-(constants in the shader). Depth is `Depth32Float`, reverse-Z with an infinite
+with back faces culled, lit with flat per-face normals by ambient light and the
+scene's one directional light (`Scene::light`, a `SceneLight`: the unit
+direction towards it and a strength of 0 to 1, which multiplies the part that
+depends on the angle; the shares of the two parts are constants in the shader). Depth is `Depth32Float`, reverse-Z with an infinite
 far plane (ADR 0010): the projection is `view_projection`, the test is
 `Greater`, the near plane is 0.05 m. The depth buffer is the target's size and
-is made again when it changes. The camera uniform is 80 bytes: the matrix, then
+is made again when it changes. The camera uniform is 96 bytes: the matrix, then
 a `vec4<f32>` whose `x` is the size of a pixel at distance 1,
-`2 * tan(fov_y / 2) / height`, from the field of view the matrix takes.
+`2 * tan(fov_y / 2) / height`, from the field of view the matrix takes, then a
+`vec4<f32>` with the direction towards the light and, in `w`, its strength,
+sanitised as `SceneLight` says (not finite: the default, towards (0.3, 1, 0.5)
+at full strength, which `hive` gives every scene).
 `mesh.wgsl` and `cube.wgsl` use it to draw **every face 1/32 of a pixel wider**
 (`WIDEN`, ADR 0040): each corner is moved outwards along the face's `across`
 and `up` axes (in `mesh.wgsl` found from the record's face and
@@ -704,7 +709,7 @@ scene's *chunks* (`SceneChunk`: an origin, a size, a version and a
 through the same pipeline: the renderer keeps one instance buffer per origin,
 uploads a chunk's cubes only when its version differs from the stored one, and
 frees the buffer of an origin the scene no longer has. A mesh goes through the
-mesh pipeline (`mesh.wgsl`, the same sun and the same winding and culling): the
+mesh pipeline (`mesh.wgsl`, the same light and the same winding and culling): the
 renderer keeps a storage buffer per origin with the mesh's records, and the bind
 group that reads it (group 2 of the mesh pipelines, made again whenever the
 buffer is replaced), grown when too small and reused for a smaller mesh, with

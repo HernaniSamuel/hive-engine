@@ -19,7 +19,7 @@ use glam::Mat4;
 
 use crate::culling::{ChunkCounts, Frustum};
 use crate::depth::DEPTH_FORMAT;
-use crate::scene::{ChunkGeometry, CubeInstance, SceneChunk};
+use crate::scene::{ChunkGeometry, CubeInstance, SceneChunk, SceneLight};
 use crate::settings::Wireframe;
 use crate::shaders::{CUBE_SOURCE, create_module};
 use crate::textures::BlockTextureGroup;
@@ -49,20 +49,29 @@ pub(crate) struct CameraUniform {
     /// ([`pixel_size`](crate::scene::pixel_size)); the rest only fill the
     /// `vec4`.
     pixel: [f32; 4],
+    /// The unit direction towards the light, and in `w` its strength, from a
+    /// sanitised [`SceneLight`].
+    light: [f32; 4],
 }
 
 impl CameraUniform {
     /// The uniform of a frame drawn with `view_projection` on a target where a
-    /// pixel at distance 1 is `pixel_size` blocks.
-    pub(crate) fn new(view_projection: &Mat4, pixel_size: f32) -> Self {
+    /// pixel at distance 1 is `pixel_size` blocks, lit by `light`, sanitised
+    /// here.
+    pub(crate) fn new(view_projection: &Mat4, pixel_size: f32, light: SceneLight) -> Self {
+        let SceneLight {
+            direction: [x, y, z],
+            strength,
+        } = light.sanitised();
         Self {
             view_projection: view_projection.to_cols_array(),
             pixel: [pixel_size, 0.0, 0.0, 0.0],
+            light: [x, y, z, strength],
         }
     }
 }
 
-/// The size of the camera uniform: a `mat4x4<f32>` and a `vec4<f32>`.
+/// The size of the camera uniform: a `mat4x4<f32>` and two `vec4<f32>`.
 const CAMERA_BYTES: u64 = size_of::<CameraUniform>() as u64;
 
 /// One chunk's cubes on the GPU.
@@ -284,7 +293,8 @@ impl CubePainter {
             label: Some("hive cube camera"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                // The fragment stage reads the light.
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -627,8 +637,9 @@ mod tests {
     const WIDTH: u32 = 64;
     const HEIGHT: u32 = 64;
 
-    // Copies of the constants of `cube.wgsl`: changing the shader's light for
-    // good means changing these (and the reference image) too.
+    // Copies of the direction of `SceneLight::default` and of the constants of
+    // `cube.wgsl`: changing either for good means changing these (and the
+    // reference image) too.
     const SUN: [f32; 3] = [0.3, 1.0, 0.5];
     const AMBIENT: f32 = 0.25;
     const DIFFUSE: f32 = 0.75;
@@ -651,6 +662,7 @@ mod tests {
             .render(
                 &Scene {
                     clear: clear_color(),
+                    light: SceneLight::default(),
                     camera,
                     cubes,
                     chunks: &[],
@@ -729,6 +741,7 @@ mod tests {
             &mut target,
             &Scene {
                 clear: clear_color(),
+                light: SceneLight::default(),
                 camera: origin_camera(),
                 cubes: &cubes,
                 chunks: &[],
@@ -750,6 +763,7 @@ mod tests {
             &mut target,
             &Scene {
                 clear: clear_color(),
+                light: SceneLight::default(),
                 camera: origin_camera(),
                 cubes: &cubes,
                 chunks: &[],
@@ -769,6 +783,7 @@ mod tests {
             &mut target,
             &Scene {
                 clear: clear_color(),
+                light: SceneLight::default(),
                 camera,
                 cubes,
                 chunks: &[],
@@ -891,6 +906,7 @@ mod tests {
                 &mut target,
                 &Scene {
                     clear: clear_color(),
+                    light: SceneLight::default(),
                     camera: origin_camera(),
                     cubes: &cubes,
                     chunks: &[],
@@ -1133,6 +1149,7 @@ mod tests {
             target,
             &Scene {
                 clear: clear_color(),
+                light: SceneLight::default(),
                 camera: origin_camera(),
                 cubes: &[],
                 chunks,
@@ -1250,6 +1267,7 @@ mod tests {
             .render(
                 &Scene {
                     clear: clear_color(),
+                    light: SceneLight::default(),
                     camera: origin_camera(),
                     cubes: &far,
                     chunks: &chunks,
@@ -1274,6 +1292,7 @@ mod tests {
             .render(
                 &Scene {
                     clear: [0.0; 3],
+                    light: SceneLight::default(),
                     camera: origin_camera(),
                     cubes: &[],
                     chunks: &[],

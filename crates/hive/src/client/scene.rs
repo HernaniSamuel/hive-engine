@@ -1,7 +1,7 @@
 //! A game's [`Frame`] turned into what the renderer draws.
 
 use hive_mesh::NO_TEXTURE;
-use hive_render::{CubeInstance, Scene, SceneBox, SceneCamera, SceneChunk};
+use hive_render::{CubeInstance, Scene, SceneBox, SceneCamera, SceneChunk, SceneLight};
 
 use crate::Frame;
 
@@ -41,6 +41,8 @@ pub(super) fn scene_of<'a>(
             rotation: frame.camera.rotation,
             fov_y: frame.camera.fov_y,
         },
+        // The fixed sun: a game cannot move the light yet.
+        light: SceneLight::default(),
         cubes: instances,
         chunks,
         boxes,

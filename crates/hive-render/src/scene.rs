@@ -61,6 +61,61 @@ pub struct CubeInstance {
     pub textures: [u32; 6],
 }
 
+/// The one directional light of a [`Scene`], on top of the ambient light that
+/// reaches every face (`cube.wgsl` and `mesh.wgsl`, which hold its share and
+/// the light's).
+///
+/// The default is the fixed sun the engine had before the light was part of
+/// the scene: towards (0.3, 1, 0.5), normalized, at full strength.
+///
+/// A light with a number that is not finite, in the direction or in the
+/// strength, is taken whole as the default one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneLight {
+    /// The direction towards the light, in world space. It is normalized; one
+    /// shorter than 1e-3 is taken as straight up (+Y).
+    pub direction: [f32; 3],
+    /// What multiplies the light that depends on the angle: 1 is the full
+    /// light, 0 leaves the ambient light alone. Clamped to 0..=1.
+    pub strength: f32,
+}
+
+impl Default for SceneLight {
+    fn default() -> Self {
+        Self {
+            direction: Vec3::new(0.3, 1.0, 0.5).normalize().to_array(),
+            strength: 1.0,
+        }
+    }
+}
+
+/// A direction shorter than this has no meaningful way: it is taken as
+/// straight up.
+const SHORTEST_DIRECTION: f64 = 1e-3;
+
+impl SceneLight {
+    /// The light as the shaders take it: the type's docs applied.
+    pub(crate) fn sanitised(self) -> Self {
+        let direction = Vec3::from_array(self.direction);
+        if !direction.is_finite() || !self.strength.is_finite() {
+            return Self::default();
+        }
+        // In `f64`: the square of a large `f32` is infinite, and such a
+        // direction is still one.
+        let long = direction.as_dvec3();
+        let length = long.length();
+        let unit = if length < SHORTEST_DIRECTION {
+            Vec3::Y
+        } else {
+            (long / length).as_vec3()
+        };
+        Self {
+            direction: unit.to_array(),
+            strength: self.strength.clamp(0.0, 1.0),
+        }
+    }
+}
+
 /// One frame's worth of things to draw.
 #[derive(Clone, Copy, Debug)]
 pub struct Scene<'a> {
@@ -68,6 +123,8 @@ pub struct Scene<'a> {
     pub clear: [f32; 3],
     /// Where the scene is seen from.
     pub camera: SceneCamera,
+    /// The light on the faces of the cubes and the meshes.
+    pub light: SceneLight,
     /// The cubes, drawn with a depth test, in any order. Uploaded every frame:
     /// for cubes that change all the time.
     pub cubes: &'a [CubeInstance],
@@ -217,6 +274,57 @@ mod tests {
     fn ndc(matrix: Mat4, point: Vec3) -> Vec3 {
         let clip = matrix * point.extend(1.0);
         clip.truncate() / clip.w
+    }
+
+    #[test]
+    fn the_default_light_is_the_unit_direction_of_the_old_sun_at_full_strength() {
+        let light = SceneLight::default();
+        let want = Vec3::new(0.3, 1.0, 0.5) / 1.34_f32.sqrt();
+        assert!(Vec3::from_array(light.direction).abs_diff_eq(want, 1e-6));
+        assert!((light.strength - 1.0).abs() < f32::EPSILON);
+    }
+
+    fn assert_direction(light: SceneLight, want: [f32; 3]) {
+        let got = Vec3::from_array(light.direction);
+        assert!(got.abs_diff_eq(Vec3::from_array(want), 1e-6), "{light:?}");
+    }
+
+    #[test]
+    fn a_light_is_normalized_and_clamped_and_a_short_one_points_up() {
+        let sanitised = |direction, strength| {
+            SceneLight {
+                direction,
+                strength,
+            }
+            .sanitised()
+        };
+        let long = sanitised([0.0, 0.0, -7.0], 0.5);
+        assert_direction(long, [0.0, 0.0, -1.0]);
+        assert!((long.strength - 0.5).abs() < f32::EPSILON);
+        // Too large to be squared in `f32`.
+        assert_direction(sanitised([3e30, 0.0, 0.0], 1.0), [1.0, 0.0, 0.0]);
+        for short in [[0.0; 3], [5e-4, 0.0, 0.0], [0.0, -9e-4, 0.0]] {
+            assert_direction(sanitised(short, 1.0), [0.0, 1.0, 0.0]);
+        }
+        assert_direction(sanitised([0.0, -2e-3, 0.0], 1.0), [0.0, -1.0, 0.0]);
+        assert!((sanitised([0.0, 1.0, 0.0], 3.0).strength - 1.0).abs() < f32::EPSILON);
+        assert!(sanitised([0.0, 1.0, 0.0], -1.0).strength.abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_light_that_is_not_finite_is_the_default_one() {
+        for (direction, strength) in [
+            ([f32::NAN, 1.0, 0.0], 0.5),
+            ([0.0, f32::INFINITY, 0.0], 0.5),
+            ([1.0, 0.0, 0.0], f32::NAN),
+            ([1.0, 0.0, 0.0], f32::NEG_INFINITY),
+        ] {
+            let light = SceneLight {
+                direction,
+                strength,
+            };
+            assert_eq!(light.sanitised(), SceneLight::default(), "{light:?}");
+        }
     }
 
     #[test]

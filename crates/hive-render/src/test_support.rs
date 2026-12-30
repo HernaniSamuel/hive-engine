@@ -244,6 +244,7 @@ fn mesh_of_blocks(
 pub(crate) fn clear_scene(clear: [f32; 3]) -> Scene<'static> {
     Scene {
         clear,
+        light: crate::SceneLight::default(),
         camera: origin_camera(),
         cubes: &[],
         chunks: &[],
@@ -555,6 +556,7 @@ mod tests {
             .render(
                 &Scene {
                     clear: [0.1, 0.1, 0.12].map(srgb_to_linear),
+                    light: crate::SceneLight::default(),
                     camera: looking_at(Vec3::new(1.8, 1.4, 2.4), Vec3::ZERO),
                     cubes: &[CubeInstance {
                         center: [0.0; 3],

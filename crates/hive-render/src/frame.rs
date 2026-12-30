@@ -152,7 +152,11 @@ fn draw_scene(
     let aspect = target.size.0 as f32 / target.size.1 as f32;
     let matrix = view_projection(&scene.camera, aspect);
     let frustum = culler.frame(&matrix);
-    let camera = CameraUniform::new(&matrix, pixel_size(scene.camera.fov_y, target.size.1));
+    let camera = CameraUniform::new(
+        &matrix,
+        pixel_size(scene.camera.fov_y, target.size.1),
+        scene.light,
+    );
     let cube_uploads = cubes.prepare(
         &gpu.device,
         &gpu.queue,

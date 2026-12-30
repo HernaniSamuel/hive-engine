@@ -54,17 +54,19 @@
 //!   [`Settings`](hive_diagnostics::Settings) under the name `render`.
 //!   [`Offscreen::apply_settings`] takes the same struct (`vsync` means
 //!   nothing there).
-//! - The scene: a [`Scene`] is a clear color, a [`SceneCamera`], a slice of
+//! - The scene: a [`Scene`] is a clear color, a [`SceneCamera`], a
+//!   [`SceneLight`], a slice of
 //!   [`CubeInstance`]s uploaded every frame, a slice of [`SceneChunk`]s, a
 //!   slice of [`SceneBox`]es and an optional crosshair color, in world space (right-handed, +Y up, a camera with the
 //!   identity rotation looks along −Z; ADR 0010). [`view_projection`] is the
 //!   camera's matrix: reverse-Z with an infinite far plane, into a
 //!   `Depth32Float` buffer the size of the target, which the renderer keeps.
-//!   Cubes are instanced and lit by one fixed sun (`cube.wgsl`); front faces
+//!   Cubes are instanced and lit by ambient light and the scene's one
+//!   directional light ([`SceneLight`]; `cube.wgsl`); front faces
 //!   are counter-clockwise and back faces are culled, so a camera inside a
 //!   cube sees none of it. A [`SceneChunk`] carries a [`ChunkGeometry`]:
 //!   cubes, or a [`ChunkMesh`](hive_mesh::ChunkMesh) from `hive-mesh` drawn by
-//!   its own pipeline with the same sun (`mesh.wgsl`; chunk-local positions,
+//!   its own pipeline with the same light (`mesh.wgsl`; chunk-local positions,
 //!   one instance of chunk origins per chunk drawn, and one index buffer for
 //!   all mesh chunks). The renderer keeps a chunk's buffer per `origin`,
 //!   uploads again only when its `version` changes, and frees it when the
@@ -214,7 +216,7 @@ pub use offscreen::Offscreen;
 pub use renderer::{Presented, RenderError, Renderer};
 pub use scene::{
     ChunkGeometry, CubeInstance, FOV_Y_FALLBACK, FOV_Y_RANGE, Scene, SceneBox, SceneCamera,
-    SceneChunk, view_projection,
+    SceneChunk, SceneLight, view_projection,
 };
 pub use settings::{FrustumCulling, RenderSettings, Wireframe};
 pub use shaders::{SHADER_FILES, ShaderError, ShaderFile};

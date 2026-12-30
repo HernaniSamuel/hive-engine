@@ -187,6 +187,7 @@ fn pictures(target: &mut Offscreen, chunks: &[Chunk], version: u64, offset: i64)
             camera.position += Vec3::new(offset, 0.0, offset);
             let scene = Scene {
                 clear: SKY,
+                light: crate::SceneLight::default(),
                 camera,
                 cubes: &[],
                 chunks: &scene_chunks,

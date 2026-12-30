@@ -13,6 +13,9 @@ struct Camera {
     // x: the size of a pixel at distance 1, in blocks, for this target and
     // field of view (`pixel_size` in `scene.rs`); the rest is unused.
     pixel: vec4<f32>,
+    // xyz: the unit direction towards the light; w: its strength, 0 to 1
+    // (`SceneLight` in `scene.rs`, which gives the default).
+    light: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> camera: Camera;
 
@@ -62,11 +65,9 @@ fn base_color(texture: u32, uv: vec2<f32>, color: vec3<f32>) -> vec3<f32> {
     return select(color, texel.rgb, texture < textures.layers);
 }
 
-// The direction towards the sun, normalized.
-const SUN_DIRECTION: vec3<f32> = normalize(vec3<f32>(0.3, 1.0, 0.5));
 // Light that reaches every face, and the part that depends on the angle to the
-// sun. Linear, so the colors below multiply in linear space and the sRGB view
-// of the target does the encoding. `mesh.wgsl` copies all three constants: they
+// light of the scene (`camera.light`), which its strength multiplies. Linear, so the colors below multiply in linear space and the sRGB view
+// of the target does the encoding. `mesh.wgsl` copies both constants: they
 // must agree, so that a chunk looks the same drawn as cubes or as a mesh.
 const AMBIENT: f32 = 0.25;
 const DIFFUSE: f32 = 0.75;
@@ -74,7 +75,8 @@ const DIFFUSE: f32 = 0.75;
 // The lit color of a face with `normal` and `color`: the light of `fs_main`
 // and of `fs_wireframe`.
 fn shade(normal: vec3<f32>, color: vec3<f32>) -> vec3<f32> {
-    let light = AMBIENT + DIFFUSE * max(dot(normal, SUN_DIRECTION), 0.0);
+    let facing = max(dot(normal, camera.light.xyz), 0.0);
+    let light = AMBIENT + DIFFUSE * camera.light.w * facing;
     return color * light;
 }
 

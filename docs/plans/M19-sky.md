@@ -180,13 +180,36 @@ records it asks for nothing. The scene `sky` is the terrain from (0, 140, 200), 
 0.2 rad: the body in the upper half and the hills at the bottom. 1280×720, borders off.
 
 ## 1. feat(render): take the light's direction from the scene
-- Status: todo
+- Status: done
 - Changes: `hive-render` (`scene.rs`, `cube.rs`, `cube.wgsl`, `mesh.wgsl`, `frame.rs`), `hive`
   (`client/scene.rs` gives the default), ARCHITECTURE.md (the uniform, the scene pass).
 - Tests: a cube and a mesh lit from another direction have the shades computed for it, the same in
   both; strength 0 leaves the ambient light on every face; a light
   that is not finite is the default one; with the default the existing reference
   images pass unchanged.
+- Decisions:
+  - `SceneLight` is in `scene.rs` with a private-to-the-crate `sanitised()`, which
+    `CameraUniform::new` calls, so that no caller of the uniform can skip it.
+  - "A light that is not finite is the default one" is read as the whole light:
+    a bad strength discards a good direction, and the other way round, as the
+    plan's "a sky with a number that is not finite is `None`" does for a sky.
+  - The direction is measured and normalized in `f64`: the square of a finite
+    but large `f32` is infinite, and normalizing in `f32` would give zero.
+  - `SceneLight::default` computes `Vec3::new(0.3, 1.0, 0.5).normalize()`, the
+    expression `SUN_DIRECTION` had, so the number's origin stays readable.
+  - The uniform's second `vec4` is `xyz` the direction, `w` the strength, and
+    its bind group entry is now visible to the fragment stage too, which shades.
+  - The tests of the lit faces are in `texture_tests.rs`, whose `Block` already
+    draws one block through both pipelines and whose `facing` cameras look at
+    each of the six faces; two opposite directions, so that every face is lit
+    by one of them. Clamping, short and huge directions are tested on
+    `sanitised()` without a GPU.
+  - Pixel comparison with f2e1be8 (a throwaway script, not committed; the
+    baseline was rendered at 8fb2cb3, which differs from f2e1be8 only in
+    `docs/`): `chunk`, `terrain`, `editing` and
+    `mountains`, and `terrain` and `editing` with `--hosted`, all 1280x720,
+    maximum channel difference 0, 0 pixels differing. No reference image
+    changed.
 
 ## 2. feat(render): paint a sky with a sun or a black hole
 - Status: todo

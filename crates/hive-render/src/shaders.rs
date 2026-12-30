@@ -282,6 +282,7 @@ mod tests {
     fn cube_scene(cubes: &[CubeInstance]) -> Scene<'_> {
         Scene {
             clear: clear_color(),
+            light: crate::SceneLight::default(),
             camera: origin_camera(),
             cubes,
             chunks: &[],
@@ -327,6 +328,7 @@ mod tests {
             .render(
                 &Scene {
                     clear: clear_color(),
+                    light: crate::SceneLight::default(),
                     camera: origin_camera(),
                     cubes: &[],
                     chunks: &chunks,
