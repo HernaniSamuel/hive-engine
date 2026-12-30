@@ -68,16 +68,15 @@ and grass, a louder one when you land from 2 m or more, and each block you break
 or place, from where it is. Sounds behind blocks are dull, and inside a hill
 they echo, long and loud among stone and brick and dull among dirt: the game
 asks for it by the material around you, so the three sliders of the echo move by
-themselves, and one you drag stays where you put it, marked `*`. T makes the targeted block tick once a second, until T again or the
-block is gone: walk around it, and put a wall between. The panel's `audio` group
+themselves, and one you drag stays where you put it, with a dot. T makes the
+targeted block tick once a second, until T again or the block is gone: walk around it, and put a wall between. The panel's `audio` group
 has `volume`, `reverb` and `occlusion`; `game volume`, which only lowers
 `volume`; `muffled level` and `muffled cutoff (Hz)`, what a sound behind blocks
 keeps of its loudness and of its high tones; and three sliders for the echo:
 `echo level`, `echo shortest (s)`, the decay time in the smallest closed space,
 and `echo per metre (s)`, what each metre of the space adds to it.
-`reset sliders` puts the sliders back. In a browser, sound starts with the
-first click or key. The sandbox's sounds are written by
-`node scripts/make-sounds.mjs`.
+In a browser, sound starts with the first click or key. The
+sandbox's sounds are written by `node scripts/make-sounds.mjs`.
 
 Wear headphones for the microphone: speakers feed the echo back into it, and in
 a large closed place it may howl. `microphone`, in the same group, is off at
@@ -99,6 +98,41 @@ holds the text are left, whatever the case, and `clear` shows all again. Under
 1000 points of width the two are tabs, `metrics` and `settings`, of one column.
 A failed reload and the state of the game's module are at the top of the left
 column.
+
+A value you changed, or that the player holds against what the game asks for,
+has a dot at its left, and its group's header says how many there are. A press
+on the dot puts that value back (the tooltip says to what), the header's `reset`
+the group's, and `reset all` every one. `changed` lists only the changed values
+(a field stays while it is dragged or typed into);
+with it, or with text in the search, the groups have no `reset`. A reset of the
+microphone turns it off, and nothing turns it on but its own switch. `undo` and
+`redo` walk through the last 100 changes, a drag or what was typed into one
+field being one change and a reset being one too.
+
+`A` and `B` keep two sets of values to compare. `B` is empty at first: a press
+makes it a copy of what is in force, and each set then has its own values and
+its own `undo`. While there is another set, the metrics show its numbers (mean
+or last, from when it was left, if it was in force for more than a second) in
+place of `max`. `drop` forgets the set that is not in force.
+
+`copy state` puts what the panel shows on the clipboard as text: the build, what
+was opened, the tick, the view, the changed values (`values`, and `values A` or
+`values B` for the other set) and the metrics, frozen or of a picked frame if
+the panel is. The `values` line goes behind `--set` and the `view` line behind
+`--view`. The button says `copied`, or `in the log` when the clipboard refused,
+where the text then is (a browser gives a clipboard only to a page served over
+HTTPS or from `localhost`).
+
+```
+HIVE state
+build: release, desktop, 1920x1080 at scale 1.25
+start: --world terrain
+tick: 5123 at 30 Hz
+view: 12.5,40,-3,1.57,-0.3
+values: render.chunk_borders=off,sandbox:amplitude=200
+metrics (ms; mean or last, max):
+frame 2.110 10.531
+```
 
 Each metric's row has a small graph of its last 240 frames; a click on the row
 shows it large on top, with the mean of the last second, the frame's budget and
@@ -144,6 +178,36 @@ cargo run -p sandbox -- --save castle   # another world, saved as terrain-castle
 cargo run -p sandbox -- --no-save       # a new world, never saved
 ```
 
+`--set` gives values to start with, as `name=value` joined by commas with no
+spaces. A game's slider goes by its own name, a setting of the engine by
+`<group>.<label>`, the label as the panel draws it, in lowercase, without a unit
+in parentheses, with `_` for each space. A toggle is `on` or `off`, a choice the
+name of its option. The microphone cannot be set, and a wrong name or value ends
+the program with a message that names it.
+
+```sh
+cargo run -p sandbox -- --no-save --set sandbox:gravity=20,render.textures=off,audio.echo_level=2
+```
+
+On a window with a save the values act as a hand on the sliders: the game's
+sliders are saved with them. `--no-save` keeps the save as it was.
+`--screenshot` and `--benchmark` take `--set` too: a screenshot with it is
+written to `<scene>-changed.png` (`<scene>-hosted-changed.png` with `--hosted`),
+and a report's first line ends in `, set <values>`.
+
+`--view <x,y,z,yaw,pitch>` puts the camera there to start with, flying: its
+position in blocks, then its heading (positive turns left) and its elevation
+(positive looks up) in radians. It goes over what a save restored, and a body
+stays where it was. A view that is not five finite numbers, that is more than a
+million blocks from the origin in a coordinate, or whose pitch is beyond a
+quarter turn ends the program with a message; a pitch beyond 89 degrees is
+brought to it. The window and `--screenshot` take it, though not the scene
+`editing`, whose script moves the camera; `--benchmark` and `--record` do not.
+
+```sh
+cargo run -p sandbox -- --no-save --view 12.5,80,-3,1.57,-0.3
+```
+
 On desktop the game's own code runs as a WebAssembly module, which `cargo run`
 builds before it opens the window. Save a file of `examples/sandbox-game/`
 (`src/`, `assets/` or `Cargo.toml`) while the game is open, and in a few seconds
@@ -167,7 +231,8 @@ minute long and repeating, and stops it, leaving the camera where it is, and
 you flying. While
 it plays, the movement keys and the mouse do nothing, and there is no editing,
 outline, crosshair or cube. These are desktop
-only, each alone on the command line:
+only, each alone on the command line but for `--set`, which `--record` refuses
+(it and `--benchmark` refuse `--view`):
 
 ```sh
 cargo run --release -p sandbox -- --benchmark             # fly it, print the frame times
@@ -212,6 +277,14 @@ distance and the octaves to their maxima (16 and 8), `&panel` shows the debug
 panel, and `&ticks=1800` flies the whole flight, in over a minute. The canvas is
 1920×1080 whatever the page's size, and the run uses no save.
 
+`?set=<values>` is desktop's `--set`, with `benchmark` or without, such as
+`?set=sandbox:gravity=20,audio.volume=25%`. The address is read as written,
+nothing percent-decoded: type the values as they are (a browser leaves their
+`%`, `:`, `,` and `=` alone). Without `benchmark` the page plays over its save,
+so the game's sliders set this way are saved.
+
+`?view=<x,y,z,yaw,pitch>` is desktop's `--view`, without `benchmark` only.
+
 `scripts/web-benchmark.mjs` does that without a window, to compare numbers: it
 serves the page that `trunk build` made, opens it in an installed Chromium
 browser (Brave, Chrome or Edge, or the program that `BROWSER` names) with a
@@ -227,6 +300,8 @@ trunk -C examples/sandbox build --release
 node scripts/web-benchmark.mjs benchmark              # as is
 node scripts/web-benchmark.mjs benchmark blasts       # blowing holes
 node scripts/web-benchmark.mjs benchmark panel        # with the debug panel shown
+node scripts/web-benchmark.mjs benchmark set=render.textures=off  # with values set
+node scripts/web-benchmark.mjs --picture page.png view=12.5,80,-3,1.57,-0.3  # from there
 node scripts/web-benchmark.mjs benchmark --slowed 4   # the page's thread 4 times slower
 node scripts/web-benchmark.mjs benchmark heavy        # view distance 16, 8 octaves
 node scripts/web-benchmark.mjs benchmark heavy --slowed 4
@@ -234,7 +309,8 @@ node scripts/web-benchmark.mjs --picture page.png     # the page after 10 s, wit
 ```
 
 The words after the script are those of the address (`benchmark`, `blasts`, `heavy`,
-`panel`, `ticks=<n>`, `workers=0`, which keeps every job on the page's thread).
+`panel`, `ticks=<n>`, `workers=0`, which keeps every job on the page's thread,
+`set=<values>` and `view=<view>`).
 `--slowed <n>` is the browser's throttling of the page's thread,
 `--forbid-workers` serves the page with `Content-Security-Policy: worker-src
 'none'`, and `--picture <file>` takes the page as it is 10 s after it opens,

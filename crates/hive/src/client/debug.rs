@@ -23,14 +23,15 @@ use hive_render::UiFrame;
 use hive_render::egui::{self, ClippedPrimitive, TexturesDelta};
 
 use super::chunks::ChunkCache;
-use super::drawing::is_large;
+use super::edits::{self, Edits, Sets};
 use super::map::ChunkMap;
 use super::modules::GameStatus;
 use super::panel::{
-    self, FRAME, FRAME_WORK, JOBS_MESSAGES, JOBS_THREADS, PanelData, PanelState, ReloadFailure,
-    SIM_TICKS, SavePanel, UI, WORLDGEN, WORLDGEN_CHUNKS,
+    self, Action, Copied, Drawn, FRAME, FRAME_WORK, JOBS_MESSAGES, JOBS_THREADS, PanelData,
+    PanelState, ReloadFailure, SIM_TICKS, SavePanel, UI, WORLDGEN, WORLDGEN_CHUNKS,
 };
 use super::readings::Readings;
+use super::tuning::{Tuning, ValueState};
 use crate::{ParamId, Program, Runner, TickRate};
 
 /// The key that shows and hides the panel: the one left of `1`, by physical
@@ -43,6 +44,9 @@ pub(super) const TOGGLE_KEY: KeyCode = KeyCode::Backquote;
 /// change 4 times a second. A touch or a shorter `repaint_delay` of egui's
 /// adds runs: this is no upper bound on them.
 pub(super) const REDRAW: Duration = Duration::from_millis(100);
+
+/// How long the button `copy state` says how a copy went (the M18c plan).
+const COPIED_FOR: Duration = Duration::from_secs(2);
 
 /// Whether `code` is the key that shows and hides the panel.
 pub(super) fn is_toggle_key(code: KeyCode) -> bool {
@@ -211,6 +215,8 @@ pub(super) struct Failed<'a> {
 /// What the loop knows and the panel shows, besides the metrics and the game.
 #[derive(Debug)]
 pub(super) struct Shown<'a, 's> {
+    /// What knows the state of each value.
+    pub(super) tuning: &'a Tuning,
     /// The rows of the metrics.
     pub(super) readings: &'a Readings,
     /// The reloads listed in red.
@@ -264,6 +270,14 @@ pub(super) struct DebugPanel {
     /// their storage.
     before: Vec<f32>,
     after: Vec<f32>,
+    /// The state of every value before the panel ran and after it; kept to
+    /// reuse their storage.
+    states: Vec<ValueState>,
+    states_after: Vec<ValueState>,
+    /// The two sets of values, with the steps of undo and redo of each.
+    sets: Sets,
+    /// When the button `copy state` began to say how a copy went.
+    copied_at: Option<Instant>,
 }
 
 impl DebugPanel {
@@ -281,6 +295,10 @@ impl DebugPanel {
             next: None,
             before: Vec::new(),
             after: Vec::new(),
+            states: Vec::new(),
+            states_after: Vec::new(),
+            sets: Sets::default(),
+            copied_at: None,
         }
     }
 
@@ -297,8 +315,44 @@ impl DebugPanel {
     /// Shows or hides the panel. Either way what was drawn is dropped and the
     /// panel is due: it is stale by the time it is shown again.
     pub(super) fn set_visible(&mut self, visible: bool) {
+        // What a hand did before the panel went is a step of its own.
+        self.sets.edits.close();
         self.visible = visible;
         self.kept = None;
+        self.touch();
+    }
+
+    /// The steps of undo and redo of the set in force, which whoever carries
+    /// out an [`Action`] takes from and adds to.
+    pub(super) fn edits(&mut self) -> &mut Edits {
+        &mut self.sets.edits
+    }
+
+    /// The sets of values, which whoever carries out an [`Action`] changes.
+    pub(super) fn sets(&mut self) -> &mut Sets {
+        &mut self.sets
+    }
+
+    /// The simulation's rate, which the panel shows.
+    pub(super) fn tick_rate(&self) -> TickRate {
+        self.tick_rate
+    }
+
+    /// What the last run showed ([`PanelState::shown`]).
+    pub(super) fn shown(&self) -> Option<Drawn<'_>> {
+        self.state.shown()
+    }
+
+    /// The sets of values, to read.
+    pub(super) fn compared_sets(&self) -> &Sets {
+        &self.sets
+    }
+
+    /// Has the button `copy state` say how the copy made at `now` went, for
+    /// `COPIED_FOR`.
+    pub(super) fn copied(&mut self, how: Copied, now: Instant) {
+        self.state.copied = Some(how);
+        self.copied_at = Some(now);
         self.touch();
     }
 
@@ -355,7 +409,8 @@ impl DebugPanel {
     /// map's window, if the world streams), delivers a changed parameter to
     /// the game through `runner` (it reaches the next tick), and tessellates.
     /// Keeps what it drew for [`ui`](Self::ui), and returns what egui wants of
-    /// the platform (the cursor), which only the window has.
+    /// the platform (the cursor), which only the window has, and what was
+    /// pressed that the caller is to carry out.
     ///
     /// The texture changes of a run must reach a `render` before the next one,
     /// which replaces them.
@@ -371,9 +426,17 @@ impl DebugPanel {
         metrics: &mut Metrics,
         settings: &mut [&mut dyn Settings],
         shown: Shown<'_, '_>,
-    ) -> egui::PlatformOutput {
+    ) -> (egui::PlatformOutput, Option<Action>) {
         let stopwatch = Stopwatch::start();
-        let mut output = self.show(input, runner, settings, shown);
+        // The panel reads no clock: what it says of a copy ends here.
+        if self
+            .copied_at
+            .is_some_and(|at| now.saturating_duration_since(at) >= COPIED_FOR)
+        {
+            self.state.copied = None;
+            self.copied_at = None;
+        }
+        let (mut output, action) = self.show(input, runner, settings, shown);
 
         let primitives = self
             .ctx
@@ -390,34 +453,41 @@ impl DebugPanel {
             .map_or(Duration::MAX, |viewport| viewport.repaint_delay);
         self.ran(now, repaint_delay);
         metrics.record(UI, stopwatch.elapsed());
-        std::mem::take(&mut output.platform_output)
+        (std::mem::take(&mut output.platform_output), action)
     }
 
     /// [`run`](Self::run) up to egui's output, whose shapes still hold the
     /// text drawn, so that a test can read what the panel said.
-    fn show<P: Program>(
+    pub(super) fn show<P: Program>(
         &mut self,
         input: egui::RawInput,
         runner: &mut Runner<P>,
         settings: &mut [&mut dyn Settings],
-        shown: Shown<'_, '_>,
-    ) -> egui::FullOutput {
+        mut shown: Shown<'_, '_>,
+    ) -> (egui::FullOutput, Option<Action>) {
         let count = runner.simulation().params().len();
         self.before.clear();
         self.before
             .extend((0..count).map(|index| runner.param_value(param_id(index))));
         self.after.clone_from(&self.before);
 
-        // Read here, inside what `ui` times.
+        // Both read here, inside what `ui` times.
+        let save: Option<&mut dyn Settings> = match &mut shown.save {
+            Some(save) => Some(&mut *save.settings),
+            None => None,
+        };
+        let params = (runner.simulation().params(), self.before.as_slice());
+        shown.tuning.read(settings, params, save, &mut self.states);
         let map = ChunkMap::new(runner.world(), shown.chunks);
         let mut data = PanelData {
             readings: shown.readings,
             map: map.as_ref(),
             settings,
-            large_world: is_large(runner.world().inner()),
-            streamed: runner.world().stream_center().is_some(),
             params: runner.simulation().params(),
             values: &mut self.after,
+            states: &self.states,
+            history: (self.sets.edits.can_undo(), self.sets.edits.can_redo()),
+            compared: self.sets.compared(),
             tick_rate: self.tick_rate,
             tick: runner.tick(),
             shader_errors: shown.failed.shaders,
@@ -425,13 +495,31 @@ impl DebugPanel {
             game: shown.game,
             save: shown.save,
         };
+        let mut action = None;
         let output = self.ctx.run_ui(input, |ui| {
-            panel::show(ui.ctx(), &mut self.state, &mut data);
+            action = action.or(panel::show(ui.ctx(), &mut self.state, &mut data));
         });
+        // What a hand changed is what differs from the states read before.
+        let save: Option<&mut dyn Settings> = match &mut data.save {
+            Some(save) => Some(&mut *save.settings),
+            None => None,
+        };
+        let params = (runner.simulation().params(), &*data.values);
+        shown
+            .tuning
+            .read(data.settings, params, save, &mut self.states_after);
+        let params = runner.simulation().params();
+        for edit in edits::differences(&self.states, &self.states_after, params) {
+            self.sets.edits.edit(edit);
+        }
+        let down = self.ctx.input(|input| input.pointer.primary_down());
+        self.sets
+            .edits
+            .end_run(down, panel::value_field_focus(&self.ctx));
         for (index, value) in changed(&self.before, &self.after) {
             runner.input_param(param_id(index), value);
         }
-        output
+        (output, action)
     }
 }
 
@@ -455,6 +543,7 @@ fn changed<'a>(before: &'a [f32], after: &'a [f32]) -> impl Iterator<Item = (usi
 
 #[cfg(test)]
 mod tests {
+    use super::super::drawing::WorldKind;
     use std::time::Duration;
 
     use hive_jobs::Jobs;
@@ -466,6 +555,7 @@ mod tests {
     use super::super::chunks::ChunkCache;
     use super::super::drawing::ChunkSettings;
     use super::super::readings::Kind;
+    use super::super::values::Value;
     use super::*;
     use crate::Game;
     use crate::{
@@ -516,6 +606,7 @@ mod tests {
             &mut Metrics::new(),
             &mut [],
             Shown {
+                tuning: &Tuning::default(),
                 readings: &Readings::empty(),
                 failed: Failed::default(),
                 chunks: &cache,
@@ -723,11 +814,12 @@ mod tests {
         runner: &mut Runner<P>,
     ) -> Vec<(String, egui::Pos2)> {
         let cache = ChunkCache::new(runner.world().inner().registry(), runner.jobs());
-        let mut output = panel.show(
+        let (mut output, _) = panel.show(
             screen(vec![]),
             runner,
             &mut [],
             Shown {
+                tuning: &Tuning::default(),
                 readings: &Readings::empty(),
                 failed: Failed::default(),
                 chunks: &cache,
@@ -843,6 +935,25 @@ mod tests {
         assert!(!key_to_game(KeyCode::Space, true, true));
         // Tab is the game's own.
         assert!(key_to_game(KeyCode::Tab, true, false));
+    }
+
+    #[test]
+    fn hiding_the_panel_closes_the_open_step() {
+        let mut panel = DebugPanel::new(TickRate::DEFAULT);
+        let edit = |before, after| edits::Edit {
+            name: "test:speed".to_owned(),
+            before: Some(Value::Number(before)),
+            after: Some(Value::Number(after)),
+        };
+        // Hidden in the middle of a drag, then shown and changed again.
+        panel.edits().edit(edit(1.0, 2.0));
+        panel.edits().end_run(true, None);
+        panel.set_visible(false);
+        panel.set_visible(true);
+        panel.edits().edit(edit(2.0, 3.0));
+        panel.edits().end_run(true, None);
+        assert_eq!(panel.edits().undo(), Some(vec![edit(2.0, 3.0)]));
+        assert_eq!(panel.edits().undo(), Some(vec![edit(1.0, 2.0)]));
     }
 
     #[test]
@@ -1004,11 +1115,12 @@ mod tests {
         let cache = ChunkCache::new(runner.world().inner().registry(), runner.jobs());
         // egui only lays a new window out in its first frame.
         let [_, mut output] = [(); 2].map(|()| {
-            let mut output = panel.show(
+            let (mut output, _) = panel.show(
                 egui::RawInput::default(),
                 runner,
                 &mut [&mut chunks],
                 Shown {
+                    tuning: &Tuning::default(),
                     readings: &Readings::empty(),
                     game: None,
                     failed: Failed::default(),
@@ -1026,32 +1138,20 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_is_told_from_the_world_that_it_is_large() {
+    fn a_world_of_nine_chunks_is_large_once_a_tick_has_built_it() {
         let mut runner = Runner::with_jobs(Large, TickRate::DEFAULT, Jobs::inline()).unwrap();
-        let mut panel = DebugPanel::new(TickRate::DEFAULT);
-        let line = "over 8 chunks";
-        assert!(!panel_says(&mut panel, &mut runner, line), "no chunks yet");
+        assert_eq!(WorldKind::of(runner.world()), WorldKind::Small);
         runner.step();
-        assert!(panel_says(&mut panel, &mut runner, line), "nine chunks");
+        assert_eq!(WorldKind::of(runner.world()), WorldKind::Large);
     }
 
     #[test]
-    fn the_panel_is_told_from_the_world_that_it_streams() {
+    fn a_world_is_streamed_as_soon_as_its_game_asks() {
         let mut runner = Runner::with_jobs(Terrain, TickRate::DEFAULT, Jobs::inline()).unwrap();
-        let mut panel = DebugPanel::new(TickRate::DEFAULT);
-        let lines = [
-            "streamed world: cubes, naive drawn as greedy",
-            "streamed world: no remesh every frame",
-        ];
-        for line in lines {
-            assert!(!panel_says(&mut panel, &mut runner, line), "no request yet");
-        }
-        // Said as soon as the game asks, before any chunk arrives.
+        assert_eq!(WorldKind::of(runner.world()), WorldKind::Small);
+        // Before any chunk arrives.
         runner.step();
-        for line in lines {
-            assert!(panel_says(&mut panel, &mut runner, line), "{line}");
-        }
-        assert!(!panel_says(&mut panel, &mut runner, "over 8 chunks"));
+        assert_eq!(WorldKind::of(runner.world()), WorldKind::Streamed);
     }
 
     #[test]

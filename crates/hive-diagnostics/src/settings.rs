@@ -60,13 +60,6 @@ pub trait Settings {
     /// The visitor may change a value through the reference it is given; the
     /// change lands in the struct.
     fn visit(&mut self, visitor: &mut dyn SettingsVisitor);
-
-    /// Writes the default of each slider ([`Slider::default`]) and leaves
-    /// every other field as it is. It is a visit, so a struct does with what
-    /// is written what it does with any visitor's.
-    fn reset(&mut self) {
-        self.visit(&mut ResetSliders);
-    }
 }
 
 /// A number that is picked from a range, as a [`Settings`] struct describes it
@@ -133,31 +126,13 @@ pub trait SettingsVisitor {
     );
 
     /// A number that is picked from a range, such as a level or a time, as
-    /// `slider` describes it. [`Settings::reset`] writes its default back.
+    /// `slider` describes it.
     ///
     /// A visitor may write any `f32`, so the struct must clamp it to the range
     /// and take a number that is not finite (NaN or infinite) as the default. A
     /// panel writes only what its user edits, so it may be handed a value
     /// outside the range (set in code) and leaves it as it is.
     fn slider(&mut self, slider: &Slider, value: &mut f32);
-}
-
-/// Writes its default into each slider and leaves every other field as it is:
-/// the visitor of [`Settings::reset`].
-struct ResetSliders;
-
-impl SettingsVisitor for ResetSliders {
-    fn toggle(&mut self, _: &'static str, _: &mut bool) {}
-
-    fn quality(&mut self, _: &'static str, _: &mut Quality) {}
-
-    fn budget(&mut self, _: Metric, _: &mut Duration) {}
-
-    fn choice(&mut self, _: &'static str, _: &'static [&'static str], _: &mut usize) {}
-
-    fn slider(&mut self, slider: &Slider, value: &mut f32) {
-        *value = slider.default;
-    }
 }
 
 #[cfg(test)]
@@ -330,21 +305,6 @@ mod tests {
             settings.visit(&mut Wild(written));
             assert_eq!(settings.gain.to_bits(), kept.to_bits(), "{written}");
         }
-    }
-
-    #[test]
-    fn reset_writes_the_default_of_each_slider_and_nothing_else() {
-        let mut settings = TestSettings {
-            enabled: true,
-            mode: 1,
-            ..settings()
-        };
-        settings.reset();
-        assert_eq!(settings.gain.to_bits(), GAIN_DEFAULT.to_bits());
-        assert!(settings.enabled);
-        assert_eq!(settings.quality, Quality::Low);
-        assert_eq!(settings.mode, 1);
-        assert_eq!(settings.budget, Duration::from_millis(2));
     }
 
     #[test]

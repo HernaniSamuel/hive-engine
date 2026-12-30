@@ -121,6 +121,41 @@ pub(super) enum Numbers {
     Gauge { last: u64, max: u64 },
 }
 
+/// What stands in place of a number that was never read.
+pub(super) const NO_NUMBER: &str = "-";
+
+impl Numbers {
+    /// The number of the first column: a timing's mean, a gauge's last value.
+    pub(super) fn first(self) -> String {
+        match self {
+            Self::Timing { mean, .. } => millis(mean),
+            Self::Gauge { last, .. } => last.to_string(),
+        }
+    }
+
+    /// The largest of the window.
+    pub(super) fn max(self) -> String {
+        match self {
+            Self::Timing { max, .. } => millis(max),
+            Self::Gauge { max, .. } => max.to_string(),
+        }
+    }
+}
+
+/// A time in milliseconds with three decimals (microseconds), without the
+/// unit, which a table's head says once.
+pub(super) fn millis(time: Duration) -> String {
+    format!("{:.3}", time.as_secs_f64() * 1000.0)
+}
+
+/// One value of a history, as the numbers are written.
+pub(super) fn value_text(kind: Kind, value: f32) -> String {
+    match kind {
+        Kind::Timing => format!("{value:.3}"),
+        Kind::Gauge => format!("{value:.0}"),
+    }
+}
+
 /// The least of `least` times 1, 2, 5, 10, 20, 50, ... that holds `largest`.
 fn top_of(largest: f32, least: f32) -> f32 {
     // In `f64`, or the tens of 0.01 drift off their numbers.
@@ -337,6 +372,11 @@ impl Readings {
             let largest = row.history.iter().copied().fold(0.0, f32::max);
             row.top = top_of(largest, least_top(row.kind));
         }
+    }
+
+    /// When [`take`](Self::take) last read the numbers; `None` before it did.
+    pub(super) fn read_at(&self) -> Option<Instant> {
+        self.read
     }
 
     /// How many frames were taken: the newest one's number is one less.

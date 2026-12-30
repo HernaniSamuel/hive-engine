@@ -35,10 +35,12 @@ use std::fmt;
 use hive_diagnostics::{Metric, Settings};
 use hive_render::egui::{self, Align2, Color32, RichText, vec2};
 
+use super::edits::Compared;
 use super::map::{self, ChunkMap};
 use super::modules::GameStatus;
 use super::readings::Readings;
 use super::saving::SaveStatus;
+use super::tuning::{Reset, ValueState};
 use crate::{ParamDef, Tick, TickRate};
 
 /// The time from the previous redraw's start to this one's: the frame rate is
@@ -133,9 +135,9 @@ pub(super) const MARGIN: f32 = 8.0;
 /// plan). The one window of a narrow screen has it too.
 const METRICS_WIDTH: f32 = 330.0;
 
-/// The width of the settings' window, its frame included, in points (the M18b
-/// plan).
-const SETTINGS_WIDTH: f32 = 320.0;
+/// The width of the settings' window, its frame included, in points: the 320
+/// of the M18b plan and the gutter of the dots (the M18c plan).
+const SETTINGS_WIDTH: f32 = 320.0 + settings::GUTTER;
 
 /// The screen's width, in points, under which the two windows are two tabs of
 /// one (the M18b plan).
@@ -159,6 +161,33 @@ const SETTINGS_TITLE: &str = "Settings";
 /// The name of the group of a hosted game.
 const GAME_GROUP: &str = "game";
 
+/// What a press on the panel asks for and the panel does not do itself: it has
+/// the settings on loan, under what the player holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Action {
+    /// Put some values back to not changed.
+    Reset(Reset),
+    /// Take back the last change.
+    Undo,
+    /// Do again the last change taken back.
+    Redo,
+    /// Put the other set of values in force.
+    Switch,
+    /// Forget the set of values not in force.
+    Drop,
+    /// Copy the state of the panel as text.
+    Copy,
+}
+
+/// How the last `copy state` went, which its button says for a while.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Copied {
+    /// The clipboard has the text.
+    Clipboard,
+    /// The clipboard refused it; the log has it.
+    Log,
+}
+
 /// Everything the panel shows and may change.
 pub(super) struct PanelData<'a, 's, 'v> {
     /// The rows of the loop's and the crates' metrics, with their numbers.
@@ -168,18 +197,18 @@ pub(super) struct PanelData<'a, 's, 'v> {
     /// The settings structs of every crate that has one, in display order.
     /// The panel changes them in place.
     pub(super) settings: &'a mut [&'s mut dyn Settings],
-    /// The world is too large for `cubes` and `naive`
-    /// ([`is_large`](super::drawing::is_large)): a line under the group
-    /// `chunks` says that they are drawn as `greedy`.
-    pub(super) large_world: bool,
-    /// Whether the world streams, so that its chunks are meshed by jobs,
-    /// `cubes` and `naive` as `greedy`: lines under the group `chunks` say so.
-    pub(super) streamed: bool,
     /// The game's parameters as declared.
     pub(super) params: &'a [ParamDef],
     /// The current value of each parameter, in the order of `params`. The
     /// panel changes them in place; the caller delivers what changed.
     pub(super) values: &'a mut [f32],
+    /// The state and the default of every value as they were before this run
+    /// ([`Tuning::read`](super::tuning::Tuning::read)).
+    pub(super) states: &'a [ValueState],
+    /// Whether there is a change to undo and one to redo.
+    pub(super) history: (bool, bool),
+    /// The set of values in force and the other one's numbers.
+    pub(super) compared: Compared<'a>,
     /// The simulation's rate.
     pub(super) tick_rate: TickRate,
     /// The number of the next tick.
@@ -275,10 +304,36 @@ pub(super) struct PanelState {
     tab: Tab,
     /// The text of the settings' search.
     search: String,
+    /// Whether only the changed values are listed.
+    changed_only: bool,
+    /// What `copy state` says it did, until [`DebugPanel`](super::debug::DebugPanel)
+    /// takes it away.
+    pub(super) copied: Option<Copied>,
     /// The chosen metric and what is frozen.
     metrics: metrics::State,
     /// What the last run showed of the metrics and the map, or what was frozen.
     drawn: Option<Snapshot>,
+}
+
+/// What a run showed of the metrics, live or frozen.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Drawn<'a> {
+    pub(super) readings: &'a Readings,
+    pub(super) tick: Tick,
+    /// The number of the picked frame.
+    pub(super) picked: Option<u64>,
+}
+
+impl PanelState {
+    /// What the last run showed; `None` before the first one.
+    pub(super) fn shown(&self) -> Option<Drawn<'_>> {
+        let drawn = self.drawn.as_ref()?;
+        Some(Drawn {
+            readings: &drawn.readings,
+            tick: drawn.tick,
+            picked: self.metrics.picked.filter(|_| self.metrics.frozen),
+        })
+    }
 }
 
 /// What the metrics' side and the map show: the live data or a [`Snapshot`].
@@ -357,6 +412,15 @@ pub(super) fn map_place(ctx: &egui::Context) -> MapPlace {
     }
 }
 
+/// The field of a value that has the keyboard: the search field is none.
+pub(super) fn value_field_focus(ctx: &egui::Context) -> Option<egui::Id> {
+    if !ctx.text_edit_focused() {
+        return None;
+    }
+    ctx.memory(egui::Memory::focused)
+        .filter(|&id| id != egui::Id::unique(settings::SEARCH_ID))
+}
+
 /// Draws the panel into `ctx`: the metrics' window in the top-left corner and
 /// the settings' in the top-right one, or, on a screen under `NARROW` points
 /// wide, one window at the left with the two as tabs. Each window is as tall
@@ -366,15 +430,27 @@ pub(super) fn map_place(ctx: &egui::Context) -> MapPlace {
 /// Every row of the readings is drawn, with
 /// [`NO_NUMBER`](metrics::NO_NUMBER) where there is no number yet, so that
 /// what is under it does not move when one arrives.
-pub(super) fn show(ctx: &egui::Context, state: &mut PanelState, data: &mut PanelData<'_, '_, '_>) {
+///
+/// Returns what was pressed that the caller is to carry out.
+pub(super) fn show(
+    ctx: &egui::Context,
+    state: &mut PanelState,
+    data: &mut PanelData<'_, '_, '_>,
+) -> Option<Action> {
+    // egui may run a window's closure twice, the second time without the
+    // events: it is only ever set, never cleared.
+    let mut action = None;
     let budgets = metrics::Budgets::read(data.settings);
     let narrow = ctx.content_rect().width() < NARROW;
     let PanelState {
         tab,
         search,
+        changed_only,
+        copied,
         metrics,
         drawn,
     } = state;
+    let copied = *copied;
     let live = View {
         readings: data.readings,
         tick: data.tick,
@@ -392,9 +468,11 @@ pub(super) fn show(ctx: &egui::Context, state: &mut PanelState, data: &mut Panel
             tabs(ui, tab);
         }
         if narrow && *tab == Tab::Settings {
-            settings_side(ui, data, search);
+            settings_side(ui, data, search, (changed_only, copied), &mut action);
         } else {
-            metrics::show(ui, view, drawn.as_ref(), metrics, data.tick_rate, &budgets);
+            let other = data.compared.other_column();
+            let rate = data.tick_rate;
+            metrics::show(ui, view, drawn.as_ref(), metrics, rate, &budgets, other);
         }
     });
     if !narrow && settings::any(data) {
@@ -404,7 +482,9 @@ pub(super) fn show(ctx: &egui::Context, state: &mut PanelState, data: &mut Panel
             vec2(-MARGIN, MARGIN),
             SETTINGS_WIDTH,
         );
-        window(ctx, right, |ui| settings_side(ui, data, search));
+        window(ctx, right, |ui| {
+            settings_side(ui, data, search, (changed_only, copied), &mut action);
+        });
     }
     if let Some(map) = view.map {
         map::show(ctx, map, map_place(ctx));
@@ -414,12 +494,31 @@ pub(super) fn show(ctx: &egui::Context, state: &mut PanelState, data: &mut Panel
     if showed_live && !metrics.frozen {
         *drawn = Some(Snapshot::of(live));
     }
+    action
 }
 
-/// The settings' search field and, scrolling under it, the groups.
-fn settings_side(ui: &mut egui::Ui, data: &mut PanelData<'_, '_, '_>, search: &mut String) {
+/// The settings' search field and buttons and, scrolling under them, the
+/// groups.
+fn settings_side(
+    ui: &mut egui::Ui,
+    data: &mut PanelData<'_, '_, '_>,
+    search: &mut String,
+    (changed_only, copied): (&mut bool, Option<Copied>),
+    action: &mut Option<Action>,
+) {
     settings::search_field(ui, search);
-    scrolled(ui, "groups", |ui| settings::show(ui, data, search));
+    let history = data.history;
+    settings::buttons(
+        ui,
+        data.states,
+        history,
+        data.compared,
+        (changed_only, copied),
+        action,
+    );
+    scrolled(ui, "groups", |ui| {
+        settings::show(ui, data, search, *changed_only, action);
+    });
 }
 
 /// A window of a fixed width, its frame included, titled `title` and `offset`

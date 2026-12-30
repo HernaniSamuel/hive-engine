@@ -5,7 +5,8 @@
 //!
 //! [`create`] makes the game from its [`Options`] (which [`options`] writes):
 //! the world ([`WorldKind`]) and how it starts ([`Opening`]), and, by name,
-//! where the terrain's sliders `octaves` and `view_distance` start.
+//! where the terrain's sliders `octaves` and `view_distance` start, and the
+//! `view` the camera starts from.
 //! [`Sandbox`] is the [`Game`]; [`Sandbox::benchmarking`] and
 //! [`Sandbox::recording_into`] give it a [`Flight`] to fly or a [`Recording`]
 //! to fill, which are not text and so are for a game linked into its launcher;
@@ -73,6 +74,9 @@
 //! Shift up and down, E four times faster. In the window the rooms start
 //! walking, in the middle of the brick one, and have no flight. The shapes, a
 //! recording, the benchmark and every screenshot start flying.
+//!
+//! With the option `view` ([`create`]) the camera starts there, flying, in any
+//! world, and a body the opening or a save put somewhere stays where it is.
 //!
 //! The mouse turns the view once the window has captured it (a left click; ADR
 //! 0009). The tick turns first and then moves, both in the game's state;
@@ -150,7 +154,8 @@ use std::f32::consts::TAU;
 use hive_api::math::{Quat, Vec2, Vec3};
 use hive_api::{
     ActionId, BlockDef, BlockId, BlockTextures, Button, Camera, Color, Fill, Frame, Game, Look,
-    Options, ParamId, PresentInput, RestoreError, Setup, SetupError, TickInput, TickRate, World,
+    Options, ParamId, PresentInput, RestoreError, Setup, SetupError, Tick, TickInput, TickRate,
+    World,
 };
 
 use blasts::Blasts;
@@ -452,6 +457,8 @@ const OCTAVES_OPTION: &str = "octaves";
 const VIEW_DISTANCE_OPTION: &str = "view_distance";
 /// `on` makes the benchmark's flight give the orders of `blasts.rs`.
 const BLASTS_OPTION: &str = "blasts";
+/// Where the camera starts: `x,y,z,yaw,pitch`.
+const VIEW_OPTION: &str = "view";
 
 /// The [`Options`] that make [`create`] give a game of `world` that starts as
 /// `opening` says.
@@ -472,6 +479,14 @@ pub fn options(world: WorldKind, opening: Opening) -> Options {
 /// `view_distance` take a number, which the terrain starts its slider of that
 /// name at; a number outside the slider's range is brought into it. A text that
 /// is no number is ignored, and so are both outside the terrain.
+///
+/// `view` is `x,y,z,yaw,pitch`: the camera's position, then its yaw about +Y
+/// (positive turns left) and its pitch about the camera's X (positive looks
+/// up), in radians. The camera is put there, flying, after the opening and
+/// again on tick 0, over what a save restored; a body stays where it is. A
+/// pitch beyond 89 degrees is brought to it. A text that is not five finite
+/// numbers is ignored. It is for a start of the game: a flight, or the script of
+/// the scene `editing`, moves the camera away from it at once.
 pub fn create(options: &Options) -> Sandbox {
     let world = options
         .get(WORLD_OPTION)
@@ -504,7 +519,26 @@ pub fn create(options: &Options) -> Sandbox {
         };
         terrain.start_at(number(OCTAVES_OPTION), number(VIEW_DISTANCE_OPTION));
     }
+    // Last, so that it is over whatever the opening put the camera at; here for
+    // the frames drawn before the first tick.
+    game.view = options.get(VIEW_OPTION).and_then(view_of);
+    game.take_view();
     game
+}
+
+/// The camera of the option `view`, its pitch within [`MAX_PITCH`]; `None` for
+/// a text that is not five finite numbers.
+fn view_of(text: &str) -> Option<Pose> {
+    let mut numbers = text
+        .split(',')
+        .map(|part| part.parse::<f32>().ok().filter(|number| number.is_finite()));
+    let mut next = || numbers.next().flatten();
+    let pose = Pose {
+        position: Vec3::new(next()?, next()?, next()?),
+        yaw: next()?,
+        pitch: next()?.clamp(-MAX_PITCH, MAX_PITCH),
+    };
+    numbers.next().is_none().then_some(pose)
 }
 
 #[cfg(feature = "module")]
@@ -572,6 +606,8 @@ pub struct Sandbox {
     resumed: bool,
     /// Whether the benchmark's flight blows holes: the option `blasts`.
     blasts: Blasts,
+    /// The camera of the option `view`, which tick 0 takes again.
+    view: Option<Pose>,
 }
 
 impl Sandbox {
@@ -621,6 +657,7 @@ impl Sandbox {
             script: &[],
             resumed: false,
             blasts: Blasts::Off,
+            view: None,
         }
     }
 
@@ -716,6 +753,17 @@ impl Sandbox {
             Scenery::Terrain(_) => self.benchmarking(Flight::embedded()),
             Scenery::Shapes { .. } | Scenery::Rooms { .. } => self,
         }
+    }
+
+    /// Puts the camera at the option `view`, if there is one, flying: a cut,
+    /// so nothing is interpolated towards it.
+    fn take_view(&mut self) {
+        let Some(view) = self.view else {
+            return;
+        };
+        self.mode = Mode::Flying;
+        self.fly_to(view);
+        self.previous_position = self.position;
     }
 
     /// Puts the camera where a flight has it.
@@ -820,6 +868,13 @@ impl Game for Sandbox {
     }
 
     fn tick(&mut self, input: &TickInput, world: &mut World) {
+        // Again, over what a save restored between `create` and this tick.
+        // Tick 0 only: a reload goes on counting (ADR 0036), so it keeps the
+        // camera where the player has taken it. Before the terrain is asked
+        // for, which is around the camera.
+        if input.tick == Tick(0) {
+            self.take_view();
+        }
         self.fill(world);
         self.previous_hue = self.hue;
         self.previous_position = self.position;
@@ -1522,6 +1577,110 @@ mod tests {
             r.step();
             assert_eq!(camera_of(&r, 1.0, Vec2::ZERO).position, start, "held");
         }
+    }
+
+    /// A view that no opening starts at, in every part.
+    pub(super) const VIEW: &str = "12.5,40.3,-3.7,-2.5,-0.3";
+
+    /// The game of `world` that starts as `opening` says, with the option
+    /// `view`.
+    pub(super) fn viewing(world: WorldKind, opening: Opening, view: &str) -> Sandbox {
+        create(&options(world, opening).with(VIEW_OPTION, view))
+    }
+
+    /// The camera is at the position of `text`, bit for bit, and looks as its
+    /// yaw and `pitch` say, within 1e-5.
+    #[track_caller]
+    pub(super) fn assert_views(camera: Camera, text: &str, pitch: f32) {
+        let numbers: Vec<f32> = text.split(',').map(|n| n.parse().unwrap()).collect();
+        let want = [numbers[0], numbers[1], numbers[2]].map(f32::to_bits);
+        assert_eq!(camera.position.to_array().map(f32::to_bits), want);
+        let (yaw, got, roll) = camera.rotation.to_euler(hive::math::EulerRot::YXZ);
+        // The short way round: a whole turn is the same heading.
+        let off = (yaw - numbers[3] + TAU / 2.0).rem_euclid(TAU) - TAU / 2.0;
+        assert!(
+            off.abs() <= 1e-5 && (got - pitch).abs() <= 1e-5 && roll.abs() <= 1e-5,
+            "yaw {yaw}, pitch {got}, roll {roll}: asked {text}"
+        );
+    }
+
+    /// Every opening that takes a view (`editing` moves the camera by its
+    /// script and `benchmark` flies), in every world, starts flying from it:
+    /// before the first tick, on it and after it.
+    #[test]
+    fn a_view_is_where_the_camera_starts() {
+        for world in WorldKind::ALL {
+            for opening in [
+                Opening::View,
+                Opening::Window,
+                Opening::Mountains,
+                Opening::Collision,
+                Opening::Blast,
+            ] {
+                let game = viewing(world, opening, VIEW);
+                let mut r = Runner::new(game, TickRate::DEFAULT).unwrap();
+                for _ in 0..3 {
+                    assert_views(camera_of(&r, 0.0, Vec2::ZERO), VIEW, -0.3);
+                    assert_views(camera_of(&r, 1.0, Vec2::ZERO), VIEW, -0.3);
+                    assert_eq!(r.simulation().game().mode, Mode::Flying);
+                    r.step();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_pitch_past_89_degrees_is_brought_to_it() {
+        for (text, pitch) in [
+            ("1,2,3,0,1.5707964", MAX_PITCH),
+            ("1,2,3,0,-1.56", -MAX_PITCH),
+        ] {
+            let game = viewing(WorldKind::Shapes, Opening::View, text);
+            let mut r = Runner::new(game, TickRate::DEFAULT).unwrap();
+            r.step();
+            assert_views(camera_of(&r, 0.0, Vec2::ZERO), text, pitch);
+        }
+    }
+
+    #[test]
+    fn a_view_that_is_not_five_finite_numbers_is_ignored() {
+        let plain = Sandbox::new(WorldKind::Shapes);
+        for text in [
+            "",
+            "1,2,3,4",
+            "1,2,3,0,0,6",
+            "1,2,3,0,0,",
+            "a,2,3,0,0",
+            "1, 2,3,0,0",
+            "1,2,3,nan,0",
+            "inf,2,3,0,0",
+        ] {
+            let game = viewing(WorldKind::Shapes, Opening::View, text);
+            assert_eq!(
+                (game.view, game.position, game.yaw, game.pitch),
+                (None, plain.position, plain.yaw, plain.pitch),
+                "{text:?}"
+            );
+        }
+    }
+
+    /// The body stays where the opening put it, and in `collision` still walks.
+    #[test]
+    fn a_view_leaves_the_body_where_it_is() {
+        let ran = |game: Sandbox| {
+            let mut r = Runner::new(game, TickRate::DEFAULT).unwrap();
+            for _ in 0..26 {
+                r.step();
+            }
+            r.simulation().game().body.expect("the opening has a body")
+        };
+        let options = options(WorldKind::Shapes, Opening::Collision);
+        let collided = ran(create(&options));
+        assert_ne!(collided.position, COLLISION_FEET, "the body walked");
+        let viewed = ran(viewing(WorldKind::Shapes, Opening::Collision, VIEW));
+        assert_eq!(viewed, collided);
+        let stood = ran(viewing(WorldKind::Rooms, Opening::Window, VIEW));
+        assert!(stood.position.distance(rooms::FEET) < 0.01, "{stood:?}");
     }
 
     /// The scene `blast` orders a crater and a ball of brick on its first

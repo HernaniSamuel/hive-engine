@@ -28,6 +28,8 @@
 //!   pointer lock events (winit reports none) to a caller that captures the
 //!   mouse; and, for a page, [`window::page_query`], a word of its address, and
 //!   [`window::show_report`], a measured run's report in the page.
+//! - With the same feature (the module `clipboard`): copying text to the
+//!   system's clipboard, on native and web.
 //! - [`watch`]: a polling [`watch::FileWatcher`] that reports which files of a
 //!   list changed, and [`watch::read_to_string`] and [`watch::read_bytes`], for
 //!   the hot reload of shaders and textures. On the web there are no files: it
@@ -35,6 +37,7 @@
 //!
 //! # What it deliberately does not do
 //!
+//! - It does not read the clipboard, and copies nothing but text.
 //! - It does not translate input: it hands out winit's events untouched. The
 //!   mapping to game actions belongs to `hive`, because actions are Game API
 //!   (ADR 0005) and this crate sits below it.
@@ -52,12 +55,14 @@
 //!
 //! - It depends on no other HIVE crate.
 //! - The `window`, `audio`, `storage` and `fetch` features are off by default,
-//!   so a headless build (a dedicated server, ADR 0004) never compiles winit or
-//!   cpal, nor the web bindings.
+//!   so a headless build (a dedicated server, ADR 0004) never compiles winit,
+//!   cpal or arboard, nor the web bindings.
 //! - [`init_logging`] may be called any number of times, from any thread.
 
 #[cfg(feature = "audio")]
 pub mod audio;
+#[cfg(feature = "window")]
+pub mod clipboard;
 #[cfg(feature = "fetch")]
 pub mod fetch;
 #[cfg(feature = "audio")]

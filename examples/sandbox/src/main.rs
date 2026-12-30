@@ -14,6 +14,16 @@
 //! (`terrain-<name>`), and `--no-save` plays without one.
 //! `--record`, `--benchmark` and `--screenshot` never open a save.
 //!
+//! `--set <values>` gives values to set before the first tick, by name
+//! (`hive::Values`), in any place of the line and at most once: the window,
+//! `--screenshot` and `--benchmark` take it, `--record` does not. A window with
+//! a save then saves the game's parameters so set.
+//!
+//! `--view <x,y,z,yaw,pitch>` puts the camera there, flying, before the first
+//! tick and over what a save restored: the position in blocks and the angles in
+//! radians, as the game's option `view` says. The window and `--screenshot`,
+//! but not of `editing`, take it; `--benchmark` and `--record` do not.
+//!
 //! The window plays the game as a WebAssembly module (ADR 0035). On desktop,
 //! under `cargo run` it is built first, and again after each change of the
 //! game's sources, which the open game then takes; elsewhere it is the file
@@ -25,7 +35,8 @@
 //! are written by `build-module.mjs`, a hook of Trunk's (`Trunk.toml`), so that
 //! under `trunk serve` the open page takes each new build as the window does.
 //! The address `?benchmark` measures the page instead (`page.rs`), and
-//! `scripts/web-benchmark.mjs` runs it in a browser.
+//! `scripts/web-benchmark.mjs` runs it in a browser. The page takes `--set` as
+//! `?set=<values>` and, without `benchmark`, `--view` as `?view=<view>`.
 //!
 //! `--record <file>` lets R start and stop a recording of a camera flight, at
 //! most 90 s; the file is written when the window closes. `--benchmark` flies
@@ -37,8 +48,9 @@
 //! view too, and `--mesher culling`, after it, meshes the chunks with the culling
 //! mesher instead of the greedy one, both to measure against; `--panel`, last,
 //! shows the debug panel, to measure what it costs. The report's first line
-//! then says `, culling off`, `, mesher culling` or `, panel on`. All are desktop
-//! only and use the terrain at the default tick rate.
+//! then says `, culling off`, `, mesher culling` or `, panel on`, and with `--set`
+//! ends in `, set <values>`. All are desktop only and use the terrain at the
+//! default tick rate.
 //!
 //! `cargo run -p sandbox -- --screenshot chunk` renders the scene `chunk` (the
 //! shapes from the start view after a fixed number of ticks, the greedy mesh,
@@ -73,7 +85,8 @@
 //! does not change the picture.
 //! `--screenshot` is desktop only; with `--hosted` after the scene it takes the
 //! picture of the game as a module, to `target/screenshots/<scene>-hosted.png`.
-//! It takes no other argument.
+//! It takes no other argument but `--set` and `--view`, with either of which
+//! the file is `<scene>-changed.png` or `<scene>-hosted-changed.png`.
 //!
 //! It is layer 6 of `docs/ARCHITECTURE.md`: it may use `hive`, `hive-api` and
 //! games, and no engine crate. Its one `cfg` for the platform, here, picks
@@ -87,6 +100,7 @@ mod desktop;
 // the desktop's half says.
 #[cfg(any(target_arch = "wasm32", test))]
 mod page;
+mod view;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {

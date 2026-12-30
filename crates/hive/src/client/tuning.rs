@@ -5,12 +5,27 @@
 //! [`Layered`], itself a [`Settings`], that lays both over its sliders as they
 //! are visited. The panel is given those, and [`Tuning::settle`] visits them
 //! when there is no panel.
+//!
+//! It is also the one place that knows which values are changed (ADR 0047):
+//! [`Tuning::read`] gives the state and the default of each, [`Tuning::reset`]
+//! puts some back, [`Tuning::write`] writes one state by name (undo and redo)
+//! and [`Tuning::set`] writes the values given at the start by name. The last
+//! three write to the structs themselves.
 
 use std::cell::Cell;
+use std::time::Duration;
 
+use hive_audio::AudioSettings;
 use hive_diagnostics::{Metric, Quality, Settings, SettingsVisitor, Slider};
+use hive_render::RenderSettings;
 
-use crate::{Setting, WorldState};
+use super::bodies::PhysicsSettings;
+use super::drawing::ChunkSettings;
+use super::history::FrameSettings;
+use super::jobs::JobSettings;
+use super::saving::SaveSettings;
+use super::values::{Kind, MICROPHONE, PARAMETERS, State, Value, Values, budget_label, field_name};
+use crate::{ParamDef, ParamId, Program, Runner, Setting, WorldState};
 
 /// The group and the label of the slider that shows `setting`: all a new
 /// setting needs here.
@@ -26,6 +41,77 @@ const fn place(setting: Setting) -> (&'static str, &'static str) {
     }
 }
 
+/// Which value: a field of a settings struct or a parameter of the game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Key {
+    /// The name of the group and the field's label, or the name of the metric
+    /// of a budget.
+    Field(&'static str, &'static str),
+    /// The parameter at this position of the game's declarations.
+    Param(usize),
+}
+
+impl Key {
+    /// The name of the group the value is drawn in.
+    pub(super) fn group(self) -> &'static str {
+        match self {
+            Self::Field(group, _) => group,
+            Self::Param(_) => PARAMETERS,
+        }
+    }
+}
+
+/// One value as [`Tuning::read`] found it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ValueState {
+    pub(super) key: Key,
+    pub(super) state: State,
+    /// What putting it back gives: the struct's default, the parameter's as
+    /// declared or, for a value a game asks for, what the game asks for now.
+    pub(super) default: Value,
+}
+
+impl ValueState {
+    /// The value's name (ADR 0047), `params` being the game's parameters in
+    /// the order they were read.
+    ///
+    /// # Panics
+    ///
+    /// If it is of a parameter that `params` does not have.
+    pub(super) fn name(&self, params: &[ParamDef]) -> String {
+        match self.key {
+            Key::Param(index) => params[index].name.clone(),
+            // A budget's key is its metric's name, and its name follows the
+            // label that is drawn.
+            Key::Field(group, metric) if matches!(self.default, Value::Time(_)) => {
+                field_name(group, &budget_label(metric))
+            }
+            Key::Field(group, label) => field_name(group, label),
+        }
+    }
+}
+
+/// Which values to put back to not changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Reset {
+    /// This one.
+    One(Key),
+    /// Those of the group of this name.
+    Group(&'static str),
+    /// Every one, shown on the panel or not.
+    All,
+}
+
+impl Reset {
+    fn covers(self, key: Key) -> bool {
+        match self {
+            Self::One(one) => one == key,
+            Self::Group(group) => key.group() == group,
+            Self::All => true,
+        }
+    }
+}
+
 /// What the game asks for of each [`Setting`], and what the player holds.
 #[derive(Debug)]
 pub(super) struct Tuning {
@@ -35,13 +121,35 @@ pub(super) struct Tuning {
     /// What the player set on the panel and has not let go, in the same order.
     /// `Cell`s, since the groups that write them are lent at once.
     held: [Cell<Option<f32>>; Setting::ALL.len()],
+    /// The default of every toggle, quality, choice and budget, as a default
+    /// of its settings struct has it. A slider says its own.
+    defaults: Vec<(Key, Value)>,
 }
 
 impl Default for Tuning {
     fn default() -> Self {
+        // Every settings struct of the engine: a new one is added here.
+        let mut groups: [&mut dyn Settings; 7] = [
+            &mut RenderSettings::default(),
+            &mut ChunkSettings::default(),
+            &mut FrameSettings::default(),
+            &mut PhysicsSettings::default(),
+            &mut AudioSettings::default(),
+            &mut JobSettings::default(),
+            &mut SaveSettings::default(),
+        ];
+        let mut defaults = Defaults {
+            group: "",
+            found: Vec::new(),
+        };
+        for group in &mut groups {
+            defaults.group = group.name();
+            group.visit(&mut defaults);
+        }
         Self {
             game: Setting::ALL.map(Setting::default_value),
             held: Default::default(),
+            defaults: defaults.found,
         }
     }
 }
@@ -68,6 +176,203 @@ impl Tuning {
         }
     }
 
+    /// Writes `values`, in their order, before the first tick: a setting of
+    /// `groups` into its struct, held if a game may ask for it too, as one
+    /// moved by hand is, and a parameter of the game into `runner`. Each name
+    /// is looked up in all of `groups`, which are to be every settings struct,
+    /// shown on the panel or not.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong, naming the value: a name that nothing has, a text that is
+    /// no value of it, a number out of its range or the microphone. What came
+    /// before it in `values` is written already.
+    pub(super) fn set<P: Program>(
+        &self,
+        values: &Values,
+        groups: &mut [&mut dyn Settings],
+        runner: &mut Runner<P>,
+    ) -> Result<(), String> {
+        for (name, text) in values.iter() {
+            let refused = |expected: String| format!("cannot set {name}={text}: {expected}");
+            if name == MICROPHONE {
+                return Err(refused(
+                    "only the panel's switch turns the microphone on or off".to_owned(),
+                ));
+            }
+            let params = runner.simulation().params();
+            if let Some(index) = params.iter().position(|param| param.name == name) {
+                let kind = Kind::Number(params[index].min..=params[index].max);
+                if let Value::Number(number) = Value::read(&kind, text).map_err(refused)? {
+                    // A game declares at most 32 parameters, so this fits.
+                    runner.input_param(ParamId::new(index as u8), number);
+                }
+                continue;
+            }
+            let mut write = Write {
+                tuning: self,
+                group: "",
+                name,
+                text,
+                outcome: None,
+            };
+            for group in &mut *groups {
+                write.group = group.name();
+                group.visit(&mut write);
+            }
+            write
+                .outcome
+                .unwrap_or_else(|| Err("there is no value of that name".to_owned()))
+                .map_err(refused)?;
+        }
+        Ok(())
+    }
+
+    /// Puts the state and the default of every value into `into`, in the
+    /// panel's order: the fields of `groups`, the game's `params`, whose
+    /// current values are `values`, and the fields of `save`. `groups` and
+    /// `save` are to be [`Layered`] as the panel is given them, since only
+    /// those say what the player holds.
+    ///
+    /// A field is changed if the player holds it or it differs from its
+    /// default; a toggle, quality, choice or budget of a struct that has no
+    /// default here is left out.
+    pub(super) fn read(
+        &self,
+        groups: &mut [&mut dyn Settings],
+        (params, values): (&[ParamDef], &[f32]),
+        save: Option<&mut dyn Settings>,
+        into: &mut Vec<ValueState>,
+    ) {
+        into.clear();
+        let mut read = Read {
+            tuning: self,
+            group: "",
+            into,
+        };
+        for group in groups {
+            read.group = group.name();
+            group.visit(&mut read);
+        }
+        let parameters = params.iter().zip(values).enumerate();
+        read.into.extend(parameters.map(|(index, (def, &value))| {
+            let changed = value.to_bits() != def.default.to_bits();
+            ValueState {
+                key: Key::Param(index),
+                state: changed.then_some(Value::Number(value)),
+                default: Value::Number(def.default),
+            }
+        }));
+        if let Some(save) = save {
+            read.group = save.name();
+            save.visit(&mut read);
+        }
+    }
+
+    /// Puts the values `reset` covers back to not changed: lets go of one the
+    /// player holds, which gives back the game's, writes the default into any
+    /// other field of `groups` and gives a parameter its default through
+    /// `runner`, for the next tick. The microphone is turned off by it, and
+    /// nothing turns it on.
+    ///
+    /// `groups` are to be every settings struct itself, shown on the panel or
+    /// not: a [`Layered`] would take a written default for the player's hand.
+    pub(super) fn reset<P: Program>(
+        &self,
+        reset: Reset,
+        groups: &mut [&mut dyn Settings],
+        runner: &mut Runner<P>,
+    ) {
+        self.put(Target::Reset(reset), groups);
+        for index in 0..runner.simulation().params().len() {
+            if reset.covers(Key::Param(index)) {
+                let default = runner.simulation().params()[index].default;
+                // A game declares at most 32 parameters, so this fits.
+                runner.input_param(ParamId::new(index as u8), default);
+            }
+        }
+    }
+
+    /// [`read`](Self::read) of the structs themselves, not under the player's
+    /// hold, and of every one of the game's parameters.
+    pub(super) fn read_structs<P: Program>(
+        &self,
+        groups: &mut [&mut dyn Settings],
+        runner: &Runner<P>,
+        into: &mut Vec<ValueState>,
+    ) {
+        let mut layered: Vec<Layered<'_>> = groups
+            .iter_mut()
+            .map(|group| self.over(&mut **group))
+            .collect();
+        let mut layered: Vec<&mut dyn Settings> = layered
+            .iter_mut()
+            .map(|group| group as &mut dyn Settings)
+            .collect();
+        let params = runner.simulation().params();
+        let values: Vec<f32> = (0..params.len())
+            // A game declares at most 32 parameters, so this fits.
+            .map(|index| runner.param_value(ParamId::new(index as u8)))
+            .collect();
+        self.read(&mut layered, (params, &values), None, into);
+    }
+
+    /// Writes `state` into the value called `name`: `None` lets go of a held
+    /// value or writes the default, `Some` holds or writes. A name that no
+    /// field and no parameter has, as of a parameter gone after a reload, is
+    /// passed over.
+    ///
+    /// `groups` are to be the structs themselves, as for
+    /// [`reset`](Self::reset); a parameter is given to the game through
+    /// `runner`, for the next tick.
+    pub(super) fn write<P: Program>(
+        &self,
+        name: &str,
+        state: State,
+        groups: &mut [&mut dyn Settings],
+        runner: &mut Runner<P>,
+    ) {
+        let params = runner.simulation().params();
+        let Some(index) = params.iter().position(|param| param.name == name) else {
+            self.put(Target::Name(name, state), groups);
+            return;
+        };
+        let value = match state {
+            None => params[index].default,
+            Some(Value::Number(number)) => number,
+            // A parameter's state is a number.
+            Some(_) => return,
+        };
+        // A game declares at most 32 parameters, so this fits.
+        runner.input_param(ParamId::new(index as u8), value);
+    }
+
+    /// Writes into the fields of `groups` what `target` says.
+    fn put(&self, target: Target<'_>, groups: &mut [&mut dyn Settings]) {
+        let mut put = Put {
+            tuning: self,
+            group: "",
+            target,
+        };
+        for group in groups {
+            put.group = group.name();
+            group.visit(&mut put);
+        }
+    }
+
+    fn default_of(&self, key: Key) -> Option<Value> {
+        self.defaults
+            .iter()
+            .find(|(of, _)| *of == key)
+            .map(|&(_, value)| value)
+    }
+
+    /// Whether the player holds no value.
+    #[cfg(test)]
+    pub(super) fn holds_nothing(&self) -> bool {
+        self.held.iter().all(|held| held.get().is_none())
+    }
+
     /// As [`follow`](Self::follow), of one setting and without a world.
     #[cfg(test)]
     pub(super) fn ask(&mut self, setting: Setting, value: f32) {
@@ -78,7 +383,7 @@ impl Tuning {
 /// A settings struct under a [`Tuning`].
 ///
 /// A slider that has a [`Setting`] shows the value the player holds, marked so
-/// ([`Slider::held`]), or else the game's, and resets to the game's; what a
+/// ([`Slider::held`]), or else the game's, which is also its default; what a
 /// visitor writes into it is held. Every other field is the struct's own.
 pub(super) struct Layered<'a> {
     tuning: &'a Tuning,
@@ -98,20 +403,6 @@ impl Settings for Layered<'_> {
         };
         self.group.visit(&mut over);
     }
-
-    /// Lets go of the values the player holds in this group, which gives back
-    /// the game's, and resets the other sliders.
-    fn reset(&mut self) {
-        let name = self.group.name();
-        for setting in Setting::ALL {
-            if place(setting).0 == name {
-                self.tuning.held[setting as usize].set(None);
-            }
-        }
-        self.group.reset();
-        // The struct's reset wrote its own defaults over the game's values.
-        self.visit(&mut Unchanged);
-    }
 }
 
 /// The visitor a [`Layered`] puts between its struct and `visitor`.
@@ -130,7 +421,7 @@ impl SettingsVisitor for Over<'_, '_> {
         self.visitor.quality(label, value);
     }
 
-    fn budget(&mut self, metric: Metric, value: &mut std::time::Duration) {
+    fn budget(&mut self, metric: Metric, value: &mut Duration) {
         self.visitor.budget(metric, value);
     }
 
@@ -170,6 +461,265 @@ impl SettingsVisitor for Over<'_, '_> {
     }
 }
 
+/// Records the default of each field that is not a slider.
+struct Defaults {
+    group: &'static str,
+    found: Vec<(Key, Value)>,
+}
+
+impl Defaults {
+    fn add(&mut self, label: &'static str, value: Value) {
+        self.found.push((Key::Field(self.group, label), value));
+    }
+}
+
+impl SettingsVisitor for Defaults {
+    fn toggle(&mut self, label: &'static str, value: &mut bool) {
+        self.add(label, Value::Toggle(*value));
+    }
+
+    fn quality(&mut self, label: &'static str, value: &mut Quality) {
+        self.add(label, Value::Quality(*value));
+    }
+
+    fn budget(&mut self, metric: Metric, value: &mut Duration) {
+        self.add(metric.name(), Value::Time(*value));
+    }
+
+    fn choice(
+        &mut self,
+        label: &'static str,
+        options: &'static [&'static str],
+        selected: &mut usize,
+    ) {
+        if let Some(option) = options.get(*selected) {
+            self.add(label, Value::Choice(option));
+        }
+    }
+
+    fn slider(&mut self, _: &Slider, _: &mut f32) {}
+}
+
+/// Records the state of each field, and writes nothing.
+struct Read<'a> {
+    tuning: &'a Tuning,
+    group: &'static str,
+    into: &'a mut Vec<ValueState>,
+}
+
+impl Read<'_> {
+    /// A field other than a slider, changed if it is not its default.
+    fn add(&mut self, label: &'static str, value: Value) {
+        let key = Key::Field(self.group, label);
+        let Some(default) = self.tuning.default_of(key) else {
+            return;
+        };
+        self.into.push(ValueState {
+            key,
+            state: (value != default).then_some(value),
+            default,
+        });
+    }
+}
+
+impl SettingsVisitor for Read<'_> {
+    fn toggle(&mut self, label: &'static str, value: &mut bool) {
+        self.add(label, Value::Toggle(*value));
+    }
+
+    fn quality(&mut self, label: &'static str, value: &mut Quality) {
+        self.add(label, Value::Quality(*value));
+    }
+
+    fn budget(&mut self, metric: Metric, value: &mut Duration) {
+        self.add(metric.name(), Value::Time(*value));
+    }
+
+    fn choice(
+        &mut self,
+        label: &'static str,
+        options: &'static [&'static str],
+        selected: &mut usize,
+    ) {
+        // An index out of range is a value set in code, which names no option.
+        if let Some(option) = options.get(*selected) {
+            self.add(label, Value::Choice(option));
+        }
+    }
+
+    fn slider(&mut self, slider: &Slider, value: &mut f32) {
+        let changed = slider.held || value.to_bits() != slider.default.to_bits();
+        self.into.push(ValueState {
+            key: Key::Field(self.group, slider.label),
+            state: changed.then_some(Value::Number(*value)),
+            default: Value::Number(slider.default),
+        });
+    }
+}
+
+/// Which fields [`Put`] writes, and what.
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    /// The fields a reset covers, not changed.
+    Reset(Reset),
+    /// The field of this name, in this state.
+    Name(&'a str, State),
+}
+
+/// Writes into each field that `target` says, of the group being visited.
+struct Put<'a> {
+    tuning: &'a Tuning,
+    group: &'static str,
+    target: Target<'a>,
+}
+
+impl Put<'_> {
+    /// The state to write into the field `key`, drawn as `text`; `None` to
+    /// leave it alone.
+    fn state(&self, key: Key, text: &str) -> Option<State> {
+        match self.target {
+            Target::Reset(reset) => reset.covers(key).then_some(None),
+            Target::Name(name, state) => (field_name(self.group, text) == name).then_some(state),
+        }
+    }
+
+    /// The value to write into the field kept as `label` and drawn as `text`,
+    /// of those whose default is the struct's: all but the sliders.
+    fn value(&self, label: &'static str, text: &str) -> Option<Value> {
+        let key = Key::Field(self.group, label);
+        self.state(key, text)?
+            .or_else(|| self.tuning.default_of(key))
+    }
+}
+
+impl SettingsVisitor for Put<'_> {
+    fn toggle(&mut self, label: &'static str, value: &mut bool) {
+        if let Some(Value::Toggle(on)) = self.value(label, label) {
+            *value = on;
+        }
+    }
+
+    fn quality(&mut self, label: &'static str, value: &mut Quality) {
+        if let Some(Value::Quality(level)) = self.value(label, label) {
+            *value = level;
+        }
+    }
+
+    fn budget(&mut self, metric: Metric, value: &mut Duration) {
+        if let Some(Value::Time(time)) = self.value(metric.name(), &budget_label(metric.name())) {
+            *value = time;
+        }
+    }
+
+    fn choice(
+        &mut self,
+        label: &'static str,
+        options: &'static [&'static str],
+        selected: &mut usize,
+    ) {
+        let Some(Value::Choice(wanted)) = self.value(label, label) else {
+            return;
+        };
+        // By name: a large world offers fewer options than the default struct.
+        // One no longer offered meets the end of a pick that stops being
+        // offered, the default.
+        let index = |wanted| options.iter().position(|&option| option == wanted);
+        let default = || match self.tuning.default_of(Key::Field(self.group, label)) {
+            Some(Value::Choice(default)) => index(default),
+            _ => None,
+        };
+        if let Some(index) = index(wanted).or_else(default) {
+            *selected = index;
+        }
+    }
+
+    fn slider(&mut self, slider: &Slider, value: &mut f32) {
+        let Some(state) = self.state(Key::Field(self.group, slider.label), slider.label) else {
+            return;
+        };
+        let number = match state {
+            Some(Value::Number(number)) => Some(number),
+            _ => None,
+        };
+        let here = (self.group, slider.label);
+        match Setting::ALL.into_iter().find(|&s| place(s) == here) {
+            Some(setting) => {
+                self.tuning.held[setting as usize].set(number);
+                *value = number.unwrap_or(self.tuning.game[setting as usize]);
+            }
+            None => *value = number.unwrap_or(slider.default),
+        }
+    }
+}
+
+/// Writes `text` into the field called `name`, of the group being visited.
+struct Write<'a> {
+    tuning: &'a Tuning,
+    group: &'static str,
+    name: &'a str,
+    text: &'a str,
+    /// Of the field called `name`, once it is found.
+    outcome: Option<Result<(), String>>,
+}
+
+impl Write<'_> {
+    /// The value to write into the field drawn as `label`: `None` if it is not
+    /// the one named or its text does not read.
+    fn read(&mut self, label: &str, kind: &Kind) -> Option<Value> {
+        if field_name(self.group, label) != self.name {
+            return None;
+        }
+        let read = Value::read(kind, self.text);
+        self.outcome = Some(read.as_ref().map(|_| ()).map_err(Clone::clone));
+        read.ok()
+    }
+}
+
+impl SettingsVisitor for Write<'_> {
+    fn toggle(&mut self, label: &'static str, value: &mut bool) {
+        if let Some(Value::Toggle(on)) = self.read(label, &Kind::Toggle) {
+            *value = on;
+        }
+    }
+
+    fn quality(&mut self, label: &'static str, value: &mut Quality) {
+        if let Some(Value::Quality(level)) = self.read(label, &Kind::Quality) {
+            *value = level;
+        }
+    }
+
+    fn budget(&mut self, metric: Metric, value: &mut Duration) {
+        if let Some(Value::Time(time)) = self.read(&budget_label(metric.name()), &Kind::Time) {
+            *value = time;
+        }
+    }
+
+    fn choice(
+        &mut self,
+        label: &'static str,
+        options: &'static [&'static str],
+        selected: &mut usize,
+    ) {
+        if let Some(Value::Choice(option)) = self.read(label, &Kind::Choice(options))
+            && let Some(index) = options.iter().position(|&o| o == option)
+        {
+            *selected = index;
+        }
+    }
+
+    fn slider(&mut self, slider: &Slider, value: &mut f32) {
+        let kind = Kind::Number(slider.range.clone());
+        let Some(Value::Number(number)) = self.read(slider.label, &kind) else {
+            return;
+        };
+        *value = number;
+        let here = (self.group, slider.label);
+        if let Some(setting) = Setting::ALL.into_iter().find(|&s| place(s) == here) {
+            self.tuning.held[setting as usize].set(Some(number));
+        }
+    }
+}
+
 /// A visitor that changes nothing.
 struct Unchanged;
 
@@ -178,7 +728,7 @@ impl SettingsVisitor for Unchanged {
 
     fn quality(&mut self, _: &'static str, _: &mut Quality) {}
 
-    fn budget(&mut self, _: Metric, _: &mut std::time::Duration) {}
+    fn budget(&mut self, _: Metric, _: &mut Duration) {}
 
     fn choice(&mut self, _: &'static str, _: &'static [&'static str], _: &mut usize) {}
 
@@ -187,16 +737,12 @@ impl SettingsVisitor for Unchanged {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use hive_audio::AudioSettings;
-    use hive_render::RenderSettings;
-
-    use super::super::bodies::PhysicsSettings;
-    use super::super::drawing::ChunkSettings;
-    use super::super::history::FrameSettings;
-    use super::super::saving::SaveSettings;
+    use super::super::drawing::{ChunkDrawing, WorldKind};
     use super::*;
+    use crate::{Frame, Game, PresentInput, Setup, SetupError, TickInput, TickRate, World};
+    use hive_jobs::Jobs;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     /// The fields of the groups it visits.
     #[derive(Default)]
@@ -374,35 +920,169 @@ mod tests {
         }
     }
 
+    /// A reset of `what` on `group` alone, which has no parameters.
+    fn reset(tuning: &Tuning, what: Reset, group: &mut Group) {
+        tuning.reset(what, &mut [group], &mut runner(Speed::default()));
+    }
+
     #[test]
-    fn a_reset_lets_go_and_resets_the_sliders_without_a_setting() {
+    fn a_reset_lets_go_and_the_value_follows_the_game_again() {
+        let level = Key::Field("audio", "echo level");
         // Also when the game's value is the held one.
         for game in [0.4, 1.5] {
-            let mut tuning = Tuning::default();
-            let mut group = Group::default();
-            tuning.ask(Setting::EchoLevel, 1.0);
-            run(
-                &tuning,
-                &mut group,
-                Script {
-                    other: Some(9.0),
-                    ..write(1.5)
-                },
-            );
-            tuning.ask(Setting::EchoLevel, game);
-            group.on = true;
-            tuning.over(&mut group).reset();
-            assert_eq!(
-                group,
-                Group {
-                    level: game,
-                    other: OTHER,
-                    on: true,
+            for what in [Reset::One(level), Reset::Group("audio"), Reset::All] {
+                let mut tuning = Tuning::default();
+                let mut group = Group::default();
+                tuning.ask(Setting::EchoLevel, 1.0);
+                run(
+                    &tuning,
+                    &mut group,
+                    Script {
+                        other: Some(9.0),
+                        ..write(1.5)
+                    },
+                );
+                tuning.ask(Setting::EchoLevel, game);
+                reset(&tuning, what, &mut group);
+                assert_eq!(group.level.to_bits(), game.to_bits(), "{what:?}");
+                let other = if what == Reset::One(level) {
+                    9.0
+                } else {
+                    OTHER
+                };
+                assert_eq!(group.other.to_bits(), other.to_bits(), "{what:?}");
+                for next in [0.1, 1.9] {
+                    tuning.ask(Setting::EchoLevel, next);
+                    let seen = run(&tuning, &mut group, Script::default());
+                    assert_eq!(seen, (next, next, false), "{what:?}");
                 }
-            );
-            let seen = run(&tuning, &mut group, Script::default());
-            assert_eq!(seen, (game, game, false));
+            }
         }
+    }
+
+    /// The names of the values that are changed, over every struct of `all`
+    /// as the panel would read it.
+    fn changed_of<P: Program>(tuning: &Tuning, all: &mut All, runner: &Runner<P>) -> Vec<Key> {
+        let params = runner.simulation().params();
+        let values: Vec<f32> = (0..params.len())
+            .map(|index| runner.param_value(ParamId::new(index as u8)))
+            .collect();
+        let mut layered = all.groups().map(|group| tuning.over(group));
+        let mut groups = layered.each_mut().map(|group| group as &mut dyn Settings);
+        let mut states = Vec::new();
+        tuning.read(&mut groups, (params, &values), None, &mut states);
+        states
+            .into_iter()
+            .filter(|state| state.state.is_some())
+            .map(|state| state.key)
+            .collect()
+    }
+
+    #[test]
+    fn every_value_at_its_default_is_not_changed_and_each_given_one_is() {
+        let tuning = Tuning::default();
+        let mut all = All::default();
+        let mut runner = runner(Speed::default());
+        assert_eq!(changed_of(&tuning, &mut all, &runner), []);
+        let text = "render.vsync=off,chunks.drawing=culling,frame.frame_budget=8.25,\
+                    audio.volume=25%,audio.echo_level=1,test:speed=2";
+        set(&tuning, text, &mut all, &mut runner).unwrap();
+        assert_eq!(
+            changed_of(&tuning, &mut all, &runner),
+            [
+                Key::Field("render", "vsync"),
+                Key::Field("chunks", "drawing"),
+                Key::Field("frame", "frame"),
+                Key::Field("audio", "volume"),
+                // Held, though the game asks for the same.
+                Key::Field("audio", "echo level"),
+                Key::Param(0),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reset_of_one_or_of_a_group_leaves_the_others_as_they_are() {
+        let text = "render.vsync=off,render.textures=off,physics.collision_boxes=on,\
+                    audio.echo_level=2,test:speed=2";
+        let vsync = Key::Field("render", "vsync");
+        let textures = Key::Field("render", "textures");
+        let boxes = Key::Field("physics", "collision boxes");
+        let level = Key::Field("audio", "echo level");
+        let speed = Key::Param(0);
+        for (what, left) in [
+            (Reset::One(textures), vec![vsync, boxes, level, speed]),
+            (Reset::One(speed), vec![vsync, textures, boxes, level]),
+            (Reset::Group("render"), vec![boxes, level, speed]),
+            (
+                Reset::Group(PARAMETERS),
+                vec![vsync, textures, boxes, level],
+            ),
+            (Reset::All, vec![]),
+        ] {
+            let tuning = Tuning::default();
+            let mut all = All::default();
+            let mut runner = runner(Speed::default());
+            set(&tuning, text, &mut all, &mut runner).unwrap();
+            tuning.reset(what, &mut all.groups(), &mut runner);
+            assert_eq!(changed_of(&tuning, &mut all, &runner), left, "{what:?}");
+        }
+    }
+
+    #[test]
+    fn a_microphone_that_is_on_is_changed_and_each_reset_turns_it_off() {
+        let microphone = Key::Field("audio", "microphone");
+        for what in [Reset::One(microphone), Reset::Group("audio"), Reset::All] {
+            let tuning = Tuning::default();
+            let mut all = All::default();
+            let mut runner = runner(Speed::default());
+            all.audio.microphone = true;
+            assert_eq!(changed_of(&tuning, &mut all, &runner), [microphone]);
+            tuning.reset(what, &mut all.groups(), &mut runner);
+            assert!(!all.audio.microphone, "{what:?}");
+            // And nothing turns it on.
+            tuning.reset(what, &mut all.groups(), &mut runner);
+            assert!(!all.audio.microphone, "{what:?}");
+        }
+    }
+
+    #[test]
+    fn a_reset_parameter_reaches_the_next_tick() {
+        let game = Speed::default();
+        let seen = Rc::clone(&game.seen);
+        let mut runner = runner(game);
+        let tuning = Tuning::default();
+        let mut all = All::default();
+        set(&tuning, "test:speed=7", &mut all, &mut runner).unwrap();
+        runner.step();
+        tuning.reset(Reset::One(Key::Param(0)), &mut all.groups(), &mut runner);
+        runner.step();
+        assert_eq!(*seen.borrow(), [Some(7.0), Some(1.0)]);
+    }
+
+    #[test]
+    fn a_reset_in_a_large_world_writes_the_default_by_its_name() {
+        let tuning = Tuning::default();
+        let mut all = All::default();
+        all.chunks.offer(WorldKind::Large);
+        all.chunks.drawing = ChunkDrawing::CullingMesh;
+        tuning.reset(Reset::All, &mut all.groups(), &mut runner(Speed::default()));
+        assert_eq!(all.chunks.drawing, ChunkDrawing::GreedyMesh);
+    }
+
+    #[test]
+    fn a_choice_written_that_is_no_longer_offered_gives_the_default() {
+        let mut all = All::default();
+        all.chunks.offer(WorldKind::Large);
+        all.chunks.drawing = ChunkDrawing::CullingMesh;
+        // As an undo does with a pick made while the world was small.
+        Tuning::default().write(
+            "chunks.drawing",
+            Some(Value::Choice("naive")),
+            &mut all.groups(),
+            &mut runner(Speed::default()),
+        );
+        assert_eq!(all.chunks.drawing, ChunkDrawing::GreedyMesh);
     }
 
     #[test]
@@ -466,6 +1146,267 @@ mod tests {
         assert_eq!(
             save.interval.to_bits(),
             end(Setting::SaveInterval).to_bits()
+        );
+    }
+
+    /// Every settings struct of the engine, as the loop holds them.
+    #[derive(Debug, Default, PartialEq)]
+    struct All {
+        render: RenderSettings,
+        chunks: ChunkSettings,
+        frame: FrameSettings,
+        physics: PhysicsSettings,
+        audio: AudioSettings,
+        jobs: JobSettings,
+        save: SaveSettings,
+    }
+
+    impl All {
+        fn groups(&mut self) -> [&mut dyn Settings; 7] {
+            [
+                &mut self.render,
+                &mut self.chunks,
+                &mut self.frame,
+                &mut self.physics,
+                &mut self.audio,
+                &mut self.jobs,
+                &mut self.save,
+            ]
+        }
+    }
+
+    /// The names of the fields it visits, and every option of their choices.
+    #[derive(Default)]
+    struct Names {
+        group: &'static str,
+        listed: Vec<String>,
+        options: Vec<&'static str>,
+    }
+
+    impl Names {
+        fn add(&mut self, label: &str) {
+            self.listed.push(field_name(self.group, label));
+        }
+    }
+
+    impl SettingsVisitor for Names {
+        fn toggle(&mut self, label: &'static str, _: &mut bool) {
+            self.add(label);
+        }
+
+        fn quality(&mut self, label: &'static str, _: &mut Quality) {
+            self.add(label);
+        }
+
+        fn budget(&mut self, metric: Metric, _: &mut Duration) {
+            self.add(&budget_label(metric.name()));
+        }
+
+        fn choice(&mut self, label: &'static str, options: &'static [&'static str], _: &mut usize) {
+            self.add(label);
+            self.options.extend(options);
+        }
+
+        fn slider(&mut self, slider: &Slider, _: &mut f32) {
+            self.add(slider.label);
+        }
+    }
+
+    /// The list of all names: rewording a label breaks commands written with
+    /// it, so it is not to be done unseen (ADR 0047).
+    #[test]
+    fn every_value_has_the_listed_name_and_no_option_breaks_the_list() {
+        let mut all = All::default();
+        let mut fields = Names::default();
+        for group in all.groups() {
+            fields.group = group.name();
+            group.visit(&mut fields);
+        }
+        assert_eq!(
+            fields.listed,
+            [
+                "render.vsync",
+                "render.chunk_borders",
+                "render.wireframe",
+                "render.textures",
+                "render.frustum_culling",
+                "chunks.drawing",
+                "chunks.remesh_every_frame",
+                "frame.frame_budget",
+                "physics.collision_boxes",
+                "audio.volume",
+                "audio.game_volume",
+                "audio.reverb",
+                "audio.occlusion",
+                "audio.muffled_level",
+                "audio.muffled_cutoff",
+                "audio.echo_level",
+                "audio.echo_shortest",
+                "audio.echo_per_metre",
+                "audio.microphone",
+                "audio.microphone_gain",
+                "jobs.web_workers",
+                "save.interval",
+            ]
+        );
+        let mut unique = fields.listed.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), fields.listed.len());
+        assert!(fields.listed.iter().any(|name| name == MICROPHONE));
+        for option in fields.options {
+            assert!(!option.contains([',', '=', ' ']), "{option:?}");
+        }
+    }
+
+    /// Declares `test:speed`, from 0 to 10 and 1 by default, and keeps what
+    /// its ticks were told of it.
+    #[derive(Default)]
+    struct Speed {
+        id: Option<ParamId>,
+        seen: Rc<RefCell<Vec<Option<f32>>>>,
+    }
+
+    impl Game for Speed {
+        fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
+            self.id = Some(setup.param("test:speed", 0.0..=10.0, 1.0)?);
+            Ok(())
+        }
+
+        fn tick(&mut self, input: &TickInput, _: &mut World) {
+            let id = self.id.expect("init ran");
+            self.seen.borrow_mut().push(input.param(id));
+        }
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+    }
+
+    fn runner(game: Speed) -> Runner<Speed> {
+        Runner::with_jobs(game, TickRate::DEFAULT, Jobs::inline()).unwrap()
+    }
+
+    fn set<P: Program>(
+        tuning: &Tuning,
+        text: &str,
+        all: &mut All,
+        runner: &mut Runner<P>,
+    ) -> Result<(), String> {
+        tuning.set(&text.parse().unwrap(), &mut all.groups(), runner)
+    }
+
+    #[test]
+    fn a_value_of_each_kind_is_written_into_its_struct() {
+        let mut all = All::default();
+        let text = "render.vsync=off,render.wireframe=x-ray,chunks.drawing=culling,\
+                    frame.frame_budget=8.25,physics.collision_boxes=on,audio.volume=25%,\
+                    audio.muffled_cutoff=512.5,jobs.web_workers=off,save.interval=7";
+        set(
+            &Tuning::default(),
+            text,
+            &mut all,
+            &mut runner(Speed::default()),
+        )
+        .unwrap();
+        let mut expected = All::default();
+        expected.render.vsync = false;
+        expected.render.wireframe = hive_render::Wireframe::XRay;
+        expected.chunks.drawing = ChunkDrawing::CullingMesh;
+        expected.physics.collision_boxes = true;
+        expected.audio.volume = hive_audio::Volume::Quarter;
+        expected.audio.muffled_cutoff = 512.5;
+        expected.jobs.web_workers = false;
+        expected.save.interval = 7.0;
+        set(
+            &Tuning::default(),
+            "frame.frame_budget=8.25",
+            &mut expected,
+            &mut runner(Speed::default()),
+        )
+        .unwrap();
+        assert_eq!(all, expected);
+        assert_ne!(all.frame, FrameSettings::default());
+    }
+
+    #[test]
+    fn a_parameter_reaches_the_first_tick_over_the_saves() {
+        let mut first = runner(Speed::default());
+        let id = ParamId::new(0);
+        first.input_param(id, 3.0);
+        first.step();
+        let files = first
+            .save()
+            .into_iter()
+            .map(|file| (file.name, file.parts.concat()))
+            .collect();
+
+        let game = Speed::default();
+        let seen = Rc::clone(&game.seen);
+        let mut reopened = Runner::open(game, TickRate::DEFAULT, files).unwrap();
+        let mut all = All::default();
+        set(&Tuning::default(), "test:speed=7", &mut all, &mut reopened).unwrap();
+        reopened.step();
+        assert_eq!(*seen.borrow(), [Some(7.0)]);
+        assert_eq!(all, All::default());
+    }
+
+    #[test]
+    fn a_value_a_game_may_ask_for_stays_held_while_the_game_changes_it() {
+        let mut tuning = Tuning::default();
+        let mut all = All::default();
+        let mut runner = runner(Speed::default());
+        // Equal to the default, it is held all the same.
+        set(
+            &tuning,
+            "audio.echo_level=1,save.interval=9",
+            &mut all,
+            &mut runner,
+        )
+        .unwrap();
+        for asked in [0.2, 0.7] {
+            tuning.ask(Setting::EchoLevel, asked);
+            tuning.ask(Setting::SaveInterval, asked + 2.0);
+            tuning.ask(Setting::GameVolume, asked);
+            tuning.settle(&mut all.groups());
+            assert_eq!(all.audio.echo_level.to_bits(), 1.0_f32.to_bits());
+            assert_eq!(all.save.interval.to_bits(), 9.0_f32.to_bits());
+            // One that was not given follows the game.
+            assert_eq!(all.audio.game_volume.to_bits(), asked.to_bits());
+        }
+    }
+
+    #[test]
+    fn each_wrong_value_is_refused_by_name_and_the_microphone_too() {
+        let mut runner = runner(Speed::default());
+        for (text, expected) in [
+            ("render.vsinc=off", "no value of that name"),
+            ("test:sped=1", "no value of that name"),
+            ("render.vsync=0", "on or off"),
+            (
+                "chunks.drawing=fast",
+                "one of cubes, naive, culling, greedy",
+            ),
+            ("test:speed=11", "from 0 to 10"),
+            ("test:speed=", "from 0 to 10"),
+            ("audio.echo_level=99", "a number from"),
+            ("frame.frame_budget=2000", "milliseconds"),
+            ("audio.microphone=on", "switch"),
+            ("audio.microphone=off", "switch"),
+        ] {
+            let tuning = Tuning::default();
+            let mut all = All::default();
+            let error = set(&tuning, text, &mut all, &mut runner).unwrap_err();
+            let (name, _) = text.split_once('=').unwrap();
+            assert!(error.contains(name), "{text}: {error}");
+            assert!(error.contains(expected), "{text}: {error}");
+            assert_eq!(all, All::default(), "{text}");
+            assert!(
+                tuning.held.iter().all(|held| held.get().is_none()),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            runner.param_value(ParamId::new(0)).to_bits(),
+            1.0_f32.to_bits()
         );
     }
 }

@@ -58,6 +58,12 @@
 //! crates' settings structs, and what the player sets on the panel over that
 //! ([`tuning`]).
 //!
+//! Every value has a name in text ([`values`], ADR 0047): [`Config::values`]
+//! and its counterparts set values by name before the first tick, and a wrong
+//! one ends the run before any window; a drawing the world cannot draw is only
+//! known after the first tick, and ends it then ([`drawing`]). The panel's
+//! `copy state` copies what it shows as text, values included ([`state_text`]).
+//!
 //! [`run_module`] is the same loop for a game hosted as a module, which takes
 //! new modules while it runs ([`modules`], ADR 0036): the swap, the textures
 //! and sounds it brings, and the panel's group `game`.
@@ -81,6 +87,7 @@ mod chunks;
 mod debug;
 mod devices;
 mod drawing;
+mod edits;
 mod history;
 mod jobs;
 mod map;
@@ -91,12 +98,14 @@ mod saving;
 mod scene;
 mod screenshot;
 mod served;
+mod state_text;
 mod stats;
 mod target;
 mod textures;
 mod tuning;
+mod values;
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::error::Error;
 use std::fmt;
 use std::rc::Rc;
@@ -105,8 +114,8 @@ use std::sync::mpsc::Receiver;
 use hive_assets::{SoundError, TextureError};
 use hive_platform::IS_WEB;
 use hive_platform::storage::SaveName;
-use hive_platform::window::winit::event_loop::{ControlFlow, EventLoop};
-use hive_platform::window::{block_on, run_event_loop, show_fatal_error, spawn};
+use hive_platform::window::winit::event_loop::{ControlFlow, EventLoop, EventLoopProxy};
+use hive_platform::window::{block_on, run_event_loop, spawn};
 use hive_render::{RenderError, Renderer};
 
 pub use benchmark::{
@@ -118,6 +127,7 @@ pub use modules::{GameStatus, ModuleUpdate};
 pub use saving::SaveStatus;
 pub use screenshot::{Image, Screenshot, ScreenshotError, screenshot};
 pub use served::{Served, benchmark_served, run_served};
+pub use values::{Values, ValuesError};
 
 use crate::{Game, GameFault, ModuleGame, Program, Runner, SetupError, TickRate};
 use modules::{Hosting, Modules};
@@ -148,6 +158,17 @@ pub struct Config {
     /// when the window is minimized or hidden, and when it closes. `None`, the
     /// default, plays unsaved. A [`benchmark`](benchmark()) never opens it.
     pub save: Option<SaveName>,
+    /// Values to set before the first tick, by name ([`Values`]): over the
+    /// parameters a save restored and, in a [`benchmark`](benchmark()), over
+    /// what the benchmark sets. A setting a game may ask for is then held as one
+    /// moved by hand is. None by default. A drawing the world cannot draw
+    /// (`chunks.drawing`, `chunks.remesh_every_frame`) is refused only after
+    /// the first tick, which tells what kind of world it is.
+    pub values: Values,
+    /// What the launcher opened, in words its own command line or address takes,
+    /// such as `--world terrain`: the line `start` of the text that the panel's
+    /// button `copy state` copies. Empty, the default, has no such line.
+    pub start: String,
 }
 
 impl Default for Config {
@@ -157,6 +178,8 @@ impl Default for Config {
             tick_rate: TickRate::DEFAULT,
             hot_reload: cfg!(debug_assertions),
             save: None,
+            values: Values::default(),
+            start: String::new(),
         }
     }
 }
@@ -215,6 +238,9 @@ pub enum RunError {
     /// it cannot be read or is not one the game can open, so the game did not
     /// start; or its last write, as the window closed, failed.
     Save(String),
+    /// A value of [`Config::values`] or [`Benchmark::values`] cannot be set,
+    /// and why, naming it.
+    Value(String),
 }
 
 impl fmt::Display for RunError {
@@ -242,6 +268,7 @@ impl fmt::Display for RunError {
                 "the benchmark was interrupted: its window was closed, hidden or resized"
             ),
             Self::Save(reason) => write!(f, "cannot use the save: {reason}"),
+            Self::Value(reason) => f.write_str(reason),
         }
     }
 }
@@ -259,7 +286,8 @@ impl Error for RunError {
             | Self::Fetch { .. }
             | Self::WindowSize { .. }
             | Self::Interrupted
-            | Self::Save(_) => None,
+            | Self::Save(_)
+            | Self::Value(_) => None,
         }
     }
 }
@@ -304,6 +332,17 @@ pub fn page_query(name: &str) -> Option<String> {
     hive_platform::window::page_query(name)
 }
 
+/// Tells the user that the program cannot go on: in the log and, in a page,
+/// over the canvas. The `run` functions do so with their own errors; this is for
+/// a launcher that refuses something before it calls one, such as a word of
+/// [`page_query`], since a page shows nothing of what `main` returns.
+pub fn show_fatal_error(message: &str) {
+    // A launcher may call this before any `run` function has set logging up,
+    // and the record would be dropped.
+    hive_platform::init_logging();
+    hive_platform::window::show_fatal_error(message);
+}
+
 /// Runs `game` in a window until it is closed.
 ///
 /// Logging is set up first (`hive_platform::init_logging`). The simulation
@@ -336,8 +375,11 @@ pub fn page_query(name: &str) -> Option<String> {
 /// # Errors
 ///
 /// [`RunError::Setup`] if the game's `init` fails, [`RunError::Texture`] if a
-/// texture it declared cannot be used, [`RunError::Sound`] if a sound cannot
-/// (both before any window opens),
+/// texture it declared cannot be used, [`RunError::Sound`] if a sound cannot,
+/// (these before any window opens), [`RunError::Value`] if one of
+/// [`Config::values`] cannot be set: before any window opens, except a drawing
+/// the world cannot draw, found after the first tick, once the window has shown
+/// a frame (on the web it is reported in the page, after this has returned),
 /// [`RunError::Window`] if the event loop or the window cannot be made,
 /// [`RunError::Render`] if the GPU cannot be set up or is lost (native only: on
 /// the web the failure is reported in the page, after this has returned),
@@ -420,20 +462,20 @@ fn launch<P: Program>(
         .map_err(|(name, error)| fatal(RunError::Texture { name, error }))?;
     let sounds = audio::decode(runner.sounds())
         .map_err(|(name, error)| fatal(RunError::Sound { name, error }))?;
-    let event_loop = EventLoop::<UserEvent>::with_user_event()
-        .build()
-        .map_err(|e| fatal(RunError::Window(Box::new(e))))?;
-    // The loop only wakes for events and for the redraws it asks for, so a
-    // sleeping window uses no CPU.
-    event_loop.set_control_flow(ControlFlow::Wait);
-
     let failure = Rc::new(RefCell::new(None));
-    let proxy = event_loop.create_proxy();
-    let send: SendEvent = Rc::new(move |event| {
-        // The loop having ended is the only way this fails, and then nobody is
-        // left to care.
-        let _ = proxy.send_event(event);
-    });
+    // Filled once the loop is made, which is after the app: the values are set
+    // on the app, and a wrong one must end the run before there is a loop.
+    let proxy = Rc::new(OnceCell::new());
+    let send: SendEvent = {
+        let proxy: Rc<OnceCell<EventLoopProxy<UserEvent>>> = Rc::clone(&proxy);
+        Rc::new(move |event| {
+            // The loop having ended is the only way this fails, and then nobody
+            // is left to care.
+            if let Some(proxy) = proxy.get() {
+                let _ = proxy.send_event(event);
+            }
+        })
+    };
     let mut app = app::App::new(
         runner,
         app::Assets { textures, sounds },
@@ -443,6 +485,7 @@ fn launch<P: Program>(
         config.tick_rate,
         config.hot_reload,
     );
+    app.opened_as(config.start);
     if let Some(saving) = saving {
         app.keep(saving);
     }
@@ -451,6 +494,17 @@ fn launch<P: Program>(
         Mode::Benchmark(run) => app.measure(run),
         Mode::Hosted(hosting) => app.host(hosting),
     }
+    // Last: over what the benchmark sets.
+    app.set_values(&config.values)
+        .map_err(|reason| fatal(RunError::Value(reason)))?;
+    let event_loop = EventLoop::<UserEvent>::with_user_event()
+        .build()
+        .map_err(|e| fatal(RunError::Window(Box::new(e))))?;
+    // The loop only wakes for events and for the redraws it asks for, so a
+    // sleeping window uses no CPU.
+    event_loop.set_control_flow(ControlFlow::Wait);
+    // Empty until here, so this cannot fail.
+    let _ = proxy.set(event_loop.create_proxy());
     run_event_loop(event_loop, app).map_err(|e| fatal(RunError::Window(Box::new(e))))?;
     // The binding ends the borrow before `failure` is dropped.
     let result = failure.borrow_mut().take();
@@ -467,6 +521,33 @@ fn fatal(error: RunError) -> RunError {
 mod tests {
     use super::*;
     use crate::{Frame, PresentInput, Setup, SoundDef, TextureDef, TickInput, World};
+
+    struct Quiet;
+
+    impl Game for Quiet {
+        fn init(&mut self, _: &mut Setup) -> Result<(), SetupError> {
+            Ok(())
+        }
+
+        fn tick(&mut self, _: &TickInput, _: &mut World) {}
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+    }
+
+    #[test]
+    fn run_stops_at_a_wrong_value_before_any_window() {
+        // As for a texture: no display is needed to get here.
+        let config = Config {
+            values: "render.vsync=off,render.vsinc=off".parse().unwrap(),
+            ..Config::default()
+        };
+        match run(Quiet, config) {
+            Err(RunError::Value(reason)) => {
+                assert!(reason.contains("render.vsinc"), "{reason}");
+            }
+            other => panic!("expected Value, got {other:?}"),
+        }
+    }
 
     #[test]
     fn a_game_has_no_save_unless_it_names_one() {

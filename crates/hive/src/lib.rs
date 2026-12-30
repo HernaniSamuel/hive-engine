@@ -117,15 +117,20 @@
 //!   of ticks and renders it to an [`Image`], with or without the panel, with
 //!   no window (desktop only). Both draw the world's chunks as `hive-mesh`'s
 //!   greedy mesh by default; the panel's `chunks` group switches live to the
-//!   face-culling mesh, the naive mesh or M3's instanced cubes
+//!   face-culling mesh and, in a world that can draw them (below), to the naive
+//!   mesh or M3's instanced cubes
 //!   ([`ChunkDrawing`]). A [`Screenshot`] states that choice too, as it does
 //!   the [`Wireframe`] of the renderer's debug view and the [`FrustumCulling`]
 //!   that leaves out the chunks outside the camera's view; a [`Benchmark`]
 //!   states the drawing and the culling. The panel's `physics` group outlines the boxes
 //!   [`World::move_box`] moved and the blocks that stopped them
-//!   ([`Screenshot::collision_boxes`] in a picture). A world of more than 8 chunks draws
-//!   the cubes and the naive mesh as greedy. So does a world that streams,
-//!   whose meshes are made by jobs a few frames after
+//!   ([`Screenshot::collision_boxes`] in a picture). A world of more than 8
+//!   chunks and one that streams cannot draw the cubes or the naive mesh: the
+//!   panel does not offer them there, a choice of them in a [`Screenshot`] or a
+//!   [`Benchmark`] is drawn as greedy, and naming one in their `values` or in
+//!   [`Config::values`] is an error after the first tick, as is remeshing every
+//!   frame in a streamed world, which has no such setting. A streamed world's
+//!   meshes are made by jobs a few frames after
 //!   streaming changes a chunk, nearest first; the chunks a write of the game's
 //!   put out of date are meshed in the next frame instead, at most 8 a frame,
 //!   and the ones beyond those by the jobs (ADR 0023). Both decode the game's
@@ -142,7 +147,8 @@
 //!   follows the build file beside it, which announces new builds (ADR 0037).
 //!   [`benchmark_served`] (web only) is `benchmark` for such a page: it fetches
 //!   the module, plays it measured and writes the report in the page;
-//!   [`page_query`] reads the words of the page's address that ask for it.
+//!   [`page_query`] reads the words of the page's address that ask for it, and
+//!   [`show_fatal_error`] tells the user what a launcher refuses of them.
 //!
 //! # What it deliberately does not do
 //!
@@ -196,8 +202,8 @@ mod world;
 pub use client::{
     Benchmark, BenchmarkReport, ChunkDrawing, Config, FrustumCulling, GameStatus, GpuAverage,
     Image, LongestTime, ModuleUpdate, RunError, SaveStatus, Screenshot, ScreenshotError, Served,
-    SlowFrame, TimeSpread, Wireframe, benchmark, benchmark_served, page_query, run, run_module,
-    run_served, screenshot,
+    SlowFrame, TimeSpread, Values, ValuesError, Wireframe, benchmark, benchmark_served, page_query,
+    run, run_module, run_served, screenshot, show_fatal_error,
 };
 pub use clock::FixedClock;
 pub use collector::InputCollector;

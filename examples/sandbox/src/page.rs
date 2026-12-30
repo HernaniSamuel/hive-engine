@@ -13,12 +13,23 @@
 //! every 2 s as `--benchmark blasts` does, `ticks=<n>`, the ticks flown after
 //! the hold, `workers=0`, which keeps every job on the page's thread, and
 //! `panel`, which shows the debug panel.
+//!
+//! `set=<values>`, with `benchmark` or without, is desktop's `--set`. It is read
+//! as the address has it, with nothing percent-decoded: a browser leaves the
+//! `%`, `:`, `,` and `=` of a query as typed, so `set=audio.volume=25%` arrives
+//! whole, and an address that encodes them is refused.
+//!
+//! `view=<x,y,z,yaw,pitch>` is desktop's `--view`, read the same way, and only
+//! without `benchmark`, whose flight moves the camera.
 
 use std::time::Duration;
 
 use hive::{
     Benchmark, ChunkDrawing, Config, FrustumCulling, Options, RunError, SaveName, Served, TickRate,
+    Values,
 };
+
+use crate::view;
 
 /// The module's file beside the page, as `build-module.mjs` writes it.
 const MODULE: &str = "sandbox_game.wasm";
@@ -51,6 +62,40 @@ struct Measured {
     benchmark: Benchmark,
 }
 
+/// What the address asked for.
+enum Asked {
+    /// To be measured (`benchmark`).
+    Measure(Box<Measured>),
+    /// To be played: the game these options ask for, as this says.
+    Play(Options, Config),
+}
+
+/// The run that the words of the address ask for, which `word` reads, with the
+/// values of `set` and, if played, from the `view`.
+///
+/// # Errors
+///
+/// The message for a `set` whose text is no list of values, or for a `view`
+/// that is none.
+fn asked(word: impl Fn(&str) -> Option<String>) -> Result<Asked, String> {
+    let values = match word("set") {
+        Some(text) => text
+            .parse::<Values>()
+            .map_err(|error| format!("set: {error}"))?,
+        None => Values::default(),
+    };
+    if let Some(mut measured) = measured(&word) {
+        measured.benchmark.values = values;
+        return Ok(Asked::Measure(Box::new(measured)));
+    }
+    let mut played = options();
+    if let Some(text) = word("view") {
+        view::check(&text).map_err(|message| format!("view: {message}"))?;
+        played = played.with("view", &text);
+    }
+    Ok(Asked::Play(played, config(values)))
+}
+
 /// The measured run that the words of the address ask for, which `word` reads;
 /// `None` without `benchmark`. A `ticks` that is not a whole number above zero
 /// is the default, and only `workers=0` turns the web workers off.
@@ -80,6 +125,7 @@ fn measured(word: impl Fn(&str) -> Option<String>) -> Option<Measured> {
         chunk_drawing: ChunkDrawing::default(),
         workers: word("workers").as_deref() != Some("0"),
         panel: word("panel").is_some(),
+        values: Values::default(),
     };
     Some(Measured { options, benchmark })
 }
@@ -92,12 +138,14 @@ fn options() -> Options {
 }
 
 /// The window, over the save `terrain` of the sandbox: the one desktop opens,
-/// and the one a page had when the game was linked into it.
-fn config() -> Config {
+/// and the one a page had when the game was linked into it, with `values` set.
+fn config(values: Values) -> Config {
     Config {
         title: "HIVE sandbox".to_owned(),
         tick_rate: TickRate::DEFAULT,
         save: Some(SaveName::new("sandbox", "terrain").expect("`terrain` can name a save")),
+        values,
+        start: "page, --world terrain".to_owned(),
         ..Config::default()
     }
 }
@@ -106,18 +154,23 @@ fn config() -> Config {
 ///
 /// # Errors
 ///
-/// Those of [`hive::run_served`] and [`hive::benchmark_served`]; later
-/// failures are shown in the page.
+/// A [`RunError::Value`] for a `set` that is no list of values or a `view` that
+/// is none, shown in the page; else those of [`hive::run_served`] and [`hive::benchmark_served`];
+/// later failures are shown in the page.
 pub(crate) fn run() -> Result<(), RunError> {
     let served = Served {
         module: MODULE.to_owned(),
         build: BUILD_FILE.to_owned(),
     };
-    match measured(hive::page_query) {
-        Some(Measured { options, benchmark }) => {
-            hive::benchmark_served(served, options, &benchmark)
+    let asked = asked(hive::page_query).map_err(|message| {
+        hive::show_fatal_error(&message);
+        RunError::Value(message)
+    })?;
+    match asked {
+        Asked::Measure(measured) => {
+            hive::benchmark_served(served, measured.options, &measured.benchmark)
         }
-        None => hive::run_served(served, options(), config()),
+        Asked::Play(options, config) => hive::run_served(served, options, config),
     }
 }
 
@@ -187,6 +240,91 @@ mod tests {
         assert!(measured(address(&[("panel", "")])).is_none());
     }
 
+    /// The values the address sets, in the run it asks for.
+    fn set(words: &[(&str, &str)]) -> Values {
+        match asked(address(words)).expect("the address is well formed") {
+            Asked::Measure(measured) => measured.benchmark.values,
+            Asked::Play(_, config) => config.values,
+        }
+    }
+
+    #[test]
+    fn set_is_read_with_and_without_benchmark() {
+        // A `%` as a browser leaves it.
+        let text = "sandbox:gravity=20,audio.volume=25%";
+        let values: Values = text.parse().unwrap();
+        assert_eq!(set(&[("set", text)]), values);
+        assert_eq!(set(&[("benchmark", ""), ("set", text)]), values);
+        assert_eq!(set(&[]), Values::default());
+        assert_eq!(set(&[("benchmark", "")]), Values::default());
+        // `set` alone plays, over the save of the window.
+        let played = asked(address(&[("set", text)])).unwrap();
+        assert!(matches!(
+            played,
+            Asked::Play(options_given, played)
+                if options_given == options() && played == config(values)
+        ));
+    }
+
+    #[test]
+    fn a_set_that_is_no_list_of_values_is_refused_and_named() {
+        for (text, want) in [
+            ("", "got \"\""),
+            ("render.textures", "got \"render.textures\""),
+            ("a=1,a=2", "\"a\" is given twice"),
+        ] {
+            for words in [&[("set", text)][..], &[("benchmark", ""), ("set", text)]] {
+                let Err(message) = asked(address(words)) else {
+                    panic!("{words:?} was taken");
+                };
+                assert!(
+                    message.starts_with("set: ") && message.contains(want),
+                    "{words:?}: {message}"
+                );
+            }
+        }
+    }
+
+    /// The game's options of the played run the address asks for.
+    fn played(words: &[(&str, &str)]) -> Options {
+        match asked(address(words)).expect("the address is well formed") {
+            Asked::Play(options, _) => options,
+            Asked::Measure(_) => panic!("{words:?} asks for a measured run"),
+        }
+    }
+
+    #[test]
+    fn view_is_read_only_without_benchmark() {
+        let text = "12.5,40,-3,1.57,-0.3";
+        assert_eq!(played(&[("view", text)]), options().with("view", text));
+        assert_eq!(played(&[]), options());
+        // A measured run flies: no view goes to it, and none is checked.
+        for view in [text, "nonsense"] {
+            let asked = asked(address(&[("benchmark", ""), ("view", view)]));
+            let Ok(Asked::Measure(measured)) = asked else {
+                panic!("{view:?} asks for no measured run");
+            };
+            assert_eq!(
+                measured.options,
+                measured_at(&[("benchmark", "")]).options,
+                "{view:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_view_that_is_none_is_refused_and_named() {
+        for text in ["", "1,2,3", "0,0,0,0,2"] {
+            let Err(message) = asked(address(&[("view", text)])) else {
+                panic!("{text:?} was taken");
+            };
+            assert!(
+                message.starts_with("view: ") && message.contains(&format!("{text:?}")),
+                "{message}"
+            );
+        }
+    }
+
     #[test]
     fn the_pages_benchmark_is_the_desktops_with_fewer_ticks() {
         let flight = Flight::embedded();
@@ -238,7 +376,14 @@ mod tests {
         let (rate, world, save) = parse_window([]).unwrap();
         assert_eq!(world, WorldKind::Terrain);
         assert_eq!(options(), sandbox_game::options(world, Opening::Window));
-        assert_eq!(config(), window(rate, save));
+        // All but what the copied text says was opened.
+        assert_eq!(
+            config(Values::default()),
+            Config {
+                start: "page, --world terrain".to_owned(),
+                ..window(rate, world, save)
+            }
+        );
     }
 
     /// Desktop has no page: the launcher builds the module there.

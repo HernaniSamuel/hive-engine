@@ -32,7 +32,7 @@ A crate is created by the milestone that first needs it, not before.
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | skeleton |
 | 2 Systems | `hive-audio` | mixing sounds placed around a listener, muffled behind blocks, with reverb from the surroundings | skeleton |
 | 2 Systems | `hive-persistence` | the versioned save format: edited chunks, parameters and the game's state as files, and back | skeleton |
-| 3 Presentation | `hive-platform` | window, events, sound output, microphone, time, logging, file access and watching, a page's fetch and reload, its address and report, the storage of saves, native/web differences | skeleton |
+| 3 Presentation | `hive-platform` | window, events, clipboard, sound output, microphone, time, logging, file access and watching, a page's fetch and reload, its address and report, the storage of saves, native/web differences | skeleton |
 | 3 Presentation | `hive-render` | wgpu device, surface, render graph, passes, materials | skeleton |
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
 | 5 Games | `examples/sandbox-game` | the test game, written against `hive-api` | skeleton |
@@ -150,10 +150,9 @@ Each is defined (in code, with docs) by the milestone listed.
    `SettingsVisitor`, which the debug panel implements, so no crate knows the
    UI. A visitor may write any value: a struct with a choice maps an index out
    of range to its default, and one with a number clamps it to the range and
-   takes one that is not finite as the default. `Settings::reset` writes the
-   default of each slider. The panel draws such a number as a slider, marked
-   `*` when it is held, and under a group that has one a button, `reset
-   sliders`, that resets the group. A struct knows nothing of games: `hive`
+   takes one that is not finite as the default. A struct does not reset
+   itself: whoever holds the values knows their defaults and puts them back
+   (`hive`, ADR 0047). A struct knows nothing of games: `hive`
    lays over its sliders what a game asked for and what the player holds (see
    "Simulation and presentation"), and the default it shows is then what the
    game asks for.
@@ -512,12 +511,57 @@ reads them from outside.
 
 The window and screenshots apply them (`client/tuning.rs`). `Tuning` takes the
 values from the world after the ticks of each frame and keeps those the player
-holds: one edited on the panel stays until the group's `reset sliders` or the
-end of the program, over a reload too. It lays both over the crates' settings
+holds: one edited on the panel stays until it is put back to not changed (its
+dot, its group's `reset` or `reset all`) or the end of the program, over a
+reload too. It lays both over the crates' settings
 structs, which know neither: `Tuning::over` gives a `Settings` whose sliders
 that have a `Setting` show the held value or the game's, and `Tuning::settle`
 writes them into the structs before the save and the sound read them, with the
 panel hidden too.
+
+**Changed values** (ADR 0047). `Tuning` is also the one place that knows which
+values differ from their default. Its creation visits a default of every
+settings struct, which gives the defaults of toggles, qualities, choices and
+budgets; a slider says its own (the game's, for one with a `Setting`), and a
+parameter's is as declared. `Tuning::read` gives each value's state (not
+changed, or what it is) and default, in the panel's order, from the structs
+as the panel is given them, so that a held value is changed even if equal to
+the game's. `Tuning::reset` puts back one value, a group or all of them: it
+writes to the structs themselves, lets go of what is held, and gives a
+parameter its default through `Runner::input_param`. The microphone is turned
+off by it and never on. `Tuning::write` writes one state into the value of a
+name the same way, and passes over a name that nothing has.
+
+**Undo and redo** (`client/edits.rs`). A run of the panel reads the states
+before it draws and again after, and what differs is an edit (name, before,
+after); a reset's edits are read by the window around it. An edit joins the
+last step only if that one is of the same value and still open: a step stays
+open while the primary button is down or the field it started in has the
+keyboard (the search field is none), so a drag or a typed number is one step
+and two clicks are two. A reset is one step. A new edit empties redo, 100
+steps are kept, and undo and redo write by name, so a parameter gone after a
+reload is passed over. The microphone is in no step. Values given at the start
+are none either. `DebugPanel` keeps the steps; the window takes from them.
+
+**Values by name** (ADR 0047). Every value has one name: a parameter its own, a
+field `<group>.<label>`, as the panel draws it, without a unit
+(`audio.muffled_cutoff`, `frame.frame_budget`); no crate declares it.
+`hive::Values` is the list `name=value,...` (`client/values.rs`, which also
+reads and writes each kind of value), held as texts since parameters are known
+only after `init`. `Config::values`, `Benchmark::values` and
+`Screenshot::values` are written by `Tuning::set` before the first tick, over
+what the benchmark or the screenshot states and what a save restored: into the
+structs themselves, a setting with a `Setting` held, and parameters through
+`Runner::input_param`. Every struct is searched, shown on the panel or not. A
+wrong name or value, or the microphone, ends the run (`RunError::Value`,
+`ScreenshotError::Value`) before any window; only a drawing the world cannot
+draw is found later, after the first tick. The sandbox takes the list from
+`--set` on desktop (the window, `--screenshot`, whose file then ends in
+`-changed`, and `--benchmark`) and from the word `set` of a page's address, read
+as written, with nothing percent-decoded. `--view <x,y,z,yaw,pitch>`, and the
+page's word `view` without `benchmark`, are the sandbox's own: its launcher
+refuses a wrong one and hands the text to the game as its option `view`
+(`examples/sandbox/src/view.rs`), so the engine knows nothing of it.
 
 With `collision boxes` on (the panel's `physics` settings group,
 `PhysicsSettings`, the app's like `chunks`; off by default, ADR 0026) the
@@ -713,16 +757,24 @@ the six face neighbours) the version of a neighbour's border that touches it
 changed, a neighbour appearing or disappearing with blocks there included (ADR
 0023). So one block rebuilds at most 4 chunks in the mesh modes, its own and,
 in a corner, three neighbours. In a world of more than
-`MAX_DEBUG_DRAWING_CHUNKS` (8) chunks it
-builds `cubes` and `naive` as `greedy` (`ChunkDrawing::in_large_world`), since
-those two draw every face and a large world would not fit in memory; the panel
-then says so under the group `chunks`, and the setting keeps the choice for a
-smaller world. A chunk built in another mode than before starts from an empty
-mesh, so that the old one's memory goes.
+`MAX_DEBUG_DRAWING_CHUNKS` (8) chunks, and
+in a streamed one, `cubes` and `naive` are not offered, since those two draw
+every face and a large world would not fit in memory, and a streamed one has no
+`remesh every frame`. The loop and a screenshot tell `ChunkSettings` each frame
+what the world can draw (`ChunkSettings::offer`, `WorldKind`): the panel lists
+only that, and a pick no longer offered is replaced for good, `cubes` and
+`naive` by `greedy` and the remeshing by off. A value of
+`Config::values`, `Benchmark::values` or `Screenshot::values` that the world
+does not offer is held against it after the first tick (`drawing::check_given`)
+and ends the run with `RunError::Value` or `ScreenshotError::Value`; `off` for
+the remeshing is accepted. A world that grows large later only replaces the
+pick. The cache still builds `cubes` and `naive` of a large world as `greedy`
+(`ChunkDrawing::in_large_world`), whoever hands it the settings. A chunk
+built in another mode than before starts from an empty mesh, so that the old
+one's memory goes.
 All of that is the *in place* way, on the frame's thread, for a world that does
 not stream. A streamed one (`client/chunks/streamed.rs`) is drawn as culling or
-greedy meshes, by the same rule, and `remesh every frame` does not apply to it
-(the panel says so). When the drawing changes, every chunk is listed again, as
+greedy meshes, by the same rule, and `remesh every frame` does not apply to it. When the drawing changes, every chunk is listed again, as
 after a changed look (ADR 0036), and drawn with its old mesh until the new one
 arrives; a chunk no longer surrounded keeps the old one until it is again. A job
 carries its drawing, and the result of another is dropped and its chunk looked
@@ -1001,21 +1053,32 @@ what they show on the panel they declare as plain data (parameters, ADR 0007).
 with `panel/metrics.rs`, `panel/settings.rs` and `panel/graph.rs`): a function
 of egui, plain data (the rows of the metrics with their histories, the map of
 a streamed world, the settings structs of the crates, the game's parameters and
-their values) and what the panel remembers (`PanelState`: the tab, the search,
-the chosen metric, what is frozen), shared by the window and by
+their values, the state of every value) and what the panel remembers
+(`PanelState`: the tab, the search, whether only the changed values are
+listed, the chosen metric, what is frozen), shared by the window and by
 `screenshot`. It draws two windows of a fixed width, the metrics at the left
-(330 points) and the settings at the right (320), each as tall as its content up
+(330 points) and the settings at the right (332), each as tall as its content up
 to the screen: what is on top stays (frames per second, tick, the button
 `freeze`, the large graph of the chosen metric, its three worst values and the
-line of the picked frame; the settings' search field and its `clear`) and the
+line of the picked frame; the settings' search field, its `clear` and the
+buttons `undo`, `redo`, `A`, `B`, `drop`, `changed` and `reset all`, in two
+rows, grey when they have nothing to do, the set in force selected) and the
 rest scrolls under it. The settings are the groups in their
 order, then `parameters` (the game's), then `save`, each a header that folds,
 open at the start. While the search has text, a field is drawn only if the text
 of its label or its group's name holds it, whatever the case (a budget's text is
 `frame budget`); the groups with such a field are open, under ids of their own,
 so that what was folded is folded again once the search is emptied; the lines
-under `chunks` and `save` show whenever their group does; and there is no
-`reset sliders`. A field that is not drawn is never written. Under 1000 points of width
+under `save` show whenever its group does. A field that is not drawn is never
+written. Every field has a gutter of 12 points at its left, where a changed one
+has a dot, a button that puts it back and whose tooltip says the default; a
+group's header has at its right the number of its changed values and `reset`,
+drawn over the header so that nothing moves. While `changed` is pressed only
+the changed fields are listed, and the one being dragged or typed into even as
+its value passes through the default, as a search lists its own, and while either
+filters the groups have no `reset`; `reset all` always means every value. A
+press does not write: `panel::show` returns an `Action`, which the window
+carries out after the run (a screenshot, with no input, gets none). Under 1000 points of width
 there is one window at the left with the two as tabs, the metrics open at the
 start. What failed and the state of the game's module are at the top of the left
 window, over the tabs, at most 160 points tall with a scroll of their own. The
@@ -1033,6 +1096,28 @@ the names, `frame` first and the rest by name: the metric of the group's own
 name is its head, the parts are indented under it by their last segment, and
 a group without one (`gpu`, `memory`) has a head without numbers. Times are in
 milliseconds.
+
+The values can be kept in two sets, A and B, to compare them
+(`client/edits.rs`). A is in force at the start and B is empty. A press on an
+empty set makes it a copy of the values in force; `drop` forgets the one not in
+force, which is then empty again. A change of set keeps the states of every
+value by name (but the microphone's, ADR 0047) and writes the other's, and each
+set has its own steps of undo. It keeps the metrics' first column (mean or last)
+of the live readings, frozen or not, if they were read more than a second (the
+window of `Metrics`) after the set came into force, and those it had otherwise;
+an idle row, whose numbers are older than the window, keeps none. While there is
+another set, the second column is its numbers under its name instead of `max`,
+`-` where it has none; a picked frame leaves it empty.
+
+The panel's `copy state` copies what it shows as text (`client/state_text.rs`, a
+function of plain data): the build, its size and scale, `Config::start` (what
+the launcher says it opened), the tick, the frame's camera as
+`x,y,z,yaw,pitch`, the changed values of the set in force and of the other one
+(with `render.chunk_borders` changed or not, so that no line is empty, ADR 0047),
+as `--set` reads them, and a line per metric ever read, with the frozen or picked
+numbers the panel shows. The app gives the text to `hive-platform`'s
+`Clipboard`; the button then says for two seconds `copied`, or `in the log`,
+where the text of a refused copy goes.
 
 Each row has a small graph of the metric's last 240 frames (`HISTORY`), 60 bars
 of a point each, the largest of 4 frames grouped by the frame's number; a click
@@ -1142,7 +1227,8 @@ A page is measured with `hive::benchmark_served(served, options, &Benchmark)`
 as above. It returns at once; when the run ends the report goes to the log and
 to a `<pre id="hive-report">`, and failures are shown in the page. A launcher
 reads what to measure from the address with `hive::page_query(name)` (`None` on
-desktop). The sandbox's page does it for `?benchmark` (with `blasts`, `heavy`,
+desktop), and shows what it refuses of it with `hive::show_fatal_error(message)`.
+The sandbox's page does it for `?benchmark` (with `blasts`, `heavy`,
 `panel`, `ticks=<n>` and `workers=0`), and `scripts/web-benchmark.mjs` serves
 the built page, opens it in a Chromium browser without a window and prints the report. It is no gate: it
 needs a GPU, a browser and Node 22.
@@ -1237,7 +1323,8 @@ run their tests under Miri.
 - `crates/hive/src/client/saving.rs`: the window's save, from opening it to
   the last write; when it is written, and what the panel says of it.
 - `crates/hive/src/client/tuning.rs`: how what a game asks of the engine's
-  settings, and what the player holds, reach the crates' settings structs.
+  settings, and what the player holds, reach the crates' settings structs, and
+  how a value given by name does; `values.rs` beside it is the text of values.
 - The debug panel (`crates/hive/src/client/panel.rs`, run by `debug.rs`): what
   the window and `hive::screenshot` show of `hive_diagnostics::Metrics`, the
   crates' settings and the game's parameters. The rows of the metrics and their
@@ -1344,6 +1431,8 @@ run their tests under Miri.
   the player is and how it looks, the body, the hue, the pause, the
   interpolation, the chosen block and whether the shapes or the rooms were
   written).
+  With the option `view` the camera starts there, flying, after the opening and
+  again on tick 0, over what a save restored.
   `flight.rs` plays, records and reads camera flights;
   the one in `assets/flights/default.flight` is what F plays and `--benchmark`
   flies, the engine's frame-time benchmark, and `--benchmark vertical` flies

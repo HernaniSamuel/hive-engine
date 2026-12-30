@@ -8,8 +8,10 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::Write as _;
 
-use hive::math::{Vec2, Vec3};
-use hive::{BlockId, Module, ModuleGame, Runner, TickRate, WorldPos};
+use hive::math::{EulerRot, Quat, Vec2, Vec3};
+use hive::{
+    BlockId, Button, Camera, Frame, Module, ModuleGame, PresentInput, Runner, TickRate, WorldPos,
+};
 use sandbox_game::{Opening, WorldKind, create, options};
 
 use super::Scene;
@@ -104,6 +106,90 @@ fn the_game_hosted_plays_as_the_game_linked() {
         .fold(0.0, f32::max);
     assert!(farthest > 5.0, "walked {farthest} m from {start}");
     assert!(highest > start.y + 0.8, "from {start} up to {highest}");
+}
+
+/// The camera `present` builds, at the latest tick.
+fn camera_of(runner: &Runner<ModuleGame>) -> Camera {
+    let mut frame = Frame::default();
+    let input = PresentInput {
+        alpha: 1.0,
+        ..PresentInput::default()
+    };
+    runner.simulation().present(&input, &mut frame);
+    frame.camera
+}
+
+/// The camera is where `text` says, bit for bit, and looks as it says.
+#[track_caller]
+fn assert_views(camera: Camera, text: &str) {
+    let numbers: Vec<f32> = text.split(',').map(|n| n.parse().unwrap()).collect();
+    let want = [numbers[0], numbers[1], numbers[2]].map(f32::to_bits);
+    assert_eq!(camera.position.to_array().map(f32::to_bits), want);
+    let asked = Quat::from_euler(EulerRot::YXZ, numbers[3], numbers[4], 0.0);
+    // `q` and `-q` are one rotation.
+    assert!(
+        camera.rotation.abs_diff_eq(asked, 1e-5) || camera.rotation.abs_diff_eq(-asked, 1e-5),
+        "{:?}, asked {text}",
+        camera.rotation
+    );
+}
+
+/// The option `view` crosses to the module: in every world and opening that
+/// takes it, and over what a save restored, the hosted camera starts there; a
+/// reload after moving away leaves it where it went.
+#[test]
+fn a_hosted_game_starts_from_the_view_given() {
+    const VIEW: &str = "12.5,40.3,-3.7,-2.5,-0.3";
+    let module = built_module();
+    let open = |world, opening, files| {
+        let asked = options(world, opening).with("view", VIEW);
+        let game = ModuleGame::new(&module, asked).unwrap();
+        Runner::open(game, TickRate::DEFAULT, files).unwrap()
+    };
+    for world in [WorldKind::Terrain, WorldKind::Shapes, WorldKind::Rooms] {
+        for opening in [
+            Opening::View,
+            Opening::Window,
+            Opening::Mountains,
+            Opening::Collision,
+            Opening::Blast,
+        ] {
+            let mut runner = open(world, opening, Vec::new());
+            assert_views(camera_of(&runner), VIEW);
+            runner.step();
+            assert_views(camera_of(&runner), VIEW);
+        }
+
+        // A save made at the world's own start.
+        let plain = ModuleGame::new(&module, options(world, Opening::Window)).unwrap();
+        let mut plain = Runner::new(plain, TickRate::DEFAULT).unwrap();
+        plain.step();
+        let files = plain
+            .save()
+            .into_iter()
+            .map(|file| {
+                let bytes = file.parts.iter().flat_map(|part| part.to_vec()).collect();
+                (file.name, bytes)
+            })
+            .collect();
+        let mut runner = open(world, Opening::Window, files);
+        runner.step();
+        assert_views(camera_of(&runner), VIEW);
+    }
+
+    let mut runner = open(WorldKind::Shapes, Opening::View, Vec::new());
+    runner.step();
+    runner.input_button(Button::W, true, false);
+    for _ in 0..10 {
+        runner.step();
+    }
+    runner.input_button(Button::W, false, false);
+    runner.step();
+    let away = camera_of(&runner).position;
+    runner.reload(&module).unwrap();
+    assert_eq!(camera_of(&runner).position, away);
+    runner.step();
+    assert_eq!(camera_of(&runner).position, away);
 }
 
 /// Runs `export` of the example `play_module` in Node over the module's file.
