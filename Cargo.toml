@@ -11,6 +11,8 @@ rust-version = "1.95"
 # in with `name.workspace = true`. Adding one is a decision that needs the
 # owner's approval.
 [workspace.dependencies]
+# The clipboard on desktop, text only: no default feature (images).
+arboard = { version = "3.7.0", default-features = false }
 bytemuck = { version = "1.25.2", features = ["derive"] }
 cargo_metadata = "0.23.1"
 console_error_panic_hook = "0.1.7"
@@ -40,6 +42,8 @@ web-sys = { version = "0.3.107", features = [
     "AudioWorkletNode", "BaseAudioContext", "Blob", "BlobPropertyBag", "MediaDevices",
     "MediaStream", "MediaStreamAudioSourceNode", "MediaStreamConstraints", "MediaStreamTrack",
     "MediaTrackConstraints", "MessageEvent", "MessagePort", "Navigator", "Url", "Worklet",
+    # Copying the debug panel's text on the web.
+    "Clipboard",
     # Saves on the web (ADR 0032): IndexedDB, and the wait for the Web Lock.
     "AbortSignal", "DomException", "IdbDatabase", "IdbFactory", "IdbObjectStore",
     "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "IdbTransactionMode",

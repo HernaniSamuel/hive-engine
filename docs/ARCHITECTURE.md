@@ -32,7 +32,7 @@ A crate is created by the milestone that first needs it, not before.
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | skeleton |
 | 2 Systems | `hive-audio` | mixing sounds placed around a listener, muffled behind blocks, with reverb from the surroundings | skeleton |
 | 2 Systems | `hive-persistence` | the versioned save format: edited chunks, parameters and the game's state as files, and back | skeleton |
-| 3 Presentation | `hive-platform` | window, events, sound output, microphone, time, logging, file access and watching, a page's fetch and reload, its address and report, the storage of saves, native/web differences | skeleton |
+| 3 Presentation | `hive-platform` | window, events, clipboard, sound output, microphone, time, logging, file access and watching, a page's fetch and reload, its address and report, the storage of saves, native/web differences | skeleton |
 | 3 Presentation | `hive-render` | wgpu device, surface, render graph, passes, materials | skeleton |
 | 4 Facade | `hive` | app loop, Game API, input actions, wiring; hosts game modules from M12 | skeleton |
 | 5 Games | `examples/sandbox-game` | the test game, written against `hive-api` | skeleton |

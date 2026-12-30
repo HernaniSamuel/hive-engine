@@ -461,11 +461,37 @@ Dependencies:
     nothing when pressed; only `drop` is ever grey.
 
 ## 8. feat(platform): copy text to the clipboard
-- Status: todo
+- Status: done
 - Changes: `clipboard.rs`, `Cargo.toml` of the workspace and of the crate; ARCHITECTURE.md (crate
   map).
 - Tests: none of the real clipboard, which is the user's and which a machine without a screen lacks:
   the step says how it was checked by hand, on desktop and in a page, secure and not.
+- Decisions:
+  - `Clipboard` is a `Default` struct that touches nothing until the first
+    `copy`, so holding one costs a run without a copy, and a test, nothing.
+    `arboard`'s object is made then and kept; a failure to make it is not, so
+    the next copy tries again.
+  - `poll` gives an answer once. A new `copy` forgets the answer of the one
+    before: on the web each takes a new slot, so a late promise of an older
+    copy goes nowhere.
+  - The web calls `writeText` inside `copy`, not inside the task that awaits
+    it, since a browser looks for the user's press at the call. A missing
+    `navigator.clipboard` is an `undefined` value behind `web-sys`'s getter,
+    so no `js-sys` is needed in the feature `window`. A refusal's message is
+    the `DOMException`'s name and message.
+  - A failure is returned, not logged: the caller logs it with the text
+    (step 9).
+  - Checked by hand, since the owner's clipboard held an image that could not
+    be put back: in a Windows window station of the check's own, whose
+    clipboard is apart (the owner's sequence number did not change), with a
+    scratch program outside the repository. Native: two copies, each `Ok`
+    once and read back equal, non-ASCII and a line break included. A page in
+    Brave on `127.0.0.1`: `Ok` after a click, nothing before the promise; the
+    text then in the station's Windows clipboard (windowed browser; headless
+    keeps one of its own), with `\r\n` for the line break; with the
+    permission denied, `NotAllowedError`; on a plain HTTP address that is not
+    the machine's, the message of a page that is not secure, at once. Not
+    checked: Firefox, Linux, macOS, and the owner's desktop session.
 
 ## 9. feat(hive): copy the state of the panel as text
 - Status: todo
