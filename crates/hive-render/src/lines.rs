@@ -412,6 +412,7 @@ mod tests {
                 &Scene {
                     clear: clear_color(),
                     light: crate::SceneLight::default(),
+                    sky: None,
                     camera: origin_camera(),
                     cubes,
                     chunks,
@@ -668,6 +669,7 @@ mod tests {
                 &Scene {
                     clear: [0.1, 0.1, 0.12].map(srgb_to_linear),
                     light: crate::SceneLight::default(),
+                    sky: None,
                     camera: looking_at(Vec3::new(14.0, 11.0, 16.0), Vec3::new(4.0, 4.0, 4.0)),
                     cubes: &[],
                     chunks: &[SceneChunk {
@@ -716,6 +718,7 @@ mod tests {
         Scene {
             clear: clear_color(),
             light: crate::SceneLight::default(),
+            sky: None,
             camera: corner_view().1,
             cubes,
             chunks: &[],
@@ -776,6 +779,7 @@ mod tests {
             .collect();
         let scene = Scene {
             light: crate::SceneLight::default(),
+            sky: None,
             camera: origin_camera(),
             ..box_scene(&[], &boxes)
         };
@@ -891,6 +895,7 @@ mod tests {
                 // Texel (3.5, 1.5) of the face's 8x8: the upper brick spans
                 // columns 0 to 6 and rows 0 to 2.
                 light: crate::SceneLight::default(),
+                sky: None,
                 camera: looking_at(
                     Vec3::new(1.1, 1.0, 2.0),
                     Vec3::new(3.5 / 8.0 - 0.5, 0.5 - 1.5 / 8.0, 0.5),

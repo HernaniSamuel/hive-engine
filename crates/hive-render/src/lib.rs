@@ -4,7 +4,8 @@
 //! This crate implements the "Presentation" layer of `docs/ARCHITECTURE.md`
 //! and, from phase 3, its contract 3 (the render graph). Until the graph exists
 //! its pass list is two passes: the scene (clear the target, then draw lit
-//! cubes and chunk meshes with a depth buffer, then the x-ray edges when asked,
+//! cubes and chunk meshes with a depth buffer, the sky behind them when the
+//! scene has one, then the x-ray edges when asked,
 //! then the outlines of boxes, the chunks' borders and the crosshair), then the
 //! debug UI over it (ADR 0006). It reports
 //! its timings as metrics (contract 5) and takes its quality settings as a
@@ -55,7 +56,7 @@
 //!   [`Offscreen::apply_settings`] takes the same struct (`vsync` means
 //!   nothing there).
 //! - The scene: a [`Scene`] is a clear color, a [`SceneCamera`], a
-//!   [`SceneLight`], a slice of
+//!   [`SceneLight`], an optional [`SceneSky`], a slice of
 //!   [`CubeInstance`]s uploaded every frame, a slice of [`SceneChunk`]s, a
 //!   slice of [`SceneBox`]es and an optional crosshair color, in world space (right-handed, +Y up, a camera with the
 //!   identity rotation looks along −Z; ADR 0010). [`view_projection`] is the
@@ -84,6 +85,15 @@
 //!   middle of the target with a 1 px dark edge, its size from the target's
 //!   height in whole pixels (`crosshair.wgsl`), over everything in the scene
 //!   and under the debug UI.
+//! - The sky ([`Scene::sky`], `sky.rs`, `sky.wgsl`): one triangle over the
+//!   whole target at depth 0, drawn after the fill of the cubes and the meshes
+//!   where the depth is still the cleared one, so that it costs only the pixels
+//!   no block covers, and everything drawn after it stays over it. It is a
+//!   gradient from the horizon's color (also everywhere below) to the zenith's,
+//!   and one body: a sun (a disc and a glow) or a black hole (a dark disc and a
+//!   bright ring), or a mix of the two, which can bend the sky around it as a
+//!   point mass does. [`SceneSky::amount`] mixes it over the clear color. The
+//!   clouds of [`SceneClouds`] are not painted yet.
 //! - Timings: `render` adds [`RENDER_ACQUIRE`], [`RENDER_SCENE`],
 //!   [`RENDER_UI`] and [`RENDER_SUBMIT`] to the `Metrics` it is given, in the
 //!   frame the caller has open, and sets the gauges [`RENDER_CHUNK_UPLOADS`],
@@ -110,7 +120,7 @@
 //!   targets encode the frame through one private function, so they cannot
 //!   draw differently.
 //! - Shader reload: [`Renderer::reload_shader`] and
-//!   [`Offscreen::reload_shader`] replace the `cube`, `mesh`, `lines`,
+//!   [`Offscreen::reload_shader`] replace the `cube`, `mesh`, `lines`, `sky`,
 //!   `crosshair` or `ui` shader with a new source while running (hot reload). The new source is
 //!   built inside a validation error scope and swapped in only if it made no
 //!   error, so a bad edit returns a [`ShaderError`] and the old shader keeps
@@ -138,8 +148,8 @@
 //!   second pass's), about 1 to 2 px wide, and rely on every drawn face being a
 //!   quad (a [`ChunkMesh`](hive_mesh::ChunkMesh)'s or a cube's): geometry that
 //!   is not quads, such as block models, needs another way to find its edges.
-//! - It draws no shadows, specular light, more than one light, sky or
-//!   anti-aliasing. It culls no loose cube, box or line, and no chunk hidden
+//! - It draws no shadows, specular light, more than one light, scattering in
+//!   the air, fog, stars or anti-aliasing. It culls no loose cube, box or line, and no chunk hidden
 //!   behind others (occlusion culling): only chunks outside the view are left
 //!   out. Its textures are the
 //!   block faces' color only: no transparency, normal or roughness maps,
@@ -199,6 +209,9 @@ mod settings;
 #[cfg(test)]
 mod shader_validation;
 mod shaders;
+mod sky;
+#[cfg(test)]
+mod sky_tests;
 mod surface;
 #[cfg(test)]
 mod test_support;
@@ -215,8 +228,8 @@ pub use metrics::{
 pub use offscreen::Offscreen;
 pub use renderer::{Presented, RenderError, Renderer};
 pub use scene::{
-    ChunkGeometry, CubeInstance, FOV_Y_FALLBACK, FOV_Y_RANGE, Scene, SceneBox, SceneCamera,
-    SceneChunk, SceneLight, view_projection,
+    ChunkGeometry, CubeInstance, FOV_Y_FALLBACK, FOV_Y_RANGE, Scene, SceneBody, SceneBox,
+    SceneCamera, SceneChunk, SceneClouds, SceneLight, SceneSky, view_projection,
 };
 pub use settings::{FrustumCulling, RenderSettings, Wireframe};
 pub use shaders::{SHADER_FILES, ShaderError, ShaderFile};

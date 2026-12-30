@@ -25,6 +25,9 @@ pub(crate) const MESH_SOURCE: &str = include_str!("mesh.wgsl");
 /// binary.
 pub(crate) const LINES_SOURCE: &str = include_str!("lines.wgsl");
 
+/// The sky's shader as it was built into the binary.
+pub(crate) const SKY_SOURCE: &str = include_str!("sky.wgsl");
+
 /// The crosshair's shader as it was built into the binary.
 pub(crate) const CROSSHAIR_SOURCE: &str = include_str!("crosshair.wgsl");
 
@@ -71,6 +74,10 @@ pub const SHADER_FILES: &[ShaderFile] = &[
     ShaderFile {
         name: "lines",
         path: source_path!("/src/lines.wgsl"),
+    },
+    ShaderFile {
+        name: "sky",
+        path: source_path!("/src/sky.wgsl"),
     },
     ShaderFile {
         name: "crosshair",
@@ -165,8 +172,8 @@ pub(crate) async fn checked<T>(
 /// For `cube` and `mesh`, builds the module and its three pipelines (the fill,
 /// the one with edges and the x-ray one) inside one error scope and swaps them
 /// together; for `lines`, the module and its two pipelines (the chunk borders'
-/// and the boxes'), swapped together; for `crosshair`, the module and the
-/// pipeline with it; for `ui`, the
+/// and the boxes'), swapped together; for `sky` and `crosshair`, the module and
+/// the pipeline with it; for `ui`, the
 /// module and the pipeline for `ui_format`, the format its pass draws in. `ui`
 /// is checked for that format only: a source that lacks the entry point another
 /// format would need still passes. That cannot happen while `ui_format` is
@@ -185,6 +192,7 @@ pub(crate) async fn reload(
         cubes,
         meshes,
         lines,
+        sky,
         crosshair,
         ui,
         ..
@@ -204,6 +212,11 @@ pub(crate) async fn reload(
             let (_, pipelines) =
                 checked(&gpu.device, || lines.build_pipelines(&gpu.device, source)).await?;
             lines.set_pipelines(pipelines);
+        }
+        "sky" => {
+            let (_, pipeline) =
+                checked(&gpu.device, || sky.build_pipeline(&gpu.device, source)).await?;
+            sky.set_pipeline(pipeline);
         }
         "crosshair" => {
             let (_, pipeline) = checked(&gpu.device, || {
@@ -283,6 +296,7 @@ mod tests {
         Scene {
             clear: clear_color(),
             light: crate::SceneLight::default(),
+            sky: None,
             camera: origin_camera(),
             cubes,
             chunks: &[],
@@ -329,6 +343,7 @@ mod tests {
                 &Scene {
                     clear: clear_color(),
                     light: crate::SceneLight::default(),
+                    sky: None,
                     camera: origin_camera(),
                     cubes: &[],
                     chunks: &chunks,
@@ -398,6 +413,7 @@ mod tests {
             ("cube", CUBE_SOURCE),
             ("mesh", MESH_SOURCE),
             ("lines", LINES_SOURCE),
+            ("sky", SKY_SOURCE),
             ("crosshair", CROSSHAIR_SOURCE),
             ("ui", UI_SOURCE),
         ] {
@@ -697,9 +713,9 @@ mod tests {
     #[test]
     fn an_unknown_name_is_an_error() {
         let mut target = offscreen(WIDTH, HEIGHT);
-        let error = block_reload(&mut target, "sky", CUBE_SOURCE).expect_err("no such shader");
-        assert_eq!(error, ShaderError::Unknown("sky".to_owned()));
-        assert!(error.to_string().contains("sky"));
+        let error = block_reload(&mut target, "fog", CUBE_SOURCE).expect_err("no such shader");
+        assert_eq!(error, ShaderError::Unknown("fog".to_owned()));
+        assert!(error.to_string().contains("fog"));
     }
 
     #[test]

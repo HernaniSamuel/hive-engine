@@ -43,6 +43,8 @@ pub(super) fn scene_of<'a>(
         },
         // The fixed sun: a game cannot move the light yet.
         light: SceneLight::default(),
+        // No game can ask for a sky yet.
+        sky: None,
         cubes: instances,
         chunks,
         boxes,

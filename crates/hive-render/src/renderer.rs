@@ -19,6 +19,7 @@ use crate::metrics::{RENDER_ACQUIRE, RENDER_SUBMIT, RENDER_UI};
 use crate::scene::Scene;
 use crate::settings::{RenderSettings, present_mode};
 use crate::shaders::{ShaderError, reload};
+use crate::sky::SkyPainter;
 use crate::surface::{
     SurfaceAction, SurfaceStatus, clamp_size, surface_action, surface_formats, surface_view_formats,
 };
@@ -119,6 +120,7 @@ pub struct Renderer {
     meshes: MeshPainter,
     lines: LinePainter,
     crosshair: CrosshairPainter,
+    sky: SkyPainter,
     textures: BlockTextureGroup,
     /// Chooses the chunks each frame draws.
     culler: Culler,
@@ -207,6 +209,7 @@ impl Renderer {
             RenderSettings::default().chunk_borders,
         );
         let crosshair = CrosshairPainter::new(&gpu.device, view_format);
+        let sky = SkyPainter::new(&gpu.device, view_format);
         let mut renderer = Self {
             surface,
             create_surface,
@@ -215,6 +218,7 @@ impl Renderer {
             meshes,
             lines,
             crosshair,
+            sky,
             textures,
             culler: Culler::default(),
             depth: None,
@@ -313,7 +317,7 @@ impl Renderer {
     }
 
     /// Replaces the shader called `name` (`cube`, `mesh`, `lines`,
-    /// `crosshair` or `ui`, see
+    /// `sky`, `crosshair` or `ui`, see
     /// [`SHADER_FILES`](crate::SHADER_FILES)) with `source`, WGSL text, for
     /// the frames after this call. The new source is built inside a
     /// validation error scope and swapped in only if that made no error; the
@@ -335,6 +339,7 @@ impl Renderer {
                 meshes: &mut self.meshes,
                 lines: &mut self.lines,
                 crosshair: &mut self.crosshair,
+                sky: &mut self.sky,
                 textures: &self.textures,
                 culler: &mut self.culler,
                 ui: &mut self.painter,
@@ -512,6 +517,7 @@ impl Renderer {
                 meshes: &mut self.meshes,
                 lines: &mut self.lines,
                 crosshair: &mut self.crosshair,
+                sky: &mut self.sky,
                 textures: &self.textures,
                 culler: &mut self.culler,
                 ui: &mut self.painter,

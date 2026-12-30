@@ -281,6 +281,7 @@ impl Block {
             &Scene {
                 clear: [0.1, 0.1, 0.12].map(srgb_to_linear),
                 light,
+                sky: None,
                 camera,
                 cubes,
                 chunks,

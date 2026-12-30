@@ -212,7 +212,7 @@ records it asks for nothing. The scene `sky` is the terrain from (0, 140, 200), 
     changed.
 
 ## 2. feat(render): paint a sky with a sun or a black hole
-- Status: todo
+- Status: done
 - Changes: `hive-render` (`sky.rs`, `sky.wgsl`, `scene.rs`, `frame.rs`, `shaders.rs`, `renderer.rs`,
   `offscreen.rs`, `lib.rs`), `hive` (`client/scene.rs` gives `None`), ARCHITECTURE.md (the passes, the
   list of shaders). All parts of the shader but 4.
@@ -223,6 +223,43 @@ records it asks for nothing. The scene `sky` is the terrain from (0, 140, 200), 
   no body; the pixels at the body's middle and opposite it, and a sky with radius 0 and bend 4, are
   finite and near their neighbours; each bad value gives what its docs say; a broken camera gives a
   picture; a reload of `sky` swaps or is refused.
+- Decisions:
+  - `SceneClouds` and every field of `SceneSky` exist and are sanitised now,
+    though the clouds are painted in step 3, so that `Scene` changes once.
+  - `SceneSky::sanitised` returns `Option<Self>`, and an `amount` that clamps
+    to 0 gives `None`: nothing is drawn, so "the same bytes" holds exactly. A
+    shader mixing 0 of the sky over the clear color could differ by rounding
+    from the clear of the pass.
+  - The ranges the renderer clamps to are those of the plan's table of
+    settings; colors (linear) and `brightness` to 0..=1, the radius to 0 to 30
+    degrees; `drift` is only required to be finite.
+  - A clear color channel that is not finite is 0 in the sky's uniform, so that
+    it does not turn a sky that covers it into NaN.
+  - `scene::sanitised_camera` is the one shared function; `view_projection`
+    calls it. The aspect comes from the target's size and needs no check.
+  - The direction of a body and of the light share `scene::unit_or_up`.
+  - The uniform is 8 `vec4` (128 bytes), its scalars in the `w` of the vectors
+    (`sky.wgsl` says which), visible to the fragment stage only.
+  - The angle from the body is `atan2(|d x b|, d . b)`, not `acos`, which loses
+    its precision near 0, where the disc's middle is.
+  - A pixel's angle, for the disc's soft edge, is the size at distance 1 times
+    the cosine of the angle from the camera's axis.
+  - The sun's glow is added only outside the disc's coverage (`1 - disc`), and
+    the fade is a `smoothstep`; the bend's `d` stays both under 1e-4 rad from
+    the body and where the fade is 0, so that the point opposite never needs
+    the plane's direction.
+  - The sky's triangle is not counted in `render.triangles`, which is about the
+    blocks' geometry.
+  - The tests are in `sky_tests.rs`, a module of their own like
+    `seam_tests.rs`. Added to the plan's: the mix at amount 0.5, the ring and
+    the glow, and the bend compared row by row with the lens equation. "Past
+    the glow" is 0.3 rad from a body of 1 degree, where the glow is under what
+    an `f32` of the sky's colors holds, so the bytes are equal exactly.
+  - The test of an unknown shader name used `sky`; it uses `fog`.
+  - From the review: the disc test runs on a square and on a 256x144 target,
+    with cameras of 40, 70 and 100 degrees, the body's place and radius growing
+    with the view, so that the sky's axes are tied to the aspect and the field
+    of view. It fails with the aspect dropped or inverted, or `fov_y` ignored.
 
 ## 3. feat(render): draw clouds in the sky
 - Status: todo

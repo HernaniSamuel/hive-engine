@@ -674,8 +674,8 @@ it is given (a broken rotation is the identity, a non-finite position the
 origin, the field of view clamped to 1–179 degrees), so a bad camera gives a
 plausible picture rather than a blank frame. The app turns the `Frame` into a
 `hive_render::Scene` (a `SceneCamera`, a slice of `CubeInstance`, the clear
-color, the target's box and the crosshair), reusing one `Vec<CubeInstance>`
-between frames; the sandbox's
+color, the light, no sky yet, the target's box and the crosshair), reusing one
+`Vec<CubeInstance>` between frames; the sandbox's
 screenshot does the same.
 
 **The frame's passes** (`hive-render`, a fixed list until the render graph of
@@ -703,7 +703,8 @@ distance, and not at all behind the camera. Merged faces meet in T-junctions,
 where rounding would otherwise leave single pixels of sky between them; a GPU
 test counts those holes in the greedy mesh against the culling one, near the
 origin and 9984 blocks from it. The meshes keep their whole-number positions.
-`lines.wgsl` reads only the matrix. After the loose cubes the scene pass draws the
+`lines.wgsl` reads only the matrix. Once the fill of the cubes and the meshes is
+done comes the sky (below). After the loose cubes the scene pass draws the
 scene's *chunks* (`SceneChunk`: an origin, a size, a version and a
 `ChunkGeometry`, which is either a list of cubes or a `ChunkMesh`). Cubes go
 through the same pipeline: the renderer keeps one instance buffer per origin,
@@ -910,12 +911,34 @@ dark edge, over everything in the scene and under the debug UI. A pure function
 thicknesses and `round(h / 54)`, each 1 px larger where its parity differs from
 that of the side it is centred on), drawn by `crosshair.wgsl`. The *ui* pass
 follows (below). Both `Renderer` and `Offscreen` encode them through one
-function and build the cube, mesh, line and crosshair pipelines through one
+function and build the cube, mesh, sky, line and crosshair pipelines through one
 constructor each, so they cannot draw differently;
 `Offscreen::apply_settings` takes the same `RenderSettings` (only
 `chunk_borders`, `wireframe` and `textures` mean anything there). The scene
 pass's CPU time (uploading the camera, the cubes, the meshes and the changed
 chunks, encoding) is the metric `render.scene`.
+
+**The sky** (`sky.rs`, `sky.wgsl`; ADR 0048). `Scene::sky` is an
+`Option<SceneSky>`, plain data, so that each view can have its own: an `amount`
+of 0 to 1 over the clear color, the colors of the horizon and the zenith
+(linear), a `SceneClouds` (carried, not painted yet) and a `SceneBody` (the
+direction towards it, its radius as an angle, its color, `hole` from a sun at 0
+to a black hole at 1, and `bend`). With `None`, or an amount of 0, nothing is
+drawn. A sky with a number that is not finite is `None`, the others are clamped
+and the direction normalized (straight up if shorter than 1e-3). It is part of
+the scene pass, not a pass of its own, which would have to keep the depth buffer
+between passes: one triangle over the whole target at depth 0 (infinity), tested
+`GreaterEqual` and writing no depth, drawn right after the fill of the cubes and
+the meshes, so that it costs only the pixels no block covers and the x-ray
+edges, the boxes, the chunks' borders and the crosshair stay over it. Its
+uniform (128 bytes, its own) holds the camera's axes, scaled by the field of
+view and the aspect (the camera sanitised by the function `view_projection`
+uses), the size of a pixel at distance 1 and the sky. For each pixel's direction
+the shader bends it around the body as a point mass would (the angle from the
+body `t` becomes `t - (bend * radius)² / t`, fading out before the opposite
+point), takes the gradient there from the horizon's color (also everywhere
+below) to the zenith's, and draws the sun (a disc with an edge one pixel soft
+and a glow) or the hole (a black disc and a bright ring) where the body is seen.
 
 **GPU times** (ADR 0041; `gpu_timer.rs`). The device is asked for
 `TIMESTAMP_QUERY` where the adapter offers it, the only optional feature, and
@@ -1241,7 +1264,7 @@ needs a GPU, a browser and Node 22.
 **Hot reload** (desktop, debug builds by default). The engine's shaders are
 embedded in the binary with `include_str!`, so a build needs no file at run time
 and the web has the same sources. `hive_render::SHADER_FILES` also lists each
-shader's name (`cube`, `mesh`, `lines`, `crosshair`, `ui`) and, in a build with
+shader's name (`cube`, `mesh`, `lines`, `sky`, `crosshair`, `ui`) and, in a build with
 `debug_assertions`, its source path at compile time (`CARGO_MANIFEST_DIR`).
 `hive::texture!` does the same with a texture's path. A release build carries
 neither, so it does not show the directories of the machine that built it, and

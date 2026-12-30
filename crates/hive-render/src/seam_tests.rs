@@ -188,6 +188,7 @@ fn pictures(target: &mut Offscreen, chunks: &[Chunk], version: u64, offset: i64)
             let scene = Scene {
                 clear: SKY,
                 light: crate::SceneLight::default(),
+                sky: None,
                 camera,
                 cubes: &[],
                 chunks: &scene_chunks,

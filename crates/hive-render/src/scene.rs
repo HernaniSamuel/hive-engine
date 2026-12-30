@@ -1,5 +1,6 @@
 //! What the renderer is asked to draw: a camera, some cubes, chunks kept on the
-//! GPU (as cubes or as meshes), outlined boxes, a crosshair, a clear color.
+//! GPU (as cubes or as meshes), outlined boxes, a crosshair, a clear color,
+//! the light and the sky.
 //!
 //! Plain data in world space (ADR 0010: right-handed, +Y up, a camera with the
 //! identity rotation looks along −Z), and the one function that turns the
@@ -93,6 +94,20 @@ impl Default for SceneLight {
 /// straight up.
 const SHORTEST_DIRECTION: f64 = 1e-3;
 
+/// The unit vector along a finite `direction`, straight up (+Y) for one shorter
+/// than [`SHORTEST_DIRECTION`].
+fn unit_or_up(direction: Vec3) -> Vec3 {
+    // In `f64`: the square of a large `f32` is infinite, and such a direction
+    // is still one.
+    let long = direction.as_dvec3();
+    let length = long.length();
+    if length < SHORTEST_DIRECTION {
+        Vec3::Y
+    } else {
+        (long / length).as_vec3()
+    }
+}
+
 impl SceneLight {
     /// The light as the shaders take it: the type's docs applied.
     pub(crate) fn sanitised(self) -> Self {
@@ -100,19 +115,128 @@ impl SceneLight {
         if !direction.is_finite() || !self.strength.is_finite() {
             return Self::default();
         }
-        // In `f64`: the square of a large `f32` is infinite, and such a
-        // direction is still one.
-        let long = direction.as_dvec3();
-        let length = long.length();
-        let unit = if length < SHORTEST_DIRECTION {
-            Vec3::Y
-        } else {
-            (long / length).as_vec3()
-        };
         Self {
-            direction: unit.to_array(),
+            direction: unit_or_up(direction).to_array(),
             strength: self.strength.clamp(0.0, 1.0),
         }
+    }
+}
+
+/// The largest radius of [`SceneBody`], in radians: 30 degrees.
+const MAX_BODY_RADIUS: f32 = 30.0_f32.to_radians();
+
+/// The sky of a [`Scene`], painted behind every block (`sky.wgsl`): a gradient
+/// from the horizon to the zenith and a body, which is a sun or a black hole.
+///
+/// A sky with a number that is not finite, in any field, is taken as `None`;
+/// every other number is clamped to the range of its field.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneSky {
+    /// How much of the sky covers [`Scene::clear`]: 0 leaves the clear color
+    /// alone, and then nothing is drawn (as with `None`); 1 leaves the sky
+    /// alone. Clamped to 0..=1.
+    pub amount: f32,
+    /// The color level with the camera, and everywhere below, linear RGB.
+    /// Each channel is clamped to 0..=1.
+    pub horizon: [f32; 3],
+    /// The color straight up, linear RGB. Each channel is clamped to 0..=1.
+    pub zenith: [f32; 3],
+    /// The layer of clouds. Carried and sanitised, but not painted yet.
+    pub clouds: SceneClouds,
+    /// The sun or black hole.
+    pub body: SceneBody,
+}
+
+/// The layer of clouds of a [`SceneSky`]: a flat one, at one altitude.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneClouds {
+    /// How much of the layer is cloud: 0 none, 1 no gap. Clamped to 0..=1.
+    pub cover: f32,
+    /// The altitude of the layer in the world, in blocks. Clamped to 0..=4096.
+    pub height: f32,
+    /// The size of a cell of the pattern, in blocks. Clamped to 50..=2000.
+    pub size: f32,
+    /// The grey of a cloud, linear. Clamped to 0..=1.
+    pub brightness: f32,
+    /// How far the wind has moved the pattern, along x and z, in cells
+    /// (blocks over `size`). Not clamped: the pattern repeats.
+    pub drift: [f64; 2],
+}
+
+/// The sun or black hole of a [`SceneSky`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneBody {
+    /// The direction towards the body, in world space. It is normalized; one
+    /// shorter than 1e-3 is taken as straight up (+Y).
+    pub direction: [f32; 3],
+    /// The radius of the disc as an angle, in radians; 0 draws no body and
+    /// bends nothing. Clamped to 0 to 30 degrees.
+    pub radius: f32,
+    /// The color of the sun's disc and glow, and of the hole's ring, linear
+    /// RGB. Each channel is clamped to 0..=1.
+    pub color: [f32; 3],
+    /// What the body is: 0 a sun, 1 a black hole, between them a mix. Clamped
+    /// to 0..=1.
+    pub hole: f32,
+    /// How far the sky bends around the body, in radii of the disc: the angle
+    /// of the Einstein ring is `bend * radius`. 0 bends nothing. Clamped to
+    /// 0..=4.
+    pub bend: f32,
+}
+
+/// `color` with each channel in 0..=1. The channels are finite.
+fn clamped_color(color: [f32; 3]) -> [f32; 3] {
+    color.map(|channel| channel.clamp(0.0, 1.0))
+}
+
+impl SceneSky {
+    /// The sky as it is painted, the type's docs applied: `None` where nothing
+    /// is to be drawn, because a number is not finite or `amount` is 0.
+    pub(crate) fn sanitised(self) -> Option<Self> {
+        let Self {
+            amount,
+            horizon,
+            zenith,
+            clouds,
+            body,
+        } = self;
+        let numbers = [
+            amount,
+            clouds.cover,
+            clouds.height,
+            clouds.size,
+            clouds.brightness,
+            body.radius,
+            body.hole,
+            body.bend,
+        ];
+        let vectors = [horizon, zenith, body.direction, body.color];
+        let finite = numbers.iter().all(|n| n.is_finite())
+            && vectors.iter().flatten().all(|n| n.is_finite())
+            && clouds.drift.iter().all(|n| n.is_finite());
+        let amount = amount.clamp(0.0, 1.0);
+        if !finite || amount <= 0.0 {
+            return None;
+        }
+        Some(Self {
+            amount,
+            horizon: clamped_color(horizon),
+            zenith: clamped_color(zenith),
+            clouds: SceneClouds {
+                cover: clouds.cover.clamp(0.0, 1.0),
+                height: clouds.height.clamp(0.0, 4096.0),
+                size: clouds.size.clamp(50.0, 2000.0),
+                brightness: clouds.brightness.clamp(0.0, 1.0),
+                drift: clouds.drift,
+            },
+            body: SceneBody {
+                direction: unit_or_up(Vec3::from_array(body.direction)).to_array(),
+                radius: body.radius.clamp(0.0, MAX_BODY_RADIUS),
+                color: clamped_color(body.color),
+                hole: body.hole.clamp(0.0, 1.0),
+                bend: body.bend.clamp(0.0, 4.0),
+            },
+        })
     }
 }
 
@@ -125,6 +249,10 @@ pub struct Scene<'a> {
     pub camera: SceneCamera,
     /// The light on the faces of the cubes and the meshes.
     pub light: SceneLight,
+    /// The sky, painted where no cube or chunk is, over `clear`; `None` leaves
+    /// the clear color and draws nothing. The x-ray edges, the boxes, the
+    /// chunks' borders and the crosshair stay over it.
+    pub sky: Option<SceneSky>,
     /// The cubes, drawn with a depth test, in any order. Uploaded every frame:
     /// for cubes that change all the time.
     pub cubes: &'a [CubeInstance],
@@ -221,6 +349,28 @@ pub(crate) fn pixel_size(fov_y: f32, height: u32) -> f32 {
     2.0 * (sanitised_fov_y(fov_y) / 2.0).tan() / height as f32
 }
 
+/// `camera` with every field as the renderer takes it: what its docs say a bad
+/// value gives, and the rotation of unit length. The one place that does it,
+/// for the matrix and for the sky.
+pub(crate) fn sanitised_camera(camera: &SceneCamera) -> SceneCamera {
+    let q = camera.rotation;
+    let rotation = if q.is_finite() && q.length_squared() > f32::MIN_POSITIVE {
+        q.normalize()
+    } else {
+        Quat::IDENTITY
+    };
+    let position = if camera.position.is_finite() {
+        camera.position
+    } else {
+        Vec3::ZERO
+    };
+    SceneCamera {
+        position,
+        rotation,
+        fov_y: sanitised_fov_y(camera.fov_y),
+    }
+}
+
 /// The matrix that takes a world-space point to clip space for `camera` and a
 /// target of the given `aspect` (width over height).
 ///
@@ -235,18 +385,11 @@ pub(crate) fn pixel_size(fov_y: f32, height: u32) -> f32 {
 /// blank frame. Nothing is logged: this runs every frame, and the picture
 /// itself shows that the camera is wrong.
 pub fn view_projection(camera: &SceneCamera, aspect: f32) -> Mat4 {
-    let q = camera.rotation;
-    let rotation = if q.is_finite() && q.length_squared() > f32::MIN_POSITIVE {
-        q.normalize()
-    } else {
-        Quat::IDENTITY
-    };
-    let position = if camera.position.is_finite() {
-        camera.position
-    } else {
-        Vec3::ZERO
-    };
-    let fov_y = sanitised_fov_y(camera.fov_y);
+    let SceneCamera {
+        position,
+        rotation,
+        fov_y,
+    } = sanitised_camera(camera);
     let inverse = rotation.inverse();
     let view = Mat4::from_rotation_translation(inverse, inverse * -position);
     // glam 0.34 keeps its projections in `camera::rh::proj`, by clip-space
@@ -324,6 +467,126 @@ mod tests {
                 strength,
             };
             assert_eq!(light.sanitised(), SceneLight::default(), "{light:?}");
+        }
+    }
+
+    fn sky() -> SceneSky {
+        SceneSky {
+            amount: 0.5,
+            horizon: [0.1, 0.2, 0.3],
+            zenith: [0.4, 0.5, 0.6],
+            clouds: SceneClouds {
+                cover: 0.4,
+                height: 800.0,
+                size: 400.0,
+                brightness: 0.9,
+                drift: [1e9, -3.5],
+            },
+            body: SceneBody {
+                direction: [0.0, 0.0, -1.0],
+                radius: 0.1,
+                color: [1.0, 0.8, 0.6],
+                hole: 0.5,
+                bend: 2.0,
+            },
+        }
+    }
+
+    #[test]
+    fn a_sky_within_its_ranges_is_taken_as_it_is() {
+        assert_eq!(sky().sanitised(), Some(sky()));
+    }
+
+    #[test]
+    fn a_sky_with_a_number_that_is_not_finite_or_with_no_amount_is_none() {
+        let edits: [fn(&mut SceneSky, f32); 13] = [
+            |s, n| s.amount = n,
+            |s, n| s.horizon[1] = n,
+            |s, n| s.zenith[2] = n,
+            |s, n| s.clouds.cover = n,
+            |s, n| s.clouds.height = n,
+            |s, n| s.clouds.size = n,
+            |s, n| s.clouds.brightness = n,
+            |s, n| s.clouds.drift[1] = f64::from(n),
+            |s, n| s.body.direction[0] = n,
+            |s, n| s.body.radius = n,
+            |s, n| s.body.color[0] = n,
+            |s, n| s.body.hole = n,
+            |s, n| s.body.bend = n,
+        ];
+        for (i, edit) in edits.into_iter().enumerate() {
+            for n in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut sky = sky();
+                edit(&mut sky, n);
+                assert_eq!(sky.sanitised(), None, "field {i}, {n}");
+            }
+        }
+        for amount in [0.0, -0.0, -1.0] {
+            let sky = SceneSky { amount, ..sky() };
+            assert_eq!(sky.sanitised(), None, "{amount}");
+        }
+    }
+
+    #[test]
+    fn a_skys_numbers_are_clamped_to_their_ranges() {
+        let with = |n: f32| {
+            let mut sky = sky();
+            sky.amount = n.max(1.0);
+            sky.horizon = [n; 3];
+            sky.zenith = [n; 3];
+            sky.clouds.cover = n;
+            sky.clouds.height = n;
+            sky.clouds.size = n;
+            sky.clouds.brightness = n;
+            sky.body.radius = n;
+            sky.body.color = [n; 3];
+            sky.body.hole = n;
+            sky.body.bend = n;
+            sky.sanitised().expect("finite")
+        };
+        for (n, unit, height, size, radius, bend) in [
+            (-1e9, 0.0, 0.0, 50.0, 0.0, 0.0),
+            (1e9, 1.0, 4096.0, 2000.0, 30.0_f32.to_radians(), 4.0),
+        ] {
+            let got = with(n);
+            let want = SceneSky {
+                amount: 1.0,
+                horizon: [unit; 3],
+                zenith: [unit; 3],
+                clouds: SceneClouds {
+                    cover: unit,
+                    height,
+                    size,
+                    brightness: unit,
+                    ..sky().clouds
+                },
+                body: SceneBody {
+                    radius,
+                    color: [unit; 3],
+                    hole: unit,
+                    bend,
+                    ..sky().body
+                },
+            };
+            assert_eq!(got, want, "{n}");
+        }
+    }
+
+    #[test]
+    fn a_bodys_direction_is_normalized_and_a_short_one_points_up() {
+        for (direction, want) in [
+            ([0.0, 0.0, -7.0], [0.0, 0.0, -1.0]),
+            ([3e30, 0.0, 0.0], [1.0, 0.0, 0.0]),
+            ([5e-4, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            ([0.0; 3], [0.0, 1.0, 0.0]),
+        ] {
+            let mut sky = sky();
+            sky.body.direction = direction;
+            let got = sky.sanitised().expect("finite").body.direction;
+            assert!(
+                Vec3::from_array(got).abs_diff_eq(Vec3::from_array(want), 1e-6),
+                "{direction:?}: {got:?}"
+            );
         }
     }
 

@@ -245,6 +245,7 @@ pub(crate) fn clear_scene(clear: [f32; 3]) -> Scene<'static> {
     Scene {
         clear,
         light: crate::SceneLight::default(),
+        sky: None,
         camera: origin_camera(),
         cubes: &[],
         chunks: &[],
@@ -557,6 +558,7 @@ mod tests {
                 &Scene {
                     clear: [0.1, 0.1, 0.12].map(srgb_to_linear),
                     light: crate::SceneLight::default(),
+                    sky: None,
                     camera: looking_at(Vec3::new(1.8, 1.4, 2.4), Vec3::ZERO),
                     cubes: &[CubeInstance {
                         center: [0.0; 3],

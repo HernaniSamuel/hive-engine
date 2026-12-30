@@ -663,6 +663,7 @@ mod tests {
                 &Scene {
                     clear: clear_color(),
                     light: SceneLight::default(),
+                    sky: None,
                     camera,
                     cubes,
                     chunks: &[],
@@ -742,6 +743,7 @@ mod tests {
             &Scene {
                 clear: clear_color(),
                 light: SceneLight::default(),
+                sky: None,
                 camera: origin_camera(),
                 cubes: &cubes,
                 chunks: &[],
@@ -764,6 +766,7 @@ mod tests {
             &Scene {
                 clear: clear_color(),
                 light: SceneLight::default(),
+                sky: None,
                 camera: origin_camera(),
                 cubes: &cubes,
                 chunks: &[],
@@ -784,6 +787,7 @@ mod tests {
             &Scene {
                 clear: clear_color(),
                 light: SceneLight::default(),
+                sky: None,
                 camera,
                 cubes,
                 chunks: &[],
@@ -907,6 +911,7 @@ mod tests {
                 &Scene {
                     clear: clear_color(),
                     light: SceneLight::default(),
+                    sky: None,
                     camera: origin_camera(),
                     cubes: &cubes,
                     chunks: &[],
@@ -1150,6 +1155,7 @@ mod tests {
             &Scene {
                 clear: clear_color(),
                 light: SceneLight::default(),
+                sky: None,
                 camera: origin_camera(),
                 cubes: &[],
                 chunks,
@@ -1268,6 +1274,7 @@ mod tests {
                 &Scene {
                     clear: clear_color(),
                     light: SceneLight::default(),
+                    sky: None,
                     camera: origin_camera(),
                     cubes: &far,
                     chunks: &chunks,
@@ -1293,6 +1300,7 @@ mod tests {
                 &Scene {
                     clear: [0.0; 3],
                     light: SceneLight::default(),
+                    sky: None,
                     camera: origin_camera(),
                     cubes: &[],
                     chunks: &[],

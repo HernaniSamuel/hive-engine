@@ -462,6 +462,7 @@ mod tests {
             &Scene {
                 clear: clear_color(),
                 light: crate::SceneLight::default(),
+                sky: None,
                 camera,
                 cubes: &[],
                 chunks,
