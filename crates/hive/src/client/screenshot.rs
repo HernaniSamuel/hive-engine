@@ -799,6 +799,7 @@ mod tests {
                 land: crate::Land::Biomes(crate::BiomeLayout {
                     size: 1024.0,
                     blend: 0.1,
+                    trees: 1.0,
                 }),
             };
             let area = crate::StreamArea {

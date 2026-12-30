@@ -195,8 +195,21 @@ Each is defined (in code, with docs) by the milestone listed.
    The terrain a game asks for in a tick is then `Land::Biomes(BiomeLayout)`, the
    size of the climate's zones and the width of the blend, instead of
    `Land::Hills(TerrainDef)`; with no biome declared it is
-   `StreamError::NoBiomes`. Since the bytes of `init`'s answer and of `stream`
-   changed, `wire::ABI` is 2, and a module built before is refused until built
+   `StreamError::NoBiomes`.
+
+   A game **declares trees** (M21, ADRs 0051 and 0052) in `init` too:
+   `Setup::tree` with a `TreeDef` (a `namespace:name`, a trunk block and its
+   lowest and highest height, optionally a `Crown` of leaves as a ball or a cone,
+   the spacing to other trunks, the surface blocks it stands on and the biomes it
+   grows in, each a `Growth` with a density), at most 256. It refuses a name as a
+   biome's, then a 257th, then more than 16 surfaces or 64 biomes
+   (`TreeTooLarge`), then a trunk, leaves or surface that is not a block declared
+   before (air included), then a malformed name of a biome. A biome nobody
+   declared is no error: the engine warns in the log and leaves it out. The tick
+   scales every density with `BiomeLayout::trees`, 0 to 4. Trees grow only in a
+   land of biomes and are part of its terrain, so changing them shows another
+   terrain with its own edits. Since the bytes of `init`'s answer and of `stream`
+   changed, `wire::ABI` is 3, and a module built before is refused until built
    again.
 
    A game also **asks for the engine's values** (ADR 0038): in `tick`,
@@ -624,8 +637,9 @@ A game gets **terrain** by asking for it in `tick` (ADR 0025):
 the land (ADR 0049), either the hills' settings, blocks included, or the layout of
 the biomes, and the area a centre and a radius in chunks, at most 16. The world
 state keeps the engine's copy of the declared biomes, sorted by name, with their
-map colors, and joins them to the layout; a reload replaces them, and equal ones
-regenerate nothing, since the colors are no part of the definition. Two biomes of
+map colors, and of the trees, built after them since a tree's undeclared biomes
+are left out, and joins both to the layout; a reload replaces them, and equal
+ones regenerate nothing, since the colors are no part of the definition. Two biomes of
 one climate are logged as a warning, where there is a client to log it. The unit
 is the **chunk**, and the shape a sphere. The call only records the request (`streaming.rs`), and `Simulation::step` does the rest
 around `Game::tick`: before it, the chunks whose jobs are done come into the
@@ -1396,7 +1410,8 @@ run their tests under Miri.
   window and reported frame by frame, for performance numbers.
 - `hive::Game` (`crates/hive-api/src/game.rs`): what a game implements, with
   `Setup`, `World`, `TickInput` and `Frame` (contract 6). A biome it declares
-  is `biome.rs` beside it, and `convert.rs` of `hive` makes the engine's.
+  is `biome.rs` beside it and a tree `tree.rs`, and `convert.rs` of `hive` makes
+  the engine's.
 - `crates/hive-api/src/wire.rs`: the bytes that cross between the engine and a
   game module, with their ABI number; `dispatch.rs` beside it answers a
   module's imports with a `Host` (ADR 0033), and `guest.rs` is the module's
@@ -1469,8 +1484,8 @@ run their tests under Miri.
   definition has trees, by `hive:trees`, which grows them whole across the
   borders of chunks (`src/trees.rs`, ADRs 0051 and 0052): each chunk finds the
   trees of the 3×3 chunk columns around it from the definition alone and
-  writes its own part, over air. No game declares a tree yet: `hive` passes
-  none. `Generator::ground` says the height and biome of one column without
+  writes its own part, over air. A game declares trees with
+  `Setup::tree` (`crates/hive-api/src/tree.rs`). `Generator::ground` says the height and biome of one column without
   its chunk. It keeps the heights and biomes of the last 1024 chunk columns it
   worked out (about 5 MB), which the chunks stacked over one another share,
   and the candidates and trees of up to 2048 columns (at most 17 MB), which

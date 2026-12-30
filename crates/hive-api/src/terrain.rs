@@ -27,8 +27,8 @@ pub enum Land {
     Biomes(BiomeLayout),
 }
 
-/// The scale of the climate's zones and of the blend between biomes, which can
-/// change in any tick. A setting outside its range is clamped to it, and a NaN
+/// The scale of the climate's zones, of the blend between biomes and of the
+/// trees, which can change in any tick. A setting outside its range is clamped to it, and a NaN
 /// becomes the minimum.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BiomeLayout {
@@ -38,6 +38,10 @@ pub struct BiomeLayout {
     /// How far in climate beyond the nearest biome another still shapes the
     /// ground, in units of climate, 0.01..=1.
     pub blend: f32,
+    /// A factor on the density of every tree
+    /// ([`Setup::tree`](crate::Setup::tree)), 0..=4: 1 is as declared, 0 is a
+    /// land without trees, which is also what a game that declared none has.
+    pub trees: f32,
 }
 
 /// The settings of the terrain stage: hills of one height per column.

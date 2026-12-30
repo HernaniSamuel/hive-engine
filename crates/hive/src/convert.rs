@@ -9,9 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hive_api::{
-    BiomeDef, BiomeLayout, BlockDef, BlockId, BlockTextures, BoxMove, Color, Fill, FillError,
-    HighGround, KnownNames, Land, MAX_FILL_RADIUS, MoveStart, Moved, Over, Ray, RayHit, SetupError,
-    Shape, StreamError, TerrainDef, TextureDef, WorldGenDef, WorldPos,
+    BiomeDef, BiomeLayout, BlockDef, BlockId, BlockTextures, BoxMove, Color, Crown, CrownShape,
+    Fill, FillError, HighGround, KnownNames, Land, MAX_FILL_RADIUS, MoveStart, Moved, Over, Ray,
+    RayHit, SetupError, Shape, StreamError, TerrainDef, TextureDef, TreeDef, WorldGenDef, WorldPos,
 };
 use hive_persistence::SaveError;
 use hive_world::{BlockProperties, BlockRegistry, RegistryBuilder, RegistryError};
@@ -97,6 +97,8 @@ pub(crate) struct WorldBiomes {
     // Only the client (feature `client`) reads them outside the tests.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) colors: Vec<Color>,
+    /// The trees of those biomes, sorted by name.
+    pub(crate) trees: hive_worldgen::Trees,
 }
 
 /// The engine's land of the blocks a game names, or the first of them
@@ -131,16 +133,18 @@ fn engine_terrain(
     })
 }
 
-/// The engine's biomes of those declared, or `None` if there are none.
+/// The engine's biomes of those declared, with the `trees` that grow in them,
+/// or `None` if there are no biomes, where no tree can grow.
 ///
 /// # Panics
 ///
-/// If the list is one a [`hive_api::Setup`] would refuse, or names a block
+/// If a list is one a [`hive_api::Setup`] would refuse, or names a block
 /// `registry` does not have: what comes from a game has been through one with
 /// these blocks.
 pub(crate) fn engine_biomes(
     registry: &BlockRegistry,
     declared: &[BiomeDef],
+    trees: &[TreeDef],
 ) -> Option<WorldBiomes> {
     const CHECKED: &str = "a biome's blocks were checked as it was declared";
     if declared.is_empty() {
@@ -170,10 +174,79 @@ pub(crate) fn engine_biomes(
             ),
         })
         .collect();
+    let biomes = hive_worldgen::Biomes::new(biomes);
+    // After the biomes, since a tree's biomes that they lack are left out.
+    let trees = engine_trees(registry, trees, &biomes);
     Some(WorldBiomes {
-        biomes: hive_worldgen::Biomes::new(biomes),
+        biomes,
         colors,
+        trees,
     })
+}
+
+/// The engine's trees of those declared.
+fn engine_trees(
+    registry: &BlockRegistry,
+    declared: &[TreeDef],
+    biomes: &hive_worldgen::Biomes,
+) -> hive_worldgen::Trees {
+    let block = |id: BlockId| {
+        engine_block(registry, id).expect("a tree's blocks were checked as it was declared")
+    };
+    let trees = declared
+        .iter()
+        .map(|tree| {
+            // Taken apart whole, so that a new setting does not compile until
+            // it is passed on.
+            let TreeDef {
+                name,
+                trunk,
+                height,
+                crown,
+                spacing,
+                on,
+                grows,
+            } = tree;
+            hive_worldgen::Tree {
+                name: name.clone(),
+                trunk: block(*trunk),
+                height: *height,
+                crown: crown.map(|Crown { leaves, shape }| hive_worldgen::Crown {
+                    leaves: block(leaves),
+                    shape: match shape {
+                        CrownShape::Ball { radius } => hive_worldgen::CrownShape::Ball { radius },
+                        CrownShape::Cone { radius, height } => {
+                            hive_worldgen::CrownShape::Cone { radius, height }
+                        }
+                    },
+                }),
+                spacing: *spacing,
+                on: on.iter().map(|&id| block(id)).collect(),
+                grows: grows
+                    .iter()
+                    .map(|growth| (growth.biome.clone(), growth.density))
+                    .collect(),
+            }
+        })
+        .collect();
+    hive_worldgen::Trees::new(trees, biomes)
+}
+
+/// Each biome a tree grows in that is not among `biomes`, after the tree's
+/// name: what [`engine_biomes`] leaves out without a word (ADR 0052).
+// A build without the client has no log to warn in.
+#[cfg(any(test, feature = "client"))]
+pub(crate) fn unknown_biomes<'a>(
+    biomes: &[BiomeDef],
+    trees: &'a [TreeDef],
+) -> Vec<(&'a str, &'a str)> {
+    let declared: BTreeSet<&str> = biomes.iter().map(|biome| biome.name.as_str()).collect();
+    trees
+        .iter()
+        .flat_map(|tree| tree.grows.iter().map(move |growth| (tree, growth)))
+        .filter(|(_, growth)| !declared.contains(growth.biome.as_str()))
+        .map(|(tree, growth)| (tree.name.as_str(), growth.biome.as_str()))
+        .collect()
 }
 
 /// Each biome whose climate is that of one before it, by name, with the first
@@ -213,18 +286,15 @@ pub(crate) fn engine_world_gen(
         Land::Hills(terrain) => hive_worldgen::Land::Hills(
             engine_terrain(registry, &terrain).map_err(StreamError::UnknownBlock)?,
         ),
-        Land::Biomes(BiomeLayout { size, blend }) => hive_worldgen::Land::Biomes {
-            // No game declares a tree yet, and a factor of 0 is that of a land
-            // without them.
-            layout: hive_worldgen::BiomeLayout {
-                size,
-                blend,
-                trees: 0.0,
-            },
-            // Cheap: the list is shared.
-            biomes: biomes.ok_or(StreamError::NoBiomes)?.biomes.clone(),
-            trees: hive_worldgen::Trees::default(),
-        },
+        Land::Biomes(BiomeLayout { size, blend, trees }) => {
+            let world = biomes.ok_or(StreamError::NoBiomes)?;
+            hive_worldgen::Land::Biomes {
+                layout: hive_worldgen::BiomeLayout { size, blend, trees },
+                // Cheap: the lists are shared.
+                biomes: world.biomes.clone(),
+                trees: world.trees.clone(),
+            }
+        }
     };
     Ok(hive_worldgen::WorldGenDef {
         seed: def.seed,
@@ -662,9 +732,9 @@ mod tests {
     #[test]
     fn the_biomes_and_their_colors_are_in_the_order_of_their_names() {
         let registry = RegistryBuilder::new().build();
-        assert!(engine_biomes(&registry, &[]).is_none());
+        assert!(engine_biomes(&registry, &[], &[]).is_none());
         let declared = [biome("t:c", 0.1, 3.0), biome("t:a", 0.2, 1.0)];
-        let world = engine_biomes(&registry, &declared).expect("two");
+        let world = engine_biomes(&registry, &declared, &[]).expect("two");
         let biomes = world.biomes.as_slice();
         assert_eq!(biomes[0].name, "t:a");
         assert_eq!(biomes[0].temperature.to_bits(), 0.2_f32.to_bits());
@@ -678,6 +748,77 @@ mod tests {
     }
 
     #[test]
+    fn trees_are_the_engines_with_their_biomes_and_blocks() {
+        let registry = registry(&KnownNames::default(), &[], &[BlockDef::new("t:wood")])
+            .unwrap()
+            .build();
+        let wood = BlockId::new(1);
+        let grows = |biome: &str| hive_api::Growth {
+            biome: biome.to_owned(),
+            density: 2.0,
+        };
+        let cone = Crown {
+            leaves: wood,
+            shape: CrownShape::Cone {
+                radius: 3,
+                height: 8,
+            },
+        };
+        let tree = |name: &str, grows| TreeDef {
+            name: name.to_owned(),
+            trunk: wood,
+            height: [2, 4],
+            crown: Some(cone),
+            spacing: 6,
+            on: vec![wood],
+            grows,
+        };
+        let biomes = [biome("t:a", 0.5, 0.0)];
+        let trees = [
+            tree("t:pine", vec![grows("t:gone"), grows("t:a")]),
+            tree("t:oak", vec![grows("t:other")]),
+        ];
+        assert_eq!(
+            unknown_biomes(&biomes, &trees),
+            [("t:pine", "t:gone"), ("t:oak", "t:other")]
+        );
+        let world = engine_biomes(&registry, &biomes, &trees).expect("one");
+        let id = registry.id("t:wood").unwrap();
+        assert_eq!(
+            world.trees.as_slice(),
+            [hive_worldgen::Tree {
+                name: "t:pine".to_owned(),
+                trunk: id,
+                height: [2, 4],
+                crown: Some(hive_worldgen::Crown {
+                    leaves: id,
+                    shape: hive_worldgen::CrownShape::Cone {
+                        radius: 3,
+                        height: 8,
+                    },
+                }),
+                spacing: 6,
+                on: vec![id],
+                grows: vec![("t:a".to_owned(), 2.0)],
+            }]
+        );
+        let def = WorldGenDef {
+            seed: 1,
+            land: Land::Biomes(BiomeLayout {
+                size: 512.0,
+                blend: 0.1,
+                trees: 2.0,
+            }),
+        };
+        let def = engine_world_gen(&registry, Some(&world), &def).unwrap();
+        let hive_worldgen::Land::Biomes { layout, trees, .. } = def.land else {
+            panic!("the biomes");
+        };
+        assert_eq!(layout.trees.to_bits(), 2.0_f32.to_bits());
+        assert_eq!(trees, world.trees);
+    }
+
+    #[test]
     fn a_climate_that_two_biomes_have_is_found_after_clamping() {
         let registry = RegistryBuilder::new().build();
         let declared = [
@@ -686,7 +827,7 @@ mod tests {
             biome("t:c", 7.0, 0.0),
             biome("t:d", 2.0, 0.0),
         ];
-        let world = engine_biomes(&registry, &declared).expect("four");
+        let world = engine_biomes(&registry, &declared, &[]).expect("four");
         assert_eq!(
             equal_climates(&world.biomes),
             [("t:c", "t:a"), ("t:d", "t:a")]

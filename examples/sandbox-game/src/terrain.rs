@@ -297,6 +297,7 @@ impl TerrainWorld {
             Shape::Biomes { size, blend } => Land::Biomes(BiomeLayout {
                 size: size.value,
                 blend: blend.value,
+                trees: 1.0,
             }),
         };
         WorldGenDef {

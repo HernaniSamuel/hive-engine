@@ -246,7 +246,7 @@ Dependencies: none.
     target).
 
 ## 3. feat(api): let games declare trees
-- Status: todo
+- Status: done
 - Changes: `hive-api` (`tree.rs`, `terrain.rs`, `setup.rs`, the wire, `ABI` 3); `hive`
   (`convert.rs`, `module_game.rs`, `world.rs`, `simulation.rs`, the reload); callers of
   `BiomeLayout`; ARCHITECTURE.md, contract 6.
@@ -254,6 +254,27 @@ Dependencies: none.
   is accepted; the encodings; linked and hosted games get the same world; a reload with equal
   trees keeps chunks and edits, one with a changed tree regenerates, and changing it back
   brings the edits back; an edit of a tree across a border survives a save.
+- Decisions:
+  - `Growth`, `Crown` and `CrownShape` are in `tree.rs` with `TreeDef`; a tree is plain data with no
+    constructor, as `BiomeDef` is.
+  - `Setup` repeats the limits of `hive-worldgen` (256 trees, 16 surfaces, 64 biomes) as private
+    constants: `hive-api` depends on no engine crate.
+  - A malformed biome name is `InvalidName` with the biome's name, not the tree's, since that is the
+    text to fix. Only its form is checked, so a `hive:` name is accepted and then warned of as one
+    no module declared.
+  - The new errors cross as tags 13 (`TooManyTrees`) and 14 (`TreeTooLarge`); `[u8; 2]`, the
+    heights, is its two bytes; `CrownShape` is a byte, 0 ball or 1 cone, before its sizes.
+  - `UnknownBlock`'s message says "the biome or tree", since it carries only the name.
+  - The engine's trees are a field of `WorldBiomes`, built by `engine_biomes` after the biomes:
+    without biomes there is nowhere to keep or grow one, and one reload replaces both.
+    `WorldState::reload` and `with_biomes` take the trees beside the biomes.
+  - The warning of an unknown biome is one line for each tree and biome, from
+    `convert::unknown_biomes`, only where there is a client to log it, as for equal climates.
+  - The sandbox passes `trees: 1.0` until step 5 adds its parameter; it declares no tree, so the
+    engine takes it as 0.
+  - The module fixture grows a tree with the option `tree` (its trunk's height) and cuts blocks with `chop` (`x:y:z;...`), which is how a hosted game's test edits a
+    tree it found. The test of a reload compares the trees' blocks, and that of equal trees also
+    the versions of the chunks.
 
 ## 4. feat(sandbox): add wood, leaves, needles and cactus
 - Status: todo

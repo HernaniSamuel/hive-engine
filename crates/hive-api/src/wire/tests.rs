@@ -56,8 +56,8 @@ const POS: [&[u8]; 3] = [
 ];
 
 #[test]
-fn the_abi_is_the_second() {
-    assert_eq!(ABI, 2);
+fn the_abi_is_the_third() {
+    assert_eq!(ABI, 3);
 }
 
 #[test]
@@ -288,6 +288,7 @@ fn the_declarations() {
             wav: vec![7],
         }],
         biomes: vec![biome(None)],
+        trees: vec![tree(None)],
     };
     check(
         &declared,
@@ -316,8 +317,70 @@ fn the_declarations() {
             &[1, 0, 0, 0],
             &BIOME.concat(),
             &[0],
+            &[1, 0, 0, 0],
+            &TREE_BEFORE_CROWN.concat(),
+            &[0],
+            &TREE_AFTER_CROWN.concat(),
         ],
     );
+}
+
+fn tree(crown: Option<Crown>) -> TreeDef {
+    TreeDef {
+        name: "o:o".to_owned(),
+        trunk: BlockId::new(1),
+        height: [7, 10],
+        crown,
+        spacing: 5,
+        on: vec![BlockId::new(2), BlockId::new(3)],
+        grows: vec![Growth {
+            biome: "b:b".to_owned(),
+            density: 0.5,
+        }],
+    }
+}
+
+/// The bytes of [`tree`] around its `crown`.
+const TREE_BEFORE_CROWN: [&[u8]; 4] = [&[3, 0, 0, 0], b"o:o", &[1, 0], &[7, 10]];
+const TREE_AFTER_CROWN: [&[u8]; 6] = [
+    &[5],
+    &[2, 0, 0, 0],
+    &[2, 0, 3, 0],
+    &[1, 0, 0, 0, 3, 0, 0, 0],
+    b"b:b",
+    &HALF,
+];
+
+#[test]
+fn a_tree_with_each_shape_of_crown_and_with_none() {
+    let crown = |shape| Crown {
+        leaves: BlockId::new(4),
+        shape,
+    };
+    for (crown, bytes) in [
+        (None, &[0][..]),
+        (
+            Some(crown(CrownShape::Ball { radius: 3 })),
+            &[1, 4, 0, 0, 3],
+        ),
+        (
+            Some(crown(CrownShape::Cone {
+                radius: 3,
+                height: 8,
+            })),
+            &[1, 4, 0, 1, 3, 8],
+        ),
+    ] {
+        check(
+            &tree(crown),
+            &[
+                &TREE_BEFORE_CROWN.concat(),
+                bytes,
+                &TREE_AFTER_CROWN.concat(),
+            ],
+        );
+    }
+    assert_eq!(CrownShape::decode(&[2, 1]), Err(WireError::BadTag));
 }
 
 fn biome(high: Option<HighGround>) -> BiomeDef {
@@ -384,9 +447,10 @@ fn the_land_of_biomes() {
             land: Land::Biomes(BiomeLayout {
                 size: 2.0,
                 blend: 0.5,
+                trees: 1.0,
             }),
         },
-        &[&[1, 0, 0, 0, 0, 0, 0, 0], &[1], &TWO, &HALF],
+        &[&[1, 0, 0, 0, 0, 0, 0, 0], &[1], &TWO, &HALF, &ONE],
     );
     assert_eq!(Land::decode(&[2]), Err(WireError::BadTag));
 }
@@ -534,6 +598,7 @@ fn the_errors() {
         (SetupError::InvalidRange(name()), 5),
         (SetupError::UnknownTexture(name()), 10),
         (SetupError::UnknownBlock(name()), 12),
+        (SetupError::TreeTooLarge(name()), 14),
     ] {
         check(&error, &[&[tag], named[0], named[1]]);
     }
@@ -545,6 +610,7 @@ fn the_errors() {
         (SetupError::TooManyTextures, 8),
         (SetupError::TooManySounds, 9),
         (SetupError::TooManyBiomes, 11),
+        (SetupError::TooManyTrees, 13),
     ] {
         check(&error, &[&[tag]]);
     }
@@ -612,7 +678,7 @@ fn bytes_that_are_no_value_are_refused_by_what_is_wrong() {
     assert_eq!(EditError::decode(&[2]), Err(WireError::BadTag));
     assert_eq!(StreamError::decode(&[3]), Err(WireError::BadTag));
     assert_eq!(PlayError::decode(&[2]), Err(WireError::BadTag));
-    assert_eq!(SetupError::decode(&[13]), Err(WireError::BadTag));
+    assert_eq!(SetupError::decode(&[15]), Err(WireError::BadTag));
     assert_eq!(String::decode(&[1, 0, 0, 0, 0xFF]), Err(WireError::NotUtf8));
     assert_eq!(TickRate::decode(&[0, 0, 0, 0]), Err(WireError::BadValue));
     assert_eq!(TickRate::decode(&[241, 0, 0, 0]), Err(WireError::BadValue));

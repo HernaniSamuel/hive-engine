@@ -145,7 +145,7 @@ impl<P: Program> Simulation<P> {
     ) -> Self {
         let world = WorldState::new(blocks.build(), &jobs)
             .with_sounds(declared.sounds.len())
-            .with_biomes(&declared.biomes);
+            .with_biomes(&declared.biomes, &declared.trees);
         Self {
             game,
             tick: Tick(0),

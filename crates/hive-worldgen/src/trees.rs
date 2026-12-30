@@ -97,7 +97,11 @@ pub enum CrownShape {
     /// A cone that ends one block above the trunk, its layers narrower
     /// upwards.
     Cone {
-        /// The radius of its lowest layer in blocks, 1..=16.
+        /// The radius its layers widen to downwards, in blocks, 1..=16. Layer
+        /// `k`, counted down from 0 just above the trunk to `height`, has
+        /// radius `radius * k / height`, rounded down, and one block less where
+        /// `k` is even and that is above 1. So with an even `height` and a
+        /// `radius` above 1, the widest layer is `radius - 1`.
         radius: u8,
         /// The blocks from its lowest layer up to the one above the trunk,
         /// 1..=64.

@@ -64,6 +64,7 @@ fn def(seed: u64) -> WorldGenDef {
         land: crate::Land::Biomes(BiomeLayout {
             size: 1024.0,
             blend: 0.1,
+            trees: 1.0,
         }),
     }
 }
@@ -92,7 +93,7 @@ impl Fixture {
         let registry = builder.build();
         let jobs = Jobs::inline();
         let world = crate::WorldState::new(registry.clone(), &jobs)
-            .with_biomes(&biomes(crate::convert::api_block(rock)));
+            .with_biomes(&biomes(crate::convert::api_block(rock)), &[]);
         let mut fixture = Self {
             jobs,
             world,
@@ -247,7 +248,7 @@ fn a_reload_that_only_recolors_a_biome_recolors_the_map() {
         g: 0.0,
         b: 1.0,
     };
-    f.world.reload(f.registry.clone(), 0, &declared);
+    f.world.reload(f.registry.clone(), 0, &declared, &[]);
     let after = f.picture();
     assert_eq!(f.map.requests, 2);
     let blue = Color32::from_rgb(0, 0, 255);

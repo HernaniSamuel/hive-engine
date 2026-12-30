@@ -1597,7 +1597,7 @@ mod tests {
         let area = around(0, 0, 0, 1);
         f.load(rock, area);
         let (registry, new) = with_a_new_block();
-        f.world.reload(registry, 0, &[]);
+        f.world.reload(registry, 0, &[], &[]);
         let pos = block_of(0, 0, 0);
         f.world.set_block(pos, new).expect("loaded");
         f.load(rock, around(20, 0, 0, 1));
@@ -1621,7 +1621,7 @@ mod tests {
         assert!(!f.world.streaming().generating.is_empty());
         assert!(!f.world.is_loaded(pos));
 
-        f.world.reload(with_a_new_block().0, 0, &[]);
+        f.world.reload(with_a_new_block().0, 0, &[], &[]);
         f.world.finish_loading();
         assert_eq!(f.world.block(pos), grass);
         assert_eq!(f.world.block(block_of(0, -1, 0)), rock);
@@ -2546,6 +2546,7 @@ mod tests {
             land: crate::Land::Biomes(crate::BiomeLayout {
                 size: 1024.0,
                 blend: 0.12,
+                trees: 1.0,
             }),
         };
         assert_eq!(
@@ -3646,7 +3647,7 @@ mod tests {
             };
             builder.register(name, properties).expect("a new name");
         }
-        f.world.reload(builder.build(), 0, &[]);
+        f.world.reload(builder.build(), 0, &[], &[]);
         f.load(stone, around(20, 0, 0, 0));
         assert_eq!(f.world.block(at), grass);
     }

@@ -2,14 +2,15 @@
 //! and on small modules written in the text format that break the rules a
 //! built one cannot.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use hive_api::wire::{ABI, Wire};
 use hive_api::{
-    BiomeDef, BlockDef, BlockTextures, Climate, Color, Declarations, HighGround, TerrainDef,
-    TextureId,
+    BiomeDef, BlockDef, BlockTextures, Climate, Color, Crown, CrownShape, Declarations, Growth,
+    HighGround, TerrainDef, TextureId, TreeDef,
 };
 use hive_jobs::Jobs;
 
@@ -612,6 +613,75 @@ fn a_module_with_a_name_of_65520_bytes_gets_a_setup_error() {
     }
 }
 
+/// A tree all of `block`, in no biome but `test:a`.
+fn tree(name: &str, block: BlockId) -> TreeDef {
+    TreeDef {
+        name: name.to_owned(),
+        trunk: block,
+        height: [3, 5],
+        crown: None,
+        spacing: 4,
+        on: Vec::new(),
+        grows: vec![Growth {
+            biome: "test:a".to_owned(),
+            density: 1.0,
+        }],
+    }
+}
+
+#[test]
+fn a_list_of_trees_a_setup_refuses_stops_the_start() {
+    let name = |name: &str| name.to_owned();
+    let many = (0..257).map(|i| tree(&format!("test:t{i}"), ONE)).collect();
+    let mut large = tree("test:t", ONE);
+    large.on = vec![ONE; 17];
+    let mut bad_biome = tree("test:t", ONE);
+    bad_biome.grows[0].biome = name("plains");
+    let mut leaves = tree("test:t", ONE);
+    leaves.crown = Some(Crown {
+        leaves: BlockId::new(9),
+        shape: CrownShape::Cone {
+            radius: 2,
+            height: 3,
+        },
+    });
+    for (trees, error) in [
+        (
+            vec![tree("test:t", ONE), tree("test:t", ONE)],
+            SetupError::DuplicateName(name("test:t")),
+        ),
+        (vec![tree("oak", ONE)], SetupError::InvalidName(name("oak"))),
+        (
+            vec![tree("hive:oak", ONE)],
+            SetupError::ReservedNamespace(name("hive:oak")),
+        ),
+        (many, SetupError::TooManyTrees),
+        (vec![large], SetupError::TreeTooLarge(name("test:t"))),
+        (
+            vec![tree("test:t", BlockId::AIR)],
+            SetupError::UnknownBlock(name("test:t")),
+        ),
+        (vec![leaves], SetupError::UnknownBlock(name("test:t"))),
+        (vec![bad_biome], SetupError::InvalidName(name("plains"))),
+    ] {
+        let declared = Declarations {
+            blocks: vec![BlockDef::new("test:stone")],
+            trees,
+            ..Declarations::default()
+        };
+        let mut bytes = Vec::new();
+        Ok::<_, SetupError>(declared).encode(&mut bytes);
+        let module = Text {
+            declared: bytes,
+            ..Text::default()
+        };
+        assert_eq!(
+            module.start().expect_err("refused"),
+            GameFault::Setup(error)
+        );
+    }
+}
+
 /// The options of a fixture whose terrain is two biomes of the stone.
 const BIOMES: &[(&str, &str)] = &[
     ("terrain", "fixture:stone"),
@@ -677,6 +747,104 @@ fn a_save_of_a_world_of_biomes_opens_with_its_edits() {
     // Other biomes are another terrain, without the edit.
     let other = [BIOMES[0], BIOMES[1], ("biomes", "fixture:low=-5")];
     assert_eq!(open(&other).world().block(written), BlockId::AIR);
+}
+
+/// Biomes with the fixture's tree, whose crowns cross the borders of chunks,
+/// and no writes of the fixture's own.
+const FOREST: &[(&str, &str)] = &[
+    ("terrain", "fixture:stone"),
+    ("land", "biomes"),
+    ("biomes", "fixture:low=-4,fixture:high=8"),
+    ("blocks", "fixture:stone,fixture:wood,fixture:leaves"),
+    ("tree", "4"),
+    ("calls", "0"),
+];
+
+/// The ids of the trunk and the leaves of the fixture's tree.
+const WOOD: BlockId = BlockId::new(2);
+const LEAVES: BlockId = BlockId::new(3);
+
+/// Every block of the fixture's tree in the box its stream loads around the
+/// origin.
+fn tree_blocks<P: Program>(runner: &Runner<P>) -> Vec<(WorldPos, BlockId)> {
+    let mut found = Vec::new();
+    for x in -32..32 {
+        for y in -6..24 {
+            for z in -32..32 {
+                let at = WorldPos::new(x, y, z);
+                let block = runner.world().block(at);
+                if block == WOOD || block == LEAVES {
+                    found.push((at, block));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Ticks `runner` until the terrain it asks for has loaded.
+fn load<P: Program>(runner: &mut Runner<P>) {
+    runner.step();
+    runner.finish_loading();
+    steps(runner, 3);
+    runner.finish_loading();
+}
+
+#[test]
+fn a_hosted_game_and_a_linked_one_grow_the_same_trees() {
+    let mut hosted = start(FOREST);
+    let mut linked = Runner::with_jobs(
+        fixture::create(&options(FOREST)),
+        TickRate::DEFAULT,
+        Jobs::inline(),
+    )
+    .expect("the game starts");
+    load(&mut hosted);
+    load(&mut linked);
+    assert_eq!(hosted.fault(), None);
+    let trees = tree_blocks(&hosted);
+    assert_eq!(trees, tree_blocks(&linked));
+    for kind in [WOOD, LEAVES] {
+        assert!(trees.iter().any(|&(_, block)| block == kind), "{kind:?}");
+    }
+    assert_eq!(files(&mut hosted), files(&mut linked));
+}
+
+#[test]
+fn an_edit_of_a_tree_across_a_border_survives_a_save() {
+    let mut runner = start(FOREST);
+    load(&mut runner);
+    assert_eq!(runner.fault(), None);
+    let leaves: BTreeSet<(i64, i64, i64)> = tree_blocks(&runner)
+        .into_iter()
+        .filter(|&(_, block)| block == LEAVES)
+        .map(|(at, _)| (at.x, at.y, at.z))
+        .collect();
+    // Two leaves that touch across the border of two chunks.
+    let &(_, y, z) = leaves
+        .iter()
+        .find(|&&(x, y, z)| x == -1 && leaves.contains(&(0, y, z)))
+        .expect("a crown crosses x = 0");
+    let cut = [WorldPos::new(-1, y, z), WorldPos::new(0, y, z)];
+    let chop = format!("-1:{y}:{z};0:{y}:{z}");
+    let chopped = [FOREST, &[("chop", chop.as_str())]].concat();
+
+    let mut runner = start(&chopped);
+    load(&mut runner);
+    for at in cut {
+        assert_eq!(runner.world().block(at), BlockId::AIR, "{at:?}");
+    }
+    let edited = tree_blocks(&runner);
+    let files = files(&mut runner);
+
+    // Without the writes, only the save has them.
+    let mut runner = Runner::open(game(FOREST), TickRate::DEFAULT, files).expect("it opens");
+    load(&mut runner);
+    assert_eq!(runner.fault(), None);
+    for at in cut {
+        assert_eq!(runner.world().block(at), BlockId::AIR, "{at:?}");
+    }
+    assert_eq!(tree_blocks(&runner), edited);
 }
 
 #[test]

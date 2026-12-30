@@ -62,6 +62,12 @@
 //!   [`Game::init`], and asks for them with [`Land::Biomes`] and a
 //!   [`BiomeLayout`]; [`StreamError::NoBiomes`] if it declared none. A reload
 //!   replaces them, and the world regenerates only if one changed.
+//! - **Trees** (ADR 0051, 0052): a game declares each with [`Setup::tree`] and
+//!   a [`TreeDef`] (name, trunk, [`Crown`], spacing, surfaces and the biomes it
+//!   grows in, each a [`Growth`]) in [`Game::init`]; [`BiomeLayout::trees`]
+//!   scales them all. They grow only in a land of biomes, and are part of the
+//!   terrain: changing them shows another one, with its own edits. A biome no
+//!   module declared is a warning in the log.
 //! - **Terrain** (ADR 0025): in a tick a game asks with [`World::stream`] for
 //!   the terrain around the centre of a [`StreamArea`], described by a
 //!   [`WorldGenDef`] (a seed and a [`Land`]: the hills of a [`TerrainDef`],
@@ -216,12 +222,13 @@ pub use clock::FixedClock;
 pub use collector::InputCollector;
 pub use hive_api::{
     ActionDef, ActionId, ActionSet, BiomeDef, BiomeLayout, BlockDef, BlockId, BlockTextures,
-    BoxMove, Button, CHUNK_SIZE, Camera, ChunkPos, Climate, Color, Cube, EditError, Fill,
-    FillError, Frame, Game, HighGround, Host, Land, LocalPos, Look, Loudness, MoveStart, Moved,
-    Options, Over, ParamChanges, ParamDef, ParamId, PlayError, PresentInput, Ray, RayHit,
-    RestoreError, Setting, SettingError, Setup, SetupError, Shape, SoundDef, SoundId, SoundPlay,
-    StreamArea, StreamError, Target, TerrainDef, TextureDef, TextureId, Tick, TickInput, TickRate,
-    World, WorldGenDef, WorldPos, math, sound, texture,
+    BoxMove, Button, CHUNK_SIZE, Camera, ChunkPos, Climate, Color, Crown, CrownShape, Cube,
+    EditError, Fill, FillError, Frame, Game, Growth, HighGround, Host, Land, LocalPos, Look,
+    Loudness, MoveStart, Moved, Options, Over, ParamChanges, ParamDef, ParamId, PlayError,
+    PresentInput, Ray, RayHit, RestoreError, Setting, SettingError, Setup, SetupError, Shape,
+    SoundDef, SoundId, SoundPlay, StreamArea, StreamError, Target, TerrainDef, TextureDef,
+    TextureId, Tick, TickInput, TickRate, TreeDef, World, WorldGenDef, WorldPos, math, sound,
+    texture,
 };
 #[cfg(feature = "client")]
 pub use hive_assets::{SoundError, TextureError};
