@@ -1465,13 +1465,18 @@ run their tests under Miri.
   `Generator::new` takes a `WorldGenDef` (ADR 0025), a seed and a `Land`, and
   runs the stage for it: `hive:terrain`, the hills (`src/terrain.rs`, noise in
   `src/noise.rs`), or `hive:biomes`, which places biomes by climate and blends
-  their heights (`src/biomes.rs`, ADRs 0049 and 0050). `Generator::ground`
-  says the height and biome of one column without its chunk. It keeps the
-  heights and biomes of the last 1024 chunk columns it worked out
-  (`src/columns.rs`, about 5 MB), which the chunks stacked over one another
-  share and which change no block.
-  `cargo bench -p hive-worldgen` times a chunk and, in `load/hills` and
-  `load/biomes`, the 9171 within 13 chunks of one. `hive` drives it from
+  their heights (`src/biomes.rs`, ADRs 0049 and 0050), followed, where the
+  definition has trees, by `hive:trees`, which grows them whole across the
+  borders of chunks (`src/trees.rs`, ADRs 0051 and 0052): each chunk finds the
+  trees of the 3×3 chunk columns around it from the definition alone and
+  writes its own part, over air. No game declares a tree yet: `hive` passes
+  none. `Generator::ground` says the height and biome of one column without
+  its chunk. It keeps the heights and biomes of the last 1024 chunk columns it
+  worked out (about 5 MB), which the chunks stacked over one another share,
+  and the candidates and trees of up to 2048 columns (at most 17 MB), which
+  those near share (`src/columns.rs`); none changes a block.
+  `cargo bench -p hive-worldgen` times a chunk and, in the `load` group, the
+  9171 within 13 chunks of one, of hills, biomes and trees. `hive` drives it from
   `crates/hive/src/streaming.rs` (`World::stream`), which also names each
   setting of a land in the save's terrain record. That native and web generate
   the same chunks is checked against hashes of fixed cases

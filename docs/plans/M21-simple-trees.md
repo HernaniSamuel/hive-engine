@@ -190,7 +190,7 @@ Dependencies: none.
     since one of 64 KiB does not hold a name of 65 520 bytes.
 
 ## 2. feat(worldgen): grow trees across the borders of chunks
-- Status: todo
+- Status: done
 - Changes: `trees.rs`, `columns.rs`, `biomes.rs`, `generator.rs` (`Land`, the encoding), the
   crate docs, `load/trees` and `load/trees-none`, fingerprint cases (a border through a
   crown, a corner of four chunks, negative and far positions, the cactus); a bench
@@ -207,6 +207,43 @@ Dependencies: none.
   round-trip; the record changes with each setting and not with the order of declaration, and
   256 biomes and 256 trees at their limits are recorded, written and read back; the stores
   keep to both limits, and chunks are equal when they are full; no tree on a surface of air.
+- Decisions:
+  - `columns.rs`'s store is `Store<V>`, with `Columns = Store<Column>` so that the stages keep
+    their names. What an entry weighs is a trait, `Weigh`: the length of a list of candidates,
+    0 for a column of heights, which only the number of columns bounds. The candidates and the
+    trees are two stores in `TreeStores`, each with the plan's limits.
+  - A candidate (strength, x, z, ground, height, tree index) is 32 bytes, not the plan's some
+    48, so each store holds at most about 8 MB; the number of entries is the plan's.
+  - One `BiomeField`, built by `Generator::new` and shared by the biomes stage, the tree stage
+    and `ground`, so the biomes stage no longer builds its noise for each column it misses and
+    no longer reads its own seed from the context: `Generator::new` derives it from the same
+    name, `BiomeStage::NAME`.
+  - The surface and soil of a column are `Biome::top`, and the bounds of the ground are
+    `ground_bounds`, both in `biomes.rs`, used by both stages.
+  - `Generator::new` clamps the whole definition first, so that a factor of 0 and an empty
+    list leave no tree stage.
+  - `Trees::new` sorts a tree's repeated biomes by density before adding them, so that the sum,
+    which is not associative in `f32`, does not depend on the order given. A density is clamped
+    before it is added, so that a NaN or a negative one counts as 0.
+  - `Trees` derives `Default`, the empty list, which needs no biomes.
+  - The encoding of a definition of biomes is size, blend, factor, biomes, trees. A tree's
+    crown is a byte (0 none, 1 ball, 2 cone) before its leaves and sizes.
+  - The terrain record writes the surfaces `on.<n>` in the order of the blocks' names and
+    `crown.shape` 0 for a ball, 1 for a cone, as the plan says; densities add `0.0` as the
+    other numbers do.
+  - The offsets of the cells a candidate looks at are worked out once in `TreeStage::new`,
+    from the largest spacing, nearest first.
+  - Fingerprint cases of trees are the four biomes of M20 (no forest) with oaks in the plains,
+    denser than the sandbox's so that they meet borders; the chunks were found by a search.
+    Their kinds `Border` and `Corner` check that leaves reach the edge of a chunk with no
+    trunk block in it, and `Trees` that the blocks are there; the older hashes are unchanged.
+  - The slow reference of the tests works out every candidate of the 5×5 chunk columns from the
+    plan's formulas, with positions relative to the chunk, so it also serves the ends of the
+    world.
+  - Benchmarks on the development machine (`cargo bench -p hive-worldgen`, ms, before -> after
+    for those of M20): `load/hills` 72.9 -> 74.5, `load/biomes` 161.2 -> 162.9,
+    `load/trees-none` 169.0, `load/trees` 188.8 (1.12 times), `load/trees-many` 329.6 (no
+    target).
 
 ## 3. feat(api): let games declare trees
 - Status: todo

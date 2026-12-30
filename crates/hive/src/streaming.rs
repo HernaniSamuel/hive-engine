@@ -30,7 +30,8 @@ use hive_jobs::{Finished, JobGroup, Jobs, PortableJob};
 use hive_persistence::{Save, Setting, TerrainId, TerrainRecord};
 use hive_world::{BlockId, BlockRegistry, Chunk, ChunkBlocks, ChunkPos, Fill};
 use hive_worldgen::{
-    BiomeLayout, GENERATOR_VERSION, Generator, HighGround, Land, TerrainDef, WorldGenDef,
+    BiomeLayout, Crown, CrownShape, GENERATOR_VERSION, Generator, HighGround, Land, TerrainDef,
+    Tree, Trees, WorldGenDef,
 };
 
 use crate::convert;
@@ -447,8 +448,13 @@ fn submit_chunk(
 /// What a save calls the terrain of `def`, which must be clamped and hold only
 /// blocks of `registry` (ADR 0031). The names of the settings are part of the
 /// format: `terrain.*` for the hills, and `biomes.*` with a `biome.<name>.*`
-/// group each for a world of biomes. A biome's name has no `.`, so no two
-/// settings can be one.
+/// group each for a world of biomes, and, only where there are trees,
+/// `biomes.trees` with a `tree.<name>.*` group each. A biome's and a tree's
+/// name has no `.`, so no two settings can be one.
+///
+/// Each group is at most 88 settings for a tree and 14 for a biome, so 256 of
+/// each and the three of the layout are 26 115, below the 65 535 that a record
+/// holds.
 pub(crate) fn terrain_record(def: &WorldGenDef, registry: &BlockRegistry) -> TerrainRecord {
     // The save compares bits, and the game's `-0.0` is the same terrain as its
     // `0.0`: adding `0.0` turns the first into the second.
@@ -495,8 +501,16 @@ pub(crate) fn terrain_record(def: &WorldGenDef, registry: &BlockRegistry) -> Ter
     let mut settings = Vec::new();
     match &def.land {
         Land::Hills(terrain) => land("terrain.", terrain, &mut settings),
-        Land::Biomes { layout, biomes } => {
-            let BiomeLayout { size, blend } = *layout;
+        Land::Biomes {
+            layout,
+            biomes,
+            trees,
+        } => {
+            let BiomeLayout {
+                size,
+                blend,
+                trees: factor,
+            } = *layout;
             settings.push(("biomes.blend".to_owned(), number(blend)));
             settings.push(("biomes.size".to_owned(), number(size)));
             for biome in biomes.as_slice() {
@@ -516,12 +530,73 @@ pub(crate) fn terrain_record(def: &WorldGenDef, registry: &BlockRegistry) -> Ter
                     settings.push(named("high.surface", block(surface)));
                 }
             }
+            if !trees.as_slice().is_empty() {
+                settings.push(("biomes.trees".to_owned(), number(factor)));
+                tree_settings(trees, registry, &mut settings);
+            }
         }
     }
     TerrainRecord {
         generator: GENERATOR_VERSION,
         seed: def.seed,
         settings,
+    }
+}
+
+/// The settings of each of `trees` in a [`terrain_record`], under
+/// `tree.<name>.`.
+fn tree_settings(trees: &Trees, registry: &BlockRegistry, settings: &mut Vec<(String, Setting)>) {
+    let name_of = |id: BlockId| {
+        registry
+            .name(id)
+            .expect("the request's blocks were checked against this registry")
+    };
+    for tree in trees.as_slice() {
+        // Taken apart whole, so that a new setting does not compile until it
+        // has a name here.
+        let Tree {
+            name,
+            trunk,
+            height: [lowest, highest],
+            crown,
+            spacing,
+            on,
+            grows,
+        } = tree;
+        let mut push = |setting: &str, value| {
+            settings.push((format!("tree.{name}.{setting}"), value));
+        };
+        let block = |id: BlockId| Setting::Block(name_of(id).to_owned());
+        let whole = |value: u8| Setting::U32(value.into());
+        push("trunk", block(*trunk));
+        push("height.min", whole(*lowest));
+        push("height.max", whole(*highest));
+        push("spacing", whole(*spacing));
+        // By name, since ids change between runs.
+        let mut on: Vec<&str> = on.iter().map(|&id| name_of(id)).collect();
+        on.sort_unstable();
+        for (n, surface) in on.into_iter().enumerate() {
+            push(&format!("on.{n}"), Setting::Block(surface.to_owned()));
+        }
+        for (biome, density) in grows {
+            // Adding `0.0` turns a `-0.0` into `0.0`, as for the other numbers.
+            push(&format!("grows.{biome}"), Setting::F32(density + 0.0));
+        }
+        if let Some(Crown { leaves, shape }) = *crown {
+            push("crown.leaves", block(leaves));
+            // 0 for a ball and 1 for a cone.
+            match shape {
+                CrownShape::Ball { radius } => {
+                    push("crown.shape", Setting::U32(0));
+                    push("crown.radius", whole(radius));
+                }
+                CrownShape::Cone { radius, height } => {
+                    push("crown.shape", Setting::U32(1));
+                    push("crown.radius", whole(radius));
+                    push("crown.height", whole(height));
+                }
+            }
+        }
     }
 }
 
@@ -1986,8 +2061,10 @@ mod tests {
                 layout: BiomeLayout {
                     size: 1024.0,
                     blend: 0.12,
+                    trees: 0.0,
                 },
                 biomes: hive_worldgen::Biomes::new(vec![high, biome("test:a", 0.5, -0.0)]),
+                trees: Trees::default(),
             },
         }
     }
@@ -2038,7 +2115,7 @@ mod tests {
         };
         assert!(!record(&base.clone()));
 
-        let Land::Biomes { layout, biomes } = &base.land else {
+        let Land::Biomes { layout, biomes, .. } = &base.land else {
             panic!("biomes");
         };
         let with = |layout: BiomeLayout, change: &dyn Fn(&mut Vec<hive_worldgen::Biome>)| {
@@ -2049,6 +2126,7 @@ mod tests {
                 land: Land::Biomes {
                     layout,
                     biomes: hive_worldgen::Biomes::new(list),
+                    trees: Trees::default(),
                 },
             }
         };
@@ -2093,6 +2171,267 @@ mod tests {
         let mut seeded = base.clone();
         seeded.seed += 1;
         assert!(record(&seeded));
+    }
+
+    /// Two trees, one with a cone and one with no crown, in the world of
+    /// [`two_biomes`].
+    fn two_trees(ids: [hive_world::BlockId; 3]) -> Vec<Tree> {
+        let [a, b, c] = ids;
+        vec![
+            Tree {
+                name: "test:pine".to_owned(),
+                trunk: a,
+                height: [3, 5],
+                crown: Some(Crown {
+                    leaves: b,
+                    shape: CrownShape::Cone {
+                        radius: 3,
+                        height: 8,
+                    },
+                }),
+                spacing: 4,
+                on: vec![c, a],
+                grows: vec![("test:a".to_owned(), 2.0), ("test:b".to_owned(), 5.0)],
+            },
+            Tree {
+                name: "test:post".to_owned(),
+                trunk: c,
+                height: [1, 1],
+                crown: None,
+                spacing: 6,
+                on: Vec::new(),
+                grows: vec![("test:b".to_owned(), 1.0)],
+            },
+        ]
+    }
+
+    /// [`two_biomes`] with `trees` and the factor `factor`.
+    fn with_trees(
+        ids: [hive_world::BlockId; 3],
+        factor: f32,
+        trees: Vec<Tree>,
+    ) -> hive_worldgen::WorldGenDef {
+        let mut def = two_biomes(ids);
+        let Land::Biomes {
+            layout,
+            biomes,
+            trees: list,
+        } = &mut def.land
+        else {
+            panic!("biomes");
+        };
+        layout.trees = factor;
+        *list = Trees::new(trees, biomes);
+        def.clamped()
+    }
+
+    #[test]
+    fn the_record_of_trees_names_every_setting() {
+        let (registry, ids) = blocks();
+        let ids = engine_ids(&registry, ids);
+        let record = terrain_record(&with_trees(ids, 1.5, two_trees(ids)), &registry);
+        let trees: BTreeMap<&str, &Setting> = record
+            .settings
+            .iter()
+            .filter(|(name, _)| name.starts_with("tree.") || name == "biomes.trees")
+            .map(|(name, value)| (name.as_str(), value))
+            .collect();
+        let names: Vec<&str> = trees.keys().copied().collect();
+        let pine = [
+            "crown.height",
+            "crown.leaves",
+            "crown.radius",
+            "crown.shape",
+            "grows.test:a",
+            "grows.test:b",
+            "height.max",
+            "height.min",
+            "on.0",
+            "on.1",
+            "spacing",
+            "trunk",
+        ]
+        .map(|n| format!("tree.test:pine.{n}"));
+        let post = [
+            "grows.test:b",
+            "height.max",
+            "height.min",
+            "spacing",
+            "trunk",
+        ]
+        .map(|n| format!("tree.test:post.{n}"));
+        let mut expected = vec!["biomes.trees".to_owned()];
+        expected.extend(pine);
+        expected.extend(post);
+        assert_eq!(names, expected);
+        assert_eq!(trees["biomes.trees"], &Setting::F32(1.5));
+        assert_eq!(trees["tree.test:pine.crown.shape"], &Setting::U32(1));
+        // The surfaces go by name, not by id.
+        let mut surfaces = [ids[0], ids[2]].map(|id| registry.name(id).expect("declared"));
+        surfaces.sort_unstable();
+        for (n, name) in surfaces.into_iter().enumerate() {
+            let key = format!("tree.test:pine.on.{n}");
+            assert_eq!(trees[key.as_str()], &Setting::Block(name.to_owned()));
+        }
+    }
+
+    #[test]
+    fn without_trees_the_record_is_that_of_the_land_alone() {
+        let (registry, ids) = blocks();
+        let ids = engine_ids(&registry, ids);
+        let alone = terrain_record(&two_biomes(ids), &registry);
+        for def in [
+            with_trees(ids, 1.0, Vec::new()),
+            with_trees(ids, 0.0, two_trees(ids)),
+        ] {
+            assert_eq!(terrain_record(&def, &registry), alone);
+        }
+    }
+
+    #[test]
+    fn the_record_of_trees_changes_with_each_setting_and_not_with_their_order() {
+        let (registry, ids) = blocks();
+        let ids = engine_ids(&registry, ids);
+        let base = with_trees(ids, 1.0, two_trees(ids));
+        let differs = |def: &hive_worldgen::WorldGenDef| {
+            let mut save = Save::new();
+            let first = save.terrain(terrain_record(&base, &registry));
+            save.terrain(terrain_record(def, &registry)) != first
+        };
+        let mut reversed = two_trees(ids);
+        reversed.reverse();
+        reversed[1].on.reverse();
+        reversed[1].grows.reverse();
+        assert!(!differs(&with_trees(ids, 1.0, reversed)));
+        assert!(differs(&with_trees(ids, 2.0, two_trees(ids))));
+        assert!(differs(&with_trees(ids, 0.0, two_trees(ids))));
+
+        // The first is the pine.
+        let changes: [fn(&mut Vec<Tree>); 14] = [
+            |t| t[0].name = "test:fir".to_owned(),
+            |t| t[0].trunk = t[1].trunk,
+            |t| t[0].height[0] = 4,
+            |t| t[0].height[1] = 6,
+            |t| t[0].spacing = 5,
+            |t| t[0].on.truncate(1),
+            |t| t[0].grows[0].1 = 3.0,
+            |t| t[0].grows.truncate(1),
+            |t| t[0].crown.as_mut().expect("crown").leaves = t[0].trunk,
+            |t| {
+                t[0].crown.as_mut().expect("crown").shape = CrownShape::Cone {
+                    radius: 4,
+                    height: 8,
+                };
+            },
+            |t| {
+                t[0].crown.as_mut().expect("crown").shape = CrownShape::Cone {
+                    radius: 3,
+                    height: 9,
+                };
+            },
+            |t| {
+                t[0].crown.as_mut().expect("crown").shape = CrownShape::Ball { radius: 3 };
+            },
+            |t| t[0].crown = None,
+            |t| {
+                t.pop();
+            },
+        ];
+        for (i, change) in changes.iter().enumerate() {
+            let mut trees = two_trees(ids);
+            change(&mut trees);
+            assert!(differs(&with_trees(ids, 1.0, trees)), "change {i}");
+        }
+    }
+
+    #[test]
+    fn the_largest_record_is_written_and_read_back() {
+        let (registry, ids) = {
+            let mut builder = RegistryBuilder::new();
+            let ids: Vec<hive_world::BlockId> = (0..16)
+                .map(|i| {
+                    let properties = BlockProperties {
+                        color: [0.5; 3],
+                        opaque: true,
+                        textures: None,
+                    };
+                    // As long as a name may be.
+                    let name = format!("test:{}{i:02}", "b".repeat(121));
+                    builder.register(&name, properties).expect("a new name")
+                })
+                .collect();
+            (builder.build(), ids)
+        };
+        let long = |i: usize| format!("test:{}{i:03}", "n".repeat(120));
+        let biomes: Vec<hive_worldgen::Biome> = (0..256)
+            .map(|i| hive_worldgen::Biome {
+                name: long(i),
+                temperature: 0.5,
+                humidity: 0.5,
+                land: hive_worldgen::TerrainDef {
+                    base_height: 64.0,
+                    amplitude: 10.0,
+                    wavelength: 160.0,
+                    octaves: 4,
+                    roughness: 0.5,
+                    soil_depth: 3,
+                    surface: ids[0],
+                    soil: ids[1],
+                    rock: ids[2],
+                },
+                high: Some(HighGround {
+                    from: 90.0,
+                    surface: ids[0],
+                    soil: ids[1],
+                }),
+            })
+            .collect();
+        let biomes = hive_worldgen::Biomes::new(biomes);
+        let trees = (0..256)
+            .map(|i| Tree {
+                name: long(i),
+                trunk: ids[0],
+                height: [1, 64],
+                crown: Some(Crown {
+                    leaves: ids[1],
+                    shape: CrownShape::Cone {
+                        radius: 16,
+                        height: 64,
+                    },
+                }),
+                spacing: 32,
+                on: ids.clone(),
+                grows: (0..64).map(|b| (long(b), 1.0)).collect(),
+            })
+            .collect();
+        let def = hive_worldgen::WorldGenDef {
+            seed: 7,
+            land: Land::Biomes {
+                layout: BiomeLayout {
+                    size: 1024.0,
+                    blend: 0.12,
+                    trees: 1.0,
+                },
+                trees: Trees::new(trees, &biomes),
+                biomes,
+            },
+        };
+        let record = terrain_record(&def, &registry);
+        assert_eq!(record.settings.len(), 26_115);
+        let mut save = Save::new();
+        let id = save.terrain(record.clone());
+        // A terrain is written with an edit of it.
+        save.set_chunk(id, chunk(0, 0, 0), None, &registry);
+        let files = save
+            .take_changes()
+            .into_iter()
+            .map(|file| {
+                let bytes = file.parts.iter().flat_map(|part| part.iter().copied());
+                (file.name, bytes.collect())
+            })
+            .collect();
+        let mut back = Save::open(files).expect("a save it wrote");
+        assert_eq!(back.terrain(record), id);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use hive_world::{BlockId, ChunkBlocks, LocalPos};
 use hive_worldgen::GENERATOR_VERSION;
 
-use fingerprint::{CASES, HASHES_VERSION, Kind, hash};
+use fingerprint::{CASES, HASHES_VERSION, Kind, WOOD, hash};
 
 #[test]
 fn the_hashes_are_of_the_generators_version() {
@@ -75,6 +75,27 @@ fn every_case_is_the_kind_of_chunk_it_says() {
                     assert!(top.contains(&id), "{}: no {id:?} on top", case.name);
                 }
                 assert!(count(BlockId::AIR) > 0, "{}: no air", case.name);
+            }
+            Kind::Trees(holds) => {
+                for &id in holds {
+                    assert!(
+                        count(BlockId::from_bits(id)) > 0,
+                        "{}: no block {id}",
+                        case.name
+                    );
+                }
+            }
+            Kind::Border(leaves) | Kind::Corner(leaves) => {
+                assert_eq!(count(BlockId::from_bits(WOOD)), 0, "{}", case.name);
+                let edge = |v: u8| v == 0 || v == 31;
+                let reaches = blocks.blocks().any(|(local, id)| {
+                    id == BlockId::from_bits(leaves)
+                        && match case.kind {
+                            Kind::Corner(_) => edge(local.x()) && edge(local.z()),
+                            _ => edge(local.x()) || edge(local.z()),
+                        }
+                });
+                assert!(reaches, "{}: no leaves at the edge", case.name);
             }
         }
     }

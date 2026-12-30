@@ -214,9 +214,16 @@ pub(crate) fn engine_world_gen(
             engine_terrain(registry, &terrain).map_err(StreamError::UnknownBlock)?,
         ),
         Land::Biomes(BiomeLayout { size, blend }) => hive_worldgen::Land::Biomes {
-            layout: hive_worldgen::BiomeLayout { size, blend },
+            // No game declares a tree yet, and a factor of 0 is that of a land
+            // without them.
+            layout: hive_worldgen::BiomeLayout {
+                size,
+                blend,
+                trees: 0.0,
+            },
             // Cheap: the list is shared.
             biomes: biomes.ok_or(StreamError::NoBiomes)?.biomes.clone(),
+            trees: hive_worldgen::Trees::default(),
         },
     };
     Ok(hive_worldgen::WorldGenDef {
