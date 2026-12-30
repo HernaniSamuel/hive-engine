@@ -74,6 +74,7 @@ use super::panel::{
 };
 use super::saving::{SaveSettings, Saving};
 use super::scene::scene_of;
+use super::sky::{CloudDrift, SkySettings};
 use super::state_text;
 use super::stats::FrameStats;
 use super::textures;
@@ -320,6 +321,8 @@ pub(super) struct App<P: Program> {
     audio: Audio,
     /// The settings of sound, which the panel edits and `audio` reads.
     audio_settings: AudioSettings,
+    sky_settings: SkySettings,
+    clouds: CloudDrift,
     /// What the game asks of those settings and of the save's, and what the
     /// player holds of them.
     tuning: Tuning,
@@ -398,6 +401,8 @@ impl<P: Program> App<P> {
             frame_settings: FrameSettings::default(),
             audio: Audio::new(assets.sounds),
             audio_settings: AudioSettings::default(),
+            sky_settings: SkySettings::default(),
+            clouds: CloudDrift::default(),
             tuning: Tuning::default(),
             capture: CursorCapture::new(),
             shader_watch: watching.then(ShaderWatch::new).flatten(),
@@ -474,6 +479,7 @@ impl<P: Program> App<P> {
                 &mut self.frame_settings,
                 &mut self.physics_settings,
                 &mut self.audio_settings,
+                &mut self.sky_settings,
                 // Also on desktop, where the panel does not show it.
                 &mut self.job_settings,
                 save,
@@ -762,7 +768,7 @@ impl<P: Program> App<P> {
     /// renderer's settings from before, which tell whether to apply them.
     fn settle(&mut self) -> RenderSettings {
         let before = self.render_settings;
-        self.tuning.follow(self.runner.world());
+        self.tuning.follow(self.runner.world(), self.runner.alpha());
         // Before the panel and the cache read the settings.
         self.chunk_settings
             .offer(WorldKind::of(self.runner.world()));
@@ -774,10 +780,13 @@ impl<P: Program> App<P> {
             &mut self.frame_settings,
             &mut self.physics_settings,
             &mut self.audio_settings,
+            &mut self.sky_settings,
         ]);
         if let Some(saving) = &mut self.saving {
             self.tuning.settle(&mut [&mut saving.settings]);
         }
+        // Once a frame, with the wind now in force, glided or held.
+        self.clouds.advance(&self.sky_settings, self.runner.time());
         before
     }
 
@@ -885,34 +894,8 @@ impl<P: Program> App<P> {
         }
         // After the panel too, for the same reason.
         self.outline_boxes();
-        if let Some(renderer) = &mut self.renderer {
-            if self.render_settings != settings_before {
-                renderer.apply_settings(&self.render_settings);
-            }
-            // The simulation is the only writer, so this finds the world as
-            // the last tick left it. After the panel, so that a mode chosen
-            // in this frame is drawn in it.
-            self.chunk_cache
-                .update(self.runner.world(), self.chunk_settings, &mut self.metrics);
-            let chunks = self.chunk_cache.scene_chunks();
-            let scene = scene_of(&self.frame, &mut self.instances, &chunks, &self.boxes);
-            let stopwatch = Stopwatch::start();
-            let ui = if panel_shown { self.panel.ui() } else { None };
-            let result = renderer.render(&scene, ui, &mut self.metrics);
-            self.metrics.record(RENDER, stopwatch.elapsed());
-            self.panel.painted();
-            match result {
-                Ok(presented) => {
-                    self.hidden = presented == Presented::Occluded;
-                    self.follow_sight();
-                    self.check_benchmark_window(event_loop);
-                }
-                Err(error) => {
-                    let message = error.to_string();
-                    self.fail(event_loop, RunError::Render(error), &message);
-                    return;
-                }
-            }
+        if !self.draw(event_loop, settings_before, panel_shown) {
+            return;
         }
         // Only after the frame was presented: on Windows with Vulkan the
         // process dies, instead of returning the error, if the loop ends from a
@@ -942,6 +925,48 @@ impl<P: Program> App<P> {
             self.next_hidden_frame = None;
             self.request_redraw();
         }
+    }
+
+    /// Draws the frame, with the panel over it if `panel_shown`, once the
+    /// renderer exists, applying the settings first if they differ from
+    /// `settings_before`. `false` if it failed, which ends the loop.
+    fn draw(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        settings_before: RenderSettings,
+        panel_shown: bool,
+    ) -> bool {
+        if let Some(renderer) = &mut self.renderer {
+            if self.render_settings != settings_before {
+                renderer.apply_settings(&self.render_settings);
+            }
+            // The simulation is the only writer, so this finds the world as
+            // the last tick left it. After the panel, so that a mode chosen
+            // in this frame is drawn in it.
+            self.chunk_cache
+                .update(self.runner.world(), self.chunk_settings, &mut self.metrics);
+            let chunks = self.chunk_cache.scene_chunks();
+            let sky = (&self.sky_settings, &self.clouds);
+            let scene = scene_of(&self.frame, &mut self.instances, &chunks, &self.boxes, sky);
+            let stopwatch = Stopwatch::start();
+            let ui = if panel_shown { self.panel.ui() } else { None };
+            let result = renderer.render(&scene, ui, &mut self.metrics);
+            self.metrics.record(RENDER, stopwatch.elapsed());
+            self.panel.painted();
+            match result {
+                Ok(presented) => {
+                    self.hidden = presented == Presented::Occluded;
+                    self.follow_sight();
+                    self.check_benchmark_window(event_loop);
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    self.fail(event_loop, RunError::Render(error), &message);
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// Runs what jobs the frame is left to run, and measures it.
@@ -1017,6 +1042,7 @@ impl<P: Program> App<P> {
             self.tuning.over(&mut self.frame_settings),
             self.tuning.over(&mut self.physics_settings),
             self.tuning.over(&mut self.audio_settings),
+            self.tuning.over(&mut self.sky_settings),
         ];
         let mut settings: Vec<&mut dyn Settings> = layered
             .iter_mut()
@@ -1644,8 +1670,8 @@ mod tests {
     /// Runs the app's panel on `events` on a screen tall enough for every
     /// group and returns where the texts are and what was pressed, which is
     /// not carried out.
-    fn run_panel_events(
-        app: &mut App<Asking>,
+    fn run_panel_events<P: Program>(
+        app: &mut App<P>,
         events: Vec<egui::Event>,
     ) -> (Vec<(String, egui::Pos2)>, Option<Action>) {
         let input = egui::RawInput {
@@ -1678,6 +1704,114 @@ mod tests {
             app.act(action, Instant::now());
         }
         texts
+    }
+
+    /// Asks for a sky whose numbers are new on every tick, and none round.
+    struct Turning(u16);
+
+    impl Game for Turning {
+        fn init(&mut self, _: &mut Setup) -> Result<(), SetupError> {
+            Ok(())
+        }
+
+        fn tick(&mut self, _: &TickInput, world: &mut World) {
+            self.0 += 1;
+            let turn = f32::from(self.0) * 7.123_457;
+            world
+                .set_settings(&[
+                    (Setting::SkyAmount, 1.0 / (1.0 + turn)),
+                    (Setting::BodyHeading, turn),
+                    (Setting::CloudHeight, turn * 3.0),
+                ])
+                .unwrap();
+        }
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+    }
+
+    #[test]
+    fn the_group_sky_starts_folded_and_unfolded_holds_nothing_as_it_glides() {
+        let mut app = app_of(Turning(0));
+        // A frame of the window: a tick and a part of the next, then the panel.
+        let frame = |app: &mut App<Turning>, events: Vec<egui::Event>| {
+            app.runner.frame(Duration::from_millis(40));
+            app.settle();
+            run_panel_events(app, events).0
+        };
+        let mut texts = Vec::new();
+        for _ in 0..4 {
+            texts = frame(&mut app, vec![]);
+        }
+        assert!(texts.iter().any(|(text, _)| text == "audio"));
+        assert!(!texts.iter().any(|(text, _)| text == "cloud cover"));
+        let at = texts
+            .iter()
+            .find(|(text, _)| text == "sky")
+            .expect("the group's header")
+            .1
+            + egui::vec2(3.0, 4.0);
+        frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+        let click = [true, false].map(|pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        frame(&mut app, click.to_vec());
+        // Past the header's animation, with the sliders drawn and gliding.
+        for _ in 0..12 {
+            texts = frame(&mut app, vec![]);
+        }
+        assert!(texts.iter().any(|(text, _)| text == "cloud cover"));
+        assert!(app.tuning.holds_nothing());
+    }
+
+    /// Asks for a wind of 40 m/s along x, and for clouds 100 m higher on each
+    /// tick.
+    struct Windy(u16);
+
+    impl Game for Windy {
+        fn init(&mut self, _: &mut Setup) -> Result<(), SetupError> {
+            Ok(())
+        }
+
+        fn tick(&mut self, _: &TickInput, world: &mut World) {
+            self.0 += 1;
+            world
+                .set_settings(&[
+                    (Setting::SkyAmount, 1.0),
+                    (Setting::WindX, 40.0),
+                    (Setting::CloudHeight, 100.0 * f32::from(self.0)),
+                ])
+                .unwrap();
+        }
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+    }
+
+    #[test]
+    fn a_frame_of_the_window_glides_the_sky_and_drifts_its_clouds() {
+        let mut app = app_of(Windy(0));
+        let mut frame = || {
+            app.runner.frame(Duration::from_millis(40));
+            app.settle();
+            app.sky_settings.scene_sky(app.clouds.cells())
+        };
+        frame();
+        frame();
+        let before = frame().unwrap().clouds;
+        // Four frames are 4.8 ticks at 30 Hz: between the third and the fourth.
+        let after = frame().unwrap().clouds;
+        assert!(
+            300.0 < after.height && after.height < 400.0,
+            "{}",
+            after.height
+        );
+        // The wind has stood since the second tick: 40 m/s for 40 ms, over
+        // cells of 400 m.
+        let [x, z] = after.drift;
+        assert!((x - before.drift[0] - 0.004).abs() < 1e-6, "{after:?}");
+        assert_eq!(z.to_bits(), 0.0_f64.to_bits());
     }
 
     #[test]

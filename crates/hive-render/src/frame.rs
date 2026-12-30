@@ -16,6 +16,7 @@ use crate::metrics::{
     RENDER_TRIANGLES, RENDER_UI,
 };
 use crate::scene::{Scene, pixel_size, view_projection};
+use crate::sky::SkyPainter;
 use crate::textures::BlockTextureGroup;
 use crate::ui::UiPainter;
 
@@ -41,6 +42,7 @@ pub(crate) struct FrameTarget<'a> {
 pub(crate) struct Painters<'a> {
     pub(crate) cubes: &'a mut CubePainter,
     pub(crate) meshes: &'a mut MeshPainter,
+    pub(crate) sky: &'a mut SkyPainter,
     pub(crate) lines: &'a mut LinePainter,
     pub(crate) crosshair: &'a mut CrosshairPainter,
     /// The block textures the cube and mesh pipelines bind.
@@ -52,7 +54,8 @@ pub(crate) struct Painters<'a> {
 
 /// Encodes one frame into `target`: the scene pass (the whole target cleared
 /// to the scene's color, the depth buffer cleared, the cubes, the chunks (cubes,
-/// then meshes), then, with the wireframe at `XRay`, the grey edges of hidden
+/// then meshes), the sky where none of them is, if the scene has one, then, with
+/// the wireframe at `XRay`, the grey edges of hidden
 /// faces (cubes, then meshes), then the edges of the scene's boxes, the chunks'
 /// borders, if they are on, and last the crosshair, if there is one), then `ui`
 /// over it if there is any.
@@ -126,7 +129,8 @@ struct Drawn {
 }
 
 /// The scene pass: clears the color to the scene's color and the depth to
-/// [`DEPTH_CLEAR`], then draws the cubes and the chunks, if any, the x-ray
+/// [`DEPTH_CLEAR`], then draws the cubes and the chunks, if any, the sky behind
+/// them, if the scene has one, the x-ray
 /// edges over them when the wireframe asks for them, the edges of the boxes,
 /// over all of that the chunks' borders when they are on, and the crosshair.
 fn draw_scene(
@@ -140,6 +144,7 @@ fn draw_scene(
     let Painters {
         cubes,
         meshes,
+        sky,
         lines,
         crosshair,
         textures,
@@ -152,7 +157,11 @@ fn draw_scene(
     let aspect = target.size.0 as f32 / target.size.1 as f32;
     let matrix = view_projection(&scene.camera, aspect);
     let frustum = culler.frame(&matrix);
-    let camera = CameraUniform::new(&matrix, pixel_size(scene.camera.fov_y, target.size.1));
+    let camera = CameraUniform::new(
+        &matrix,
+        pixel_size(scene.camera.fov_y, target.size.1),
+        scene.light,
+    );
     let cube_uploads = cubes.prepare(
         &gpu.device,
         &gpu.queue,
@@ -162,6 +171,7 @@ fn draw_scene(
         frustum.as_ref(),
     );
     let mesh_uploads = meshes.prepare(&gpu.device, &gpu.queue, scene.chunks, frustum.as_ref());
+    sky.prepare(&gpu.queue, scene, target.size);
     lines.prepare(&gpu.device, &gpu.queue, scene.chunks, scene.boxes);
     crosshair.prepare(&gpu.queue, scene.crosshair, target.size);
     let [r, g, b] = scene.clear;
@@ -198,6 +208,9 @@ fn draw_scene(
     });
     cubes.paint(&mut pass, textures);
     meshes.paint(&mut pass, cubes.camera_group(), textures);
+    // After the fill, so that it costs only the pixels no block covers, and
+    // before everything that stays over it.
+    sky.paint(&mut pass);
     // The grey edges of hidden faces, over the fill and under the lines.
     cubes.paint_xray(&mut pass, textures);
     meshes.paint_xray(&mut pass, cubes.camera_group(), textures);

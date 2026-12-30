@@ -96,6 +96,21 @@ fn every_setting_crosses_as_its_place_in_all() {
     for (number, setting) in Setting::ALL.into_iter().enumerate() {
         check(&setting, &[&[number as u8]]);
     }
+    // Those that were here before the sky's keep their numbers, which modules
+    // already built hold (ADR 0038).
+    let first = [
+        Setting::EchoLevel,
+        Setting::EchoShortest,
+        Setting::EchoPerMetre,
+        Setting::MuffledLevel,
+        Setting::MuffledCutoff,
+        Setting::GameVolume,
+        Setting::SaveInterval,
+    ];
+    for (number, setting) in first.into_iter().enumerate() {
+        check(&setting, &[&[number as u8]]);
+    }
+    check(&Setting::SkyAmount, &[&[7]]);
     check(&(Setting::EchoShortest, 2.0_f32), &[&[1], &TWO]);
     check(&SettingError::NotFinite(Setting::SaveInterval), &[&[0, 6]]);
     let past = Setting::ALL.len() as u8;

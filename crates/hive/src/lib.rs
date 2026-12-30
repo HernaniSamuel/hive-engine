@@ -101,11 +101,13 @@
 //!   surroundings (`hive-audio`, ADR 0028).
 //! - **Settings** (ADR 0038): in a tick a game asks with [`World::set_setting`]
 //!   or [`World::set_settings`] for values of the engine ([`Setting`]: the echo,
-//!   muffling, the game's volume, the save interval), clamped to their ranges
+//!   muffling, the game's volume, the save interval and the sky: its colors,
+//!   clouds, wind and sun or black hole, ADR 0048), clamped to their ranges
 //!   ([`SettingError`] for one that is not finite). A request holds for one
 //!   tick; [`WorldState::setting`] reads it. The client, its window and its
-//!   screenshots, applies it; a value the player holds on the debug panel wins
-//!   over the game's. A headless build applies nothing.
+//!   screenshots, applies it, gliding those of the sky between the two latest
+//!   ticks; a value the player holds on the debug panel wins over the game's.
+//!   A headless build applies nothing.
 //! - **Parameters** (ADR 0007): `f32` values with a range that a game declares
 //!   with [`Setup::param`] and tools change; a change reaches the game as
 //!   [`TickInput::param`] on the next tick.

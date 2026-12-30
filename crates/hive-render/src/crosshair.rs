@@ -331,6 +331,8 @@ mod tests {
     fn scene(cubes: &[CubeInstance], crosshair: Option<[f32; 3]>) -> Scene<'_> {
         Scene {
             clear: clear_color(),
+            light: crate::SceneLight::default(),
+            sky: None,
             camera: origin_camera(),
             cubes,
             chunks: &[],

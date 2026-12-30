@@ -14,13 +14,14 @@ use crate::test_support::{
 };
 use crate::{
     ChunkGeometry, CubeInstance, Offscreen, RenderSettings, Scene, SceneCamera, SceneChunk,
-    Wireframe,
+    SceneLight, Wireframe,
 };
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 64;
 
-/// Copies of the light of the shaders (see the constants of `cube.wgsl`).
+/// Copies of the default light (`SceneLight`) and of its shares in the shaders
+/// (see the constants of `cube.wgsl`).
 const SUN: [f32; 3] = [0.3, 1.0, 0.5];
 const AMBIENT: f32 = 0.25;
 const DIFFUSE: f32 = 0.75;
@@ -116,6 +117,82 @@ fn lit(color: [u8; 3], normal: Vec3) -> [u8; 4] {
     [r, g, b, 255]
 }
 
+/// The byte the block's [`COLOR`] has on a face with `normal` under a light
+/// towards the unit direction `towards` at `strength`.
+fn lit_by(normal: Vec3, towards: Vec3, strength: f32) -> [u8; 4] {
+    let light = AMBIENT + DIFFUSE * strength * normal.dot(towards).max(0.0);
+    // As the cube and the mesh hold it (ADR 0042).
+    let [r, g, b] = FaceLook::new(COLOR, NO_TEXTURE)
+        .color()
+        .map(|c| linear_to_srgb_byte(c * light));
+    [r, g, b, 255]
+}
+
+/// Draws each face of the block as a cube and as a mesh under `light`, and
+/// checks its middle pixel against `want` of the face's normal.
+fn assert_faces_lit(light: SceneLight, want: impl Fn(Vec3) -> [u8; 4]) {
+    let mut target = offscreen(WIDTH, HEIGHT);
+    let blocks = [
+        ("cube", Block::cube([NO_TEXTURE; 6])),
+        ("mesh", Block::from_mesh(block_mesh(&[CELL], COLOR))),
+    ];
+    for face in FACES {
+        let pictures = blocks.each_ref().map(|(name, block)| {
+            let rgba = block.draw_lit(&mut target, facing(face), light);
+            let got = pixel_at(&rgba, WIDTH, (WIDTH / 2, HEIGHT / 2));
+            assert_near(got, want(face[0]), 2, &format!("{name}, {}", face[0]));
+            got
+        });
+        assert_near(pictures[0], pictures[1], 1, &format!("face {}", face[0]));
+    }
+}
+
+#[test]
+fn a_cube_and_a_mesh_are_lit_from_the_direction_of_the_scene() {
+    // Two opposite directions, so that every face is lit by one of them; not
+    // unit length, and no two components alike, so that no two faces can be
+    // taken for one another.
+    let towards = Vec3::new(2.0, -1.0, -3.0);
+    for direction in [towards, -towards] {
+        let light = SceneLight {
+            direction: direction.to_array(),
+            strength: 0.8,
+        };
+        assert_faces_lit(light, |normal| lit_by(normal, direction.normalize(), 0.8));
+    }
+}
+
+#[test]
+fn a_light_of_no_strength_leaves_the_ambient_light_on_every_face() {
+    let light = SceneLight {
+        strength: 0.0,
+        ..SceneLight::default()
+    };
+    assert_faces_lit(light, |normal| lit_by(normal, Vec3::Y, 0.0));
+}
+
+#[test]
+fn a_light_that_is_not_finite_draws_as_the_default_one() {
+    let mut target = offscreen(WIDTH, HEIGHT);
+    let camera = looking_at(middle() + Vec3::splat(1.2), middle());
+    let broken = [
+        SceneLight {
+            direction: [f32::NAN, 0.0, 0.0],
+            strength: 0.0,
+        },
+        SceneLight {
+            direction: [0.0, -1.0, 0.0],
+            strength: f32::INFINITY,
+        },
+    ];
+    for (name, block) in Block::both() {
+        let want = block.draw(&mut target, camera);
+        for light in broken {
+            assert_eq!(block.draw_lit(&mut target, camera, light), want, "{name}");
+        }
+    }
+}
+
 /// A camera 2 m from the block's middle that looks straight at the face, with
 /// the texture's `u` to the right of the screen and `v` down it.
 fn facing([normal, u, v]: [Vec3; 3]) -> SceneCamera {
@@ -174,8 +251,14 @@ impl Block {
         ]
     }
 
-    /// The pixels `target` shows of this block seen by `camera`.
+    /// The pixels `target` shows of this block seen by `camera`, under the
+    /// default light.
     fn draw(&self, target: &mut Offscreen, camera: SceneCamera) -> Vec<u8> {
+        self.draw_lit(target, camera, SceneLight::default())
+    }
+
+    /// [`draw`](Self::draw) under `light`.
+    fn draw_lit(&self, target: &mut Offscreen, camera: SceneCamera, light: SceneLight) -> Vec<u8> {
         let cubes;
         let chunks;
         let (cubes, chunks): (&[CubeInstance], &[SceneChunk<'_>]) = match self {
@@ -197,6 +280,8 @@ impl Block {
             target,
             &Scene {
                 clear: [0.1, 0.1, 0.12].map(srgb_to_linear),
+                light,
+                sky: None,
                 camera,
                 cubes,
                 chunks,

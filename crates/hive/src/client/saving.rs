@@ -506,7 +506,7 @@ mod tests {
         let mut runner = Runner::new(Patient, TickRate::DEFAULT).unwrap();
         runner.step();
         let mut tuning = Tuning::default();
-        tuning.follow(runner.world());
+        tuning.follow(runner.world(), 0.0);
         tuning.settle(&mut [&mut saving.settings]);
         let at = |seconds| start + Duration::from_secs(seconds);
         assert!(saving.frame(at(19), &mut runner).is_none());

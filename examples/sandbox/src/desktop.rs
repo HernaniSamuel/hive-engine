@@ -176,6 +176,10 @@ enum Scene {
     /// `Terrain` after a crater and a ball of brick were ordered on its first
     /// tick, when none of the terrain had loaded.
     Blast,
+    /// The sky the window has, over the terrain, loaded whole: the black hole
+    /// in the upper half of the picture and the hills at its bottom, borders
+    /// off.
+    Sky,
 }
 
 /// Ticks of every scene, at `SCREENSHOT_HZ`; the first one fills the chunk of
@@ -243,7 +247,7 @@ fn screenshot_dir() -> PathBuf {
 }
 
 impl Scene {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Chunk,
         Self::Panel,
         Self::Wireframe,
@@ -258,6 +262,7 @@ impl Scene {
         Self::Reload,
         Self::Rooms,
         Self::Blast,
+        Self::Sky,
     ];
 
     /// The name on the command line and in the file name.
@@ -277,6 +282,7 @@ impl Scene {
             Self::Reload => "reload",
             Self::Rooms => "rooms",
             Self::Blast => "blast",
+            Self::Sky => "sky",
         }
     }
 
@@ -292,7 +298,9 @@ impl Scene {
     /// The world the scene shows.
     fn world(self) -> WorldKind {
         match self {
-            Self::Terrain | Self::Streaming | Self::Mountains | Self::Blast => WorldKind::Terrain,
+            Self::Terrain | Self::Streaming | Self::Mountains | Self::Blast | Self::Sky => {
+                WorldKind::Terrain
+            }
             Self::Chunk
             | Self::Panel
             | Self::Wireframe
@@ -313,6 +321,7 @@ impl Scene {
             Self::Mountains => Opening::Mountains,
             Self::Collision => Opening::Collision,
             Self::Blast => Opening::Blast,
+            Self::Sky => Opening::Sky,
             _ => Opening::View,
         };
         options(self.world(), opening)
@@ -1056,7 +1065,8 @@ pub(crate) mod tests {
     /// Every scene states its world, drawing, wireframe and borders, so none
     /// depends on a default: `xray` is the naive mesh with `x-ray` and the
     /// others the greedy one, `wireframe` has `on` and the rest `off`; only
-    /// `terrain`, `streaming`, `mountains` and `blast` show the terrain; the shapes have
+    /// `terrain`, `streaming`, `mountains`, `blast` and `sky` show the terrain;
+    /// the shapes have
     /// borders but in `editing` and `collision`; only `streaming` is partly
     /// loaded.
     #[test]
@@ -1064,7 +1074,11 @@ pub(crate) mod tests {
         use WorldKind::{Rooms, Shapes, Terrain};
         for scene in Scene::ALL {
             let world = match scene {
-                Scene::Terrain | Scene::Streaming | Scene::Mountains | Scene::Blast => Terrain,
+                Scene::Terrain
+                | Scene::Streaming
+                | Scene::Mountains
+                | Scene::Blast
+                | Scene::Sky => Terrain,
                 Scene::Rooms => Rooms,
                 _ => Shapes,
             };
@@ -1185,6 +1199,15 @@ pub(crate) mod tests {
         assert_eq!(
             Scene::Blast.options(),
             options(WorldKind::Terrain, Opening::Blast)
+        );
+    }
+
+    #[test]
+    fn the_sky_scene_is_the_terrain_scene_of_a_game_under_its_sky() {
+        assert_eq!(Scene::Sky.spec(), Scene::Terrain.spec());
+        assert_eq!(
+            Scene::Sky.options(),
+            options(WorldKind::Terrain, Opening::Sky)
         );
     }
 

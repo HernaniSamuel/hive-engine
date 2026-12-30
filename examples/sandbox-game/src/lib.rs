@@ -28,8 +28,8 @@
 //!
 //! # The game
 //!
-//! It has three worlds, [`WorldKind`]; all are lit by the fixed sun of
-//! the renderer's shaders and use the same blocks. Each block has 16×16
+//! It has three worlds, [`WorldKind`]; all use the same blocks, and are lit by
+//! the engine's fixed sun, or in the window by the body of the sky. Each block has 16×16
 //! textures, the PNGs in `assets/textures/` (ADR 0016): the same one on every
 //! face, except for grass, with a green top, a grass-over-dirt side and a dirt
 //! bottom. Each block also has a color of its own, shown when the panel's
@@ -57,7 +57,13 @@
 //! Its `remesh every frame` toggle makes the engine build the chunks again in
 //! every frame, as editing blocks does. A world of more than 8 chunks or a
 //! streamed one, as the terrain is, draws `cubes` and `naive` as `greedy`; a
-//! streamed one ignores the toggle. Behind the world is a background whose hue
+//! streamed one ignores the toggle. In the window every world is under a sky
+//! (`sky.rs`, ADR 0048): blue, with clouds that drift in a wind of (8, 3) m/s,
+//! and a black hole with a bright ring ahead of the start view and up, which
+//! bends the sky and the clouds around it; the light on the blocks comes from
+//! it. The panel's group `sky` changes every value of it, and `sky.amount` at
+//! 0 takes it away. Under it, and in every screenshot but `sky`, in the
+//! benchmark and while a flight is recorded, is a background whose hue
 //! turns once every 10 seconds, and a camera to fly around. The simulation
 //! computes the hue at the tick rate and the presentation interpolates it
 //! between ticks, so the color glides at any frame rate; at a low tick rate
@@ -146,6 +152,7 @@ mod player;
 mod rooms;
 mod saving;
 mod shapes;
+mod sky;
 mod sounds;
 mod terrain;
 
@@ -166,6 +173,7 @@ use flight::{Pilot, Pose};
 use player::{Body, GRAVITY, Gait, JUMP_HEIGHT, Stride, WALK_SPEED};
 use rooms::rooms;
 use shapes::shapes;
+use sky::Sky;
 use sounds::{Materials, Sounds};
 use terrain::{MOUNTAINS, TerrainWorld};
 
@@ -418,10 +426,13 @@ pub enum Opening {
     /// As the scene `blast`: the first tick orders a crater and a ball of
     /// brick. Only in the terrain.
     Blast,
+    /// As the scene `sky`: the window's sky, seen from over the terrain
+    /// towards the black hole. The other worlds have it over their start view.
+    Sky,
 }
 
 impl Opening {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::View,
         Self::Window,
         Self::Editing,
@@ -429,6 +440,7 @@ impl Opening {
         Self::Collision,
         Self::Benchmark,
         Self::Blast,
+        Self::Sky,
     ];
 
     /// Its name in [`Options`].
@@ -441,6 +453,7 @@ impl Opening {
             Self::Collision => "collision",
             Self::Benchmark => "benchmark",
             Self::Blast => "blast",
+            Self::Sky => "sky",
         }
     }
 
@@ -505,6 +518,7 @@ pub fn create(options: &Options) -> Sandbox {
         Opening::Collision => game.colliding(),
         Opening::Benchmark => game.flying_recorded(),
         Opening::Blast => game.blasting(),
+        Opening::Sky => game.watching_the_sky(),
     };
     if options.get(BLASTS_OPTION) == Some("on") {
         game.blasts = Blasts::On;
@@ -599,6 +613,8 @@ pub struct Sandbox {
     sounds: Option<Sounds>,
     /// The echo asked for, by the material around.
     echo: Echo,
+    /// Whether the sky is asked for: in the window and in the scene `sky`.
+    sky: Sky,
     /// What is left of the edits of the scene `editing`, one a tick; empty in
     /// the window and in the other scenes.
     script: &'static [Step],
@@ -654,6 +670,7 @@ impl Sandbox {
             editing: None,
             sounds: None,
             echo: Echo::new(),
+            sky: Sky::Flat,
             script: &[],
             resumed: false,
             blasts: Blasts::Off,
@@ -662,14 +679,26 @@ impl Sandbox {
     }
 
     /// The game as the window starts it: the terrain lands the player, the
-    /// shapes fly, the rooms walk.
+    /// shapes fly, the rooms walk, all under the sky.
     fn in_window(world: WorldKind) -> Self {
-        let game = Self::new(world);
+        let mut game = Self::new(world);
+        game.sky = Sky::Asked;
         match world {
             WorldKind::Terrain => game.landing(),
             WorldKind::Shapes => game,
             WorldKind::Rooms => game.standing(),
         }
+    }
+
+    /// The game as the scene `sky` runs it: under the sky, the terrain seen
+    /// from `sky::SCENE_EYE`.
+    fn watching_the_sky(mut self) -> Self {
+        self.sky = Sky::Asked;
+        if let Scenery::Terrain(_) = self.scenery {
+            (self.position, self.previous_position) = (sky::SCENE_EYE, sky::SCENE_EYE);
+            (self.yaw, self.pitch) = (sky::SCENE_YAW, sky::SCENE_PITCH);
+        }
+        self
     }
 
     /// The game with the player walking in the brick room. Its floor is
@@ -952,6 +981,8 @@ impl Game for Sandbox {
         if let Some(blocks) = self.blocks {
             self.echo.tick(blocks, self.position, self.dt(), world);
         }
+        // After the pilot, so that the tick that starts a recording is red.
+        self.sky.tick(self.pilot.recording(), world);
     }
 
     fn save(&self, out: &mut Vec<u8>) {

@@ -31,7 +31,8 @@ pub const RENDER_CHUNK_UPLOADS: Metric = Metric::new("render.chunk_uploads");
 /// A gauge: the triangles the scene pass's fill draws in the frame: 12 for
 /// each cube, loose or in a chunk drawn, plus two for each quad of each chunk
 /// mesh drawn. Chunks left out by frustum culling and the chunk borders'
-/// lines are not counted. Set every frame, 0 for an empty scene.
+/// lines are not counted, nor is the sky's one triangle. Set every frame, 0 for
+/// an empty scene.
 pub const RENDER_TRIANGLES: Metric = Metric::new("render.triangles");
 
 /// A gauge: the KiB, rounded up, of every chunk's buffers (the records of a

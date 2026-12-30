@@ -191,7 +191,14 @@ Each is defined (in code, with docs) by the milestone listed.
    `World::setting` reads it back. A value out of range is clamped, one that is
    not finite is a `SettingError`. A setting crosses the module boundary as one
    byte, its place in `Setting::ALL`, so a new one goes at the end and leaves
-   `wire::ABI` alone. What is the player's alone has no `Setting`.
+   `wire::ABI` alone. What is the player's alone has no `Setting`. The echo,
+   the game's volume and the save interval are seven of them, and the sky
+   (ADR 0048) the 21 after them, from `SkyAmount` (0 by default: no sky, only
+   the frame's clear color) to `BodyBend`: the colors of the horizon and the
+   zenith as three sRGB channels each, the clouds' cover, altitude, cell size
+   and brightness, the wind along x and z, and the body's heading and elevation
+   (in degrees; together by default where the fixed light comes from), radius,
+   color, `hole` and `bend`.
 
    A game runs **linked** or **hosted** (ADR 0035), from the same source. A
    `hive::Runner` runs a `Program`, which is every `Game` and `ModuleGame`, an
@@ -503,21 +510,36 @@ side. `Frame::crosshair` (a color) asks for the cross in the middle. Both are
 
 The settings a game asked for (`Setting`, contract 6) are held by the
 `WorldState`, one `f32` each, for one tick: `Simulation::step` puts back the
-defaults before `Game::tick`, as it clears the moves. So a frame that owes no
+defaults before `Game::tick`, as it clears the moves, and keeps the values it
+took away, those of the tick before. So a frame that owes no
 tick, a paused game, a sleeping window and a reload keep what the last tick left
 (after a fault, what the failed tick had set) until a tick runs, and before the
 first tick there are the defaults. Nothing saves them. `WorldState::setting`
 reads them from outside.
 
 The window and screenshots apply them (`client/tuning.rs`). `Tuning` takes the
-values from the world after the ticks of each frame and keeps those the player
-holds: one edited on the panel stays until it is put back to not changed (its
+values from the world after the ticks of each frame: for the settings of the
+sky, those in the panel's group `sky`, the value the clock's `alpha` of the way
+from the tick before to the latest, the body's heading and elevation the short
+way round (ADR 0048), and for the others the latest. It keeps those the player
+holds, which do not glide: one edited on the panel stays until it is put back to not changed (its
 dot, its group's `reset` or `reset all`) or the end of the program, over a
 reload too. It lays both over the crates' settings
 structs, which know neither: `Tuning::over` gives a `Settings` whose sliders
 that have a `Setting` show the held value or the game's, and `Tuning::settle`
 writes them into the structs before the save and the sound read them, with the
 panel hidden too.
+
+The sky is the client's `SkySettings` (`client/sky.rs`), which says what the
+scene's `SceneSky` and `SceneLight` are: colors to linear, angles to a direction
+(heading 0 is -Z, positive turns left), and no sky at an amount of 0. The light
+goes from the fixed direction to the body's by the amount, and its strength is
+1 while the body's elevation has a sine over 0.1, 0 under -0.1 and smooth
+between, in the same measure. `CloudDrift`, beside it, adds once a frame the
+wind in force over the cloud size times the simulation's time since the last
+call, `(tick + alpha) / rate`, in cells: presentation, which nothing saves and
+no tick reads. While no tick runs the clouds stand still. A screenshot adds the
+wind of its ticks once.
 
 **Changed values** (ADR 0047). `Tuning` is also the one place that knows which
 values differ from their default. Its creation visits a default of every
@@ -674,21 +696,26 @@ it is given (a broken rotation is the identity, a non-finite position the
 origin, the field of view clamped to 1–179 degrees), so a bad camera gives a
 plausible picture rather than a blank frame. The app turns the `Frame` into a
 `hive_render::Scene` (a `SceneCamera`, a slice of `CubeInstance`, the clear
-color, the target's box and the crosshair), reusing one `Vec<CubeInstance>`
-between frames; the sandbox's
-screenshot does the same.
+color, the target's box, the crosshair, and the light and the sky that the
+client's `SkySettings` say, `client/sky.rs`), reusing one
+`Vec<CubeInstance>` between frames; `hive::screenshot` does the same.
 
 **The frame's passes** (`hive-render`, a fixed list until the render graph of
 phase 3). The *scene* pass clears the target to the scene's color and the depth
 buffer to 0, then draws the cubes: instanced, 36 vertices each generated from
 `vertex_index` in `cube.wgsl` (no vertex buffer), counter-clockwise front faces
-with back faces culled, lit by one fixed sun with flat per-face normals
-(constants in the shader). Depth is `Depth32Float`, reverse-Z with an infinite
+with back faces culled, lit with flat per-face normals by ambient light and the
+scene's one directional light (`Scene::light`, a `SceneLight`: the unit
+direction towards it and a strength of 0 to 1, which multiplies the part that
+depends on the angle; the shares of the two parts are constants in the shader). Depth is `Depth32Float`, reverse-Z with an infinite
 far plane (ADR 0010): the projection is `view_projection`, the test is
 `Greater`, the near plane is 0.05 m. The depth buffer is the target's size and
-is made again when it changes. The camera uniform is 80 bytes: the matrix, then
+is made again when it changes. The camera uniform is 96 bytes: the matrix, then
 a `vec4<f32>` whose `x` is the size of a pixel at distance 1,
-`2 * tan(fov_y / 2) / height`, from the field of view the matrix takes.
+`2 * tan(fov_y / 2) / height`, from the field of view the matrix takes, then a
+`vec4<f32>` with the direction towards the light and, in `w`, its strength,
+sanitised as `SceneLight` says (not finite: the default, towards (0.3, 1, 0.5)
+at full strength, which `hive` gives every scene).
 `mesh.wgsl` and `cube.wgsl` use it to draw **every face 1/32 of a pixel wider**
 (`WIDEN`, ADR 0040): each corner is moved outwards along the face's `across`
 and `up` axes (in `mesh.wgsl` found from the record's face and
@@ -698,13 +725,14 @@ distance, and not at all behind the camera. Merged faces meet in T-junctions,
 where rounding would otherwise leave single pixels of sky between them; a GPU
 test counts those holes in the greedy mesh against the culling one, near the
 origin and 9984 blocks from it. The meshes keep their whole-number positions.
-`lines.wgsl` reads only the matrix. After the loose cubes the scene pass draws the
+`lines.wgsl` reads only the matrix. Once the fill of the cubes and the meshes is
+done comes the sky (below). After the loose cubes the scene pass draws the
 scene's *chunks* (`SceneChunk`: an origin, a size, a version and a
 `ChunkGeometry`, which is either a list of cubes or a `ChunkMesh`). Cubes go
 through the same pipeline: the renderer keeps one instance buffer per origin,
 uploads a chunk's cubes only when its version differs from the stored one, and
 frees the buffer of an origin the scene no longer has. A mesh goes through the
-mesh pipeline (`mesh.wgsl`, the same sun and the same winding and culling): the
+mesh pipeline (`mesh.wgsl`, the same light and the same winding and culling): the
 renderer keeps a storage buffer per origin with the mesh's records, and the bind
 group that reads it (group 2 of the mesh pipelines, made again whenever the
 buffer is replaced), grown when too small and reused for a smaller mesh, with
@@ -905,12 +933,46 @@ dark edge, over everything in the scene and under the debug UI. A pure function
 thicknesses and `round(h / 54)`, each 1 px larger where its parity differs from
 that of the side it is centred on), drawn by `crosshair.wgsl`. The *ui* pass
 follows (below). Both `Renderer` and `Offscreen` encode them through one
-function and build the cube, mesh, line and crosshair pipelines through one
+function and build the cube, mesh, sky, line and crosshair pipelines through one
 constructor each, so they cannot draw differently;
 `Offscreen::apply_settings` takes the same `RenderSettings` (only
 `chunk_borders`, `wireframe` and `textures` mean anything there). The scene
 pass's CPU time (uploading the camera, the cubes, the meshes and the changed
 chunks, encoding) is the metric `render.scene`.
+
+**The sky** (`sky.rs`, `sky.wgsl`; ADR 0048). `Scene::sky` is an
+`Option<SceneSky>`, plain data, so that each view can have its own: an `amount`
+of 0 to 1 over the clear color, the colors of the horizon and the zenith
+(linear), a `SceneClouds` (a flat layer of clouds: cover, altitude, size of a
+cell, grey and drift in cells) and a `SceneBody` (the
+direction towards it, its radius as an angle, its color, `hole` from a sun at 0
+to a black hole at 1, and `bend`). With `None`, or an amount of 0, nothing is
+drawn. A sky with a number that is not finite is `None`, the others are clamped
+and the direction normalized (straight up if shorter than 1e-3). It is part of
+the scene pass, not a pass of its own, which would have to keep the depth buffer
+between passes: one triangle over the whole target at depth 0 (infinity), tested
+`GreaterEqual` and writing no depth, drawn right after the fill of the cubes and
+the meshes, so that it costs only the pixels no block covers and the x-ray
+edges, the boxes, the chunks' borders and the crosshair stay over it. Its
+uniform (144 bytes, its own) holds the camera's axes, scaled by the field of
+view and the aspect (the camera sanitised by the function `view_projection`
+uses), the size of a pixel at distance 1 and the sky. For each pixel's direction
+the shader bends it around the body as a point mass would (the angle from the
+body `t` becomes `t - (bend * radius)² / t`, fading out before the opposite
+point, with `t` at least a pixel's angle, so that the middle pixel does as its
+neighbours), takes the gradient there from the horizon's color (also everywhere
+below) to the zenith's, and draws the sun (a disc with an edge one pixel soft
+and a glow) or the hole (a black disc and a bright ring) where the body is seen.
+The clouds come between the two, so that they pass in front of a sun and behind
+a hole's disc and ring: where the bent ray meets the plane at their altitude,
+from below or above, five octaves of value noise (hashed with `u32` arithmetic,
+period 256 cells) give a cloud where they pass a threshold set by the cover. An
+octave fades to its mean as a pixel's footprint on the plane, stretched by the
+bend, reaches its cell, and the clouds fade with the distance and where the
+plane is seen edge-on. The camera's place in the pattern, its x and z over the
+cells' size less the drift, is taken modulo 256 in `f64` on the CPU, so that no
+detail is lost far from the origin or after hours of wind. They are behind every
+block, so from above the layer they do not hide the ground.
 
 **GPU times** (ADR 0041; `gpu_timer.rs`). The device is asked for
 `TIMESTAMP_QUERY` where the adapter offers it, the only optional feature, and
@@ -1064,8 +1126,10 @@ line of the picked frame; the settings' search field, its `clear` and the
 buttons `undo`, `redo`, `A`, `B`, `drop`, `changed` and `reset all`, in two
 rows, grey when they have nothing to do, the set in force selected) and the
 rest scrolls under it. The settings are the groups in their
-order, then `parameters` (the game's), then `save`, each a header that folds,
-open at the start. While the search has text, a field is drawn only if the text
+order (`render`, `chunks`, `frame`, `physics`, `audio`, `sky` and, on the web,
+`jobs`), then `parameters` (the game's), then `save`, each a header that folds,
+open at the start but `sky`, whose 21 sliders would push the rest off the
+screen. While the search has text, a field is drawn only if the text
 of its label or its group's name holds it, whatever the case (a budget's text is
 `frame budget`); the groups with such a field are open, under ids of their own,
 so that what was folded is folded again once the search is emptied; the lines
@@ -1236,7 +1300,7 @@ needs a GPU, a browser and Node 22.
 **Hot reload** (desktop, debug builds by default). The engine's shaders are
 embedded in the binary with `include_str!`, so a build needs no file at run time
 and the web has the same sources. `hive_render::SHADER_FILES` also lists each
-shader's name (`cube`, `mesh`, `lines`, `crosshair`, `ui`) and, in a build with
+shader's name (`cube`, `mesh`, `lines`, `sky`, `crosshair`, `ui`) and, in a build with
 `debug_assertions`, its source path at compile time (`CARGO_MANIFEST_DIR`).
 `hive::texture!` does the same with a texture's path. A release build carries
 neither, so it does not show the directories of the machine that built it, and
@@ -1325,6 +1389,8 @@ run their tests under Miri.
 - `crates/hive/src/client/tuning.rs`: how what a game asks of the engine's
   settings, and what the player holds, reach the crates' settings structs, and
   how a value given by name does; `values.rs` beside it is the text of values.
+- `crates/hive/src/client/sky.rs`: the sky's settings, the scene's sky and
+  light they say, and how far the clouds drifted.
 - The debug panel (`crates/hive/src/client/panel.rs`, run by `debug.rs`): what
   the window and `hive::screenshot` show of `hive_diagnostics::Metrics`, the
   crates' settings and the game's parameters. The rows of the metrics and their
@@ -1423,6 +1489,9 @@ run their tests under Miri.
   of T.
   `echo.rs` casts six rays from the camera on every tick and asks for the echo
   by the material they hit (`World::set_settings`, ADR 0038).
+  `sky.rs` asks on every tick, in the window and in `--screenshot sky`, for the
+  sky, a wind and a black hole (ADR 0048), and for nothing while a flight is
+  recorded.
   `player.rs` walks and jumps the player's body with `World::move_box`
   (`walk`, a function of the body, the input and the tick), lands it on the
   ground and brings it to the camera; the window's terrain starts by landing,

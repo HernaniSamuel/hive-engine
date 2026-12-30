@@ -558,6 +558,8 @@ mod tests {
     ) -> Scene<'a> {
         Scene {
             clear: clear_color(),
+            light: crate::SceneLight::default(),
+            sky: None,
             camera,
             cubes,
             chunks,
@@ -573,6 +575,8 @@ mod tests {
             target,
             &Scene {
                 clear: clear_color(),
+                light: crate::SceneLight::default(),
+                sky: None,
                 camera: origin_camera(),
                 cubes: &[],
                 chunks,
@@ -1090,6 +1094,8 @@ mod tests {
                     target,
                     &Scene {
                         clear: clear_color(),
+                        light: crate::SceneLight::default(),
+                        sky: None,
                         camera: origin_camera(),
                         cubes,
                         chunks,
@@ -1139,6 +1145,8 @@ mod tests {
             .render(
                 &Scene {
                     clear: [0.1, 0.1, 0.12].map(srgb_to_linear),
+                    light: crate::SceneLight::default(),
+                    sky: None,
                     camera: looking_at(Vec3::new(5.5, 1.7, 4.0), Vec3::new(2.3, 1.2, 0.5)),
                     cubes: &cube,
                     chunks: &chunks,
@@ -1178,6 +1186,8 @@ mod tests {
             .render(
                 &Scene {
                     clear: [0.1, 0.1, 0.12].map(srgb_to_linear),
+                    light: crate::SceneLight::default(),
+                    sky: None,
                     camera: looking_at(Vec3::new(2.7, 2.0, 3.0), Vec3::new(1.0, 0.5, 0.5)),
                     cubes: &[],
                     chunks: &chunks,

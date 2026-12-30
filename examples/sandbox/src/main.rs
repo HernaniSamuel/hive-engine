@@ -80,7 +80,9 @@
 //! scene `rooms` is the brick room of the rooms from inside after 1 s of ticks,
 //! under the panel, in a picture of the size of `panel`, borders off. The
 //! scene `blast` is `terrain` after a crater and a ball of brick were ordered
-//! on its first tick, before any of the terrain had loaded. Every
+//! on its first tick, before any of the terrain had loaded. The scene `sky`
+//! is the terrain under the window's sky, turned to its black hole, borders
+//! off; every other scene has a flat background. Every
 //! scene leaves out the chunks outside its view, as the window does, which
 //! does not change the picture.
 //! `--screenshot` is desktop only; with `--hosted` after the scene it takes the

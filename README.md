@@ -26,8 +26,12 @@ output (`sudo apt install libasound2-dev pkg-config` on Debian and Ubuntu).
 
 The sandbox is the test game (`examples/sandbox-game`, which
 `examples/sandbox` launches). It opens on hills of grass, dirt and stone that
-never end, generated from a seed around the camera, on a background whose hue
-turns once every 10 seconds. The debug panel has sliders for the terrain's seed,
+never end, generated from a seed around the camera, under a blue sky with
+clouds that drift and a black hole with a bright ring, which bends the sky and
+the clouds around it; the light on the blocks comes from it. Unfold the panel's
+group `sky` to change it: `body hole` and `body bend` at 0 make the hole a sun,
+`body heading` and `body elevation` move it, and `amount` at 0 leaves a flat
+background whose hue turns once every 10 seconds. The debug panel has sliders for the terrain's seed,
 amplitude, wavelength, octaves and roughness, which regenerate it from the
 camera outwards, and for the view distance (4 to 16 chunks of 32 m).
 `--world shapes` opens one chunk of test shapes instead (a checkerboard
@@ -187,6 +191,20 @@ the program with a message that names it.
 
 ```sh
 cargo run -p sandbox -- --no-save --set sandbox:gravity=20,render.textures=off,audio.echo_level=2
+```
+
+The sky's values are the panel's `sky` group: `sky.amount` (0 is no sky, 1
+only the sky), `sky.horizon_red`, `_green` and `_blue`, the same for
+`sky.zenith_`, `sky.cloud_cover`, `sky.cloud_height`, `sky.cloud_size`,
+`sky.cloud_brightness`, `sky.wind_x`, `sky.wind_z`, `sky.body_heading`,
+`sky.body_elevation`, `sky.body_size`, `sky.body_red`, `_green`, `_blue`,
+`sky.body_hole` (0 a sun, 1 a black hole) and `sky.body_bend`. Colors are
+0 to 1, angles degrees. A game may ask for them too, as the sandbox does in
+its window; `--screenshot` (but for the scene `sky`), `--benchmark` and
+`--record` have no sky unless `--set` gives one.
+
+```sh
+cargo run -p sandbox -- --no-save --set sky.amount=1,sky.cloud_cover=0.7,sky.body_hole=1,sky.body_bend=2
 ```
 
 On a window with a save the values act as a hand on the sliders: the game's

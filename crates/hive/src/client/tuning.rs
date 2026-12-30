@@ -6,6 +6,9 @@
 //! are visited. The panel is given those, and [`Tuning::settle`] visits them
 //! when there is no panel.
 //!
+//! The settings of the sky are not those of the latest tick but glided between
+//! it and the one before (ADR 0048), as [`Tuning::follow`] says.
+//!
 //! It is also the one place that knows which values are changed (ADR 0047):
 //! [`Tuning::read`] gives the state and the default of each, [`Tuning::reset`]
 //! puts some back, [`Tuning::write`] writes one state by name (undo and redo)
@@ -24,12 +27,14 @@ use super::drawing::ChunkSettings;
 use super::history::FrameSettings;
 use super::jobs::JobSettings;
 use super::saving::SaveSettings;
+use super::sky::SkySettings;
 use super::values::{Kind, MICROPHONE, PARAMETERS, State, Value, Values, budget_label, field_name};
 use crate::{ParamDef, ParamId, Program, Runner, Setting, WorldState};
 
 /// The group and the label of the slider that shows `setting`: all a new
-/// setting needs here.
-const fn place(setting: Setting) -> (&'static str, &'static str) {
+/// setting needs here. One in the group of [`SkySettings`] is a setting of the
+/// sky, which glides.
+pub(super) const fn place(setting: Setting) -> (&'static str, &'static str) {
     match setting {
         Setting::EchoLevel => ("audio", "echo level"),
         Setting::EchoShortest => ("audio", "echo shortest (s)"),
@@ -38,6 +43,27 @@ const fn place(setting: Setting) -> (&'static str, &'static str) {
         Setting::MuffledCutoff => ("audio", "muffled cutoff (Hz)"),
         Setting::GameVolume => ("audio", "game volume"),
         Setting::SaveInterval => ("save", "interval (s)"),
+        Setting::SkyAmount => (SkySettings::NAME, "amount"),
+        Setting::HorizonRed => (SkySettings::NAME, "horizon red"),
+        Setting::HorizonGreen => (SkySettings::NAME, "horizon green"),
+        Setting::HorizonBlue => (SkySettings::NAME, "horizon blue"),
+        Setting::ZenithRed => (SkySettings::NAME, "zenith red"),
+        Setting::ZenithGreen => (SkySettings::NAME, "zenith green"),
+        Setting::ZenithBlue => (SkySettings::NAME, "zenith blue"),
+        Setting::CloudCover => (SkySettings::NAME, "cloud cover"),
+        Setting::CloudHeight => (SkySettings::NAME, "cloud height (m)"),
+        Setting::CloudSize => (SkySettings::NAME, "cloud size (m)"),
+        Setting::CloudBrightness => (SkySettings::NAME, "cloud brightness"),
+        Setting::WindX => (SkySettings::NAME, "wind x (m/s)"),
+        Setting::WindZ => (SkySettings::NAME, "wind z (m/s)"),
+        Setting::BodyHeading => (SkySettings::NAME, "body heading (deg)"),
+        Setting::BodyElevation => (SkySettings::NAME, "body elevation (deg)"),
+        Setting::BodySize => (SkySettings::NAME, "body size (deg)"),
+        Setting::BodyRed => (SkySettings::NAME, "body red"),
+        Setting::BodyGreen => (SkySettings::NAME, "body green"),
+        Setting::BodyBlue => (SkySettings::NAME, "body blue"),
+        Setting::BodyHole => (SkySettings::NAME, "body hole"),
+        Setting::BodyBend => (SkySettings::NAME, "body bend"),
     }
 }
 
@@ -129,12 +155,13 @@ pub(super) struct Tuning {
 impl Default for Tuning {
     fn default() -> Self {
         // Every settings struct of the engine: a new one is added here.
-        let mut groups: [&mut dyn Settings; 7] = [
+        let mut groups: [&mut dyn Settings; 8] = [
             &mut RenderSettings::default(),
             &mut ChunkSettings::default(),
             &mut FrameSettings::default(),
             &mut PhysicsSettings::default(),
             &mut AudioSettings::default(),
+            &mut SkySettings::default(),
             &mut JobSettings::default(),
             &mut SaveSettings::default(),
         ];
@@ -155,9 +182,18 @@ impl Default for Tuning {
 }
 
 impl Tuning {
-    /// Takes what the game asked for in the latest tick of `world`.
-    pub(super) fn follow(&mut self, world: &WorldState) {
-        self.game = Setting::ALL.map(|setting| world.setting(setting));
+    /// Takes what the game asked for in the latest tick of `world`, and for
+    /// the settings of the sky the value `alpha` of the way from the tick
+    /// before to it, the two angles of the body by the short way round. What
+    /// the player holds is laid over this and does not glide.
+    pub(super) fn follow(&mut self, world: &WorldState, alpha: f32) {
+        self.game = Setting::ALL.map(|setting| {
+            let now = world.setting(setting);
+            if place(setting).0 != SkySettings::NAME {
+                return now;
+            }
+            glide(setting, world.setting_before(setting), now, alpha)
+        });
     }
 
     /// `group` with the game's values and the player's laid over its sliders.
@@ -377,6 +413,24 @@ impl Tuning {
     #[cfg(test)]
     pub(super) fn ask(&mut self, setting: Setting, value: f32) {
         self.game[setting as usize] = value;
+    }
+}
+
+/// The value of `setting` `alpha` of the way from `from` to `to`, exactly
+/// `from` if the two are the same. The body's heading and elevation, in
+/// degrees, go the short way round, and stay in -180..=180.
+fn glide(setting: Setting, from: f32, to: f32, alpha: f32) -> f32 {
+    if !matches!(setting, Setting::BodyHeading | Setting::BodyElevation) {
+        return from + (to - from) * alpha;
+    }
+    let turn = (to - from + 180.0).rem_euclid(360.0) - 180.0;
+    let angle = from + turn * alpha;
+    if angle > 180.0 {
+        angle - 360.0
+    } else if angle < -180.0 {
+        angle + 360.0
+    } else {
+        angle
     }
 }
 
@@ -777,12 +831,13 @@ mod tests {
 
     #[test]
     fn every_setting_has_its_slider_and_no_value_of_the_player_has_a_setting() {
-        let mut groups: [&mut dyn Settings; 6] = [
+        let mut groups: [&mut dyn Settings; 7] = [
             &mut RenderSettings::default(),
             &mut ChunkSettings::default(),
             &mut FrameSettings::default(),
             &mut PhysicsSettings::default(),
             &mut AudioSettings::default(),
+            &mut SkySettings::default(),
             &mut SaveSettings::default(),
         ];
         let mut fields = Collected::default();
@@ -896,6 +951,120 @@ mod tests {
         Script {
             level: Some(level),
             ..Script::default()
+        }
+    }
+
+    /// Asks on its tick `n` for the sky and echo of `ticks[n]`, then of the
+    /// last one.
+    struct Gliding {
+        ticks: Vec<[(Setting, f32); 3]>,
+        tick: usize,
+    }
+
+    impl Game for Gliding {
+        fn init(&mut self, _: &mut Setup) -> Result<(), SetupError> {
+            Ok(())
+        }
+
+        fn tick(&mut self, _: &TickInput, world: &mut World) {
+            let asked = self.ticks[self.tick.min(self.ticks.len() - 1)];
+            world.set_settings(&asked).unwrap();
+            self.tick += 1;
+        }
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+    }
+
+    /// A runner after the two ticks of a game that asks for `from` and then
+    /// for `to`: heading, amount and echo level.
+    fn after_two_ticks(from: [f32; 3], to: [f32; 3]) -> Runner<Gliding> {
+        let ticks = [from, to].map(|[heading, amount, level]| {
+            [
+                (Setting::BodyHeading, heading),
+                (Setting::SkyAmount, amount),
+                (Setting::EchoLevel, level),
+            ]
+        });
+        let game = Gliding {
+            ticks: ticks.to_vec(),
+            tick: 0,
+        };
+        let mut runner = Runner::with_jobs(game, TickRate::DEFAULT, Jobs::inline()).unwrap();
+        runner.step();
+        runner.step();
+        runner
+    }
+
+    /// What `tuning` takes for `setting`, `alpha` of the way.
+    fn followed(runner: &Runner<Gliding>, setting: Setting, alpha: f32) -> f32 {
+        let mut tuning = Tuning::default();
+        tuning.follow(runner.world(), alpha);
+        tuning.game[setting as usize]
+    }
+
+    #[test]
+    fn a_setting_of_the_sky_glides_between_two_ticks_and_others_do_not() {
+        let runner = after_two_ticks([10.0, 0.2, 0.5], [20.0, 1.0, 1.5]);
+        for (alpha, heading, amount) in [(0.0, 10.0, 0.2), (0.25, 12.5, 0.4), (0.5, 15.0, 0.6)] {
+            let found = followed(&runner, Setting::BodyHeading, alpha);
+            assert!((found - heading).abs() < 1e-4, "{alpha}: {found}");
+            let found = followed(&runner, Setting::SkyAmount, alpha);
+            assert!((found - amount).abs() < 1e-6, "{alpha}: {found}");
+            let level = followed(&runner, Setting::EchoLevel, alpha);
+            assert_eq!(level.to_bits(), 1.5_f32.to_bits(), "{alpha}");
+        }
+    }
+
+    #[test]
+    fn an_angle_glides_the_short_way_round() {
+        // Past 180 either way, not through 0.
+        for (from, to, quarter, half, three_quarters) in [
+            (170.0, -170.0, 175.0, 180.0, -175.0),
+            (-170.0, 170.0, -175.0, -180.0, 175.0),
+        ] {
+            let runner = after_two_ticks([from, 1.0, 1.0], [to, 1.0, 1.0]);
+            for (alpha, expected) in [(0.25, quarter), (0.5, half), (0.75, three_quarters)] {
+                let found = followed(&runner, Setting::BodyHeading, alpha);
+                assert!((found - expected).abs() < 1e-4, "{from} {alpha}: {found}");
+            }
+        }
+        // The elevation goes round too.
+        let found = glide(Setting::BodyElevation, 179.0, -179.0, 0.25);
+        assert!((found - 179.5).abs() < 1e-4, "{found}");
+        // A value that is not an angle goes straight.
+        assert!((glide(Setting::WindX, 100.0, -100.0, 0.5)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_value_that_stays_is_exactly_the_games() {
+        let runner = after_two_ticks([-149.04, 0.72, 1.0], [-149.04, 0.72, 1.0]);
+        for setting in [Setting::BodyHeading, Setting::SkyAmount] {
+            let found = followed(&runner, setting, 0.7);
+            assert_eq!(found.to_bits(), runner.world().setting(setting).to_bits());
+        }
+    }
+
+    #[test]
+    fn a_held_value_of_the_sky_stands_still() {
+        let runner = after_two_ticks([10.0, 0.2, 1.0], [20.0, 1.0, 1.0]);
+        let mut tuning = Tuning::default();
+        let mut sky = SkySettings::default();
+        tuning
+            .set(
+                &"sky.amount=0.3".parse().unwrap(),
+                &mut [&mut sky],
+                &mut self::runner(Speed::default()),
+            )
+            .unwrap();
+        let mut held = None;
+        for alpha in [0.0, 0.5, 0.9] {
+            tuning.follow(runner.world(), alpha);
+            tuning.settle(&mut [&mut sky]);
+            let found = sky.scene_sky([0.0; 2]).unwrap().amount;
+            assert_eq!(found.to_bits(), 0.3_f32.to_bits(), "{alpha}");
+            // The body, not held, glides all the same.
+            let body = sky.scene_sky([0.0; 2]).unwrap().body.direction;
+            assert_ne!(held.replace(body), Some(body), "{alpha}");
         }
     }
 
@@ -1157,18 +1326,20 @@ mod tests {
         frame: FrameSettings,
         physics: PhysicsSettings,
         audio: AudioSettings,
+        sky: SkySettings,
         jobs: JobSettings,
         save: SaveSettings,
     }
 
     impl All {
-        fn groups(&mut self) -> [&mut dyn Settings; 7] {
+        fn groups(&mut self) -> [&mut dyn Settings; 8] {
             [
                 &mut self.render,
                 &mut self.chunks,
                 &mut self.frame,
                 &mut self.physics,
                 &mut self.audio,
+                &mut self.sky,
                 &mut self.jobs,
                 &mut self.save,
             ]
@@ -1245,6 +1416,27 @@ mod tests {
                 "audio.echo_per_metre",
                 "audio.microphone",
                 "audio.microphone_gain",
+                "sky.amount",
+                "sky.horizon_red",
+                "sky.horizon_green",
+                "sky.horizon_blue",
+                "sky.zenith_red",
+                "sky.zenith_green",
+                "sky.zenith_blue",
+                "sky.cloud_cover",
+                "sky.cloud_height",
+                "sky.cloud_size",
+                "sky.cloud_brightness",
+                "sky.wind_x",
+                "sky.wind_z",
+                "sky.body_heading",
+                "sky.body_elevation",
+                "sky.body_size",
+                "sky.body_red",
+                "sky.body_green",
+                "sky.body_blue",
+                "sky.body_hole",
+                "sky.body_bend",
                 "jobs.web_workers",
                 "save.interval",
             ]
