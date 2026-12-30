@@ -775,7 +775,7 @@ mod tests {
             let stone = crate::BlockId::new(1);
             let def = crate::WorldGenDef {
                 seed: 1,
-                terrain: crate::TerrainDef {
+                land: crate::Land::Hills(crate::TerrainDef {
                     base_height: 16.0,
                     amplitude: 12.0,
                     wavelength: 64.0,
@@ -785,7 +785,7 @@ mod tests {
                     surface: stone,
                     soil: stone,
                     rock: stone,
-                },
+                }),
             };
             let area = crate::StreamArea {
                 center: crate::WorldPos::new(0, 0, 0),

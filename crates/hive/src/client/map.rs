@@ -250,7 +250,7 @@ mod tests {
     use super::*;
     use crate::client::drawing::ChunkSettings;
     use crate::convert::api_block;
-    use crate::{BlockId, StreamArea, TerrainDef, WorldGenDef, WorldPos};
+    use crate::{BlockId, Land, StreamArea, TerrainDef, WorldGenDef, WorldPos};
 
     /// The view distance of the tests: the map reaches 4 chunks.
     const RADIUS: u32 = 2;
@@ -303,7 +303,7 @@ mod tests {
             // rock, with no face to show, and above it air.
             let def = WorldGenDef {
                 seed,
-                terrain: TerrainDef {
+                land: Land::Hills(TerrainDef {
                     base_height: 16.0,
                     amplitude: 0.0,
                     wavelength: 64.0,
@@ -313,7 +313,7 @@ mod tests {
                     surface: rock,
                     soil: rock,
                     rock,
-                },
+                }),
             };
             let area = StreamArea {
                 center: WorldPos::new(i64::from(x) * 32 + 1, 0, 1),

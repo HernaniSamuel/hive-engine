@@ -13,6 +13,9 @@
 //! | `speed` | `min,max,default` of the parameter `fixture:speed`; default `0,4,1` |
 //! | `calls` | the calls to the engine of each tick, default 6 |
 //! | `terrain` | any: each tick also streams a flat terrain, of the block of this name or else the first |
+//! | `biomes` | the names of the biomes, with commas, each with `=` and the height of its flat ground if it is not -4; each is of the block `terrain` names; default none |
+//! | `color` | the red channel of every biome's color; default 1 |
+//! | `land` | `biomes`: `terrain` streams the declared biomes instead of hills |
 //! | `panic` | `create`, `init`, `tick`, `present`, `save` or `restore` |
 //! | `at` | the number of ticks run before `tick`, `present` and `save` panic |
 //! | `refuse` | `init` or `restore`: an error of the game's, not a fault |
@@ -31,10 +34,10 @@
 
 use hive_api::math::Vec3;
 use hive_api::{
-    ActionId, BlockDef, BlockId, BlockTextures, BoxMove, Button, Cube, Fill, Frame, Game, Options,
-    Over, ParamId, PresentInput, Ray, RestoreError, Setting, Setup, SetupError, Shape, SoundDef,
-    SoundId, SoundPlay, StreamArea, TerrainDef, TextureDef, TickInput, World, WorldGenDef,
-    WorldPos,
+    ActionId, BiomeDef, BiomeLayout, BlockDef, BlockId, BlockTextures, BoxMove, Button, Climate,
+    Color, Cube, Fill, Frame, Game, Land, Options, Over, ParamId, PresentInput, Ray, RestoreError,
+    Setting, Setup, SetupError, Shape, SoundDef, SoundId, SoundPlay, StreamArea, TerrainDef,
+    TextureDef, TickInput, World, WorldGenDef, WorldPos,
 };
 
 /// The fixture game.
@@ -116,6 +119,53 @@ impl Fixture {
             .and_then(|index| self.blocks.get(index))
             .or(self.blocks.first())
             .copied()
+    }
+
+    /// Flat ground at `height`, all of `block`.
+    fn flat(block: BlockId, height: f32) -> TerrainDef {
+        TerrainDef {
+            base_height: height,
+            amplitude: 0.0,
+            wavelength: 64.0,
+            octaves: 1,
+            roughness: 0.5,
+            soil_depth: 0,
+            surface: block,
+            soil: block,
+            rock: block,
+        }
+    }
+
+    /// Declares the biomes of the option `biomes`, evenly spread in
+    /// temperature.
+    fn declare_biomes(&self, setup: &mut Setup) -> Result<(), SetupError> {
+        let Some(entries) = self.options.get("biomes") else {
+            return Ok(());
+        };
+        let block = self.named(self.options.get("terrain").unwrap_or_default());
+        let red = self.options.get("color").and_then(|text| text.parse().ok());
+        let count = entries.split(',').count() as f32;
+        for (index, entry) in entries.split(',').enumerate() {
+            let (name, height) = entry.split_once('=').unwrap_or((entry, "-4"));
+            setup.biome(BiomeDef {
+                name: name.to_owned(),
+                color: Color {
+                    r: red.unwrap_or(1.0),
+                    g: 0.0,
+                    b: 0.0,
+                },
+                climate: Climate {
+                    temperature: index as f32 / count,
+                    humidity: 0.5,
+                },
+                land: Self::flat(
+                    block.unwrap_or(BlockId::AIR),
+                    height.parse().unwrap_or(f32::NAN),
+                ),
+                high: None,
+            })?;
+        }
+        Ok(())
     }
 
     /// An order over the air around the block this tick writes, then one with
@@ -224,6 +274,7 @@ impl Game for Fixture {
                 .map(|&(_, id)| BlockTextures::all(id));
             self.blocks.push(setup.block(&def)?);
         }
+        self.declare_biomes(setup)?;
         let names = self.options.get("sounds").unwrap_or("fixture:step");
         for entry in names.split(',').filter(|entry| !entry.is_empty()) {
             let (name, file) = asset(entry);
@@ -252,22 +303,19 @@ impl Game for Fixture {
         if let Some(name) = self.options.get("terrain")
             && let Some(stone) = self.named(name)
         {
-            let terrain = TerrainDef {
-                base_height: -4.0,
-                amplitude: 0.0,
-                wavelength: 64.0,
-                octaves: 1,
-                roughness: 0.5,
-                soil_depth: 0,
-                surface: stone,
-                soil: stone,
-                rock: stone,
+            let land = if self.options.get("land") == Some("biomes") {
+                Land::Biomes(BiomeLayout {
+                    size: 64.0,
+                    blend: 0.01,
+                })
+            } else {
+                Land::Hills(Self::flat(stone, -4.0))
             };
             let area = StreamArea {
                 center: WorldPos::new(0, 0, 0),
                 radius: 1,
             };
-            let _ = world.stream(&WorldGenDef { seed: 1, terrain }, &area);
+            let _ = world.stream(&WorldGenDef { seed: 1, land }, &area);
         }
         if self.options.get("bad_ids").is_some() {
             let pos = WorldPos::new(0, 1, 0);

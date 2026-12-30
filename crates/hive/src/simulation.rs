@@ -72,8 +72,8 @@ impl<P: Program + fmt::Debug> fmt::Debug for Simulation<P> {
 impl<P: Program> Simulation<P> {
     /// Runs [`Game::init`](crate::Game::init) with a [`Setup`](crate::Setup)
     /// for `rate`, keeps the actions, parameters, textures and sounds it
-    /// declared, and makes the empty [`WorldState`] of the blocks it declared
-    /// (ADR 0013). A hosted game's state is taken too (ADR 0036).
+    /// declared, and makes the empty [`WorldState`] of the blocks and biomes it
+    /// declared (ADR 0013, 0049). A hosted game's state is taken too (ADR 0036).
     ///
     /// # Errors
     ///
@@ -143,7 +143,9 @@ impl<P: Program> Simulation<P> {
         blocks: RegistryBuilder,
         jobs: Jobs,
     ) -> Self {
-        let world = WorldState::new(blocks.build(), &jobs).with_sounds(declared.sounds.len());
+        let world = WorldState::new(blocks.build(), &jobs)
+            .with_sounds(declared.sounds.len())
+            .with_biomes(&declared.biomes);
         Self {
             game,
             tick: Tick(0),

@@ -5,7 +5,8 @@
 
 use hive_api::math::Vec3;
 use hive_api::{
-    ParamId, Setup, SetupError, StreamArea, TerrainDef, TickInput, World, WorldGenDef, WorldPos,
+    Land, ParamId, Setup, SetupError, StreamArea, TerrainDef, TickInput, World, WorldGenDef,
+    WorldPos,
 };
 
 use super::{Blocks, Start};
@@ -180,7 +181,7 @@ impl TerrainWorld {
             // The engine keeps a slider within its range, so the casts of the
             // rounded values are exact.
             seed: self.seed.round() as u64,
-            terrain: TerrainDef {
+            land: Land::Hills(TerrainDef {
                 base_height: BASE_HEIGHT,
                 amplitude: self.amplitude,
                 wavelength: self.wavelength,
@@ -190,7 +191,7 @@ impl TerrainWorld {
                 surface: blocks.grass,
                 soil: blocks.dirt,
                 rock: blocks.stone,
-            },
+            }),
         }
     }
 }
@@ -245,6 +246,13 @@ pub(crate) mod tests {
         terrain_of(r).def(r.simulation().game().blocks.unwrap())
     }
 
+    fn hills_of(def: WorldGenDef) -> TerrainDef {
+        let Land::Hills(terrain) = def.land else {
+            panic!("the hills");
+        };
+        terrain
+    }
+
     pub(crate) fn id_of(r: &Runner<Sandbox>, name: &str) -> ParamId {
         let params = r.simulation().params();
         let params_of = terrain_of(r).params.unwrap();
@@ -285,7 +293,7 @@ pub(crate) mod tests {
     fn octaves_and_radius(r: &Runner<Sandbox>) -> (u8, u32) {
         let terrain = terrain_of(r);
         let area = terrain.area(START.position);
-        (def_of(r).terrain.octaves, area.radius)
+        (hills_of(def_of(r)).octaves, area.radius)
     }
 
     #[test]
@@ -474,10 +482,10 @@ pub(crate) mod tests {
                 8.0,
                 (|d: WorldGenDef| d.seed as f32) as fn(WorldGenDef) -> f32,
             ),
-            ("sandbox:amplitude", 20.0, |d| d.terrain.amplitude),
-            ("sandbox:wavelength", 64.0, |d| d.terrain.wavelength),
-            ("sandbox:octaves", 1.0, |d| f32::from(d.terrain.octaves)),
-            ("sandbox:roughness", 1.0, |d| d.terrain.roughness),
+            ("sandbox:amplitude", 20.0, |d| hills_of(d).amplitude),
+            ("sandbox:wavelength", 64.0, |d| hills_of(d).wavelength),
+            ("sandbox:octaves", 1.0, |d| f32::from(hills_of(d).octaves)),
+            ("sandbox:roughness", 1.0, |d| hills_of(d).roughness),
         ] {
             let mut r = runner();
             load(&mut r);
@@ -500,7 +508,7 @@ pub(crate) mod tests {
         r.step();
         let def = def_of(&r);
         assert_eq!(
-            (def.seed, def.terrain.amplitude, def.terrain.wavelength),
+            (def.seed, hills_of(def).amplitude, hills_of(def).wavelength),
             (7, 400.0, 1024.0)
         );
         assert_eq!(camera_of(&r, 1.0, Vec2::ZERO).position, MOUNTAINS.position);

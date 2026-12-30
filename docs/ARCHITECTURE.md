@@ -185,7 +185,19 @@ Each is defined (in code, with docs) by the milestone listed.
    at once, and one that is not is *owed* the order, in the terrain asked for,
    and gets it before it is loaded or, out of reach, in the save; until then it
    reads as not loaded. It crosses the module boundary as the import `fill`, a
-   new one, so `wire::ABI` stays 1.
+   new one, so it did not raise `wire::ABI`.
+
+   A game **declares biomes** (M20, ADR 0049) in `init`, as it does blocks:
+   `Setup::biome` with a `BiomeDef` (a `namespace:name`, a map color, a
+   `Climate`, the `TerrainDef` of its land and, optionally, the `HighGround`
+   above a height), at most 256. It refuses a name that is malformed, `hive:` or
+   repeated, then a 257th, then a block that is neither air nor declared before.
+   The terrain a game asks for in a tick is then `Land::Biomes(BiomeLayout)`, the
+   size of the climate's zones and the width of the blend, instead of
+   `Land::Hills(TerrainDef)`; with no biome declared it is
+   `StreamError::NoBiomes`. Since the bytes of `init`'s answer and of `stream`
+   changed, `wire::ABI` is 2, and a module built before is refused until built
+   again.
 
    A game also **asks for the engine's values** (ADR 0038): in `tick`,
    `World::set_setting` or `set_settings` (a batch, checked whole first) with a
@@ -609,8 +621,12 @@ clears them before `Game::tick`.
 
 A game gets **terrain** by asking for it in `tick` (ADR 0025):
 `World::stream(&WorldGenDef, &StreamArea)`, where the definition is the seed and
-the terrain's settings, blocks included, and the area a centre and a radius in
-chunks, at most 16. The unit is the **chunk**, and the shape a sphere. The call
+the land (ADR 0049), either the hills' settings, blocks included, or the layout of
+the biomes, and the area a centre and a radius in chunks, at most 16. The world
+state keeps the engine's copy of the declared biomes, sorted by name, with their
+map colors, and joins them to the layout; a reload replaces them, and equal ones
+regenerate nothing, since the colors are no part of the definition. Two biomes of
+one climate are logged as a warning, where there is a client to log it. The unit is the **chunk**, and the shape a sphere. The call
 only records the request (`streaming.rs`), and `Simulation::step` does the rest
 around `Game::tick`: before it, the chunks whose jobs are done come into the
 world (`World::replace_chunk`), until 64 of them are stored as an array of
@@ -655,7 +671,8 @@ did not, it comes into the world only when its terrain is still the one asked
 for, and is not saved. It counts
 as 4 of the 64 mixed chunks a tick takes. No chunk loaded with a terrain is
 owed an order in it. A request is refused, leaving the previous
-one, when it names an unknown block or its radius is above 16 (`StreamError`). A
+one, when it names an unknown block, asks for biomes without any or its radius is
+above 16 (`StreamError`). A
 world that never calls `stream` is loaded everywhere. `Runner::run_jobs` runs
 the jobs where there are no threads (the window calls it each frame), on the
 web after sending the workers those that can leave, and
@@ -1365,7 +1382,8 @@ run their tests under Miri.
 - `hive::benchmark` (`crates/hive/src/client/benchmark.rs`): a game run in a
   window and reported frame by frame, for performance numbers.
 - `hive::Game` (`crates/hive-api/src/game.rs`): what a game implements, with
-  `Setup`, `World`, `TickInput` and `Frame` (contract 6).
+  `Setup`, `World`, `TickInput` and `Frame` (contract 6). A biome it declares
+  is `biome.rs` beside it, and `convert.rs` of `hive` makes the engine's.
 - `crates/hive-api/src/wire.rs`: the bytes that cross between the engine and a
   game module, with their ABI number; `dispatch.rs` beside it answers a
   module's imports with a `Host` (ADR 0033), and `guest.rs` is the module's

@@ -296,7 +296,7 @@ Dependencies: none.
     review of step 1.
 
 ## 4. feat(api): let games declare biomes
-- Status: todo
+- Status: done
 - Changes: `hive-api` (`biome.rs`, `terrain.rs`, `setup.rs`, `world.rs`, the wire, `ABI`
   2); `hive` (`convert.rs`, `module_game.rs`, `world.rs`, `simulation.rs`, the reload);
   callers of `WorldGenDef`; ARCHITECTURE.md, contract 6.
@@ -306,6 +306,37 @@ Dependencies: none.
   reload with equal biomes keeps chunks and edits in view, one with a changed biome
   regenerates, and changing it back brings the edits back; a changed color regenerates
   nothing; a save of a biome world opens with its edits.
+- Decisions:
+  - In `hive-api`, `BiomeDef`, `Climate` and `HighGround` are in `biome.rs`; `Land` and
+    `BiomeLayout`, which cross every tick, are beside `WorldGenDef` in `terrain.rs`.
+    `BiomeDef` has no constructor: the Design gives it as plain fields.
+  - `Setup::biome` takes the `BiomeDef` by value, as the Design writes it. It keeps the
+    ids of the blocks declared in this setup, as it does the textures', and a name of a
+    known block that was not declared again is not one of them.
+  - `SetupError::TooManyBiomes` and `UnknownBlock` are tags 11 and 12 on the wire,
+    `StreamError::NoBiomes` is 2, and `Land` is a byte, 0 hills and 1 biomes, before its
+    settings; `Declarations::biomes` goes after `sounds`. All under ABI 2.
+  - `engine_world_gen` now returns a `StreamError`. The land is converted before the
+    radius is checked, as the unknown block was, so `NoBiomes` comes before
+    `RadiusTooLarge`.
+  - The engine's list and its colors are one `WorldBiomes` in `convert.rs`, the colors
+    sorted by name as `Biomes::new` sorts. Nothing but tests reads the colors until the
+    map of step 7, so the field has an `expect(dead_code)` outside tests.
+  - `convert::engine_biomes` panics on a block the registry lacks: every list has been
+    through a `Setup` with these blocks (a module's through `redeclare`).
+  - The warning of two equal climates is in the client only (`cfg(feature = "client")`):
+    a headless build has no `log` dependency, and the gate `headless` lists those it may
+    have, so a dedicated server is not warned. It compares the clamped climates, names
+    each later biome with the first of its climate, and is logged when the world takes
+    the list, at the start and at each reload.
+    From the review: the warning and the docs of `BiomeDef` and `equal_climates` say
+    that both biomes shape the height and only the first gives its blocks (ADR 0050),
+    not that the later one is nowhere.
+  - The fixture module gained the options `biomes` (names with flat heights), `color` and
+    `land=biomes`. The bad lists are sent as hand-encoded `Declarations` from a module in
+    the text format, since the fixture's own `Setup` would refuse them first.
+  - A reload that declares no biome leaves the request in force (`NoBiomes`), and the
+    reload test covers it.
 
 ## 5. feat(sandbox): add sand, sandstone, snow and frost
 - Status: todo

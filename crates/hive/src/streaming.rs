@@ -1222,6 +1222,14 @@ mod tests {
     };
     use crate::{Fill, Over, Shape};
 
+    /// The settings of a definition of hills, to change them.
+    fn hills_of(def: &mut WorldGenDef) -> &mut TerrainDef {
+        let crate::Land::Hills(terrain) = &mut def.land else {
+            panic!("hills");
+        };
+        terrain
+    }
+
     const SIZE: i64 = CHUNK_SIZE as i64;
 
     fn chunk(x: i64, y: i64, z: i64) -> ChunkPos {
@@ -1289,7 +1297,7 @@ mod tests {
     fn solid(rock: BlockId) -> WorldGenDef {
         WorldGenDef {
             seed: 1,
-            terrain: TerrainDef {
+            land: crate::Land::Hills(TerrainDef {
                 base_height: 1000.0,
                 amplitude: 0.0,
                 wavelength: 64.0,
@@ -1299,7 +1307,7 @@ mod tests {
                 surface: rock,
                 soil: rock,
                 rock,
-            },
+            }),
         }
     }
 
@@ -1307,8 +1315,8 @@ mod tests {
     /// block.
     fn steep(rock: BlockId) -> WorldGenDef {
         let mut def = solid(rock);
-        def.terrain.base_height = 0.0;
-        def.terrain.amplitude = 4096.0;
+        hills_of(&mut def).base_height = 0.0;
+        hills_of(&mut def).amplitude = 4096.0;
         def
     }
 
@@ -1485,7 +1493,7 @@ mod tests {
         let area = around(0, 0, 0, 1);
         f.load(rock, area);
         let (registry, new) = with_a_new_block();
-        f.world.reload(registry, 0);
+        f.world.reload(registry, 0, &[]);
         let pos = block_of(0, 0, 0);
         f.world.set_block(pos, new).expect("loaded");
         f.load(rock, around(20, 0, 0, 1));
@@ -1509,7 +1517,7 @@ mod tests {
         assert!(!f.world.streaming().generating.is_empty());
         assert!(!f.world.is_loaded(pos));
 
-        f.world.reload(with_a_new_block().0, 0);
+        f.world.reload(with_a_new_block().0, 0, &[]);
         f.world.finish_loading();
         assert_eq!(f.world.block(pos), grass);
         assert_eq!(f.world.block(block_of(0, -1, 0)), rock);
@@ -1862,7 +1870,7 @@ mod tests {
         let (registry, [grass, dirt, stone]) = blocks();
         let mut def = WorldGenDef {
             seed: 7,
-            terrain: TerrainDef {
+            land: crate::Land::Hills(TerrainDef {
                 base_height: -0.0,
                 amplitude: 56.0,
                 wavelength: 160.0,
@@ -1872,7 +1880,7 @@ mod tests {
                 surface: grass,
                 soil: dirt,
                 rock: stone,
-            },
+            }),
         };
         let number = |name: &str, value| (name.to_owned(), Setting::F32(value));
         let whole = |name: &str, value| (name.to_owned(), Setting::U32(value));
@@ -1893,7 +1901,7 @@ mod tests {
             ],
         };
         let record_of = |def: &WorldGenDef| {
-            let def = convert::engine_world_gen(&registry, def).expect("declared");
+            let def = convert::engine_world_gen(&registry, None, def).expect("declared");
             terrain_record(&def, &registry)
         };
         let record = record_of(&def);
@@ -1904,13 +1912,13 @@ mod tests {
             _ => panic!("a number"),
         };
         assert_eq!(bits(&record), 0);
-        def.terrain.base_height = 0.0;
+        hills_of(&mut def).base_height = 0.0;
         assert_eq!(bits(&record_of(&def)), 0);
     }
 
     /// The engine's ids of the Game API's.
     fn engine_ids(registry: &BlockRegistry, ids: [BlockId; 3]) -> [hive_world::BlockId; 3] {
-        let def = convert::engine_world_gen(registry, &hills(ids)).expect("declared");
+        let def = convert::engine_world_gen(registry, None, &hills(ids)).expect("declared");
         let Land::Hills(land) = def.land else {
             panic!("hills");
         };
@@ -2064,7 +2072,7 @@ mod tests {
         let [_, dirt, stone] = f.ids;
         let mut save = Save::new();
         let registry = f.world.inner().registry().clone();
-        let def = convert::engine_world_gen(&registry, &solid(stone)).unwrap();
+        let def = convert::engine_world_gen(&registry, None, &solid(stone)).unwrap();
         let record = terrain_record(&def, &registry);
         let old = save.terrain(TerrainRecord {
             generator: GENERATOR_VERSION + 1,
@@ -2151,13 +2159,34 @@ mod tests {
         let foreign = foreign_block();
         for field in 0..3 {
             let mut def = solid(stone);
-            let terrain = &mut def.terrain;
+            let terrain = hills_of(&mut def);
             *[&mut terrain.surface, &mut terrain.soil, &mut terrain.rock][field] = foreign;
             assert_eq!(ask(def, 1), Err(StreamError::UnknownBlock(foreign)));
         }
         f.tick(|_| ());
         assert_eq!(f.loaded(), ball([0, 0, 0], 2));
         assert_eq!(f.world.stream(&solid(stone), &around(0, 0, 0, 16)), Ok(()));
+    }
+
+    #[test]
+    fn biomes_without_any_declared_are_refused_and_the_stream_stays() {
+        let mut f = Fixture::new();
+        let stone = f.ids[2];
+        f.load(stone, around(0, 0, 0, 1));
+        let biomes = WorldGenDef {
+            seed: 1,
+            land: crate::Land::Biomes(crate::BiomeLayout {
+                size: 1024.0,
+                blend: 0.12,
+            }),
+        };
+        assert_eq!(
+            f.world.stream(&biomes, &around(5, 5, 5, 1)),
+            Err(StreamError::NoBiomes)
+        );
+        f.tick(|_| ());
+        assert_eq!(f.loaded(), ball([0, 0, 0], 2));
+        assert_eq!(f.world.block(block_of(0, 0, 0)), stone);
     }
 
     /// What the walk relies on: every chunk before the cursor is loaded with
@@ -2578,7 +2607,7 @@ mod tests {
         let [_, dirt, stone] = f.ids;
         // A NaN is clamped to the minimum, so it compares equal to itself.
         let mut def = solid(stone);
-        def.terrain.amplitude = f32::NAN;
+        hills_of(&mut def).amplitude = f32::NAN;
         f.world.stream(&def, &around(0, 0, 0, 1)).unwrap();
         f.world.stream(&def, &around(0, 0, 0, 1)).unwrap();
         let revision = |f: &Fixture| f.world.streaming().request.as_ref().unwrap().revision;
@@ -2650,7 +2679,7 @@ mod tests {
         let [grass, dirt, stone] = f.ids;
         let def = |amplitude| WorldGenDef {
             seed: 7,
-            terrain: TerrainDef {
+            land: crate::Land::Hills(TerrainDef {
                 base_height: 64.0,
                 amplitude,
                 wavelength: 160.0,
@@ -2660,7 +2689,7 @@ mod tests {
                 surface: grass,
                 soil: dirt,
                 rock: stone,
-            },
+            }),
         };
         let area = StreamArea {
             center: WorldPos::new(0, 64, 200),
@@ -2785,11 +2814,11 @@ mod tests {
 
         fn tick(&mut self, input: &TickInput, world: &mut World) {
             let mut def = solid(self.blocks[2]);
-            def.terrain.surface = self.blocks[0];
-            def.terrain.soil = self.blocks[1];
-            def.terrain.base_height = 40.0;
-            def.terrain.amplitude = 30.0;
-            def.terrain.octaves = 3;
+            hills_of(&mut def).surface = self.blocks[0];
+            hills_of(&mut def).soil = self.blocks[1];
+            hills_of(&mut def).base_height = 40.0;
+            hills_of(&mut def).amplitude = 30.0;
+            hills_of(&mut def).octaves = 3;
             let x = i64::try_from(input.tick.0.min(3)).expect("small");
             world.stream(&def, &around(x, 1, 0, 2)).expect("valid");
         }
@@ -2888,7 +2917,8 @@ mod tests {
     fn decoded_jobs_of_one_definition_share_a_generator() {
         let fixture = Fixture::new();
         let registry = fixture.world.inner().registry().clone();
-        let first = convert::engine_world_gen(&registry, &hills(fixture.ids)).expect("declared");
+        let first =
+            convert::engine_world_gen(&registry, None, &hills(fixture.ids)).expect("declared");
         let mut second = first.clone();
         second.seed += 1;
         let pos = chunk(0, 0, 0);
@@ -2923,11 +2953,11 @@ mod tests {
     /// origin are mixed.
     fn hills(ids: [BlockId; 3]) -> WorldGenDef {
         let mut def = solid(ids[2]);
-        def.terrain.surface = ids[0];
-        def.terrain.soil = ids[1];
-        def.terrain.base_height = 0.0;
-        def.terrain.amplitude = 24.0;
-        def.terrain.octaves = 3;
+        hills_of(&mut def).surface = ids[0];
+        hills_of(&mut def).soil = ids[1];
+        hills_of(&mut def).base_height = 0.0;
+        hills_of(&mut def).amplitude = 24.0;
+        hills_of(&mut def).octaves = 3;
         def
     }
 
@@ -3248,7 +3278,7 @@ mod tests {
             };
             builder.register(name, properties).expect("a new name");
         }
-        f.world.reload(builder.build(), 0);
+        f.world.reload(builder.build(), 0, &[]);
         f.load(stone, around(20, 0, 0, 0));
         assert_eq!(f.world.block(at), grass);
     }

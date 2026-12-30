@@ -8,11 +8,12 @@ use glam::{Vec2, Vec3};
 use super::Remote;
 use crate::wire::Wire;
 use crate::{
-    ActionId, BlockDef, BlockId, BlockTextures, BoxMove, Button, Color, Cube, Declarations,
-    EditError, Fill, FillError, Frame, Game, Host, KnownNames, Look, MoveStart, Moved, Op, Options,
-    Over, ParamId, PlayError, PresentInput, Ray, RayHit, RestoreError, Setting, SettingError,
-    Setup, SetupError, Shape, SoundDef, SoundId, SoundPlay, StreamArea, StreamError, Target,
-    TerrainDef, TextureDef, Tick, TickInput, TickRate, World, WorldGenDef, WorldPos, dispatch,
+    ActionId, BiomeDef, BiomeLayout, BlockDef, BlockId, BlockTextures, BoxMove, Button, Climate,
+    Color, Cube, Declarations, EditError, Fill, FillError, Frame, Game, Host, KnownNames, Land,
+    Look, MoveStart, Moved, Op, Options, Over, ParamId, PlayError, PresentInput, Ray, RayHit,
+    RestoreError, Setting, SettingError, Setup, SetupError, Shape, SoundDef, SoundId, SoundPlay,
+    StreamArea, StreamError, Target, TerrainDef, TextureDef, Tick, TickInput, TickRate, World,
+    WorldGenDef, WorldPos, dispatch,
 };
 
 /// An engine of a few rules: ground below 0, chunks loaded within 64 blocks of
@@ -22,6 +23,7 @@ struct Toy {
     blocks: BTreeMap<(i64, i64, i64), BlockId>,
     declared_blocks: usize,
     declared_sounds: usize,
+    declared_biomes: usize,
     /// The orders taken, in their order.
     orders: Vec<Fill>,
     streamed: Vec<(u64, u32)>,
@@ -36,6 +38,7 @@ impl Toy {
             // `hive:air` is not declared.
             declared_blocks: declared.blocks.len() + 1,
             declared_sounds: declared.sounds.len(),
+            declared_biomes: declared.biomes.len(),
             ..Self::default()
         }
     }
@@ -135,11 +138,16 @@ impl Host for Toy {
     }
 
     fn stream(&mut self, def: &WorldGenDef, area: &StreamArea) -> Result<(), StreamError> {
-        let terrain = def.terrain;
-        for id in [terrain.surface, terrain.soil, terrain.rock] {
-            if id.index() >= self.declared_blocks {
-                return Err(StreamError::UnknownBlock(id));
+        match def.land {
+            Land::Hills(terrain) => {
+                for id in [terrain.surface, terrain.soil, terrain.rock] {
+                    if id.index() >= self.declared_blocks {
+                        return Err(StreamError::UnknownBlock(id));
+                    }
+                }
             }
+            Land::Biomes(_) if self.declared_biomes == 0 => return Err(StreamError::NoBiomes),
+            Land::Biomes(_) => {}
         }
         if area.radius > 16 {
             return Err(StreamError::RadiusTooLarge);
@@ -235,6 +243,48 @@ impl Walker {
         }));
     }
 
+    /// Asks for hills, then refused: a radius too large and an unknown block;
+    /// then for the biomes.
+    fn ask_terrain(&mut self, seed: u64, feet: WorldPos, world: &mut World) {
+        let terrain = TerrainDef {
+            base_height: 1.0,
+            amplitude: 2.0,
+            wavelength: 3.0,
+            octaves: 4,
+            roughness: 0.5,
+            soil_depth: 2,
+            surface: self.stone,
+            soil: self.stone,
+            rock: self.stone,
+        };
+        let def = WorldGenDef {
+            seed,
+            land: Land::Hills(terrain),
+        };
+        let area = StreamArea {
+            center: feet,
+            radius: 4,
+        };
+        self.answer(world.stream(&def, &area));
+        self.answer(world.stream(&def, &StreamArea { radius: 99, ..area }));
+        let unknown = WorldGenDef {
+            land: Land::Hills(TerrainDef {
+                rock: BlockId::new(500),
+                ..terrain
+            }),
+            ..def
+        };
+        self.answer(world.stream(&unknown, &area));
+        let biomes = WorldGenDef {
+            land: Land::Biomes(BiomeLayout {
+                size: 1024.0,
+                blend: 0.12,
+            }),
+            ..def
+        };
+        self.answer(world.stream(&biomes, &area));
+    }
+
     fn answer(&mut self, what: impl std::fmt::Debug) {
         self.answers.push(format!("{what:?}"));
     }
@@ -257,6 +307,26 @@ impl Game for Walker {
             name: "test:step".to_owned(),
             wav: vec![4, 5],
         })?);
+        setup.biome(BiomeDef {
+            name: "test:plains".to_owned(),
+            color: Color::default(),
+            climate: Climate {
+                temperature: 0.5,
+                humidity: 0.5,
+            },
+            land: TerrainDef {
+                base_height: 1.0,
+                amplitude: 0.0,
+                wavelength: 64.0,
+                octaves: 1,
+                roughness: 0.5,
+                soil_depth: 1,
+                surface: self.stone,
+                soil: self.stone,
+                rock: self.stone,
+            },
+            high: None,
+        })?;
         Ok(())
     }
 
@@ -301,35 +371,7 @@ impl Game for Walker {
 
         self.order(feet, world);
 
-        let terrain = TerrainDef {
-            base_height: 1.0,
-            amplitude: 2.0,
-            wavelength: 3.0,
-            octaves: 4,
-            roughness: 0.5,
-            soil_depth: 2,
-            surface: self.stone,
-            soil: self.stone,
-            rock: self.stone,
-        };
-        let def = WorldGenDef {
-            seed: input.tick.0,
-            terrain,
-        };
-        let area = StreamArea {
-            center: feet,
-            radius: 4,
-        };
-        self.answer(world.stream(&def, &area));
-        self.answer(world.stream(&def, &StreamArea { radius: 99, ..area }));
-        let unknown = WorldGenDef {
-            terrain: TerrainDef {
-                rock: BlockId::new(500),
-                ..terrain
-            },
-            ..def
-        };
-        self.answer(world.stream(&unknown, &area));
+        self.ask_terrain(input.tick.0, feet, world);
 
         let play = SoundPlay {
             sound: self.step.expect("declared in init"),
@@ -488,6 +530,7 @@ fn a_game_played_through_dispatch_matches_the_linked_one() {
         "UnknownBlock(BlockId(999))",
         "NotLoaded",
         "RadiusTooLarge",
+        "Ok(())",
         "UnknownBlock(BlockId(500))",
         "UnknownBlock(BlockId(600))",
         "TooLarge",

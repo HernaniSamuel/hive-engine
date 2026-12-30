@@ -23,12 +23,12 @@ use std::fmt;
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    ActionDef, ActionSet, BlockDef, BlockId, BlockTextures, BoxMove, Button, Camera, Color, Cube,
-    Declarations, EditError, Fill, FillError, Frame, KnownNames, Look, Loudness, MAX_PARAMS,
-    MoveStart, Moved, Options, Over, ParamChanges, ParamDef, ParamId, PlayError, PresentInput, Ray,
-    RayHit, RestoreError, Setting, SettingError, SetupError, Shape, SoundDef, SoundId, SoundPlay,
-    StreamArea, StreamError, Target, TerrainDef, TextureDef, TextureId, Tick, TickInput, TickRate,
-    WorldGenDef, WorldPos,
+    ActionDef, ActionSet, BiomeDef, BiomeLayout, BlockDef, BlockId, BlockTextures, BoxMove, Button,
+    Camera, Climate, Color, Cube, Declarations, EditError, Fill, FillError, Frame, HighGround,
+    KnownNames, Land, Look, Loudness, MAX_PARAMS, MoveStart, Moved, Options, Over, ParamChanges,
+    ParamDef, ParamId, PlayError, PresentInput, Ray, RayHit, RestoreError, Setting, SettingError,
+    SetupError, Shape, SoundDef, SoundId, SoundPlay, StreamArea, StreamError, Target, TerrainDef,
+    TextureDef, TextureId, Tick, TickInput, TickRate, WorldGenDef, WorldPos,
 };
 
 /// The number of the module's ABI (ADR 0033): the engine refuses a module with
@@ -36,7 +36,7 @@ use crate::{
 ///
 /// Adding an import leaves it alone. Any other change, to these bytes above
 /// all, raises it.
-pub const ABI: u32 = 1;
+pub const ABI: u32 = 2;
 
 /// The most items a list reserves room for before reading them, so that a
 /// count a module made up reserves little. A longer list grows as it is read.
@@ -335,7 +335,8 @@ struct_wire!(Declarations {
     params,
     textures,
     blocks,
-    sounds
+    sounds,
+    biomes
 });
 struct_wire!(Ray {
     origin,
@@ -360,7 +361,24 @@ struct_wire!(Moved {
     on_ground,
     start
 });
-struct_wire!(WorldGenDef { seed, terrain });
+struct_wire!(WorldGenDef { seed, land });
+struct_wire!(BiomeLayout { size, blend });
+struct_wire!(Climate {
+    temperature,
+    humidity
+});
+struct_wire!(HighGround {
+    from,
+    surface,
+    soil
+});
+struct_wire!(BiomeDef {
+    name,
+    color,
+    climate,
+    land,
+    high
+});
 struct_wire!(TerrainDef {
     base_height,
     amplitude,
@@ -380,6 +398,29 @@ struct_wire!(SoundPlay {
     volume,
     pitch
 });
+
+impl Wire for Land {
+    fn encode(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Hills(terrain) => {
+                0_u8.encode(out);
+                terrain.encode(out);
+            }
+            Self::Biomes(layout) => {
+                1_u8.encode(out);
+                layout.encode(out);
+            }
+        }
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        match input.value::<u8>()? {
+            0 => Ok(Self::Hills(input.value()?)),
+            1 => Ok(Self::Biomes(input.value()?)),
+            _ => Err(WireError::BadTag),
+        }
+    }
+}
 
 impl Wire for () {
     fn encode(&self, _: &mut Vec<u8>) {}
@@ -842,6 +883,7 @@ impl Wire for StreamError {
                 id.encode(out);
             }
             Self::RadiusTooLarge => 1_u8.encode(out),
+            Self::NoBiomes => 2_u8.encode(out),
         }
     }
 
@@ -849,6 +891,7 @@ impl Wire for StreamError {
         match input.value::<u8>()? {
             0 => Ok(Self::UnknownBlock(input.value()?)),
             1 => Ok(Self::RadiusTooLarge),
+            2 => Ok(Self::NoBiomes),
             _ => Err(WireError::BadTag),
         }
     }
@@ -906,6 +949,8 @@ impl Wire for SetupError {
             Self::TooManyTextures => (8, None),
             Self::TooManySounds => (9, None),
             Self::UnknownTexture(name) => (10, Some(name)),
+            Self::TooManyBiomes => (11, None),
+            Self::UnknownBlock(name) => (12, Some(name)),
         };
         tag.encode(out);
         if let Some(name) = name {
@@ -929,6 +974,8 @@ impl Wire for SetupError {
             8 => Self::TooManyTextures,
             9 => Self::TooManySounds,
             10 => Self::UnknownTexture(input.value()?),
+            11 => Self::TooManyBiomes,
+            12 => Self::UnknownBlock(input.value()?),
             _ => return Err(WireError::BadTag),
         })
     }

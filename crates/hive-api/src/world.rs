@@ -141,6 +141,9 @@ pub enum StreamError {
     UnknownBlock(BlockId),
     /// The area's radius is above 16 chunks.
     RadiusTooLarge,
+    /// The land is [`Land::Biomes`](crate::Land::Biomes) and the game declared
+    /// no biome.
+    NoBiomes,
 }
 
 impl fmt::Display for StreamError {
@@ -150,6 +153,7 @@ impl fmt::Display for StreamError {
                 write!(f, "block id {} is not one the game declared", id.index())
             }
             Self::RadiusTooLarge => write!(f, "the radius is above {MAX_STREAM_RADIUS} chunks"),
+            Self::NoBiomes => write!(f, "the game declared no biome"),
         }
     }
 }
@@ -267,8 +271,9 @@ impl<'a> World<'a> {
     /// # Errors
     ///
     /// [`StreamError::UnknownBlock`] if a block of `def` is not one this game
-    /// declared, and [`StreamError::RadiusTooLarge`] if the radius of `area`
-    /// is above 16. The previous request stays in force.
+    /// declared, [`StreamError::NoBiomes`] if `def` asks for biomes and the
+    /// game declared none, and [`StreamError::RadiusTooLarge`] if the radius of
+    /// `area` is above 16. The previous request stays in force.
     pub fn stream(&mut self, def: &WorldGenDef, area: &StreamArea) -> Result<(), StreamError> {
         self.host.stream(def, area)
     }

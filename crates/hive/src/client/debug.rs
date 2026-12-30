@@ -559,7 +559,7 @@ mod tests {
     use super::*;
     use crate::Game;
     use crate::{
-        BlockDef, BlockId, Frame, PresentInput, Setup, SetupError, StreamArea, TerrainDef,
+        BlockDef, BlockId, Frame, Land, PresentInput, Setup, SetupError, StreamArea, TerrainDef,
         TickInput, World, WorldGenDef, WorldPos,
     };
 
@@ -1017,7 +1017,7 @@ mod tests {
             let stone = BlockId::new(1);
             let def = WorldGenDef {
                 seed: 1,
-                terrain: TerrainDef {
+                land: Land::Hills(TerrainDef {
                     base_height: 0.0,
                     amplitude: 8.0,
                     wavelength: 64.0,
@@ -1027,7 +1027,7 @@ mod tests {
                     surface: stone,
                     soil: stone,
                     rock: stone,
-                },
+                }),
             };
             let area = StreamArea {
                 center: WorldPos::new(0, 0, 0),
