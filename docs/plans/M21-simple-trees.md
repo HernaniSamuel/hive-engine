@@ -277,11 +277,25 @@ Dependencies: none.
     the versions of the chunks.
 
 ## 4. feat(sandbox): add wood, leaves, needles and cactus
-- Status: todo
+- Status: done
 - Changes: the seven textures and `CREDITS.md`, `Blocks`, sounds, echo, `saving.rs`
   (`choices`), README.
 - Tests: ids of the old blocks unchanged; every block has a color, a texture, a sound and a
   place in the echo; each new one can be saved as chosen.
+- Decisions:
+  - The seven textures are named after their block and face, as grass's are: `wood_side`,
+    `wood_top`, `leaves`, `needles`, `cactus_side`, `cactus_top` and `cactus_bottom`, declared
+    after the old eleven in the order `wood_top`, `wood_side`, `leaves`, `needles`,
+    `cactus_top`, `cactus_side`, `cactus_bottom`. Wood's bottom is its top; the files are the
+    pack's without the alpha channel, which is full in all of them.
+  - `needles` is `leaves` with red at 55 %, green at 62 % and blue at 95 %, chosen by eye beside
+    `leaves` and `grass_top`.
+  - The textures of the four blocks are declared by `plant_textures`, since `Blocks::declare`
+    passed clippy's limit of lines.
+  - The flat color of wood and cactus is the mean of the side, the face mostly seen; those of
+    leaves and needles the mean of their one texture.
+  - In `Materials::declare`, brick's and grass's materials are now named, so that leaves and
+    needles can copy grass's.
 
 ## 5. feat(sandbox): a forest, pines and cacti
 - Status: todo

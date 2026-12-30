@@ -22,6 +22,13 @@ From https://opengameart.org/content/voxel-pack, `PNG/Tiles/`, at their own
 | `scorched` | `gravel_dirt` | recolored to a dark ashen brown |
 | `frost_top` | `snow` | darker and bluer, to tell it from snow |
 | `frost_side` | `dirt_snow` | its snow as `frost_top` |
+| `wood_side` | `trunk_side` | |
+| `wood_top` | `trunk_top` | |
+| `leaves` | `leaves` | |
+| `needles` | `leaves` | darker and bluer: red at 55 %, green at 62 %, blue at 95 % |
+| `cactus_side` | `cactus_side` | |
+| `cactus_top` | `cactus_top` | |
+| `cactus_bottom` | `cactus_inside` | |
 
 ## Sounds
 

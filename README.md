@@ -88,9 +88,10 @@ In a browser, sound starts with the first click or key. The
 sandbox's textures come from a pack by Kenney and its sounds from recordings by
 several people, all CC0: [CREDITS.md](examples/sandbox-game/assets/CREDITS.md).
 
-The game also has blocks of sand, sandstone, snow and frost. No key chooses
-them: the middle button copies one you target. Sand, snow and frost sound and
-echo as dirt does, sandstone as stone.
+The game also has blocks of sand, sandstone, snow, frost, wood, leaves,
+needles and cactus. No key chooses them: the middle button copies one you
+target. Sand, snow, frost, wood and cactus sound and echo as dirt does, leaves
+and needles as grass, sandstone as stone.
 
 Wear headphones for the microphone: speakers feed the echo back into it, and in
 a large closed place it may howl. `microphone`, in the same group, is off at

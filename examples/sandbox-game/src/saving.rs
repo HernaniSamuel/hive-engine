@@ -32,7 +32,7 @@ use super::{Blocks, MAX_PITCH, Mode, Sandbox, Scenery};
 const VERSION: u8 = 1;
 
 /// The blocks that can be saved as chosen, with their names in the bytes.
-fn choices(blocks: Blocks) -> [(&'static str, BlockId); 9] {
+fn choices(blocks: Blocks) -> [(&'static str, BlockId); 13] {
     [
         ("sandbox:stone", blocks.stone),
         ("sandbox:dirt", blocks.dirt),
@@ -43,6 +43,10 @@ fn choices(blocks: Blocks) -> [(&'static str, BlockId); 9] {
         ("sandbox:sandstone", blocks.sandstone),
         ("sandbox:snow", blocks.snow),
         ("sandbox:frost", blocks.frost),
+        ("sandbox:wood", blocks.wood),
+        ("sandbox:leaves", blocks.leaves),
+        ("sandbox:needles", blocks.needles),
+        ("sandbox:cactus", blocks.cactus),
     ]
 }
 
@@ -746,6 +750,10 @@ mod tests {
             ("sandbox:sandstone", blocks.sandstone),
             ("sandbox:snow", blocks.snow),
             ("sandbox:frost", blocks.frost),
+            ("sandbox:wood", blocks.wood),
+            ("sandbox:leaves", blocks.leaves),
+            ("sandbox:needles", blocks.needles),
+            ("sandbox:cactus", blocks.cactus),
         ] {
             let mut state = state_of(&r);
             let filled = state.pop().unwrap();

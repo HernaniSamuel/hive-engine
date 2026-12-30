@@ -5,8 +5,9 @@
 //! `tick`, with `World::play_sound`; the engine makes it heard from the camera.
 //! The files are made from recordings (`assets/CREDITS.md`): for each of stone, dirt,
 //! brick and grass two steps and the sound of its breaking, and the blast. The
-//! scorched block of a crater, sand, snow and frost have the sounds of dirt,
-//! and sandstone those of stone.
+//! scorched block of a crater, sand, snow, frost, wood and cactus have the
+//! sounds of dirt, leaves and needles those of grass, and sandstone those of
+//! stone.
 
 use hive_api::math::{I64Vec3, Vec2, Vec3};
 use hive_api::{
@@ -49,14 +50,15 @@ pub(super) struct Material {
     broken: SoundId,
 }
 
-/// The sounds of the game's nine blocks.
+/// The sounds of the game's thirteen blocks.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Materials([Material; 9]);
+pub(super) struct Materials([Material; 13]);
 
 impl Materials {
     /// Declares the twelve sounds, in the order stone, dirt, brick, grass, each
     /// with its two steps and then its breaking. The scorched block, sand,
-    /// snow and frost share those of dirt, and sandstone those of stone.
+    /// snow, frost, wood and cactus share those of dirt, leaves and needles
+    /// those of grass, and sandstone those of stone.
     ///
     /// # Errors
     ///
@@ -85,25 +87,27 @@ impl Materials {
                 hive_api::sound!("sandbox:dirt_break", "assets/sounds/dirt_break.wav"),
             ],
         )?;
+        let brick = material(
+            blocks.brick,
+            [
+                hive_api::sound!("sandbox:brick_step1", "assets/sounds/brick_step1.wav"),
+                hive_api::sound!("sandbox:brick_step2", "assets/sounds/brick_step2.wav"),
+                hive_api::sound!("sandbox:brick_break", "assets/sounds/brick_break.wav"),
+            ],
+        )?;
+        let grass = material(
+            blocks.grass,
+            [
+                hive_api::sound!("sandbox:grass_step1", "assets/sounds/grass_step1.wav"),
+                hive_api::sound!("sandbox:grass_step2", "assets/sounds/grass_step2.wav"),
+                hive_api::sound!("sandbox:grass_break", "assets/sounds/grass_break.wav"),
+            ],
+        )?;
         Ok(Self([
             stone,
             dirt,
-            material(
-                blocks.brick,
-                [
-                    hive_api::sound!("sandbox:brick_step1", "assets/sounds/brick_step1.wav"),
-                    hive_api::sound!("sandbox:brick_step2", "assets/sounds/brick_step2.wav"),
-                    hive_api::sound!("sandbox:brick_break", "assets/sounds/brick_break.wav"),
-                ],
-            )?,
-            material(
-                blocks.grass,
-                [
-                    hive_api::sound!("sandbox:grass_step1", "assets/sounds/grass_step1.wav"),
-                    hive_api::sound!("sandbox:grass_step2", "assets/sounds/grass_step2.wav"),
-                    hive_api::sound!("sandbox:grass_break", "assets/sounds/grass_break.wav"),
-                ],
-            )?,
+            brick,
+            grass,
             Material {
                 block: blocks.scorched,
                 ..dirt
@@ -122,6 +126,22 @@ impl Materials {
             },
             Material {
                 block: blocks.frost,
+                ..dirt
+            },
+            Material {
+                block: blocks.wood,
+                ..dirt
+            },
+            Material {
+                block: blocks.leaves,
+                ..grass
+            },
+            Material {
+                block: blocks.needles,
+                ..grass
+            },
+            Material {
+                block: blocks.cactus,
                 ..dirt
             },
         ]))
@@ -588,7 +608,7 @@ mod tests {
     }
 
     #[test]
-    fn sandstone_sounds_as_stone_and_sand_snow_and_frost_as_dirt() {
+    fn blocks_without_recordings_share_those_of_stone_dirt_and_grass() {
         let game = runner(Sandbox::new(WorldKind::Shapes), 30);
         let blocks = game.simulation().game().blocks.unwrap();
         let materials = game.simulation().game().sounds.as_ref().unwrap().materials;
@@ -597,8 +617,17 @@ mod tests {
             (material.steps, material.broken)
         };
         assert_eq!(sounds(blocks.sandstone), sounds(blocks.stone));
-        for block in [blocks.sand, blocks.snow, blocks.frost] {
+        for block in [
+            blocks.sand,
+            blocks.snow,
+            blocks.frost,
+            blocks.wood,
+            blocks.cactus,
+        ] {
             assert_eq!(sounds(block), sounds(blocks.dirt));
+        }
+        for block in [blocks.leaves, blocks.needles] {
+            assert_eq!(sounds(block), sounds(blocks.grass));
         }
     }
 
