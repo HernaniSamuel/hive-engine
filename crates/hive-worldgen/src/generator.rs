@@ -1,8 +1,11 @@
 //! The ordered stages that make a chunk (ADR 0019), and the definition a game
 //! gives to get the engine's own (ADR 0025).
 
+use std::sync::Arc;
+
 use hive_world::{BlockId, ChunkBlocks, ChunkPos, is_valid_name};
 
+use crate::columns::Columns;
 use crate::seed;
 use crate::stage::{Stage, StageContext};
 use crate::terrain::{Terrain, TerrainDef};
@@ -104,13 +107,23 @@ fn take<const N: usize>(bytes: &mut &[u8]) -> [u8; N] {
 pub struct Generator {
     /// Each stage with its seed, in running order.
     stages: Vec<(u64, Box<dyn Stage>)>,
+    /// What the engine's terrain stage keeps of the columns it has worked
+    /// out; empty, and unused, in a generator of other stages.
+    columns: Arc<Columns>,
 }
 
 impl Generator {
     /// A generator that runs the engine's stages with the settings of `def`,
     /// clamped to their ranges ([`WorldGenDef::clamped`]).
+    ///
+    /// It keeps the heights of the last 1024 chunk columns it worked out,
+    /// about 4 MB, for the chunks above and below them; they change no block.
     pub fn new(def: &WorldGenDef) -> Self {
-        Self::with_stages(def.seed, vec![Box::new(Terrain::new(def.terrain))])
+        let terrain = Terrain::new(def.terrain);
+        let columns = terrain.columns();
+        let mut generator = Self::with_stages(def.seed, vec![Box::new(terrain)]);
+        generator.columns = columns;
+        generator
     }
 
     /// A generator that runs `stages` in the order given, in the world of seed
@@ -139,7 +152,28 @@ impl Generator {
             .zip(&names)
             .map(|(stage, name)| (seed::stage_seed(seed, name), stage))
             .collect();
-        Self { stages }
+        Self {
+            stages,
+            columns: Arc::default(),
+        }
+    }
+
+    /// Throws away the kept column heights, to free their memory: for a
+    /// generator that stays alive with few chunks left to make. What it
+    /// generates does not change.
+    pub fn forget_columns(&self) {
+        self.columns.clear();
+    }
+
+    /// The number of chunk columns whose heights are kept now, at most 1024.
+    pub fn kept_columns(&self) -> usize {
+        self.columns.len()
+    }
+
+    /// The store of those heights, for tests to look into.
+    #[cfg(test)]
+    pub(crate) fn columns(&self) -> &Columns {
+        &self.columns
     }
 
     /// Generates the chunk at `pos` into `out`: clears it to air, then runs the

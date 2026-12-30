@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0049, 0050 (builds on 0012, 0019, 0025, 0031, 0033, 0036, 0043)
 Implementer model: sonnet
+Base: 1270b97
 Goal: a game declares biomes as data; the engine places them by climate and blends
 the land where two meet.
 
@@ -177,7 +178,7 @@ scales: positions are `i64` until the noise, as in ADR 0024.
 Dependencies: none.
 
 ## 1. perf(worldgen): keep the heights of a chunk's columns
-- Status: todo
+- Status: done
 - Changes: `columns.rs`, `streaming.rs` (`request` empties the old store), `terrain.rs`,
   `generator.rs`, `stage.rs` (the rule), `benches/generate.rs` (group `load`: a new
   generator each time, chunks nearest first around chunk (0, 4, 0)); ARCHITECTURE.md.
@@ -186,6 +187,27 @@ Dependencies: none.
   generator or from new ones, and from several threads; the column's shortcuts equal the
   blocks computed one by one; the store never passes 1024, an evicted column comes back
   equal, and a new definition empties the old one's.
+- Decisions:
+  - `Column` holds only the heights and their bounds (4 KB, 4 MB full): the biome of
+    each column, in the Design's 5 KB, comes with step 3, its first user.
+  - The store (`Columns`, in `columns.rs`) belongs to the terrain stage and the
+    `Generator` holds an `Arc` of it, rather than passing it through `StageContext`:
+    the `Stage` trait stays as it was. A generator of `with_stages` has an empty,
+    unused one.
+  - The store is a `BTreeMap` with a `VecDeque` of its keys for the first-in,
+    first-out order; asking for a kept column does not renew it. A key that two
+    threads computed at once is queued once.
+  - `Generator::forget_columns` (what `request` calls) and `Generator::kept_columns`
+    are public: `hive` needs the first, and the test there that a new definition
+    empties the old generator needs the second.
+  - `generate/surface` calls `forget_columns` before each call, so that it still
+    measures the noise that M6's 250 µs is about (111 µs after this step, 118 µs before);
+    `sky` and `deep` do not, since they make no column.
+  - `load/hills` orders the chunks by squared distance, then by offset, as
+    streaming does, and builds the generator inside the timed pass. Sample size 10,
+    criterion's least.
+  - Measured `load/hills` on the machine of this step: 247 ms before, 73 ms after
+    (0.29 of it).
 
 ## 2. perf(hive): reuse the generator of a worker's last job
 - Status: todo

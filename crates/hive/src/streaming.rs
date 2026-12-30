@@ -591,6 +591,9 @@ impl Streaming {
             request.def = def;
             request.revision += 1;
             request.terrain = save.terrain(terrain_record(&def, world.registry()));
+            // The orders still owed to the old terrain keep its generator
+            // alive: it starts over with only the columns they need.
+            request.generator.forget_columns();
             request.generator = Arc::new(Generator::new(&def));
             request.cursor = 0;
         }
@@ -2867,6 +2870,34 @@ mod tests {
         f.load(stone, area);
         assert_eq!(f.world.block(at), BlockId::AIR);
         assert_eq!(f.world.block(WorldPos::new(9, 5, 5)), stone);
+    }
+
+    #[test]
+    fn a_new_definition_empties_the_old_generator_s_columns() {
+        let mut f = Fixture::new();
+        let [grass, _, stone] = f.ids;
+        let area = around(0, 0, 0, 1);
+        f.tick(|world| world.stream(&steep(stone), &area))
+            .expect("valid");
+        f.world.finish_loading();
+        let generator = |f: &Fixture| {
+            let request = f.world.streaming().request.as_ref().expect("streaming");
+            Arc::clone(&request.generator)
+        };
+        let old = generator(&f);
+        let kept = old.kept_columns();
+        assert!(kept > 0);
+
+        // Moving keeps the generator, and what it kept.
+        f.tick(|world| world.stream(&steep(stone), &around(1, 0, 0, 1)))
+            .expect("valid");
+        assert!(Arc::ptr_eq(&old, &generator(&f)));
+        assert_eq!(old.kept_columns(), kept);
+
+        f.tick(|world| world.stream(&steep(grass), &area))
+            .expect("valid");
+        assert!(!Arc::ptr_eq(&old, &generator(&f)));
+        assert_eq!(old.kept_columns(), 0);
     }
 
     #[test]

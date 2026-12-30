@@ -8,10 +8,12 @@ use crate::seed;
 /// One step of generating a chunk, such as the terrain.
 ///
 /// A stage must write the same blocks whenever it gets the same context and
-/// the same blocks, on every platform: it keeps no state between chunks, takes
-/// randomness from the context's seeds only, and follows the float and
-/// container rules of the crate's docs. The order in which chunks are
-/// generated is not fixed.
+/// the same blocks, on every platform: it keeps no state between chunks that
+/// changes what it writes (the engine's terrain keeps what it has computed, to
+/// compute it once), takes randomness from the context's seeds only, and
+/// follows the float and container rules of the crate's docs. The order in
+/// which chunks are generated is not fixed, and several threads may generate
+/// at once.
 pub trait Stage: Send + Sync {
     /// The stage's `namespace:name`, unique in a generator. Its seeds come from
     /// it, so renaming a stage changes what it generates. A generator reads it

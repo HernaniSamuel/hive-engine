@@ -1,8 +1,11 @@
 //! The stage `hive:terrain`: a heightmap of one height per column, from
 //! [`Fractal`] noise, filled with a surface block over soil over rock.
 
+use std::sync::Arc;
+
 use hive_world::{BlockId, CHUNK_SIZE, ChunkBlocks, LocalPos};
 
+use crate::columns::{Column, Columns};
 use crate::noise::Fractal;
 use crate::stage::{Stage, StageContext};
 
@@ -61,11 +64,22 @@ impl TerrainDef {
 pub(crate) struct Terrain {
     /// Clamped.
     def: TerrainDef,
+    /// The heights worked out so far, shared with the generator, which can
+    /// throw them away. Its one seed gives every one of them.
+    columns: Arc<Columns>,
 }
 
 impl Terrain {
     pub(crate) fn new(def: TerrainDef) -> Self {
-        Self { def: def.clamped() }
+        Self {
+            def: def.clamped(),
+            columns: Arc::default(),
+        }
+    }
+
+    /// The store of the heights this stage keeps.
+    pub(crate) fn columns(&self) -> Arc<Columns> {
+        Arc::clone(&self.columns)
     }
 
     /// The noise of the world in which this stage has the seed `stage_seed`.
@@ -92,6 +106,17 @@ impl Terrain {
         // platform (ADR 0024).
         self.height_at(noise.sample(x as f64, z as f64))
     }
+
+    /// The heights of the block columns of the chunk that starts at
+    /// `(x, z)`, in the world in which this stage has the seed `stage_seed`.
+    fn column(&self, stage_seed: u64, x: i64, z: i64) -> Column {
+        let noise = self.noise(stage_seed);
+        Column::new(|local_x, local_z| {
+            let height = self.height(&noise, x + i64::from(local_x), z + i64::from(local_z));
+            // Within 65 536 + 4096 of zero, once clamped.
+            i32::try_from(height).expect("a clamped height")
+        })
+    }
 }
 
 impl Stage for Terrain {
@@ -115,11 +140,22 @@ impl Stage for Terrain {
             blocks.fill(self.def.rock);
             return;
         }
-        let noise = self.noise(context.stage_seed());
+        let position = context.position();
+        let column = self.columns.get_or_make([position.x(), position.z()], || {
+            self.column(context.stage_seed(), origin.x, origin.z)
+        });
+        // The same two shortcuts, with the bounds of this column's heights.
+        if bottom > i64::from(column.high()) {
+            return;
+        }
+        if top < i64::from(column.low()) - depth {
+            blocks.fill(self.def.rock);
+            return;
+        }
         let side = CHUNK_SIZE as u8;
         for z in 0..side {
             for x in 0..side {
-                let height = self.height(&noise, origin.x + i64::from(x), origin.z + i64::from(z));
+                let height = i64::from(column.height(x, z));
                 for y in 0..side {
                     let block_y = bottom + i64::from(y);
                     if block_y > height {
@@ -412,6 +448,131 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Hills much taller than any one chunk column spans, so that a column's
+    /// own bounds are far inside those of the whole terrain.
+    fn tall(base_height: f32) -> TerrainDef {
+        TerrainDef {
+            wavelength: 512.0,
+            ..def(base_height, 200.0)
+        }
+    }
+
+    /// The lowest and highest height of the chunk column at `(cx, cz)`.
+    fn bounds(terrain: TerrainDef, cx: i64, cz: i64) -> (i64, i64) {
+        let generator = generator(terrain);
+        generate(&generator, pos(cx, 0, cz));
+        let column = generator
+            .columns()
+            .get_or_make([cx, cz], || panic!("chunk 0 needs the column"));
+        (i64::from(column.low()), i64::from(column.high()))
+    }
+
+    #[test]
+    fn a_column_s_own_shortcuts_give_the_blocks_computed_one_by_one() {
+        let (cx, cz) = (3, -5);
+        let depth = i64::from(tall(0.0).soil_depth);
+        let (low, high) = bounds(tall(0.0), cx, cz);
+        // The column spans a fraction of the 400 blocks of the terrain.
+        assert!(high - low < 64, "{low} {high}");
+        // Puts the column's highest block, and the lowest of its soil, on and
+        // one block either side of a border between chunks: 0 and 32.
+        for edge in [high, low - depth] {
+            for target in [-1, 0, 1, 31, 32, 33] {
+                let def = tall((target - edge) as f32);
+                let moved = bounds(def, cx, cz);
+                assert_eq!(moved, (low + target - edge, high + target - edge));
+                let generator = generator(def);
+                for cy in -4..=4 {
+                    let at = pos(cx, cy, cz);
+                    assert!(
+                        generate(&generator, at) == block_by_block(def, at),
+                        "base {} chunk {cy}",
+                        def.base_height
+                    );
+                }
+            }
+        }
+    }
+
+    /// The chunks of two columns, several chunks tall, whose blocks the
+    /// columns' heights decide.
+    fn stacked() -> Vec<ChunkPos> {
+        [(0, 0), (-1, 7)]
+            .into_iter()
+            .flat_map(|(cx, cz)| (-8..=8).map(move |cy| pos(cx, cy, cz)))
+            .collect()
+    }
+
+    #[test]
+    fn the_order_and_the_generator_do_not_change_a_column_s_chunks() {
+        let def = tall(10.0);
+        let chunks = stacked();
+        // Each from a generator that has made nothing.
+        let alone: Vec<_> = chunks
+            .iter()
+            .map(|&at| generate(&generator(def), at))
+            .collect();
+        assert!(
+            alone
+                .iter()
+                .any(|c| c.blocks().any(|(_, id)| id == def.soil))
+        );
+
+        let shared = generator(def);
+        for (at, expected) in chunks.iter().zip(&alone) {
+            assert!(generate(&shared, *at) == *expected, "{at:?} upwards");
+        }
+        assert_eq!(shared.columns().len(), 2);
+        let other = generator(def);
+        for (at, expected) in chunks.iter().zip(&alone).rev() {
+            assert!(generate(&other, *at) == *expected, "{at:?} downwards");
+        }
+        // Again, with the columns thrown away between chunks.
+        for (at, expected) in chunks.iter().zip(&alone) {
+            other.forget_columns();
+            assert!(generate(&other, *at) == *expected, "{at:?} forgotten");
+        }
+    }
+
+    #[test]
+    fn threads_share_a_generator() {
+        let def = tall(10.0);
+        let chunks = stacked();
+        let expected: Vec<_> = chunks
+            .iter()
+            .map(|&at| generate(&generator(def), at))
+            .collect();
+        let shared = generator(def);
+        std::thread::scope(|scope| {
+            for thread in 0..4 {
+                let (shared, chunks, expected) = (&shared, &chunks, &expected);
+                scope.spawn(move || {
+                    // Each starts at its own chunk, so that they meet at both
+                    // columns while they are being made.
+                    for i in 0..chunks.len() {
+                        let i = (i + thread * 9) % chunks.len();
+                        assert!(generate(shared, chunks[i]) == expected[i], "{i}");
+                    }
+                });
+            }
+        });
+        assert_eq!(shared.columns().len(), 2);
+    }
+
+    #[test]
+    fn a_column_evicted_from_a_generator_comes_back_equal() {
+        let def = tall(10.0);
+        let generator = generator(def);
+        let at = pos(0, 0, 0);
+        let first = generate(&generator, at);
+        for cx in 1..=1100 {
+            generate(&generator, pos(cx, 0, 0));
+        }
+        assert_eq!(generator.kept_columns(), 1024);
+        assert!(generate(&generator, at) == first);
+        assert_eq!(generator.kept_columns(), 1024);
     }
 
     #[test]

@@ -639,7 +639,9 @@ wanted again its job decodes it
 instead of generating it. A different definition
 regenerates everything from the centre outwards, the old chunks staying until
 replaced; a write to one of them belongs to the old terrain, and asking for that
-definition again brings its edits back. An order (contract 6) that reaches
+definition again brings its edits back. The generator that is replaced forgets
+the column heights it kept, since the orders still owed to its terrain keep it
+alive. An order (contract 6) that reaches
 chunks that are not loaded leaves each owed it, under the requested terrain,
 with the definition it was given under (M18, ADR 0045). Before the walk, the
 owed chunks get jobs, at most 128 in flight, half of the 256, one a position
@@ -1428,8 +1430,11 @@ run their tests under Miri.
 - `hive_worldgen::Generator` (`crates/hive-worldgen/src/generator.rs`): runs
   named `Stage`s over one chunk, each with seeds of its own (ADR 0019).
   `Generator::new` takes a `WorldGenDef` (ADR 0025) and runs the terrain stage
-  (`src/terrain.rs`, noise in `src/noise.rs`); `cargo bench -p hive-worldgen`
-  times it. `hive` drives it from `crates/hive/src/streaming.rs`
+  (`src/terrain.rs`, noise in `src/noise.rs`). It keeps the heights of the
+  last 1024 chunk columns it worked out (`src/columns.rs`, about 4 MB), which
+  the chunks stacked over one another share and which change no block.
+  `cargo bench -p hive-worldgen` times a chunk and, in `load/hills`, the
+  9171 within 13 chunks of one. `hive` drives it from `crates/hive/src/streaming.rs`
   (`World::stream`). That native and web generate the same
   chunks is checked against hashes of fixed cases
   (`crates/hive-worldgen/tests/fingerprint/mod.rs`), by

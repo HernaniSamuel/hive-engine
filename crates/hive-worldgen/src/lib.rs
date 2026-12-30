@@ -17,6 +17,9 @@
 //!   engine's stages, as plain data.
 //! - The stage `hive:terrain`: hills from gradient noise, a surface block over
 //!   soil over rock.
+//! - It keeps the heights of the last 1024 chunk columns it worked out
+//!   (about 4 MB a generator), which the chunks stacked over one another
+//!   share. [`Generator::forget_columns`] frees them.
 //! - [`Stage`] and [`StageContext`]: a named step of generation, and what it
 //!   sees: the chunk's position and two seeds of its own.
 //! - [`GENERATOR_VERSION`]: the version of the engine's stages' output, which
@@ -51,7 +54,11 @@
 //!   [`StageContext::chunk_seed`], the position: adding, removing or
 //!   reordering stages never changes another stage's seeds.
 //! - A stage writes only the chunk it is given.
+//! - A chunk's blocks do not depend on what was generated before it, on which
+//!   generator of the same definition made it, or on the thread: what a
+//!   generator keeps changes the time and never the blocks.
 
+mod columns;
 mod generator;
 mod noise;
 mod seed;
