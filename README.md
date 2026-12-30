@@ -36,9 +36,12 @@ amplitude, wavelength, octaves and roughness, which regenerate it from the
 camera outwards, and for the view distance (4 to 16 chunks of 32 m).
 `--world shapes` opens one chunk of test shapes instead (a checkerboard
 floor, a staircase and a sphere, textured: stone, dirt, brick and grass).
-`--world biomes` opens plains, desert, mountains with snow above 170 and tundra,
-placed by climate and blended where two meet, which you fly, walk, edit and save
-as the terrain; its sliders are the seed, the size of the climate's zones
+`--world biomes` opens plains, desert, mountains with snow above 170, tundra and
+forest, placed by climate and blended where two meet, which you fly, walk, edit
+and save as the terrain. The forest has oaks and some pines, close to the start;
+a few oaks stand in the plains, pines in the tundra and on the mountains below
+the snow, and cacti in the desert, and `sandbox:trees` thins or thickens them
+all (0 to 2, none at 0); its sliders are the seed, the size of the climate's zones
 (`sandbox:biome_size`, 256 to 8192 blocks), the width of the blend
 (`sandbox:biome_blend`) and the view distance.
 `--world rooms` opens two closed rooms of the same size, one of brick and one of
@@ -88,9 +91,10 @@ In a browser, sound starts with the first click or key. The
 sandbox's textures come from a pack by Kenney and its sounds from recordings by
 several people, all CC0: [CREDITS.md](examples/sandbox-game/assets/CREDITS.md).
 
-The game also has blocks of sand, sandstone, snow and frost. No key chooses
-them: the middle button copies one you target. Sand, snow and frost sound and
-echo as dirt does, sandstone as stone.
+The game also has blocks of sand, sandstone, snow, frost, wood, leaves,
+needles and cactus. No key chooses them: the middle button copies one you
+target. Sand, snow, frost, wood and cactus sound and echo as dirt does, leaves
+and needles as grass, sandstone as stone.
 
 Wear headphones for the microphone: speakers feed the echo back into it, and in
 a large closed place it may howl. `microphone`, in the same group, is off at
@@ -193,7 +197,7 @@ Desktop:
 cargo run -p sandbox
 cargo run -p sandbox -- --world shapes  # the chunk of test shapes
 cargo run -p sandbox -- --world rooms   # two rooms, of brick and of dirt
-cargo run -p sandbox -- --world biomes  # plains, desert, mountains and tundra
+cargo run -p sandbox -- --world biomes  # five biomes with their trees
 cargo run -p sandbox -- --tick-rate 2   # 2 ticks/s: the steps show
 cargo run -p sandbox -- --save castle   # another world, saved as terrain-castle
 cargo run -p sandbox -- --no-save       # a new world, never saved

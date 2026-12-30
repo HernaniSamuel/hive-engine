@@ -1,12 +1,13 @@
-//! The height and biome of the block columns of a chunk, and the ones a
-//! generator keeps:
-//! the chunks stacked over one another share them, so the noise of a column is
-//! worked out once for all of them instead of once for each.
+//! The height and biome of the block columns of a chunk, and the stores a
+//! generator keeps what it works out in, by chunk column: the chunks stacked
+//! over one another, and their neighbours, share it, so it is worked out once
+//! for all of them instead of once for each.
 //!
-//! What is kept is only what the noise gave, so it changes no block: a column
-//! that was thrown away, or was never kept, comes out the same again
+//! What is kept follows from the definition alone, so it changes no block: a
+//! value that was thrown away, or was never kept, comes out the same again
 //! (ADR 0019).
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -83,55 +84,120 @@ impl Column {
     }
 }
 
-/// The columns a generator made last, at most [`CAPACITY`] of them, by their
-/// chunks' `x` and `z`. The threads that generate its chunks share it.
-#[derive(Default)]
-pub(crate) struct Columns(Mutex<Kept>);
-
-#[derive(Default)]
-struct Kept {
-    columns: BTreeMap<[i64; 2], Arc<Column>>,
-    /// The keys of `columns`, the oldest first.
-    order: VecDeque<[i64; 2]>,
+/// How many entries a kept value counts for against its store's limit on
+/// them, for values that differ much in size.
+pub(crate) trait Weigh {
+    /// 0 for a value of a fixed size, which only the number of columns bounds.
+    fn entries(&self) -> usize {
+        0
+    }
 }
 
-impl Columns {
-    /// The column at `key`: the kept one, or else the one `make` gives, which
-    /// is then kept. The lock is not held while `make` runs, so two threads may
-    /// both make the column of one key; they make the same one.
-    pub(crate) fn get_or_make(&self, key: [i64; 2], make: impl FnOnce() -> Column) -> Arc<Column> {
-        if let Some(column) = self.lock().columns.get(&key) {
-            return Arc::clone(column);
+impl Weigh for Column {}
+
+impl<T> Weigh for Vec<T> {
+    fn entries(&self) -> usize {
+        self.len()
+    }
+}
+
+/// The columns' heights a generator made last, at most [`CAPACITY`] of them.
+pub(crate) type Columns = Store<Column>;
+
+impl Default for Columns {
+    fn default() -> Self {
+        Self::new(CAPACITY, usize::MAX)
+    }
+}
+
+/// The values a generator made last, by their chunk columns' `x` and `z`,
+/// first in, first out. The threads that generate its chunks share it.
+pub(crate) struct Store<V> {
+    /// The most values kept.
+    max_columns: usize,
+    /// The most [`entries`](Weigh::entries) kept, save that the newest value
+    /// stays whatever its size.
+    max_entries: usize,
+    kept: Mutex<Kept<V>>,
+}
+
+struct Kept<V> {
+    values: BTreeMap<[i64; 2], Arc<V>>,
+    /// The keys of `values`, the oldest first.
+    order: VecDeque<[i64; 2]>,
+    /// The sum of the entries of `values`.
+    entries: usize,
+}
+
+impl<V: Weigh> Store<V> {
+    pub(crate) fn new(max_columns: usize, max_entries: usize) -> Self {
+        Self {
+            max_columns,
+            max_entries,
+            kept: Mutex::new(Kept {
+                values: BTreeMap::new(),
+                order: VecDeque::new(),
+                entries: 0,
+            }),
         }
-        let column = Arc::new(make());
+    }
+
+    /// The kept value at `key`, if any. It does not renew it.
+    pub(crate) fn get(&self, key: [i64; 2]) -> Option<Arc<V>> {
+        self.lock().values.get(&key).map(Arc::clone)
+    }
+
+    /// The value at `key`: the kept one, or else the one `make` gives, which
+    /// is then kept. The lock is not held while `make` runs, so two threads may
+    /// both make the value of one key; they make the same one.
+    pub(crate) fn get_or_make(&self, key: [i64; 2], make: impl FnOnce() -> V) -> Arc<V> {
+        if let Some(value) = self.get(key) {
+            return value;
+        }
+        let value = Arc::new(make());
         let mut kept = self.lock();
+        let kept = &mut *kept;
         // Another thread may have kept it meanwhile: the key must be in
         // `order` once.
-        if kept.columns.insert(key, Arc::clone(&column)).is_none() {
+        if let Entry::Vacant(slot) = kept.values.entry(key) {
+            slot.insert(Arc::clone(&value));
             kept.order.push_back(key);
-            if kept.order.len() > CAPACITY
-                && let Some(oldest) = kept.order.pop_front()
+            kept.entries += value.entries();
+            while kept.order.len() > 1
+                && (kept.order.len() > self.max_columns || kept.entries > self.max_entries)
             {
-                kept.columns.remove(&oldest);
+                let Some(oldest) = kept.order.pop_front() else {
+                    break;
+                };
+                if let Some(gone) = kept.values.remove(&oldest) {
+                    kept.entries -= gone.entries();
+                }
             }
         }
-        column
+        value
     }
 
-    /// Throws every kept column away.
+    /// Throws every kept value away.
     pub(crate) fn clear(&self) {
         let mut kept = self.lock();
-        kept.columns.clear();
+        kept.values.clear();
         kept.order.clear();
+        kept.entries = 0;
     }
 
-    /// The number of columns kept.
+    /// The number of values kept.
     pub(crate) fn len(&self) -> usize {
-        self.lock().columns.len()
+        self.lock().values.len()
     }
 
-    fn lock(&self) -> MutexGuard<'_, Kept> {
-        self.0
+    /// The entries of the values kept.
+    #[cfg(test)]
+    pub(crate) fn entries(&self) -> usize {
+        self.lock().entries
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Kept<V>> {
+        self.kept
             .lock()
             .expect("nothing panics while the columns are locked")
     }
@@ -220,5 +286,30 @@ mod tests {
         });
         assert_eq!(columns.len(), 1);
         assert_eq!(columns.lock().order.len(), 1);
+    }
+
+    #[test]
+    fn a_store_keeps_to_both_limits_and_the_newest_stays() {
+        let store = Store::<Vec<u8>>::new(3, 10);
+        let get = |key: i64, len: usize| store.get_or_make([key, 0], || vec![0; len]);
+        for key in 0..5 {
+            get(key, 0);
+        }
+        // The limit on columns.
+        assert_eq!((store.len(), store.entries()), (3, 0));
+        // The limit on entries throws the oldest out until it holds.
+        get(5, 4);
+        get(6, 4);
+        assert_eq!((store.len(), store.entries()), (3, 8));
+        get(7, 6);
+        assert_eq!((store.len(), store.entries()), (2, 10));
+        assert!(store.get([5, 0]).is_none() && store.get([6, 0]).is_some());
+        // A value above the limit by itself stays until the next one.
+        get(8, 30);
+        assert_eq!((store.len(), store.entries()), (1, 30));
+        get(9, 1);
+        assert_eq!((store.len(), store.entries()), (1, 1));
+        store.clear();
+        assert_eq!((store.len(), store.entries()), (0, 0));
     }
 }

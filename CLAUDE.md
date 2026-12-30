@@ -84,8 +84,10 @@ uses them does not apply.
   (the terrain under the window's sky, turned to its black hole, borders off;
   the other scenes have a flat background), `biomes` (the world of biomes
   from its start view, where mountains with snow, tundra, desert and plains
-  meet, borders off) and `biome-map` (the same with the panel, at the size of
-  `panel`, the map of the chunks folded and that of the biomes under it). Every
+  meet, borders off), `biome-map` (the same with the panel, at the size of
+  `panel`, the map of the chunks folded and that of the biomes under it) and
+  `forest` (among the trees of the world of biomes at eye height, borders on,
+  no panel). Every
   scene has the crosshair and the cube of the chosen block.
   `--hosted` after the scene plays the game as a WebAssembly module and writes
   `target/screenshots/<scene>-hosted.png`. `--set <name=value,...>`, in any

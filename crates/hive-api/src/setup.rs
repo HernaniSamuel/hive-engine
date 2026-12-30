@@ -1,5 +1,5 @@
 //! What a game declares before its first tick: its actions, parameters,
-//! textures, blocks, sounds and biomes.
+//! textures, blocks, sounds, biomes and trees.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -7,7 +7,7 @@ use std::ops::RangeInclusive;
 
 use crate::{
     ActionId, BiomeDef, BlockId, BlockTextures, Button, Color, MAX_ACTIONS, MAX_PARAMS, MAX_SOUNDS,
-    ParamDef, ParamId, SoundDef, SoundId, TextureId, TickRate,
+    ParamDef, ParamId, SoundDef, SoundId, TextureId, TickRate, TreeDef,
 };
 
 /// The most textures a game declares: the layers of one texture array (ADR
@@ -17,6 +17,19 @@ const MAX_TEXTURES: usize = 256;
 /// The most biomes a game declares: the engine keeps the biome of a column in
 /// a byte (ADR 0049).
 const MAX_BIOMES: usize = 256;
+
+/// The most trees a game declares, and the most surfaces and biomes one names:
+/// what keeps a save able to record them all (ADR 0052). `hive-worldgen` has
+/// the same limits.
+const MAX_TREES: usize = 256;
+const MAX_TREE_SURFACES: usize = 16;
+const MAX_TREE_BIOMES: usize = 64;
+
+/// The longest the name of anything a game declares may be, in bytes. The same
+/// limit as `hive-world`'s: a save writes a name beside a few words of its own,
+/// in a string of at most 65 535 bytes, and 128 is far above what any real name
+/// needs.
+const MAX_NAME_LEN: usize = 128;
 
 /// An action as declared: its name and the button it is bound to by default.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,14 +105,14 @@ impl BlockDef {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SetupError {
     /// The name is not `namespace:name` with both parts non-empty and made of
-    /// `[a-z0-9_]`.
+    /// `[a-z0-9_]`, or is longer than 128 bytes.
     InvalidName(String),
     /// A declaration of this kind has the name already: actions and parameters
-    /// share one namespace; blocks, textures, sounds and biomes each have their
-    /// own (ADR 0012, 0027, 0049).
+    /// share one namespace; blocks, textures, sounds, biomes and trees each have
+    /// their own (ADR 0012, 0027, 0049, 0052).
     DuplicateName(String),
-    /// The name of a block, a texture, a sound or a biome is in the `hive`
-    /// namespace, which is the engine's.
+    /// The name of a block, a texture, a sound, a biome or a tree is in the
+    /// `hive` namespace, which is the engine's.
     ReservedNamespace(String),
     /// The default button is already the default of another action.
     DuplicateButton(Button),
@@ -122,8 +135,13 @@ pub enum SetupError {
     /// More than 256 biomes.
     TooManyBiomes,
     /// The biome with this name names a block that is neither `hive:air` nor
-    /// one declared before it.
+    /// one declared before it, or the tree with this name one that is not
+    /// declared before it (air included).
     UnknownBlock(String),
+    /// More than 256 trees.
+    TooManyTrees,
+    /// The tree with this name names more than 16 surfaces or 64 biomes.
+    TreeTooLarge(String),
 }
 
 impl fmt::Display for SetupError {
@@ -131,14 +149,16 @@ impl fmt::Display for SetupError {
         match self {
             Self::InvalidName(name) => write!(
                 f,
-                "invalid name {name:?}: expected `namespace:name`, \
-                 both parts non-empty and made of a-z, 0-9 and _"
+                "invalid name {}: expected `namespace:name`, \
+                 both parts non-empty and made of a-z, 0-9 and _, \
+                 at most {MAX_NAME_LEN} bytes in all",
+                Shown(name)
             ),
             Self::DuplicateName(name) => {
                 write!(
                     f,
                     "{name:?} is declared twice (actions and parameters share names, \
-                     blocks, textures, sounds and biomes each have their own)"
+                     blocks, textures, sounds, biomes and trees each have their own)"
                 )
             }
             Self::ReservedNamespace(name) => {
@@ -177,13 +197,45 @@ impl fmt::Display for SetupError {
                 write!(f, "more than {MAX_BIOMES} biomes declared")
             }
             Self::UnknownBlock(name) => {
-                write!(f, "biome {name:?} names a block that was not declared")
+                write!(
+                    f,
+                    "the biome or tree {name:?} names a block that was not declared"
+                )
             }
+            Self::TooManyTrees => {
+                write!(f, "more than {MAX_TREES} trees declared")
+            }
+            Self::TreeTooLarge(name) => write!(
+                f,
+                "the tree {name:?} names more than {MAX_TREE_SURFACES} surfaces \
+                 or {MAX_TREE_BIOMES} biomes"
+            ),
         }
     }
 }
 
 impl std::error::Error for SetupError {}
+
+/// How many characters of a name too long to be one an error shows: enough to
+/// find it in the game's code.
+const SHOWN_CHARS: usize = 32;
+
+/// A refused name as an error shows it: quoted and whole, or, past
+/// [`MAX_NAME_LEN`], its start and its length, so that the message stays
+/// readable.
+struct Shown<'a>(&'a str);
+
+impl fmt::Display for Shown<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = self.0;
+        if name.len() <= MAX_NAME_LEN {
+            return write!(f, "{name:?}");
+        }
+        // By characters: a refused name may hold any text.
+        let start: String = name.chars().take(SHOWN_CHARS).collect();
+        write!(f, "{start:?}... ({} bytes)", name.len())
+    }
+}
 
 /// The names of the blocks and textures a world already has, each in the order
 /// of its ids: what `init` is started with on a reload, so that a name keeps its
@@ -215,11 +267,13 @@ pub struct Declarations {
     pub sounds: Vec<SoundDef>,
     /// The biomes, in declaration order; the engine orders them by name.
     pub biomes: Vec<BiomeDef>,
+    /// The trees, in declaration order; the engine orders them by name.
+    pub trees: Vec<TreeDef>,
 }
 
 /// The engine's side of [`Game::init`](crate::Game::init): where a game
-/// declares its actions, parameters, textures, blocks, sounds and biomes and
-/// learns the tick rate.
+/// declares its actions, parameters, textures, blocks, sounds, biomes and
+/// trees and learns the tick rate.
 ///
 /// A block or a texture with one of the [`KnownNames`] it was made with gets the
 /// id of that name; each other takes the next id after all of them, in
@@ -243,8 +297,8 @@ pub struct Setup {
     next_texture: usize,
     /// The texture ids given in this setup, which alone a block may name.
     texture_ids: BTreeSet<usize>,
-    /// The block ids given in this setup, which alone a biome may name, with
-    /// `hive:air`.
+    /// The block ids given in this setup, which alone a biome or a tree may
+    /// name, a biome also `hive:air`.
     block_ids: BTreeSet<usize>,
 }
 
@@ -515,6 +569,56 @@ impl Setup {
         Ok(())
     }
 
+    /// Declares a tree (ADR 0052), which grows in the biomes it names of every
+    /// world whose terrain asks for [`Land::Biomes`](crate::Land::Biomes).
+    ///
+    /// No handle comes back: a tree is named. Trees have their own names: one
+    /// may share its name with anything of another kind. The order they are
+    /// declared in changes nothing. The biomes it names need not be declared,
+    /// here or at all: the engine warns of one no module declared and leaves it
+    /// out.
+    ///
+    /// # Errors
+    ///
+    /// [`SetupError::InvalidName`] if the name is malformed,
+    /// [`SetupError::ReservedNamespace`] if it is in the `hive` namespace,
+    /// [`SetupError::DuplicateName`] if a tree has it already,
+    /// [`SetupError::TooManyTrees`] past 256 trees,
+    /// [`SetupError::TreeTooLarge`] if it names more than 16 surfaces or 64
+    /// biomes, repeats counted,
+    /// [`SetupError::UnknownBlock`] if its trunk, its leaves or a surface is
+    /// not a block declared here already (`hive:air` is refused), and
+    /// [`SetupError::InvalidName`] if the name of a biome is malformed. They
+    /// are checked in that order.
+    pub fn tree(&mut self, def: TreeDef) -> Result<(), SetupError> {
+        let name = def.name.as_str();
+        check_name(name)?;
+        if self.declared.trees.iter().any(|tree| tree.name == name) {
+            return Err(SetupError::DuplicateName(name.to_owned()));
+        }
+        if self.declared.trees.len() >= MAX_TREES {
+            return Err(SetupError::TooManyTrees);
+        }
+        if def.on.len() > MAX_TREE_SURFACES || def.grows.len() > MAX_TREE_BIOMES {
+            return Err(SetupError::TreeTooLarge(name.to_owned()));
+        }
+        // Air is in no setup's ids.
+        let declared = |id: &BlockId| self.block_ids.contains(&id.index());
+        let leaves = def.crown.iter().map(|crown| &crown.leaves);
+        if !std::iter::once(&def.trunk)
+            .chain(leaves)
+            .chain(&def.on)
+            .all(declared)
+        {
+            return Err(SetupError::UnknownBlock(name.to_owned()));
+        }
+        if let Some(growth) = def.grows.iter().find(|g| !is_valid_name(&g.biome)) {
+            return Err(SetupError::InvalidName(growth.biome.clone()));
+        }
+        self.declared.trees.push(def);
+        Ok(())
+    }
+
     /// Whether an action or a parameter already has `name`.
     fn is_declared(&self, name: &str) -> bool {
         self.declared.actions.iter().any(|a| a.name == name)
@@ -523,8 +627,9 @@ impl Setup {
 }
 
 /// Whether `name` is `namespace:name`, both parts non-empty and made of
-/// `[a-z0-9_]` (ADR 0012). The engine's own registry has the same rule, which
-/// a test of `hive` holds this one to.
+/// `[a-z0-9_]` (ADR 0012), at most [`MAX_NAME_LEN`] bytes in all. The
+/// engine's own registry has the same rule, which a test of `hive` holds this
+/// one to.
 fn is_valid_name(name: &str) -> bool {
     let part_ok = |part: &str| {
         !part.is_empty()
@@ -532,8 +637,10 @@ fn is_valid_name(name: &str) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
     };
-    name.split_once(':')
-        .is_some_and(|(namespace, name)| part_ok(namespace) && part_ok(name))
+    name.len() <= MAX_NAME_LEN
+        && name
+            .split_once(':')
+            .is_some_and(|(namespace, name)| part_ok(namespace) && part_ok(name))
 }
 
 /// The rule of the name of a block or a texture: well formed and not in the
@@ -552,7 +659,7 @@ fn check_name(name: &str) -> Result<(), SetupError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Climate, HighGround, TerrainDef};
+    use crate::{Climate, Crown, CrownShape, Growth, HighGround, TerrainDef};
 
     fn setup() -> Setup {
         Setup::new(TickRate::DEFAULT)
@@ -597,6 +704,63 @@ mod tests {
             .map(|biome| biome.name)
             .collect();
         assert_eq!(names, ["game:b", "game:stone"]);
+    }
+
+    #[test]
+    fn a_name_of_every_kind_is_at_most_128_bytes() {
+        let name = |len: usize| format!("g:{}", "a".repeat(len - 2));
+        // Each kind has its own names, but an action and a parameter share
+        // one, so the parameter's differs in its last byte.
+        let other = |len: usize| format!("g:{}b", "a".repeat(len - 3));
+        let declare = |len: usize| {
+            let mut s = setup();
+            let texture = TextureDef {
+                name: name(len),
+                png: Vec::new(),
+                path: None,
+            };
+            let sound = SoundDef {
+                name: name(len),
+                wav: Vec::new(),
+            };
+            [
+                s.action(&name(len), Button::Space).map(drop),
+                s.param(&other(len), 0.0..=1.0, 0.0).map(drop),
+                s.texture(&texture).map(drop),
+                s.sound(&sound).map(drop),
+                s.block(&BlockDef::new(name(len))).map(drop),
+                s.biome(biome(&name(len), BlockId::AIR)),
+                s.tree(tree(&name(len), BlockId::new(1))),
+            ]
+        };
+        assert_eq!(declare(128), [const { Ok(()) }; 7]);
+        let refused = |name: String| Err(SetupError::InvalidName(name));
+        assert_eq!(
+            declare(129),
+            [
+                refused(name(129)),
+                refused(other(129)),
+                refused(name(129)),
+                refused(name(129)),
+                refused(name(129)),
+                refused(name(129)),
+                refused(name(129)),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_error_shows_a_name_whole_up_to_128_bytes_and_its_start_past_them() {
+        let text = |name: &str| SetupError::InvalidName(name.to_owned()).to_string();
+        let longest = "a".repeat(128);
+        assert!(text(&longest).contains(&format!("{longest:?}:")));
+        assert!(text(&longest).contains("at most 128 bytes"));
+        let huge = text(&"a".repeat(65_520));
+        assert!(huge.contains(&format!("{:?}... (65520 bytes)", "a".repeat(32))));
+        assert!(huge.len() < 250, "{huge}");
+        // Cut between characters, not bytes.
+        let accents = text(&"é".repeat(100));
+        assert!(accents.contains(&format!("{:?}... (200 bytes)", "é".repeat(32))));
     }
 
     #[test]
@@ -671,6 +835,161 @@ mod tests {
             "{}",
             SetupError::TooManyBiomes
         );
+    }
+
+    /// A tree of `block`, without a crown, in `game:plains`.
+    fn tree(name: &str, block: BlockId) -> TreeDef {
+        TreeDef {
+            name: name.to_owned(),
+            trunk: block,
+            height: [3, 5],
+            crown: None,
+            spacing: 4,
+            on: Vec::new(),
+            grows: vec![Growth {
+                biome: "game:plains".to_owned(),
+                density: 1.0,
+            }],
+        }
+    }
+
+    #[test]
+    fn trees_are_declared_with_declared_blocks_and_any_biome() {
+        let mut s = setup();
+        let wood = s.block(&BlockDef::new("game:wood")).unwrap();
+        let mut oak = tree("game:wood", wood);
+        oak.crown = Some(Crown {
+            leaves: wood,
+            shape: CrownShape::Ball { radius: 3 },
+        });
+        oak.on = vec![wood; 16];
+        // No module declared it: not an error. Numbers out of range neither.
+        oak.grows = (0..64)
+            .map(|i| Growth {
+                biome: format!("other:b{i}"),
+                density: f32::NAN,
+            })
+            .collect();
+        oak.height = [200, 0];
+        oak.spacing = 0;
+        s.tree(oak).unwrap();
+        // Before and without any biome, and with no biome at all.
+        let mut bare = tree("game:bare", wood);
+        bare.grows.clear();
+        s.tree(bare).unwrap();
+        let names: Vec<_> = s
+            .into_declarations()
+            .trees
+            .into_iter()
+            .map(|tree| tree.name)
+            .collect();
+        assert_eq!(names, ["game:wood", "game:bare"]);
+    }
+
+    #[test]
+    fn a_tree_with_a_bad_name_is_refused() {
+        let mut s = setup();
+        let wood = s.block(&BlockDef::new("game:wood")).unwrap();
+        for name in ["oak", "game:", "Game:oak", "a:b:c"] {
+            assert_eq!(
+                s.tree(tree(name, wood)),
+                Err(SetupError::InvalidName(name.to_owned())),
+                "{name:?}"
+            );
+        }
+        let long = format!("g:{}", "a".repeat(127));
+        assert_eq!(
+            s.tree(tree(&long, wood)),
+            Err(SetupError::InvalidName(long.clone()))
+        );
+        assert_eq!(
+            s.tree(tree("hive:oak", wood)),
+            Err(SetupError::ReservedNamespace("hive:oak".to_owned()))
+        );
+        s.tree(tree("game:oak", wood)).unwrap();
+        assert_eq!(
+            s.tree(tree("game:oak", wood)),
+            Err(SetupError::DuplicateName("game:oak".to_owned()))
+        );
+        assert_eq!(s.into_declarations().trees.len(), 1);
+    }
+
+    #[test]
+    fn a_tree_with_too_many_surfaces_or_biomes_is_refused() {
+        let mut s = setup();
+        let wood = s.block(&BlockDef::new("game:wood")).unwrap();
+        let large = Err(SetupError::TreeTooLarge("game:oak".to_owned()));
+        let mut on = tree("game:oak", wood);
+        // Repeats count, and the size is checked before the blocks.
+        on.on = vec![BlockId::new(9); 17];
+        assert_eq!(s.tree(on), large);
+        let mut grows = tree("game:oak", wood);
+        grows.grows = vec![grows.grows[0].clone(); 65];
+        assert_eq!(s.tree(grows), large);
+        assert!(s.into_declarations().trees.is_empty());
+        let text = SetupError::TreeTooLarge("game:oak".to_owned()).to_string();
+        assert!(text.contains("game:oak") && text.contains("16") && text.contains("64"));
+    }
+
+    #[test]
+    fn a_tree_of_a_block_not_declared_or_of_air_is_refused() {
+        let mut s = setup();
+        let wood = s.block(&BlockDef::new("game:wood")).unwrap();
+        let unknown = Err(SetupError::UnknownBlock("game:oak".to_owned()));
+        for other in [BlockId::AIR, BlockId::new(7)] {
+            for field in 0..3 {
+                let mut def = tree("game:oak", wood);
+                let mut leaves = wood;
+                def.on = vec![wood, wood];
+                // A biome's bad name is seen only after the blocks.
+                def.grows[0].biome = "plains".to_owned();
+                *[&mut def.trunk, &mut leaves, &mut def.on[1]][field] = other;
+                def.crown = Some(Crown {
+                    leaves,
+                    shape: CrownShape::Ball { radius: 1 },
+                });
+                assert_eq!(s.tree(def), unknown, "{other:?} {field}");
+            }
+        }
+        assert!(s.into_declarations().trees.is_empty());
+        let text = SetupError::UnknownBlock("game:oak".to_owned()).to_string();
+        assert!(text.contains("biome or tree"), "{text}");
+    }
+
+    #[test]
+    fn a_tree_naming_a_malformed_biome_is_refused() {
+        let mut s = setup();
+        let wood = s.block(&BlockDef::new("game:wood")).unwrap();
+        for biome in ["plains", "game:Plains", ""] {
+            let mut def = tree("game:oak", wood);
+            def.grows.push(Growth {
+                biome: biome.to_owned(),
+                density: 1.0,
+            });
+            assert_eq!(
+                s.tree(def),
+                Err(SetupError::InvalidName(biome.to_owned())),
+                "{biome:?}"
+            );
+        }
+        assert!(s.into_declarations().trees.is_empty());
+    }
+
+    #[test]
+    fn the_257th_tree_is_refused_after_its_name_and_before_its_size() {
+        let mut s = setup();
+        let wood = s.block(&BlockDef::new("game:wood")).unwrap();
+        for i in 0..256 {
+            s.tree(tree(&format!("t:t{i}"), wood)).unwrap();
+        }
+        let mut last = tree("t:last", BlockId::new(9));
+        last.on = vec![wood; 17];
+        assert_eq!(s.tree(last), Err(SetupError::TooManyTrees));
+        assert_eq!(
+            s.tree(tree("t:t0", wood)),
+            Err(SetupError::DuplicateName("t:t0".to_owned()))
+        );
+        assert!(SetupError::TooManyTrees.to_string().contains("256"));
     }
 
     #[test]

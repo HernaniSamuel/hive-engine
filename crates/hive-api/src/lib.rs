@@ -30,6 +30,8 @@
 //! - terrain: [`WorldGenDef`], [`Land`], [`TerrainDef`] and [`BiomeLayout`]
 //!   (ADR 0025, 0049);
 //! - biomes: [`BiomeDef`], [`Climate`] and [`HighGround`] (ADR 0049, 0050);
+//! - trees: [`TreeDef`], [`Crown`], [`CrownShape`] and [`Growth`] (ADR 0051,
+//!   0052);
 //! - input: [`Button`], [`Tick`], [`TickInput`], [`ActionId`], [`ActionSet`],
 //!   [`Look`], [`Loudness`] and [`PresentInput`] (ADR 0005, 0007, 0009, 0029);
 //! - parameters: [`ParamDef`], [`ParamId`] and [`ParamChanges`] (ADR 0007);
@@ -90,6 +92,7 @@ mod setup;
 mod sound;
 mod terrain;
 mod tick_rate;
+mod tree;
 pub mod wire;
 mod world;
 
@@ -111,6 +114,7 @@ pub use setup::{ActionDef, BlockDef, Declarations, KnownNames, Setup, SetupError
 pub use sound::{MAX_SOUNDS, PlayError, SoundDef, SoundId, SoundPlay};
 pub use terrain::{BiomeLayout, Land, TerrainDef, WorldGenDef};
 pub use tick_rate::TickRate;
+pub use tree::{Crown, CrownShape, Growth, TreeDef};
 pub use world::{
     EditError, Fill, FillError, Host, MAX_FILL_RADIUS, MAX_STREAM_RADIUS, Over, Shape, StreamArea,
     StreamError, World,

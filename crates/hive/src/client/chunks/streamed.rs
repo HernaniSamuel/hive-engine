@@ -1037,7 +1037,7 @@ pub(super) mod tests {
         assert!(drawn.len() > 3, "{drawn:?}");
         let old: Vec<ChunkMesh> = drawn.iter().map(|&pos| f.mesh_of(pos).clone()).collect();
 
-        f.world.reload(rocks_colored([0.75, 0.5], &[]), 0, &[]);
+        f.world.reload(rocks_colored([0.75, 0.5], &[]), 0, &[], &[]);
         frame(&mut f);
         // No job has run: everything is drawn as before.
         assert_eq!(f.drawn(), drawn);
@@ -1160,7 +1160,8 @@ pub(super) mod tests {
             let in_flight = f.cache.streamed.in_flight.clone();
             assert!(!in_flight.is_empty());
 
-            f.world.reload(rocks_colored(colors, &["test:new"]), 0, &[]);
+            f.world
+                .reload(rocks_colored(colors, &["test:new"]), 0, &[], &[]);
             frame(&mut f);
             // Nothing of those results is drawn, and each has a new job.
             for &pos in &in_flight {
@@ -1182,7 +1183,7 @@ pub(super) mod tests {
 
         let registry = rocks_colored([0.5, 0.5], &["test:new"]);
         let new = api_block(registry.id("test:new").expect("declared"));
-        f.world.reload(registry, 0, &[]);
+        f.world.reload(registry, 0, &[], &[]);
         assert_eq!(frame(&mut f), 0);
         assert!(f.cache.streamed.in_flight.is_empty());
         let after: Vec<_> = f.cached().iter().map(|&pos| f.version_of(pos)).collect();

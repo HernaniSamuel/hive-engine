@@ -35,6 +35,9 @@ const ROUGHNESS: (f32, f32, f32) = (0.0, 1.0, 0.5);
 /// another biome still shapes the ground (the M20 plan's values).
 const BIOME_SIZE: (f32, f32, f32) = (256.0, 8192.0, 1024.0);
 const BIOME_BLEND: (f32, f32, f32) = (0.01, 0.5, 0.12);
+/// Range and default of `sandbox:trees`, the factor over every tree's density
+/// (the M21 plan's values): 0 grows none, 2 twice as many.
+const TREES: (f32, f32, f32) = (0.0, 2.0, 1.0);
 
 /// Range and default of `sandbox:view_distance`, in chunks, set by the M7 plan:
 /// 12 chunks are 384 m. An integer behind a slider of `f32`, rounded.
@@ -67,6 +70,17 @@ pub(super) const BIOMES_START: Start = Start {
 pub(super) const MOUNTAINS: Start = Start {
     position: Vec3::new(0.0, 60.0, 128.0),
     target: Vec3::new(-160.0, 40.0, -160.0),
+    speed: 25.0,
+};
+
+/// The view of the scene `forest`, 79.5 blocks west of the start of the
+/// biomes and among its oaks and pines, with the default seed: the eyes of a
+/// body standing on the ground there, which is at y = 77 (1.62 above its feet
+/// at 78), looking west and slightly up at the crowns (chosen by looking at
+/// pictures).
+pub(super) const FOREST: Start = Start {
+    position: Vec3::new(-179.5, 79.62, 80.5),
+    target: Vec3::new(-189.5, 80.62, 80.5),
     speed: 25.0,
 };
 
@@ -123,7 +137,11 @@ enum Shape {
         roughness: Slider,
     },
     /// The world `biomes`.
-    Biomes { size: Slider, blend: Slider },
+    Biomes {
+        size: Slider,
+        blend: Slider,
+        trees: Slider,
+    },
 }
 
 /// A world the engine generates, and the sliders' values as of the last tick
@@ -155,6 +173,7 @@ impl TerrainWorld {
         Self::of(Shape::Biomes {
             size: Slider::new(BIOME_SIZE),
             blend: Slider::new(BIOME_BLEND),
+            trees: Slider::new(TREES),
         })
     }
 
@@ -220,9 +239,10 @@ impl TerrainWorld {
                 octaves.declare(setup, "sandbox:octaves", OCTAVES)?;
                 roughness.declare(setup, "sandbox:roughness", ROUGHNESS)?;
             }
-            Shape::Biomes { size, blend } => {
+            Shape::Biomes { size, blend, trees } => {
                 size.declare(setup, "sandbox:biome_size", BIOME_SIZE)?;
                 blend.declare(setup, "sandbox:biome_blend", BIOME_BLEND)?;
+                trees.declare(setup, "sandbox:trees", TREES)?;
             }
         }
         self.view_distance
@@ -254,9 +274,10 @@ impl TerrainWorld {
                     slider.read(input);
                 }
             }
-            Shape::Biomes { size, blend } => {
-                size.read(input);
-                blend.read(input);
+            Shape::Biomes { size, blend, trees } => {
+                for slider in [size, blend, trees] {
+                    slider.read(input);
+                }
             }
         }
         // The blocks and the biomes are declared and the slider stops at 16,
@@ -294,9 +315,10 @@ impl TerrainWorld {
                 soil: blocks.dirt,
                 rock: blocks.stone,
             }),
-            Shape::Biomes { size, blend } => Land::Biomes(BiomeLayout {
+            Shape::Biomes { size, blend, trees } => Land::Biomes(BiomeLayout {
                 size: size.value,
                 blend: blend.value,
+                trees: trees.value,
             }),
         };
         WorldGenDef {
@@ -374,7 +396,7 @@ pub(crate) mod tests {
                 octaves,
                 roughness,
             } => vec![amplitude, wavelength, octaves, roughness],
-            Shape::Biomes { size, blend } => vec![size, blend],
+            Shape::Biomes { size, blend, trees } => vec![size, blend, trees],
         };
         [world.seed]
             .into_iter()
@@ -461,11 +483,12 @@ pub(crate) mod tests {
     fn the_biomes_world_declares_its_parameters_after_the_others() {
         let r = biomes_runner();
         let params = r.simulation().params();
-        assert_eq!(params.len(), 13);
+        assert_eq!(params.len(), 14);
         for (def, (name, min, max, default)) in params.iter().skip(7).zip([
             ("sandbox:seed", 0.0, 999.0, 7.0),
             ("sandbox:biome_size", 256.0, 8192.0, 1024.0),
             ("sandbox:biome_blend", 0.01, 0.5, 0.12),
+            ("sandbox:trees", 0.0, 2.0, 1.0),
             ("sandbox:view_distance", 4.0, 16.0, 12.0),
             ("sandbox:shout", 1.0, 100.0, 20.0),
             ("sandbox:blast", 2.0, 128.0, 16.0),
@@ -487,7 +510,10 @@ pub(crate) mod tests {
         let before = def_of(&r);
         assert_eq!(before.seed, 7);
         let layout = layout_of(before);
-        assert_eq!((layout.size, layout.blend), (1024.0, 0.12));
+        assert_eq!(
+            (layout.size, layout.blend, layout.trees),
+            (1024.0, 0.12, 1.0)
+        );
         // Over the tundra of the start, above what it and the mountains near it
         // reach.
         let ground = |r: &Runner<Sandbox>| -> Vec<BlockId> {
@@ -501,11 +527,13 @@ pub(crate) mod tests {
         r.input_param(id_of(&r, "sandbox:seed"), 8.4);
         r.input_param(id_of(&r, "sandbox:biome_size"), 2048.0);
         r.input_param(id_of(&r, "sandbox:biome_blend"), 0.3);
+        r.input_param(id_of(&r, "sandbox:trees"), 1.5);
         r.step();
         r.finish_loading();
         let after = def_of(&r);
         let layout = layout_of(after);
         assert_eq!((after.seed, layout.size, layout.blend), (8, 2048.0, 0.3));
+        assert_eq!(layout.trees.to_bits(), 1.5_f32.to_bits());
         assert_ne!(ground(&r), first);
     }
 

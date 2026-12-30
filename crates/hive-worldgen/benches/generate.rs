@@ -21,6 +21,12 @@
 //!   of M20, which must take at most the time `load/hills` had before the
 //!   kept columns. Its values do not follow the sandbox's tuning, so that its
 //!   numbers stay comparable.
+//! - `load/trees-none` and `load/trees` (M21): the same chunks of a world of
+//!   five biomes, those and a forest, without trees and with the oaks, pines
+//!   and cacti of the plan of M21. `load/trees` takes at most 1.25 times
+//!   `load/trees-none`.
+//! - `load/trees-many`: 30 kinds of tree, all dense in the forest, for the
+//!   cost of many candidates; it has no target.
 
 // The criterion macros generate undocumented public items.
 #![allow(missing_docs)]
@@ -33,7 +39,8 @@ use std::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
 use hive_world::{BlockId, BlockProperties, ChunkBlocks, ChunkPos, RegistryBuilder};
 use hive_worldgen::{
-    Biome, BiomeLayout, Biomes, Generator, HighGround, Land, TerrainDef, WorldGenDef,
+    Biome, BiomeLayout, Biomes, Crown, CrownShape, Generator, HighGround, Land, TerrainDef, Tree,
+    Trees, WorldGenDef,
 };
 
 /// The sandbox's default settings (the plan of M6).
@@ -147,10 +154,187 @@ fn biomes_definition() -> WorldGenDef {
             layout: BiomeLayout {
                 size: 1024.0,
                 blend: 0.12,
+                trees: 0.0,
             },
             biomes: Biomes::new(biomes),
+            trees: Trees::default(),
         },
     }
+}
+
+/// The blocks of the trees: wood, leaves, needles and cactus, after the seven
+/// of [`biomes_definition`].
+fn tree_blocks() -> [BlockId; 11] {
+    let mut builder = RegistryBuilder::new();
+    [
+        "bench:grass",
+        "bench:dirt",
+        "bench:stone",
+        "bench:sand",
+        "bench:sandstone",
+        "bench:snow",
+        "bench:frost",
+        "bench:wood",
+        "bench:leaves",
+        "bench:needles",
+        "bench:cactus",
+    ]
+    .map(|name| {
+        let properties = BlockProperties {
+            color: [0.5; 3],
+            opaque: true,
+            textures: None,
+        };
+        builder.register(name, properties).unwrap()
+    })
+}
+
+/// The biomes of [`biomes_definition`] and the forest of the plan of M21, with
+/// the trees given.
+fn with_trees(trees: Vec<Tree>) -> WorldGenDef {
+    let WorldGenDef { seed, land } = biomes_definition();
+    let Land::Biomes { biomes, .. } = land else {
+        unreachable!("biomes");
+    };
+    let [grass, dirt, stone, ..] = tree_blocks();
+    let mut list = biomes.as_slice().to_vec();
+    list.push(Biome {
+        name: "bench:forest".to_owned(),
+        temperature: 0.50,
+        humidity: 0.82,
+        land: TerrainDef {
+            base_height: 74.0,
+            amplitude: 18.0,
+            wavelength: 200.0,
+            octaves: 4,
+            roughness: 0.45,
+            soil_depth: 3,
+            surface: grass,
+            soil: dirt,
+            rock: stone,
+        },
+        high: None,
+    });
+    let biomes = Biomes::new(list);
+    let trees = Trees::new(trees, &biomes);
+    WorldGenDef {
+        seed,
+        land: Land::Biomes {
+            layout: BiomeLayout {
+                size: 1024.0,
+                blend: 0.12,
+                trees: 1.0,
+            },
+            biomes,
+            trees,
+        },
+    }
+}
+
+fn tree(
+    name: &str,
+    trunk: BlockId,
+    height: [u8; 2],
+    crown: Option<Crown>,
+    spacing: u8,
+    on: Vec<BlockId>,
+    grows: &[(&str, f32)],
+) -> Tree {
+    Tree {
+        name: name.to_owned(),
+        trunk,
+        height,
+        crown,
+        spacing,
+        on,
+        grows: grows
+            .iter()
+            .map(|&(biome, density)| (biome.to_owned(), density))
+            .collect(),
+    }
+}
+
+/// The trees of the plan of M21's table.
+fn trees() -> Vec<Tree> {
+    let [
+        grass,
+        _,
+        stone,
+        sand,
+        _,
+        _,
+        frost,
+        wood,
+        leaves,
+        needles,
+        cactus,
+    ] = tree_blocks();
+    let ball = |leaves| {
+        Some(Crown {
+            leaves,
+            shape: CrownShape::Ball { radius: 3 },
+        })
+    };
+    vec![
+        tree(
+            "bench:oak",
+            wood,
+            [7, 10],
+            ball(leaves),
+            5,
+            vec![grass],
+            &[("bench:forest", 40.0), ("bench:plains", 1.5)],
+        ),
+        tree(
+            "bench:pine",
+            wood,
+            [10, 15],
+            Some(Crown {
+                leaves: needles,
+                shape: CrownShape::Cone {
+                    radius: 3,
+                    height: 8,
+                },
+            }),
+            4,
+            vec![grass, frost, stone],
+            &[
+                ("bench:tundra", 5.0),
+                ("bench:mountains", 4.0),
+                ("bench:forest", 4.0),
+            ],
+        ),
+        tree(
+            "bench:cactus",
+            cactus,
+            [2, 4],
+            None,
+            6,
+            vec![sand],
+            &[("bench:desert", 2.0)],
+        ),
+    ]
+}
+
+/// 30 kinds in the forest, each of density 40, with spacings of 4 to 8 in turn.
+fn many_trees() -> Vec<Tree> {
+    let [grass, .., wood, leaves, _, _] = tree_blocks();
+    (0..30_u8)
+        .map(|i| {
+            tree(
+                &format!("bench:tree{i}"),
+                wood,
+                [7, 10],
+                Some(Crown {
+                    leaves,
+                    shape: CrownShape::Ball { radius: 3 },
+                }),
+                4 + i % 5,
+                vec![grass],
+                &[("bench:forest", 40.0)],
+            )
+        })
+        .collect()
 }
 
 /// The chunks within [`LOAD_RADIUS`] of [`LOAD_CENTRE`], nearest first; ties
@@ -220,7 +404,13 @@ fn bench_load(c: &mut Criterion) {
     let mut group = c.benchmark_group("load");
     // One pass takes a good part of a second: criterion's fewest samples.
     group.sample_size(10);
-    for (name, def) in [("hills", definition()), ("biomes", biomes_definition())] {
+    for (name, def) in [
+        ("hills", definition()),
+        ("biomes", biomes_definition()),
+        ("trees-none", with_trees(Vec::new())),
+        ("trees", with_trees(trees())),
+        ("trees-many", with_trees(many_trees())),
+    ] {
         group.bench_function(name, |b| {
             b.iter(|| {
                 let generator = Generator::new(black_box(&def));

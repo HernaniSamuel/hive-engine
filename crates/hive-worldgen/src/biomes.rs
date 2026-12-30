@@ -38,6 +38,8 @@ pub struct BiomeLayout {
     /// How far in climate beyond the nearest biome another still weighs, in
     /// units of climate, 0.01..=1.
     pub blend: f32,
+    /// A factor on every tree's density, 0..=4: 0 grows none.
+    pub trees: f32,
 }
 
 impl BiomeLayout {
@@ -46,6 +48,7 @@ impl BiomeLayout {
         Self {
             size: clamp(self.size, 64.0, 65_536.0),
             blend: clamp(self.blend, 0.01, 1.0),
+            trees: clamp(self.trees, 0.0, 4.0),
         }
     }
 }
@@ -92,6 +95,15 @@ impl Biome {
                 ..high
             }),
             ..self
+        }
+    }
+
+    /// The top block of a column of this biome whose surface is at `height`,
+    /// and the soil under it.
+    pub(crate) fn top(&self, height: i64) -> (BlockId, BlockId) {
+        match self.high {
+            Some(high) if height as f64 >= f64::from(high.from) => (high.surface, high.soil),
+            _ => (self.land.surface, self.land.soil),
         }
     }
 }
@@ -250,6 +262,11 @@ impl BiomeField {
         }
     }
 
+    /// The biomes whose land this is the noise of.
+    pub(crate) fn biomes(&self) -> &Biomes {
+        &self.biomes
+    }
+
     /// The temperature and humidity at `(x, z)`, each in 0..=1.
     fn climate(&self, x: f64, z: f64) -> [f64; 2] {
         [&self.temperature, &self.humidity]
@@ -304,7 +321,7 @@ impl BiomeField {
     }
 
     /// The columns of the chunk that starts at `(x, z)`.
-    fn column(&self, x: i64, z: i64) -> Column {
+    pub(crate) fn column(&self, x: i64, z: i64) -> Column {
         Column::new(|local_x, local_z| {
             let (height, biome) = self.at(x + i64::from(local_x), z + i64::from(local_z));
             (
@@ -315,6 +332,19 @@ impl BiomeField {
             )
         })
     }
+}
+
+/// The lowest and highest that any column of `biomes` can be: the bounds of
+/// every biome's heights, which the weighted mean stays between.
+pub(crate) fn ground_bounds(biomes: &Biomes) -> (i64, i64) {
+    let lands = biomes.as_slice().iter().map(|biome| &biome.land);
+    let bound = |land: &TerrainDef, value| land.height_at(value).floor() as i64;
+    let lowest = lands.clone().map(|land| bound(land, -1.0)).min();
+    let highest = lands.map(|land| bound(land, 1.0)).max();
+    (
+        lowest.expect("at least one biome"),
+        highest.expect("at least one biome"),
+    )
 }
 
 /// What lies under the soil of some biomes.
@@ -345,33 +375,33 @@ impl Underground {
 
 /// The biomes stage.
 pub(crate) struct BiomeStage {
-    /// Clamped.
-    layout: BiomeLayout,
-    biomes: Biomes,
-    /// No column is lower than this or higher than `highest`: the bounds of
-    /// every biome's heights, which the weighted mean stays between.
+    /// The world's noise of this stage, seeded with its stage seed, shared
+    /// with the generator and the tree stage.
+    field: Arc<BiomeField>,
+    /// No column is lower than this or higher than `highest`
+    /// ([`ground_bounds`]).
     lowest: i64,
     highest: i64,
     /// Under every biome.
     underground: Underground,
     /// The columns worked out so far, shared with the generator, which can
-    /// throw them away. Its one seed gives every one of them.
+    /// throw them away, and with the tree stage.
     columns: Arc<Columns>,
 }
 
 impl BiomeStage {
-    pub(crate) fn new(layout: BiomeLayout, biomes: Biomes) -> Self {
-        let lands = biomes.as_slice().iter().map(|biome| &biome.land);
-        let bound = |land: &TerrainDef, value| land.height_at(value).floor() as i64;
-        let lowest = lands.clone().map(|land| bound(land, -1.0)).min();
-        let highest = lands.clone().map(|land| bound(land, 1.0)).max();
-        let underground = Underground::of(lands);
+    /// The stage's name, which its seed comes from.
+    pub(crate) const NAME: &'static str = "hive:biomes";
+
+    pub(crate) fn new(field: Arc<BiomeField>) -> Self {
+        let (lowest, highest) = ground_bounds(field.biomes());
+        let underground =
+            Underground::of(field.biomes().as_slice().iter().map(|biome| &biome.land));
         Self {
-            layout: layout.clamped(),
-            lowest: lowest.expect("at least one biome"),
-            highest: highest.expect("at least one biome"),
+            field,
+            lowest,
+            highest,
             underground,
-            biomes,
             columns: Arc::default(),
         }
     }
@@ -388,7 +418,8 @@ impl BiomeStage {
             present[usize::from(biome)] = true;
         }
         Underground::of(
-            self.biomes
+            self.field
+                .biomes()
                 .as_slice()
                 .iter()
                 .zip(present)
@@ -402,7 +433,7 @@ impl Stage for BiomeStage {
     // The trait ties the name to `self`; other stages may build theirs.
     #[allow(clippy::unnecessary_literal_bound)]
     fn name(&self) -> &str {
-        "hive:biomes"
+        Self::NAME
     }
 
     fn run(&self, context: &StageContext, blocks: &mut ChunkBlocks) {
@@ -423,8 +454,7 @@ impl Stage for BiomeStage {
             return;
         }
         let column = self.columns.get_or_make([position.x(), position.z()], || {
-            BiomeField::new(context.stage_seed(), self.layout, &self.biomes)
-                .column(origin.x, origin.z)
+            self.field.column(origin.x, origin.z)
         });
         // The same two shortcuts, with the bounds of this column's heights and
         // the biomes it has.
@@ -440,18 +470,13 @@ impl Stage for BiomeStage {
                 return;
             }
         }
-        let biomes = self.biomes.as_slice();
+        let biomes = self.field.biomes().as_slice();
         let side = CHUNK_SIZE as u8;
         for z in 0..side {
             for x in 0..side {
                 let height = i64::from(column.height(x, z));
                 let biome = &biomes[usize::from(column.biome(x, z))];
-                let (surface, soil) = match biome.high {
-                    Some(high) if height as f64 >= f64::from(high.from) => {
-                        (high.surface, high.soil)
-                    }
-                    _ => (biome.land.surface, biome.land.soil),
-                };
+                let (surface, soil) = biome.top(height);
                 let depth = i64::from(biome.land.soil_depth);
                 for y in 0..side {
                     let block_y = bottom + i64::from(y);

@@ -15,6 +15,8 @@
 //! | `terrain` | any: each tick also streams a flat terrain, of the block of this name or else the first |
 //! | `biomes` | the names of the biomes, with commas, each with `=` and the height of its flat ground if it is not -4; each is of the block `terrain` names; default none |
 //! | `color` | the red channel of every biome's color; default 1 |
+//! | `tree` | the height of the trunk of the tree `fixture:tree`, of the blocks `fixture:wood` and `fixture:leaves`, dense in every biome of `biomes`; default none |
+//! | `chop` | `x:y:z` of blocks, with `;`: each tick also writes air at each |
 //! | `land` | `biomes`: `terrain` streams the declared biomes instead of hills |
 //! | `panic` | `create`, `init`, `tick`, `present`, `save` or `restore` |
 //! | `at` | the number of ticks run before `tick`, `present` and `save` panic |
@@ -35,9 +37,10 @@
 use hive_api::math::Vec3;
 use hive_api::{
     ActionId, BiomeDef, BiomeLayout, BlockDef, BlockId, BlockTextures, BoxMove, Button, Climate,
-    Color, Cube, Fill, Frame, Game, Land, Options, Over, ParamId, PresentInput, Ray, RestoreError,
-    Setting, Setup, SetupError, Shape, SoundDef, SoundId, SoundPlay, StreamArea, TerrainDef,
-    TextureDef, TickInput, World, WorldGenDef, WorldPos,
+    Color, Crown, CrownShape, Cube, Fill, Frame, Game, Growth, Land, Options, Over, ParamId,
+    PresentInput, Ray, RestoreError, Setting, Setup, SetupError, Shape, SoundDef, SoundId,
+    SoundPlay, StreamArea, TerrainDef, TextureDef, TickInput, TreeDef, World, WorldGenDef,
+    WorldPos,
 };
 
 /// The fixture game.
@@ -168,6 +171,50 @@ impl Fixture {
         Ok(())
     }
 
+    /// Declares, if the option `tree` gives its trunk's height, a tree of the
+    /// blocks `fixture:wood` and `fixture:leaves`, dense in every biome of the
+    /// option `biomes`.
+    fn declare_tree(&self, setup: &mut Setup) -> Result<(), SetupError> {
+        let Some(height) = self.options.get("tree").and_then(|text| text.parse().ok()) else {
+            return Ok(());
+        };
+        let block = |name| self.named(name).unwrap_or(BlockId::AIR);
+        let biomes = self.options.get("biomes").unwrap_or_default();
+        setup.tree(TreeDef {
+            name: "fixture:tree".to_owned(),
+            trunk: block("fixture:wood"),
+            height: [height, height],
+            crown: Some(Crown {
+                leaves: block("fixture:leaves"),
+                shape: CrownShape::Ball { radius: 3 },
+            }),
+            spacing: 5,
+            on: Vec::new(),
+            grows: biomes
+                .split(',')
+                .map(|entry| Growth {
+                    biome: entry
+                        .split_once('=')
+                        .map_or(entry, |(name, _)| name)
+                        .to_owned(),
+                    density: 64.0,
+                })
+                .collect(),
+        })
+    }
+
+    /// Writes air, every tick, at each block `x:y:z` of the option `chop`.
+    fn chop(&self, world: &mut World) {
+        let blocks = self.options.get("chop").unwrap_or_default();
+        for entry in blocks.split(';').filter(|entry| !entry.is_empty()) {
+            let mut numbers = entry.split(':').filter_map(|text| text.parse().ok());
+            if let (Some(x), Some(y), Some(z)) = (numbers.next(), numbers.next(), numbers.next()) {
+                // Refused until the stream has loaded it.
+                let _ = world.set_block(WorldPos::new(x, y, z), BlockId::AIR);
+            }
+        }
+    }
+
     /// An order over the air around the block this tick writes, then one with
     /// a block the game did not declare and one too large, which count as
     /// refused.
@@ -275,6 +322,7 @@ impl Game for Fixture {
             self.blocks.push(setup.block(&def)?);
         }
         self.declare_biomes(setup)?;
+        self.declare_tree(setup)?;
         let names = self.options.get("sounds").unwrap_or("fixture:step");
         for entry in names.split(',').filter(|entry| !entry.is_empty()) {
             let (name, file) = asset(entry);
@@ -300,6 +348,7 @@ impl Game for Fixture {
         if self.options.get("fill").is_some() {
             self.order(world);
         }
+        self.chop(world);
         if let Some(name) = self.options.get("terrain")
             && let Some(stone) = self.named(name)
         {
@@ -307,6 +356,7 @@ impl Game for Fixture {
                 Land::Biomes(BiomeLayout {
                     size: 64.0,
                     blend: 0.01,
+                    trees: 1.0,
                 })
             } else {
                 Land::Hills(Self::flat(stone, -4.0))

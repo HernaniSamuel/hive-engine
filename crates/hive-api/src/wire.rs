@@ -6,7 +6,8 @@
 //!   arrive as they left.
 //! - A `bool`, an `Option` and a `Result` start with one byte, 0 (`false`,
 //!   `None`, `Ok`) or 1; an enum with one byte that numbers its variants.
-//! - A string, a list and a file are a `u32` count followed by their items.
+//! - A string, a list and a file are a `u32` count followed by their items. A
+//!   `[u8; 2]` is its two bytes, with no count.
 //! - [`TextureDef::path`] is left out and comes back as `None`: a module could
 //!   otherwise have the engine read any file.
 //! - A [`ParamChanges`] is its mask and then only the values the mask names.
@@ -24,11 +25,12 @@ use glam::{Quat, Vec2, Vec3};
 
 use crate::{
     ActionDef, ActionSet, BiomeDef, BiomeLayout, BlockDef, BlockId, BlockTextures, BoxMove, Button,
-    Camera, Climate, Color, Cube, Declarations, EditError, Fill, FillError, Frame, HighGround,
-    KnownNames, Land, Look, Loudness, MAX_PARAMS, MoveStart, Moved, Options, Over, ParamChanges,
-    ParamDef, ParamId, PlayError, PresentInput, Ray, RayHit, RestoreError, Setting, SettingError,
-    SetupError, Shape, SoundDef, SoundId, SoundPlay, StreamArea, StreamError, Target, TerrainDef,
-    TextureDef, TextureId, Tick, TickInput, TickRate, WorldGenDef, WorldPos,
+    Camera, Climate, Color, Crown, CrownShape, Cube, Declarations, EditError, Fill, FillError,
+    Frame, Growth, HighGround, KnownNames, Land, Look, Loudness, MAX_PARAMS, MoveStart, Moved,
+    Options, Over, ParamChanges, ParamDef, ParamId, PlayError, PresentInput, Ray, RayHit,
+    RestoreError, Setting, SettingError, SetupError, Shape, SoundDef, SoundId, SoundPlay,
+    StreamArea, StreamError, Target, TerrainDef, TextureDef, TextureId, Tick, TickInput, TickRate,
+    TreeDef, WorldGenDef, WorldPos,
 };
 
 /// The number of the module's ABI (ADR 0033): the engine refuses a module with
@@ -36,7 +38,7 @@ use crate::{
 ///
 /// Adding an import leaves it alone. Any other change, to these bytes above
 /// all, raises it.
-pub const ABI: u32 = 2;
+pub const ABI: u32 = 3;
 
 /// The most items a list reserves room for before reading them, so that a
 /// count a module made up reserves little. A longer list grows as it is read.
@@ -336,7 +338,8 @@ struct_wire!(Declarations {
     textures,
     blocks,
     sounds,
-    biomes
+    biomes,
+    trees
 });
 struct_wire!(Ray {
     origin,
@@ -362,7 +365,18 @@ struct_wire!(Moved {
     start
 });
 struct_wire!(WorldGenDef { seed, land });
-struct_wire!(BiomeLayout { size, blend });
+struct_wire!(BiomeLayout { size, blend, trees });
+struct_wire!(TreeDef {
+    name,
+    trunk,
+    height,
+    crown,
+    spacing,
+    on,
+    grows
+});
+struct_wire!(Crown { leaves, shape });
+struct_wire!(Growth { biome, density });
 struct_wire!(Climate {
     temperature,
     humidity
@@ -419,6 +433,46 @@ impl Wire for Land {
             1 => Ok(Self::Biomes(input.value()?)),
             _ => Err(WireError::BadTag),
         }
+    }
+}
+
+impl Wire for CrownShape {
+    fn encode(&self, out: &mut Vec<u8>) {
+        match *self {
+            Self::Ball { radius } => {
+                0_u8.encode(out);
+                radius.encode(out);
+            }
+            Self::Cone { radius, height } => {
+                1_u8.encode(out);
+                radius.encode(out);
+                height.encode(out);
+            }
+        }
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        match input.value::<u8>()? {
+            0 => Ok(Self::Ball {
+                radius: input.value()?,
+            }),
+            1 => Ok(Self::Cone {
+                radius: input.value()?,
+                height: input.value()?,
+            }),
+            _ => Err(WireError::BadTag),
+        }
+    }
+}
+
+/// Two bytes, such as a tree's lowest and highest trunk, with no count.
+impl Wire for [u8; 2] {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(self);
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        input.array()
     }
 }
 
@@ -951,6 +1005,8 @@ impl Wire for SetupError {
             Self::UnknownTexture(name) => (10, Some(name)),
             Self::TooManyBiomes => (11, None),
             Self::UnknownBlock(name) => (12, Some(name)),
+            Self::TooManyTrees => (13, None),
+            Self::TreeTooLarge(name) => (14, Some(name)),
         };
         tag.encode(out);
         if let Some(name) = name {
@@ -976,6 +1032,8 @@ impl Wire for SetupError {
             10 => Self::UnknownTexture(input.value()?),
             11 => Self::TooManyBiomes,
             12 => Self::UnknownBlock(input.value()?),
+            13 => Self::TooManyTrees,
+            14 => Self::TreeTooLarge(input.value()?),
             _ => return Err(WireError::BadTag),
         })
     }

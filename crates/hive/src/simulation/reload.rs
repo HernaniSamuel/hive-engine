@@ -6,7 +6,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use hive_api::{BiomeDef, KnownNames};
+use hive_api::{BiomeDef, KnownNames, TreeDef};
 use hive_world::RegistryBuilder;
 
 use super::Simulation;
@@ -59,8 +59,9 @@ pub(crate) struct Reload {
     /// The ids of the textures the new module no longer declares.
     dropped_textures: Vec<usize>,
     sounds: Vec<SoundDef>,
-    /// The new module's biomes, which the world keeps.
+    /// The new module's biomes and trees, which the world keeps.
     biomes: Vec<BiomeDef>,
+    trees: Vec<TreeDef>,
     /// The new module's own state, to continue from if it fails.
     state: Vec<u8>,
 }
@@ -139,14 +140,19 @@ impl Simulation<ModuleGame> {
             dropped_textures,
             sounds: declared.sounds,
             biomes: declared.biomes,
+            trees: declared.trees,
             state,
         })
     }
 
     /// Puts `reload` in the place of the game. It cannot fail.
     pub(crate) fn commit_reload(&mut self, reload: Reload) {
-        self.world
-            .reload(reload.blocks.build(), reload.sounds.len(), &reload.biomes);
+        self.world.reload(
+            reload.blocks.build(),
+            reload.sounds.len(),
+            &reload.biomes,
+            &reload.trees,
+        );
         self.game = reload.game;
         self.actions = reload.actions;
         self.params = reload.params;

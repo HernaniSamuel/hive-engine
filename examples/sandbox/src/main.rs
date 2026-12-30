@@ -88,7 +88,8 @@
 //! off; every other scene has a flat background. The scene `biomes` is the
 //! world of biomes from its start view, borders off. The scene `biome-map` is
 //! that view with the panel, in a picture of the size of `panel`, the map of
-//! the chunks folded and that of the biomes under it. Every
+//! the chunks folded and that of the biomes under it. The scene `forest` is
+//! among the trees of that world, at eye height, borders on. Every
 //! scene leaves out the chunks outside its view, as the window does, which
 //! does not change the picture.
 //! `--screenshot` is desktop only; with `--hosted` after the scene it takes the

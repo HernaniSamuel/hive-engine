@@ -10,7 +10,8 @@
 
 use hive_world::{BlockId, BlockProperties, ChunkBlocks, ChunkPos, RegistryBuilder};
 use hive_worldgen::{
-    Biome, BiomeLayout, Biomes, Generator, HighGround, Land, TerrainDef, WorldGenDef,
+    Biome, BiomeLayout, Biomes, Crown, CrownShape, Generator, HighGround, Land, TerrainDef, Tree,
+    Trees, WorldGenDef,
 };
 
 /// The terrain settings of a case: a [`TerrainDef`] without its blocks.
@@ -72,6 +73,10 @@ pub(crate) const SAND: u16 = 4;
 const SANDSTONE: u16 = 5;
 pub(crate) const SNOW: u16 = 6;
 pub(crate) const FROST: u16 = 7;
+pub(crate) const WOOD: u16 = 8;
+pub(crate) const LEAVES: u16 = 9;
+pub(crate) const NEEDLES: u16 = 10;
+pub(crate) const CACTUS: u16 = 11;
 
 /// A biome of the cases: one of the table of the plan of M20.
 struct BiomeSettings {
@@ -138,11 +143,62 @@ const BIOMES: [BiomeSettings; 4] = [
     },
 ];
 
+/// A kind of tree of the cases.
+struct TreeSettings {
+    name: &'static str,
+    trunk: u16,
+    height: [u8; 2],
+    crown: Option<(u16, CrownShape)>,
+    spacing: u8,
+    on: &'static [u16],
+    grows: &'static [(&'static str, f32)],
+}
+
+/// The trees of the plan of M21, growing in the [`BIOMES`] (which have no
+/// forest) densely enough to meet borders.
+const TREES: [TreeSettings; 3] = [
+    TreeSettings {
+        name: "test:oak",
+        trunk: WOOD,
+        height: [7, 10],
+        crown: Some((LEAVES, CrownShape::Ball { radius: 3 })),
+        spacing: 5,
+        on: &[GRASS],
+        grows: &[("test:plains", 30.0)],
+    },
+    TreeSettings {
+        name: "test:pine",
+        trunk: WOOD,
+        height: [10, 15],
+        crown: Some((
+            NEEDLES,
+            CrownShape::Cone {
+                radius: 3,
+                height: 8,
+            },
+        )),
+        spacing: 4,
+        on: &[GRASS, FROST, STONE],
+        grows: &[("test:tundra", 20.0), ("test:mountains", 10.0)],
+    },
+    TreeSettings {
+        name: "test:cactus",
+        trunk: CACTUS,
+        height: [2, 4],
+        crown: None,
+        spacing: 6,
+        on: &[SAND],
+        grows: &[("test:desert", 20.0)],
+    },
+];
+
 /// The land of a case.
 enum CaseLand {
     Hills(Settings),
     /// The [`BIOMES`], in zones of the plan's size and blend.
     Biomes,
+    /// The same with the [`TREES`] on them.
+    Trees,
 }
 
 /// What a case's chunk holds, so that a case cannot come to pin another path
@@ -158,6 +214,13 @@ pub(crate) enum Kind {
     /// The surface of biomes crosses it, with each of these blocks, by id, on
     /// top of some column: a border, or a snow line.
     Mixed(&'static [u16]),
+    /// Each of these blocks, by id, is in it: trees of those kinds.
+    Trees(&'static [u16]),
+    /// Part of a crown of these leaves reaches it over a side face, and no
+    /// trunk block is in it.
+    Border(u16),
+    /// The same over one of its vertical edges, where four chunks meet.
+    Corner(u16),
 }
 
 /// One chunk and the hash it must have.
@@ -207,6 +270,23 @@ const fn biome_case(
     }
 }
 
+const fn tree_case(
+    name: &'static str,
+    kind: Kind,
+    seed: u64,
+    chunk: [i64; 3],
+    expected: u64,
+) -> Case {
+    Case {
+        name,
+        kind,
+        seed,
+        land: CaseLand::Trees,
+        chunk,
+        expected,
+    }
+}
+
 /// The chunk of the block `i32::MIN` and that of `i32::MAX`, on any axis.
 const I32_MIN: i64 = (i32::MIN / 32) as i64;
 const I32_MAX: i64 = (i32::MAX / 32) as i64;
@@ -228,7 +308,7 @@ pub(crate) const HASHES_VERSION: u32 = 1;
 // The hashes are pasted as the native test prints them, without separators.
 #[allow(clippy::unreadable_literal)]
 pub(crate) const CASES: &[Case] = {
-    use Kind::{Deep, Mixed, Sky, Surface};
+    use Kind::{Border, Corner, Deep, Mixed, Sky, Surface, Trees};
     &[
         case("hills", Surface, 7, HILLS, [0, 1, 0], 0x65a17d653e01a89e),
         case("hills at a negative position", Surface, 7, HILLS, [-3, 1, -5], 0x7813ba269bfef196),
@@ -255,6 +335,12 @@ pub(crate) const CASES: &[Case] = {
         biome_case("a snow line", Mixed(&[STONE, SNOW]), 7, [-200, 5, -116], 0xf0889e11569cbf56),
         biome_case("mountains meeting plains", Mixed(&[GRASS, STONE]), 7, [-600, 3, -585], 0x4c0935f07a3b81ef),
         biome_case("a border beyond i32", Mixed(&[GRASS, FROST]), 7, [1 << 30, 2, 1_073_741_923], 0x4b8ffa413150d886),
+        // Trees (ADRs 0051 and 0052).
+        tree_case("a border through a crown", Border(NEEDLES), 7, [2, 2, 1], 0x8fa8f706fb401321),
+        tree_case("a crown over a corner of four chunks", Corner(LEAVES), 7, [-594, 4, -586], 0x4534f425baaaa035),
+        tree_case("oaks at a negative position", Trees(&[WOOD, LEAVES]), 7, [-600, 3, -586], 0x80931ee825478e17),
+        tree_case("pines beyond i32", Trees(&[WOOD, NEEDLES]), 7, [1 << 30, 5, -(1 << 30)], 0x72cc97cb06e46fed),
+        tree_case("cacti", Trees(&[CACTUS]), 7, [-200, 2, -140], 0xd1ef8d9613403657),
     ]
 };
 
@@ -271,6 +357,10 @@ impl Case {
             "test:sandstone",
             "test:snow",
             "test:frost",
+            "test:wood",
+            "test:leaves",
+            "test:needles",
+            "test:cactus",
         ]
         .map(|name| {
             let properties = BlockProperties {
@@ -294,12 +384,8 @@ impl Case {
         };
         let land = match &self.land {
             CaseLand::Hills(settings) => Land::Hills(terrain(settings, GRASS, DIRT)),
-            CaseLand::Biomes => Land::Biomes {
-                layout: BiomeLayout {
-                    size: 1024.0,
-                    blend: 0.12,
-                },
-                biomes: Biomes::new(
+            CaseLand::Biomes | CaseLand::Trees => {
+                let biomes = Biomes::new(
                     BIOMES
                         .iter()
                         .map(|biome| Biome {
@@ -314,8 +400,41 @@ impl Case {
                             }),
                         })
                         .collect(),
-                ),
-            },
+                );
+                let trees = if matches!(self.land, CaseLand::Trees) {
+                    TREES
+                        .iter()
+                        .map(|tree| Tree {
+                            name: tree.name.to_owned(),
+                            trunk: block(tree.trunk),
+                            height: tree.height,
+                            crown: tree.crown.map(|(leaves, shape)| Crown {
+                                leaves: block(leaves),
+                                shape,
+                            }),
+                            spacing: tree.spacing,
+                            on: tree.on.iter().map(|&id| block(id)).collect(),
+                            grows: tree
+                                .grows
+                                .iter()
+                                .map(|&(biome, density)| (biome.to_owned(), density))
+                                .collect(),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let trees = Trees::new(trees, &biomes);
+                Land::Biomes {
+                    layout: BiomeLayout {
+                        size: 1024.0,
+                        blend: 0.12,
+                        trees: 1.0,
+                    },
+                    biomes,
+                    trees,
+                }
+            }
         };
         let def = WorldGenDef {
             seed: self.seed,

@@ -4,6 +4,7 @@ use hive_world::{BlockProperties, ChunkPos, RegistryBuilder, WorldPos};
 
 use super::*;
 use crate::generator::{Generator, Land, WorldGenDef};
+use crate::trees::Trees;
 
 const SEED: u64 = 7;
 
@@ -100,6 +101,7 @@ fn table() -> Vec<Biome> {
 const LAYOUT: BiomeLayout = BiomeLayout {
     size: 1024.0,
     blend: 0.12,
+    trees: 1.0,
 };
 
 fn definition(seed: u64, layout: BiomeLayout, biomes: Vec<Biome>) -> WorldGenDef {
@@ -108,6 +110,7 @@ fn definition(seed: u64, layout: BiomeLayout, biomes: Vec<Biome>) -> WorldGenDef
         land: Land::Biomes {
             layout,
             biomes: Biomes::new(biomes),
+            trees: Trees::default(),
         },
     }
 }
@@ -517,7 +520,11 @@ fn settings_out_of_range_are_clamped() {
     assert_eq!(biomes.as_slice()[0].high.map(|h| h.from), Some(65_536.0));
     assert_eq!(biomes.as_slice()[0].humidity.to_bits(), 0.0_f32.to_bits());
 
-    let layout = |size, blend| BiomeLayout { size, blend };
+    let layout = |size, blend| BiomeLayout {
+        size,
+        blend,
+        trees: 0.0,
+    };
     for (given, clamped) in [
         (layout(f32::NAN, f32::NAN), layout(64.0, 0.01)),
         (layout(1.0, -1.0), layout(64.0, 0.01)),
@@ -560,6 +567,7 @@ fn a_definition_of_biomes_survives_its_bytes() {
         BiomeLayout {
             size: 777.5,
             blend: 0.3,
+            trees: 0.0,
         },
         table(),
     );

@@ -824,6 +824,10 @@ pub(crate) mod tests {
                 sandstone: block("test:sandstone")?,
                 snow: block("test:snow")?,
                 frost: block("test:frost")?,
+                wood: block("test:wood")?,
+                leaves: block("test:leaves")?,
+                needles: block("test:needles")?,
+                cactus: block("test:cactus")?,
             });
             Ok(())
         }

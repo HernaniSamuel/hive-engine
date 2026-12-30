@@ -142,7 +142,8 @@ pub struct BlockProperties {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RegistryError {
     /// The name is not `namespace:name` with both parts non-empty and made of
-    /// `[a-z0-9_]`.
+    /// `[a-z0-9_]`, or is longer than 128 bytes
+    /// ([`is_valid_name`](crate::is_valid_name)).
     InvalidName(String),
     /// The name is in the `hive` namespace, which only the engine may use
     /// (`hive:air` is the one block it declares).
@@ -167,7 +168,8 @@ impl fmt::Display for RegistryError {
             Self::InvalidName(name) => write!(
                 f,
                 "invalid name {name:?}: expected `namespace:name`, \
-                 both parts non-empty and made of a-z, 0-9 and _"
+                 both parts non-empty and made of a-z, 0-9 and _, \
+                 at most 128 bytes in all"
             ),
             Self::ReservedNamespace(name) => write!(
                 f,

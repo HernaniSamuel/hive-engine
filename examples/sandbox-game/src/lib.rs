@@ -33,11 +33,14 @@
 //! textures, the PNGs in `assets/textures/` (ADR 0016; `assets/CREDITS.md` says
 //! whose they are): the same one on every
 //! face, except for grass, with a green top, a grass-over-dirt side and a dirt
-//! bottom, and frost, with a white top, a frosted side and a dirt bottom. Each
-//! block also has a color of its own, shown when the panel's `textures` toggle
-//! is off. The game declares the eleven textures and the nine blocks in `init`
-//! (ADR 0012): stone, dirt, brick, grass, scorched, sand, sandstone, snow and
-//! frost. It also declares four biomes over them (`biomes.rs`, ADR 0049),
+//! bottom, frost, with a white top, a frosted side and a dirt bottom, wood,
+//! with rings on its top and bottom and bark around, and cactus, with a top, a
+//! side and a bottom of its own. Each block also has a color of its own, shown
+//! when the panel's `textures` toggle is off. All are opaque. The game declares
+//! the eighteen textures and the thirteen blocks in `init` (ADR 0012): stone,
+//! dirt, brick, grass, scorched, sand, sandstone, snow, frost, wood, leaves,
+//! needles and cactus. It also declares five biomes over them (`biomes.rs`, ADR 0049)
+//! and three kinds of tree, oaks, pines and cacti (`trees.rs`, ADR 0051),
 //! which only the world `biomes` is made of.
 //!
 //! - `terrain`, the default: hills of grass, dirt
@@ -51,12 +54,13 @@
 //!   one batch on the first tick (ADR 0013).
 //! - `rooms`: two closed rooms of the same size, one of brick and one of
 //!   dirt, joined by a corridor (`rooms.rs`), written the same way.
-//! - `biomes`: plains, desert, mountains with snow above 170 and tundra
-//!   (`biomes.rs`), generated and streamed as the terrain is, and flown,
-//!   walked, edited and measured as it is. The sliders `sandbox:seed`,
-//!   `sandbox:biome_size` (256 to 8192 blocks, the width of the zones of
-//!   climate), `sandbox:biome_blend` (0.01 to 0.5, how wide two biomes blend)
-//!   and `sandbox:view_distance` shape it.
+//! - `biomes`: plains, desert, mountains with snow above 170, tundra and
+//!   forest (`biomes.rs`) with their trees (`trees.rs`), generated and streamed
+//!   as the terrain is, and flown, walked, edited and measured as it is. The
+//!   sliders `sandbox:seed`, `sandbox:biome_size` (256 to 8192 blocks, the
+//!   width of the zones of climate), `sandbox:biome_blend` (0.01 to 0.5, how
+//!   wide two biomes blend), `sandbox:trees` (0 to 2, how thick the trees grow,
+//!   none at 0) and `sandbox:view_distance` shape it.
 //!
 //! The engine meshes the chunks and draws the mesh of the binary greedy mesher
 //! (ADR 0039); the `chunks` group of the debug panel switches live between four
@@ -167,6 +171,7 @@ mod shapes;
 mod sky;
 mod sounds;
 mod terrain;
+mod trees;
 
 use std::f32::consts::TAU;
 
@@ -278,7 +283,7 @@ struct Params {
 }
 
 /// The blocks the game declares in `init`, in this order, so their ids are 1 to
-/// 9 (0 is `hive:air`), in every world. New ones go at the end, so that the
+/// 13 (0 is `hive:air`), in every world. New ones go at the end, so that the
 /// ids of the others stay.
 #[derive(Clone, Copy, Debug)]
 struct Blocks {
@@ -300,11 +305,20 @@ struct Blocks {
     snow: BlockId,
     /// Frozen ground: a white top over frosted dirt.
     frost: BlockId,
+    /// The trunk of a tree: rings on top and bottom, bark around.
+    wood: BlockId,
+    /// The leaves of a broadleaf tree, opaque.
+    leaves: BlockId,
+    /// The leaves of a conifer, darker and bluer, opaque.
+    needles: BlockId,
+    /// A cactus, with a top, a side and a bottom.
+    cactus: BlockId,
 }
 
 /// The colors of the blocks, in sRGB: what they show with textures off, and
 /// the color of the cube that shows the chosen block. Each is the mean of its
-/// texture, grass's and frost's of their tops, except for brick.
+/// texture, grass's and frost's of their tops and wood's and cactus's of their
+/// sides, except for brick.
 const STONE_COLOR: (f32, f32, f32) = (0.53, 0.64, 0.65);
 const DIRT_COLOR: (f32, f32, f32) = (0.73, 0.50, 0.26);
 /// The color of its bricks: the mean, with the grey mortar, is close to dirt.
@@ -317,6 +331,10 @@ const SANDSTONE_COLOR: (f32, f32, f32) = (0.82, 0.71, 0.51);
 const SNOW_COLOR: (f32, f32, f32) = (0.95, 0.99, 1.00);
 /// Bluer and darker than snow, to tell them apart without textures.
 const FROST_COLOR: (f32, f32, f32) = (0.76, 0.87, 0.93);
+const WOOD_COLOR: (f32, f32, f32) = (0.56, 0.40, 0.24);
+const LEAVES_COLOR: (f32, f32, f32) = (0.15, 0.67, 0.37);
+const NEEDLES_COLOR: (f32, f32, f32) = (0.08, 0.42, 0.35);
+const CACTUS_COLOR: (f32, f32, f32) = (0.15, 0.68, 0.37);
 
 impl Blocks {
     /// Declares the textures and then the blocks.
@@ -369,6 +387,7 @@ impl Blocks {
             "sandbox:frost_side",
             "assets/textures/frost_side.png"
         ))?;
+        let [wood, leaves, needles, cactus] = plant_textures(setup)?;
         let mut block = |name: &str, (r, g, b): (f32, f32, f32), textures: BlockTextures| {
             setup.block(&BlockDef {
                 name: name.to_owned(),
@@ -403,6 +422,10 @@ impl Blocks {
                 FROST_COLOR,
                 BlockTextures::column(frost_top, frost_side, dirt),
             )?,
+            wood: block("sandbox:wood", WOOD_COLOR, wood)?,
+            leaves: block("sandbox:leaves", LEAVES_COLOR, leaves)?,
+            needles: block("sandbox:needles", NEEDLES_COLOR, needles)?,
+            cactus: block("sandbox:cactus", CACTUS_COLOR, cactus)?,
         })
     }
 
@@ -419,11 +442,58 @@ impl Blocks {
             (self.sandstone, SANDSTONE_COLOR),
             (self.snow, SNOW_COLOR),
             (self.frost, FROST_COLOR),
+            (self.wood, WOOD_COLOR),
+            (self.leaves, LEAVES_COLOR),
+            (self.needles, NEEDLES_COLOR),
+            (self.cactus, CACTUS_COLOR),
         ]
         .into_iter()
         .find(|&(id, _)| id == block)
         .map_or_else(Color::default, |(_, (r, g, b))| Color::from_srgb(r, g, b))
     }
+}
+
+/// Declares the textures of the four blocks of plants, after those of the
+/// others, and gives those of wood, leaves, needles and cactus.
+///
+/// # Errors
+///
+/// Those of [`Setup::texture`].
+fn plant_textures(setup: &mut Setup) -> Result<[BlockTextures; 4], SetupError> {
+    let wood_top = setup.texture(&hive_api::texture!(
+        "sandbox:wood_top",
+        "assets/textures/wood_top.png"
+    ))?;
+    let wood_side = setup.texture(&hive_api::texture!(
+        "sandbox:wood_side",
+        "assets/textures/wood_side.png"
+    ))?;
+    let leaves = setup.texture(&hive_api::texture!(
+        "sandbox:leaves",
+        "assets/textures/leaves.png"
+    ))?;
+    let needles = setup.texture(&hive_api::texture!(
+        "sandbox:needles",
+        "assets/textures/needles.png"
+    ))?;
+    let cactus_top = setup.texture(&hive_api::texture!(
+        "sandbox:cactus_top",
+        "assets/textures/cactus_top.png"
+    ))?;
+    let cactus_side = setup.texture(&hive_api::texture!(
+        "sandbox:cactus_side",
+        "assets/textures/cactus_side.png"
+    ))?;
+    let cactus_bottom = setup.texture(&hive_api::texture!(
+        "sandbox:cactus_bottom",
+        "assets/textures/cactus_bottom.png"
+    ))?;
+    Ok([
+        BlockTextures::column(wood_top, wood_side, wood_top),
+        BlockTextures::all(leaves),
+        BlockTextures::all(needles),
+        BlockTextures::column(cactus_top, cactus_side, cactus_bottom),
+    ])
 }
 
 /// Which world the game has.
@@ -436,8 +506,9 @@ pub enum WorldKind {
     Shapes,
     /// Two closed rooms, of brick and of dirt, joined by a corridor.
     Rooms,
-    /// Plains, desert, mountains and tundra generated by the engine
-    /// (`biomes.rs`), flown, walked and edited as the terrain is.
+    /// Plains, desert, mountains, tundra and forest, with their trees,
+    /// generated by the engine (`biomes.rs`, `trees.rs`), flown, walked and
+    /// edited as the terrain is.
     Biomes,
 }
 
@@ -552,10 +623,13 @@ pub enum Opening {
     /// towards the black hole. The other worlds, the biomes too, have it over
     /// their start view.
     Sky,
+    /// As the scene `forest`: flying at eye height among the trees. Only in the
+    /// biomes.
+    Forest,
 }
 
 impl Opening {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::View,
         Self::Window,
         Self::Editing,
@@ -564,6 +638,7 @@ impl Opening {
         Self::Benchmark,
         Self::Blast,
         Self::Sky,
+        Self::Forest,
     ];
 
     /// Its name in [`Options`].
@@ -577,6 +652,7 @@ impl Opening {
             Self::Benchmark => "benchmark",
             Self::Blast => "blast",
             Self::Sky => "sky",
+            Self::Forest => "forest",
         }
     }
 
@@ -643,6 +719,7 @@ pub fn create(options: &Options) -> Sandbox {
         Opening::Benchmark => game.flying_recorded(),
         Opening::Blast => game.blasting(),
         Opening::Sky => game.watching_the_sky(),
+        Opening::Forest => game.walking_in_the_forest(),
     };
     if options.get(BLASTS_OPTION) == Some("on") {
         game.blasts = Blasts::On;
@@ -828,6 +905,19 @@ impl Sandbox {
         self
     }
 
+    /// The game as the scene `forest` runs it: flying at [`terrain::FOREST`],
+    /// among the trees. Without the biomes it is unchanged.
+    fn walking_in_the_forest(mut self) -> Self {
+        if let Scenery::Terrain(terrain) = &self.scenery
+            && !terrain.is_hills()
+        {
+            let start = terrain::FOREST;
+            (self.position, self.previous_position) = (start.position, start.position);
+            (self.yaw, self.pitch) = looking(start.position, start.target);
+        }
+        self
+    }
+
     /// The game with the player walking in the brick room. Its floor is
     /// written by the first tick, before the body moves.
     fn standing(mut self) -> Self {
@@ -977,6 +1067,7 @@ impl Game for Sandbox {
         let blocks = Blocks::declare(setup)?;
         self.blocks = Some(blocks);
         biomes::declare(setup, blocks)?;
+        trees::declare(setup, blocks)?;
         let materials = Materials::declare(setup, blocks)?;
         self.editing = Some(Editing::declare(setup, blocks, materials)?);
         self.sounds = Some(Sounds::declare(setup, materials)?);
@@ -1643,6 +1734,8 @@ mod tests {
                 assert_eq!(game.body.is_some(), opening == Opening::Collision || walks);
                 let mountains = opening == Opening::Mountains && world == WorldKind::Terrain;
                 assert_eq!(game.position == MOUNTAINS.position, mountains);
+                let forest = opening == Opening::Forest && world == WorldKind::Biomes;
+                assert_eq!(game.position == terrain::FOREST.position, forest);
             }
         }
     }
@@ -1735,6 +1828,7 @@ mod tests {
                 Opening::Mountains,
                 Opening::Collision,
                 Opening::Blast,
+                Opening::Forest,
             ] {
                 let game = viewing(world, opening, VIEW);
                 let mut r = Runner::new(game, TickRate::DEFAULT).unwrap();
@@ -1845,10 +1939,10 @@ mod tests {
         assert_near(body.position, Vec3::new(9.7, 5.0, 7.5));
     }
 
-    /// The eleven textures, in the order of their ids, are 128×128 PNGs, each
+    /// The eighteen textures, in the order of their ids, are 128×128 PNGs, each
     /// with the path of its file for hot reload in a debug build.
     #[test]
-    fn the_game_declares_eleven_textures() {
+    fn the_game_declares_eighteen_textures() {
         let r = runner(30);
         let textures = r.simulation().textures();
         let names: Vec<&str> = textures.iter().map(|t| t.name.as_str()).collect();
@@ -1866,6 +1960,13 @@ mod tests {
                 "sandbox:snow",
                 "sandbox:frost_top",
                 "sandbox:frost_side",
+                "sandbox:wood_top",
+                "sandbox:wood_side",
+                "sandbox:leaves",
+                "sandbox:needles",
+                "sandbox:cactus_top",
+                "sandbox:cactus_side",
+                "sandbox:cactus_bottom",
             ]
         );
         for texture in textures {
@@ -1885,11 +1986,12 @@ mod tests {
         }
     }
 
-    /// The blocks `init` declares have the ids 1 to 9 (0 is `hive:air`), in the
-    /// order stone, dirt, brick, grass, scorched, sand, sandstone, snow, frost:
-    /// the first five keep the ids they had.
+    /// The blocks `init` declares have the ids 1 to 13 (0 is `hive:air`), in
+    /// the order stone, dirt, brick, grass, scorched, sand, sandstone, snow,
+    /// frost, wood, leaves, needles, cactus: the first nine keep the ids they
+    /// had.
     #[test]
-    fn the_game_declares_nine_blocks() {
+    fn the_game_declares_thirteen_blocks() {
         let r = runner(30);
         let blocks = r.simulation().game().blocks.unwrap();
         let ids = [
@@ -1902,9 +2004,13 @@ mod tests {
             blocks.sandstone,
             blocks.snow,
             blocks.frost,
+            blocks.wood,
+            blocks.leaves,
+            blocks.needles,
+            blocks.cactus,
         ]
         .map(BlockId::index);
-        assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
     }
 
     /// No declared block is left without a color, textures, sounds or a
@@ -1917,7 +2023,7 @@ mod tests {
         let declared = setup.into_declarations();
         let blocks = game.blocks.unwrap();
         let materials = Materials::declare(&mut Setup::new(TickRate::DEFAULT), blocks).unwrap();
-        assert_eq!(declared.blocks.len(), 9);
+        assert_eq!(declared.blocks.len(), 13);
         // Ids from 1: 0 is air.
         for (index, def) in (1..).zip(&declared.blocks) {
             let block = BlockId::new(index);

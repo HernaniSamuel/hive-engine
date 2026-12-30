@@ -389,6 +389,57 @@ fn a_reload_regenerates_only_for_biomes_that_changed() {
 }
 
 #[test]
+fn a_reload_regenerates_only_for_trees_that_changed() {
+    let with = |height: &'static str| {
+        let mut pairs = FOREST.to_vec();
+        for pair in &mut pairs {
+            if pair.0 == "tree" {
+                pair.1 = height;
+            }
+        }
+        pairs
+    };
+    let mut runner = start(&with("4"));
+    load(&mut runner);
+    assert_eq!(runner.fault(), None);
+    let grown = tree_blocks(&runner);
+    let (at, _) = grown
+        .iter()
+        .find(|&&(_, block)| block == WOOD)
+        .copied()
+        .expect("a trunk");
+    // Cut it, so that the terrain has an edit.
+    let chop = format!("{}:{}:{}", at.x, at.y, at.z);
+    let mut pairs = with("4");
+    pairs.push(("chop", chop.as_str()));
+    assert_eq!(reload(&mut runner, &pairs), Ok(()));
+    load(&mut runner);
+    assert_eq!(runner.world().block(at), BlockId::AIR);
+    let edited = tree_blocks(&runner);
+    let before = chunks(&runner);
+    let generated = runner.world().chunks_generated();
+
+    // Equal trees, without the cut: the chunks and the edit stay.
+    assert_eq!(reload(&mut runner, &with("4")), Ok(()));
+    load(&mut runner);
+    assert_eq!(chunks(&runner), before);
+    assert_eq!(runner.world().chunks_generated(), generated);
+    assert_eq!(tree_blocks(&runner), edited);
+
+    assert_eq!(reload(&mut runner, &with("9")), Ok(()));
+    load(&mut runner);
+    assert!(runner.world().chunks_generated() > generated);
+    let taller = tree_blocks(&runner);
+    assert_ne!(taller, grown);
+    assert_ne!(taller, edited);
+
+    assert_eq!(reload(&mut runner, &with("4")), Ok(()));
+    load(&mut runner);
+    assert_eq!(runner.fault(), None);
+    assert_eq!(tree_blocks(&runner), edited);
+}
+
+#[test]
 fn a_reload_keeps_the_settings_until_the_next_tick() {
     let pairs = [("echo", "1.5")];
     let mut runner = start(&pairs);

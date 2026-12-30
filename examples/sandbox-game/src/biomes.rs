@@ -1,6 +1,7 @@
 //! The sandbox's biomes (ADR 0049): plains, desert, mountains with snow at the
-//! top, and tundra, which the world `biomes` is made of (`terrain.rs`). The
-//! engine places them by climate and blends the land where two meet (ADR 0050).
+//! top, tundra and forest, which the world `biomes` is made of (`terrain.rs`).
+//! The engine places them by climate and blends the land where two meet (ADR
+//! 0050). What grows on them is `trees.rs`'s.
 //!
 //! It takes only the blocks from the rest of the game, so that it can become a
 //! mod of its own. They are declared in every world, as the blocks are, and a
@@ -20,6 +21,7 @@ const SNOW_LINE: f32 = 170.0;
 /// The shape of a biome's hills: the height they swing around and how far, the
 /// width of the largest in blocks, and the noise's layers and their strength,
 /// as [`TerrainDef`] says.
+#[derive(Clone, Copy)]
 struct Shape {
     base: f32,
     amplitude: f32,
@@ -28,44 +30,56 @@ struct Shape {
     roughness: f32,
 }
 
-/// Declares the four biomes, over `blocks`.
+/// Declares one biome: its name, map color in sRGB, climate, hills, the blocks
+/// of its surface, soil and rock, and those of its high ground.
 ///
-/// The values are those of the M20 plan's table, which the pictures of the
-/// scene `biomes` kept. The colors of the debug map, in sRGB, were chosen by
-/// eye: each like its biome's ground, the four apart from each other.
+/// # Errors
+///
+/// Those of [`Setup::biome`].
+fn biome(
+    setup: &mut Setup,
+    name: &str,
+    (r, g, b): (f32, f32, f32),
+    (temperature, humidity): (f32, f32),
+    shape: Shape,
+    [surface, soil, rock]: [BlockId; 3],
+    high: Option<HighGround>,
+) -> Result<(), SetupError> {
+    setup.biome(BiomeDef {
+        name: name.to_owned(),
+        color: Color::from_srgb(r, g, b),
+        climate: Climate {
+            temperature,
+            humidity,
+        },
+        land: TerrainDef {
+            base_height: shape.base,
+            amplitude: shape.amplitude,
+            wavelength: shape.wavelength,
+            octaves: shape.octaves,
+            roughness: shape.roughness,
+            soil_depth: SOIL_DEPTH,
+            surface,
+            soil,
+            rock,
+        },
+        high,
+    })
+}
+
+/// Declares the five biomes, over `blocks`.
+///
+/// The values are those of the tables of the M20 and, for the forest, M21
+/// plans, which the pictures of the scene `biomes` kept. The colors of the
+/// debug map, in sRGB, were chosen by eye: each like its biome's ground, or the
+/// crowns of its trees, the five apart from each other.
 ///
 /// # Errors
 ///
 /// Those of [`Setup::biome`].
 pub(super) fn declare(setup: &mut Setup, blocks: Blocks) -> Result<(), SetupError> {
-    let mut biome = |name: &str,
-                     (r, g, b): (f32, f32, f32),
-                     (temperature, humidity): (f32, f32),
-                     shape: Shape,
-                     [surface, soil, rock]: [BlockId; 3],
-                     high: Option<HighGround>| {
-        setup.biome(BiomeDef {
-            name: name.to_owned(),
-            color: Color::from_srgb(r, g, b),
-            climate: Climate {
-                temperature,
-                humidity,
-            },
-            land: TerrainDef {
-                base_height: shape.base,
-                amplitude: shape.amplitude,
-                wavelength: shape.wavelength,
-                octaves: shape.octaves,
-                roughness: shape.roughness,
-                soil_depth: SOIL_DEPTH,
-                surface,
-                soil,
-                rock,
-            },
-            high,
-        })
-    };
     biome(
+        setup,
         "sandbox:plains",
         (0.36, 0.66, 0.24),
         (0.55, 0.60),
@@ -80,6 +94,7 @@ pub(super) fn declare(setup: &mut Setup, blocks: Blocks) -> Result<(), SetupErro
         None,
     )?;
     biome(
+        setup,
         "sandbox:desert",
         (0.90, 0.76, 0.38),
         (0.85, 0.20),
@@ -94,6 +109,7 @@ pub(super) fn declare(setup: &mut Setup, blocks: Blocks) -> Result<(), SetupErro
         None,
     )?;
     biome(
+        setup,
         "sandbox:mountains",
         (0.52, 0.50, 0.50),
         (0.35, 0.35),
@@ -112,6 +128,7 @@ pub(super) fn declare(setup: &mut Setup, blocks: Blocks) -> Result<(), SetupErro
         }),
     )?;
     biome(
+        setup,
         "sandbox:tundra",
         (0.78, 0.88, 0.95),
         (0.12, 0.60),
@@ -123,6 +140,21 @@ pub(super) fn declare(setup: &mut Setup, blocks: Blocks) -> Result<(), SetupErro
             roughness: 0.45,
         },
         [blocks.frost, blocks.dirt, blocks.stone],
+        None,
+    )?;
+    biome(
+        setup,
+        "sandbox:forest",
+        (0.10, 0.38, 0.16),
+        (0.50, 0.82),
+        Shape {
+            base: 74.0,
+            amplitude: 18.0,
+            wavelength: 200.0,
+            octaves: 4,
+            roughness: 0.45,
+        },
+        [blocks.grass, blocks.dirt, blocks.stone],
         None,
     )
 }
@@ -162,10 +194,10 @@ mod tests {
             .unwrap_or_else(|| panic!("nothing at {x}, {z}"))
     }
 
-    /// Every world declares the four biomes, over blocks of this game, with the
+    /// Every world declares the five biomes, over blocks of this game, with the
     /// values of the plan's table and snow on the mountains alone.
     #[test]
-    fn the_game_declares_four_biomes() {
+    fn the_game_declares_five_biomes() {
         for world in WorldKind::ALL {
             let mut setup = Setup::new(TickRate::DEFAULT);
             let mut game = Sandbox::new(world);
@@ -229,6 +261,14 @@ mod tests {
                         (70.0, 14.0, 260.0),
                         (4, 0.45, 3),
                         [frost, dirt, stone],
+                        None
+                    ),
+                    (
+                        "sandbox:forest",
+                        (0.50, 0.82),
+                        (74.0, 18.0, 200.0),
+                        (4, 0.45, 3),
+                        [grass, dirt, stone],
                         None
                     ),
                 ],

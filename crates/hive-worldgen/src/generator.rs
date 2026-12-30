@@ -11,6 +11,7 @@ use crate::noise::Fractal;
 use crate::seed;
 use crate::stage::{Stage, StageContext};
 use crate::terrain::{Terrain, TerrainDef};
+use crate::trees::{TreeStage, TreeStores, Trees};
 
 /// What a game says about the world to generate: the seed and the land, as
 /// plain data (ADR 0025).
@@ -28,12 +29,16 @@ pub struct WorldGenDef {
 pub enum Land {
     /// The hills of the stage `hive:terrain`.
     Hills(TerrainDef),
-    /// The biomes of the stage `hive:biomes`.
+    /// The biomes of the stage `hive:biomes`, and the trees of the stage
+    /// `hive:trees` on them.
     Biomes {
         /// The size of the climate's zones and the width of the blend.
         layout: BiomeLayout,
         /// Every biome of the world.
         biomes: Biomes,
+        /// Every kind of tree of the world; may be empty. Built with
+        /// `biomes`, whose names they grow in.
+        trees: Trees,
     },
 }
 
@@ -43,16 +48,35 @@ const BIOMES: u8 = 1;
 
 impl WorldGenDef {
     /// This definition with every setting brought into its range, a NaN
-    /// becoming the minimum ([`Biomes`] are so from the start). Two
-    /// definitions that clamp to the same one generate the same world.
+    /// becoming the minimum ([`Biomes`] and [`Trees`] are so from the start).
+    /// A factor of 0 on the trees ([`BiomeLayout::trees`]) empties their list,
+    /// and an empty list sets the factor to 0, so that all lands without trees
+    /// are one. Two definitions that clamp to the same one generate the same
+    /// world.
     #[must_use]
     pub fn clamped(self) -> Self {
         let land = match self.land {
             Land::Hills(terrain) => Land::Hills(terrain.clamped()),
-            Land::Biomes { layout, biomes } => Land::Biomes {
-                layout: layout.clamped(),
+            Land::Biomes {
+                layout,
                 biomes,
-            },
+                trees,
+            } => {
+                let mut layout = layout.clamped();
+                let trees = if layout.trees == 0.0 {
+                    Trees::default()
+                } else {
+                    trees
+                };
+                if trees.is_empty() {
+                    layout.trees = 0.0;
+                }
+                Land::Biomes {
+                    layout,
+                    biomes,
+                    trees,
+                }
+            }
         };
         Self { land, ..self }
     }
@@ -68,14 +92,24 @@ impl WorldGenDef {
                 out.push(HILLS);
                 terrain.encode(out);
             }
-            Land::Biomes { layout, biomes } => {
+            Land::Biomes {
+                layout,
+                biomes,
+                trees,
+            } => {
                 // Taken apart whole, so that a new setting does not compile
                 // until it is encoded.
-                let BiomeLayout { size, blend } = *layout;
+                let BiomeLayout {
+                    size,
+                    blend,
+                    trees: factor,
+                } = *layout;
                 out.push(BIOMES);
-                out.extend_from_slice(&size.to_le_bytes());
-                out.extend_from_slice(&blend.to_le_bytes());
+                for number in [size, blend, factor] {
+                    out.extend_from_slice(&number.to_le_bytes());
+                }
                 biomes.encode(out);
+                trees.encode(out);
             }
         }
     }
@@ -92,11 +126,18 @@ impl WorldGenDef {
         let land = match take(bytes) {
             [HILLS] => Land::Hills(TerrainDef::decode(bytes)),
             [BIOMES] => {
-                let size = f32::from_le_bytes(take(bytes));
-                let blend = f32::from_le_bytes(take(bytes));
+                let [size, blend, factor] =
+                    std::array::from_fn(|_| f32::from_le_bytes(take(bytes)));
+                let biomes = Biomes::decode(bytes);
+                let trees = Trees::decode(bytes, &biomes);
                 Land::Biomes {
-                    layout: BiomeLayout { size, blend },
-                    biomes: Biomes::decode(bytes),
+                    layout: BiomeLayout {
+                        size,
+                        blend,
+                        trees: factor,
+                    },
+                    biomes,
+                    trees,
                 }
             }
             [other] => panic!("bytes that `encode` wrote: land {other}"),
@@ -127,7 +168,7 @@ pub struct Ground {
 /// What answers [`Generator::ground`], with its noise built once.
 enum Survey {
     Hills(Terrain, Fractal),
-    Biomes(BiomeField),
+    Biomes(Arc<BiomeField>),
 }
 
 /// Generates chunks by running an ordered list of [`Stage`]s over each one.
@@ -137,45 +178,87 @@ pub struct Generator {
     /// What the engine's stage keeps of the columns it has worked out; empty,
     /// and unused, in a generator of other stages.
     columns: Arc<Columns>,
+    /// What the tree stage keeps; empty, and unused, without one.
+    trees: Arc<TreeStores>,
     /// `None` in a generator of other stages.
     survey: Option<Survey>,
 }
 
 impl Generator {
-    /// A generator that runs the engine's stage for the land of `def`, with
+    /// A generator that runs the engine's stages for the land of `def`, with
     /// its settings clamped to their ranges ([`WorldGenDef::clamped`]).
     ///
     /// It keeps the heights and biomes of the last 1024 chunk columns it
-    /// worked out, about 5 MB, for the chunks above and below them; they
-    /// change no block.
+    /// worked out, about 5 MB, for the chunks above and below them. With
+    /// trees it also keeps the candidates and the trees of up to 2048 chunk
+    /// columns each, at most 262 144 of each (about 8 MB, the oldest leaving
+    /// first), for the chunks near them. None of it changes a block.
     pub fn new(def: &WorldGenDef) -> Self {
-        let (stage, columns): (Box<dyn Stage>, _) = match &def.land {
+        Self::with_tree_stores(def, TreeStores::default())
+    }
+
+    /// As [`new`](Self::new), keeping the trees in `stores`.
+    fn with_tree_stores(def: &WorldGenDef, stores: TreeStores) -> Self {
+        let WorldGenDef { seed, land } = def.clone().clamped();
+        let stores = Arc::new(stores);
+        match land {
             Land::Hills(terrain) => {
-                let stage = Terrain::new(*terrain);
+                let stage = Terrain::new(terrain);
                 let columns = stage.columns();
-                (Box::new(stage), columns)
+                let mut generator = Self::with_stages(seed, vec![Box::new(stage)]);
+                // The seed the stage is given, so that the two agree.
+                let terrain = Terrain::new(terrain);
+                let noise = terrain.noise(generator.stages[0].0);
+                generator.columns = columns;
+                generator.survey = Some(Survey::Hills(terrain, noise));
+                generator
             }
-            Land::Biomes { layout, biomes } => {
-                let stage = BiomeStage::new(*layout, biomes.clone());
+            Land::Biomes {
+                layout,
+                biomes,
+                trees,
+            } => {
+                // One noise for the stages and `ground`, seeded as the biomes
+                // stage is.
+                let field = Arc::new(BiomeField::new(
+                    seed::stage_seed(seed, BiomeStage::NAME),
+                    layout,
+                    &biomes,
+                ));
+                let stage = BiomeStage::new(Arc::clone(&field));
                 let columns = stage.columns();
-                (Box::new(stage), columns)
+                let mut stages: Vec<Box<dyn Stage>> = vec![Box::new(stage)];
+                // Empty when the factor is 0.
+                if !trees.is_empty() {
+                    stages.push(Box::new(TreeStage::new(
+                        trees,
+                        layout.trees,
+                        Arc::clone(&field),
+                        Arc::clone(&columns),
+                        Arc::clone(&stores),
+                    )));
+                }
+                let mut generator = Self::with_stages(seed, stages);
+                generator.columns = columns;
+                generator.trees = stores;
+                generator.survey = Some(Survey::Biomes(field));
+                generator
             }
-        };
-        let mut generator = Self::with_stages(def.seed, vec![stage]);
-        generator.columns = columns;
-        // The seed the stage is given, so that the two agree.
-        let stage_seed = generator.stages[0].0;
-        generator.survey = Some(match &def.land {
-            Land::Hills(terrain) => {
-                let terrain = Terrain::new(*terrain);
-                let noise = terrain.noise(stage_seed);
-                Survey::Hills(terrain, noise)
-            }
-            Land::Biomes { layout, biomes } => {
-                Survey::Biomes(BiomeField::new(stage_seed, layout.clamped(), biomes))
-            }
-        });
-        generator
+        }
+    }
+
+    /// As [`new`](Self::new), with each of the tree stage's stores keeping at
+    /// most `columns` chunk columns and `candidates` entries, for tests to
+    /// fill them.
+    #[cfg(test)]
+    pub(crate) fn with_tree_limits(def: &WorldGenDef, columns: usize, candidates: usize) -> Self {
+        Self::with_tree_stores(def, TreeStores::new(columns, candidates))
+    }
+
+    /// The store of the trees, for tests to look into.
+    #[cfg(test)]
+    pub(crate) fn tree_stores(&self) -> &TreeStores {
+        &self.trees
     }
 
     /// The ground of the block column `(x, z)`, the same as the chunks have,
@@ -228,18 +311,21 @@ impl Generator {
         Self {
             stages,
             columns: Arc::default(),
+            trees: Arc::default(),
             survey: None,
         }
     }
 
-    /// Throws away the kept columns, to free their memory: for a
+    /// Throws away everything kept of chunk columns, their heights and
+    /// their trees, to free the memory: for a
     /// generator that stays alive with few chunks left to make. What it
     /// generates does not change.
     pub fn forget_columns(&self) {
         self.columns.clear();
+        self.trees.clear();
     }
 
-    /// The number of chunk columns kept now, at most 1024.
+    /// The number of chunk columns whose heights are kept now, at most 1024.
     pub fn kept_columns(&self) -> usize {
         self.columns.len()
     }

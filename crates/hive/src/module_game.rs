@@ -227,6 +227,9 @@ fn redeclare(
     for biome in &declared.biomes {
         setup.biome(biome.clone())?;
     }
+    for tree in &declared.trees {
+        setup.tree(tree.clone())?;
+    }
     Ok(setup.into_declarations())
 }
 
