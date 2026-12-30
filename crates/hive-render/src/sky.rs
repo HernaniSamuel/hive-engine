@@ -4,6 +4,10 @@
 //! It is part of the scene pass, not a pass of its own, which would have to
 //! keep the depth buffer between passes. Its cost is that of the pixels no
 //! block covers.
+//!
+//! The clouds' pattern is placed here: the camera and the wind's drift are
+//! taken modulo the noise's period in `f64`, so that the shader's `f32` keeps
+//! its precision far from the origin and after hours of wind.
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
@@ -12,7 +16,24 @@ use crate::depth::DEPTH_FORMAT;
 use crate::scene::{Scene, SceneCamera, SceneSky, pixel_size, sanitised_camera};
 use crate::shaders::{SKY_SOURCE, create_module};
 
-/// The sky's uniform, `Sky` in `sky.wgsl`: eight `vec4<f32>`, what each holds
+/// The period of the clouds' noise, in cells: `NOISE_PERIOD` in `sky.wgsl`.
+const NOISE_PERIOD: f64 = 256.0;
+
+/// The cells of the clouds' pattern over the point of the world at `x`, `z`:
+/// the position over `size`, less `drift`, modulo [`NOISE_PERIOD`]. All finite,
+/// `size` over 0. Each of the two is reduced before they are subtracted, so
+/// that a large one does not take the other's precision. The result is in
+/// 0..=256 (256 where rounding reaches the period, which is the same as 0).
+fn cloud_origin(x: f32, z: f32, size: f32, drift: [f64; 2]) -> [f32; 2] {
+    let reduce = |n: f64| n.rem_euclid(NOISE_PERIOD);
+    let cells = |position: f32, drift: f64| {
+        let position = reduce(f64::from(position) / f64::from(size));
+        reduce(position - reduce(drift)) as f32
+    };
+    [cells(x, drift[0]), cells(z, drift[1])]
+}
+
+/// The sky's uniform, `Sky` in `sky.wgsl`: nine `vec4<f32>`, what each holds
 /// told there.
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 #[repr(C)]
@@ -25,6 +46,7 @@ struct SkyUniform {
     zenith: [f32; 4],
     body: [f32; 4],
     body_color: [f32; 4],
+    clouds: [f32; 4],
 }
 
 impl SkyUniform {
@@ -42,15 +64,20 @@ impl SkyUniform {
         // A clear color that is not finite would reach the sky through the mix
         // even where the sky covers it wholly.
         let clear = clear.map(|c| if c.is_finite() { c } else { 0.0 });
+        let clouds = &sky.clouds;
+        let [x, y, z] = camera.position.to_array();
+        let origin = cloud_origin(x, z, clouds.size, clouds.drift);
+        let height = (clouds.height - y) / clouds.size;
         Self {
             forward: axis(Vec3::NEG_Z, 1.0, pixel_size(camera.fov_y, size.1)),
             right: axis(Vec3::X, half_width, 0.0),
             up: axis(Vec3::Y, half_height, 0.0),
             clear: with(clear, sky.amount),
             horizon: with(sky.horizon, sky.body.bend),
-            zenith: with(sky.zenith, 0.0),
+            zenith: with(sky.zenith, clouds.brightness),
             body: with(sky.body.direction, sky.body.radius),
             body_color: with(sky.body.color, sky.body.hole),
+            clouds: [origin[0], origin[1], height, clouds.cover],
         }
     }
 }
@@ -201,4 +228,40 @@ fn create_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 2^40 blocks, which an `f32` holds exactly.
+    const FAR: f32 = 1_099_511_627_776.0;
+
+    fn assert_cells(got: [f32; 2], want: [f32; 2]) {
+        for (got, want) in got.into_iter().zip(want) {
+            assert!((got - want).abs() < 1e-3, "{got} {want}");
+        }
+    }
+
+    #[test]
+    fn the_clouds_origin_is_reduced_modulo_the_period() {
+        // 1000 / 100 = 10 cells, and -300 / 100 = -3 cells, less the drift.
+        assert_cells(
+            cloud_origin(1000.0, -300.0, 100.0, [2.5, -1.0]),
+            [7.5, 254.0],
+        );
+        assert_cells(cloud_origin(0.0, 0.0, 400.0, [256.0, -512.0]), [0.0; 2]);
+    }
+
+    #[test]
+    fn the_clouds_origin_is_right_far_from_the_worlds_origin_and_after_a_long_drift() {
+        // 2^40 = 24576 modulo 256 * 400, and 24576 / 400 = 61.44.
+        assert_cells(cloud_origin(FAR, -FAR, 400.0, [0.0; 2]), [61.44, 194.56]);
+        // 2^40 cells are whole periods: only the quarter and the position stay.
+        let drift = f64::from(FAR) + 0.25;
+        assert_cells(
+            cloud_origin(100.0, FAR, 400.0, [drift, -drift]),
+            [0.0, 61.69],
+        );
+    }
 }

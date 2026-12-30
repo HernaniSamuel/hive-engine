@@ -921,7 +921,8 @@ chunks, encoding) is the metric `render.scene`.
 **The sky** (`sky.rs`, `sky.wgsl`; ADR 0048). `Scene::sky` is an
 `Option<SceneSky>`, plain data, so that each view can have its own: an `amount`
 of 0 to 1 over the clear color, the colors of the horizon and the zenith
-(linear), a `SceneClouds` (carried, not painted yet) and a `SceneBody` (the
+(linear), a `SceneClouds` (a flat layer of clouds: cover, altitude, size of a
+cell, grey and drift in cells) and a `SceneBody` (the
 direction towards it, its radius as an angle, its color, `hole` from a sun at 0
 to a black hole at 1, and `bend`). With `None`, or an amount of 0, nothing is
 drawn. A sky with a number that is not finite is `None`, the others are clamped
@@ -931,14 +932,25 @@ between passes: one triangle over the whole target at depth 0 (infinity), tested
 `GreaterEqual` and writing no depth, drawn right after the fill of the cubes and
 the meshes, so that it costs only the pixels no block covers and the x-ray
 edges, the boxes, the chunks' borders and the crosshair stay over it. Its
-uniform (128 bytes, its own) holds the camera's axes, scaled by the field of
+uniform (144 bytes, its own) holds the camera's axes, scaled by the field of
 view and the aspect (the camera sanitised by the function `view_projection`
 uses), the size of a pixel at distance 1 and the sky. For each pixel's direction
 the shader bends it around the body as a point mass would (the angle from the
 body `t` becomes `t - (bend * radius)² / t`, fading out before the opposite
-point), takes the gradient there from the horizon's color (also everywhere
+point, with `t` at least a pixel's angle, so that the middle pixel does as its
+neighbours), takes the gradient there from the horizon's color (also everywhere
 below) to the zenith's, and draws the sun (a disc with an edge one pixel soft
 and a glow) or the hole (a black disc and a bright ring) where the body is seen.
+The clouds come between the two, so that they pass in front of a sun and behind
+a hole's disc and ring: where the bent ray meets the plane at their altitude,
+from below or above, five octaves of value noise (hashed with `u32` arithmetic,
+period 256 cells) give a cloud where they pass a threshold set by the cover. An
+octave fades to its mean as a pixel's footprint on the plane, stretched by the
+bend, reaches its cell, and the clouds fade with the distance and where the
+plane is seen edge-on. The camera's place in the pattern, its x and z over the
+cells' size less the drift, is taken modulo 256 in `f64` on the CPU, so that no
+detail is lost far from the origin or after hours of wind. They are behind every
+block, so from above the layer they do not hide the ground.
 
 **GPU times** (ADR 0041; `gpu_timer.rs`). The device is asked for
 `TIMESTAMP_QUERY` where the adapter offers it, the only optional feature, and

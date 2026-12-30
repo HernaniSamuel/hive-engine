@@ -141,7 +141,8 @@ pub struct SceneSky {
     pub horizon: [f32; 3],
     /// The color straight up, linear RGB. Each channel is clamped to 0..=1.
     pub zenith: [f32; 3],
-    /// The layer of clouds. Carried and sanitised, but not painted yet.
+    /// The layer of clouds, in front of a sun and behind a black hole's disc
+    /// and ring.
     pub clouds: SceneClouds,
     /// The sun or black hole.
     pub body: SceneBody,

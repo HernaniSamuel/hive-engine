@@ -92,8 +92,9 @@
 //!   gradient from the horizon's color (also everywhere below) to the zenith's,
 //!   and one body: a sun (a disc and a glow) or a black hole (a dark disc and a
 //!   bright ring), or a mix of the two, which can bend the sky around it as a
-//!   point mass does. [`SceneSky::amount`] mixes it over the clear color. The
-//!   clouds of [`SceneClouds`] are not painted yet.
+//!   point mass does. A flat layer of clouds ([`SceneClouds`]) passes in front
+//!   of a sun and behind a hole's disc and ring. [`SceneSky::amount`] mixes it
+//!   all over the clear color.
 //! - Timings: `render` adds [`RENDER_ACQUIRE`], [`RENDER_SCENE`],
 //!   [`RENDER_UI`] and [`RENDER_SUBMIT`] to the `Metrics` it is given, in the
 //!   frame the caller has open, and sets the gauges [`RENDER_CHUNK_UPLOADS`],

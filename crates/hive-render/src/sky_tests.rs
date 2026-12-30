@@ -1,12 +1,15 @@
 //! GPU tests of the sky (`sky.rs`, `sky.wgsl`): what it covers, the gradient,
-//! the sun and the black hole, the bend, bad values and the reload.
+//! the sun and the black hole, the bend, the clouds, bad values and the reload,
+//! the reference image and the measure of the worst case.
 
 use glam::{Quat, Vec3};
+use hive_diagnostics::{Instant, Metrics};
 
+use crate::metrics::GPU_SCENE;
 use crate::shaders::SKY_SOURCE;
 use crate::test_support::{
-    block_mesh, clear_color, linear_to_srgb_byte, looking_at, offscreen, origin_camera, pixel_of,
-    read,
+    assert_matches_golden, block_mesh, clear_color, linear_to_srgb_byte, looking_at, offscreen,
+    origin_camera, pixel_of, read, srgb_to_linear,
 };
 use crate::{
     ChunkGeometry, CubeInstance, FOV_Y_FALLBACK, Offscreen, RenderSettings, Scene, SceneBody,
@@ -72,7 +75,7 @@ fn scene(camera: SceneCamera, sky: Option<SceneSky>) -> Scene<'static> {
 
 fn draw(target: &mut Offscreen, scene: &Scene<'_>) -> Vec<u8> {
     target
-        .render(scene, None, &mut hive_diagnostics::Metrics::new())
+        .render(scene, None, &mut Metrics::new())
         .expect("render");
     read(target)
 }
@@ -474,4 +477,295 @@ fn a_reload_of_the_sky_swaps_it_or_is_refused() {
     assert_eq!(pixel(&after, (0, 0)), [255, 0, 0]);
     reload(&mut target, SKY_SOURCE).expect("the shipped source");
     assert_eq!(draw(&mut target, &scene), before);
+}
+
+/// [`sky`] with a layer of clouds of `cover`.
+fn cloudy(cover: f32) -> SceneSky {
+    let mut sky = sky();
+    sky.clouds.cover = cover;
+    sky
+}
+
+/// `sky` with its clouds drifted by `drift` cells.
+fn drifted(mut sky: SceneSky, drift: [f64; 2]) -> SceneSky {
+    sky.clouds.drift = drift;
+    sky
+}
+
+/// A camera at `position` looking straight up.
+fn looking_up(position: Vec3) -> SceneCamera {
+    SceneCamera {
+        position,
+        rotation: Quat::from_rotation_x(90.0_f32.to_radians()),
+        ..origin_camera()
+    }
+}
+
+/// The color of a cloud that fills a pixel looking along a direction of height
+/// `y`, in front of `behind`.
+fn under_cloud(behind: [f32; 3], y: f32) -> [f32; 3] {
+    let amount = 0.95 * (-1.0 / (15.0 * y)).exp();
+    let grey = sky().clouds.brightness;
+    behind.map(|c| c + (grey - c) * amount)
+}
+
+/// How many pixels of two pictures differ by more than `tolerance`.
+fn differing(a: &[u8], b: &[u8], tolerance: u8) -> usize {
+    a.chunks_exact(4)
+        .zip(b.chunks_exact(4))
+        .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > tolerance))
+        .count()
+}
+
+#[test]
+fn with_no_cover_there_is_no_cloud_whatever_the_rest() {
+    let mut target = offscreen(SIZE, SIZE);
+    let camera = looking_up(Vec3::ZERO);
+    let want = draw(&mut target, &scene(camera, Some(sky())));
+    let mut other = drifted(cloudy(0.0), [3.3, -7.1]);
+    other.clouds.size = 50.0;
+    other.clouds.brightness = 0.0;
+    other.clouds.height = 30.0;
+    assert_eq!(draw(&mut target, &scene(camera, Some(other))), want);
+    other.clouds.cover = 0.5;
+    assert_ne!(draw(&mut target, &scene(camera, Some(other))), want);
+}
+
+#[test]
+fn a_full_cover_leaves_no_gap_overhead() {
+    let mut target = offscreen(SIZE, SIZE);
+    let camera = looking_up(Vec3::ZERO);
+    let rgba = draw(&mut target, &scene(camera, Some(cloudy(1.0))));
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            // Turned up, the camera's forward is the world's height.
+            let height = -through(x, y).z;
+            let want = bytes(under_cloud(gradient(height), height));
+            assert_near(pixel(&rgba, (x, y)), want, 1, &format!("{x}, {y}"));
+        }
+    }
+}
+
+#[test]
+fn a_drift_of_a_period_gives_the_same_picture_and_the_wrap_has_no_seam() {
+    let mut target = offscreen(SIZE, SIZE);
+    let camera = looking_up(Vec3::ZERO);
+    let mut draw_at = |drift| {
+        draw(
+            &mut target,
+            &scene(camera, Some(drifted(cloudy(0.5), drift))),
+        )
+    };
+    let want = draw_at([0.0; 2]);
+    assert_eq!(draw_at([256.0, -256.0]), want);
+    assert_ne!(draw_at([0.7, 0.0]), want);
+    // The origin goes from 0 to just under the period, which the shader's
+    // lattice must take as the neighbour of 0.
+    assert_eq!(differing(&draw_at([1e-4, 1e-4]), &want, 3), 0);
+}
+
+#[test]
+fn moving_the_camera_is_drifting_the_clouds_the_other_way() {
+    let mut target = offscreen(SIZE, SIZE);
+    let mut sky = cloudy(0.5);
+    sky.clouds.size = 512.0;
+    let at_origin = draw(&mut target, &scene(looking_up(Vec3::ZERO), Some(sky)));
+    let moved = looking_up(Vec3::new(128.0, 0.0, -256.0));
+    let after = draw(&mut target, &scene(moved, Some(sky)));
+    assert_ne!(after, at_origin);
+    let against = drifted(sky, [-0.25, 0.5]);
+    let drift = draw(&mut target, &scene(looking_up(Vec3::ZERO), Some(against)));
+    assert_eq!(drift, after);
+}
+
+#[test]
+fn a_cloud_covers_a_sun_and_not_a_hole() {
+    let mut target = offscreen(SIZE, SIZE);
+    let camera = looking_up(Vec3::ZERO);
+    let middle = SIZE / 2;
+    let under = bytes(under_cloud(BODY_COLOR, 1.0));
+    // The clouds are on the bent ray. Where the bend is strong, at the middle
+    // of the body it comes from the other side of the sky, under the horizon,
+    // where the layer is not; where it is weak, from next to the body. The very
+    // middle, which the target, of an odd size, has a pixel at, must do as its
+    // neighbours: with an Einstein radius (`0.1 * bend`) under a pixel (0.011),
+    // a little over one and far over it. A pixel that is not a number is black
+    // or white.
+    for (hole, bend, want) in [
+        (0.0, 0.0, under),
+        (0.0, 0.01, under),
+        (0.0, 0.05, under),
+        (0.0, 0.2, under),
+        (0.0, 2.0, bytes(BODY_COLOR)),
+        (1.0, 0.0, [0; 3]),
+        (1.0, 2.0, [0; 3]),
+    ] {
+        let mut sky = with_body(Vec3::Y, 0.1, hole, bend);
+        sky.clouds.cover = 1.0;
+        let rgba = draw(&mut target, &scene(camera, Some(sky)));
+        for y in middle - 1..=middle + 1 {
+            for x in middle - 1..=middle + 1 {
+                let what = format!("hole {hole}, bend {bend} at {x}, {y}");
+                assert_near(pixel(&rgba, (x, y)), want, 2, &what);
+            }
+        }
+    }
+}
+
+#[test]
+fn clouds_seen_edge_on_fade_away() {
+    let mut target = offscreen(SIZE, SIZE);
+    // The layer is at 800, and its cells are 400 blocks: a quarter of one, 100,
+    // is where the fade ends. Under it and over it.
+    for side in [-1.0, 1.0] {
+        for (off, seen) in [(4.0, false), (100.0, true)] {
+            let camera = SceneCamera {
+                position: Vec3::new(0.0, 800.0 + side * off, 0.0),
+                ..origin_camera()
+            };
+            let clear = draw(&mut target, &scene(camera, Some(sky())));
+            let rgba = draw(&mut target, &scene(camera, Some(cloudy(1.0))));
+            let cloudy = differing(&rgba, &clear, 2);
+            assert_eq!(cloudy > 500, seen, "{side} {off}: {cloudy} pixels");
+            assert!(seen || cloudy == 0, "{side} {off}: {cloudy} pixels");
+        }
+    }
+}
+
+#[test]
+fn a_cover_near_none_gives_hardly_any_cloud() {
+    let mut target = offscreen(SIZE, SIZE);
+    let camera = looking_up(Vec3::ZERO);
+    // Small cells, so that the view holds many of them, among which some noise
+    // passes the threshold of so little cover.
+    let with = |cover: f32| {
+        let mut sky = cloudy(cover);
+        sky.clouds.size = 50.0;
+        sky
+    };
+    let clear = draw(&mut target, &scene(camera, Some(with(0.0))));
+    let little = draw(&mut target, &scene(camera, Some(with(0.01))));
+    assert_eq!(differing(&little, &clear, 10), 0);
+    let more = draw(&mut target, &scene(camera, Some(with(0.1))));
+    assert!(differing(&more, &clear, 10) > 100);
+}
+
+#[test]
+fn from_above_the_layer_the_clouds_are_below_the_horizon() {
+    let mut target = offscreen(SIZE, SIZE);
+    // Above the layer, and level with it, where it is seen edge-on.
+    for (height, seen) in [(1000.0, true), (800.0, false)] {
+        let camera = SceneCamera {
+            position: Vec3::new(0.0, height, 0.0),
+            ..origin_camera()
+        };
+        let clear = draw(&mut target, &scene(camera, Some(sky())));
+        let rgba = draw(&mut target, &scene(camera, Some(cloudy(1.0))));
+        let above = (SIZE * (SIZE / 2) * 4) as usize;
+        assert_eq!(rgba[..above], clear[..above], "{height}");
+        // The rows well below the horizon, where the fade with the distance is
+        // weak.
+        let below = (SIZE * (SIZE * 3 / 4) * 4) as usize;
+        if seen {
+            let pixels = rgba[below..].len() / 4;
+            assert_eq!(differing(&rgba[below..], &clear[below..], 8), pixels);
+        } else {
+            assert_eq!(rgba, clear, "{height}");
+        }
+    }
+}
+
+/// The color of the sRGB channels `rgb`, linear.
+fn linear(rgb: [f32; 3]) -> [f32; 3] {
+    rgb.map(srgb_to_linear)
+}
+
+/// The engine's default colors and clouds, with a black hole of `radius`
+/// degrees and bend 2 towards `direction`.
+fn default_sky_with_hole(direction: Vec3, radius: f32) -> SceneSky {
+    SceneSky {
+        amount: 1.0,
+        horizon: linear([0.72, 0.84, 0.95]),
+        zenith: linear([0.16, 0.36, 0.72]),
+        clouds: SceneClouds {
+            cover: 0.4,
+            height: 800.0,
+            size: 400.0,
+            brightness: srgb_to_linear(0.95),
+            drift: [0.0; 2],
+        },
+        body: SceneBody {
+            direction: direction.to_array(),
+            radius: radius.to_radians(),
+            color: linear([1.0, 0.85, 0.6]),
+            hole: 1.0,
+            bend: 2.0,
+        },
+    }
+}
+
+/// The sky against `tests/golden/sky.png`: the gradient, the clouds and a black
+/// hole that bends both, as the sandbox's scene `sky` looks at them, with no
+/// block. A change of a constant of `sky.wgsl` means a new reference, which the
+/// owner accepts.
+#[test]
+fn sky_golden() {
+    const WIDTH: u32 = 320;
+    const HEIGHT: u32 = 180;
+    let mut target = offscreen(WIDTH, HEIGHT);
+    // 25 degrees to the left of -Z, the body 28 up.
+    let (heading, elevation) = (25.0_f32.to_radians(), 28.0_f32.to_radians());
+    let direction = Quat::from_rotation_y(heading) * Quat::from_rotation_x(elevation) * Vec3::NEG_Z;
+    let camera = SceneCamera {
+        position: Vec3::new(0.0, 140.0, 200.0),
+        rotation: Quat::from_rotation_y(heading) * Quat::from_rotation_x(0.2),
+        ..origin_camera()
+    };
+    let sky = default_sky_with_hole(direction, 4.0);
+    let rgba = draw(&mut target, &scene(camera, Some(sky)));
+    assert_matches_golden("sky", WIDTH, HEIGHT, &rgba);
+}
+
+/// The middle of the `gpu.scene` times of `frames` renders of `scene`, after
+/// as many to warm the GPU up.
+fn median_scene_time(target: &mut Offscreen, scene: &Scene<'_>, frames: usize) -> f64 {
+    let mut metrics = Metrics::new();
+    let mut times = Vec::with_capacity(frames);
+    // Each render records the time of the one before.
+    for frame in 0..=2 * frames {
+        target.render(scene, None, &mut metrics).expect("render");
+        metrics.end_frame(Instant::now());
+        if frame > frames {
+            let time = metrics
+                .last_frame()
+                .find(|&(metric, _)| metric == GPU_SCENE)
+                .expect("an adapter with timestamp queries")
+                .1;
+            times.push(time.as_secs_f64() * 1e3);
+        }
+    }
+    times.sort_by(f64::total_cmp);
+    times[times.len() / 2]
+}
+
+/// The worst case of the sky: it fills 1920x1080, straight up, so that every
+/// pixel computes all the octaves of the clouds, with a black hole of 10
+/// degrees and bend 2 in the middle. M19 takes at most 0.5 ms over an empty
+/// scene on an RTX 3060.
+#[test]
+#[ignore = "measures: cargo test -p hive-render --release -- --ignored --nocapture worst_case"]
+fn the_worst_case_of_the_sky() {
+    let mut target = offscreen(1920, 1080);
+    let camera = looking_up(Vec3::new(0.0, 140.0, 200.0));
+    let sky = default_sky_with_hole(Vec3::Y, 10.0);
+    // In turns, so that a change of the GPU's clock reaches both.
+    for run in 1..=3 {
+        let empty = median_scene_time(&mut target, &scene(camera, None), 200);
+        let full = median_scene_time(&mut target, &scene(camera, Some(sky)), 200);
+        println!(
+            "run {run}: gpu.scene {empty:.4} ms empty, {full:.4} ms with the sky, \
+             {:.4} ms more",
+            full - empty
+        );
+    }
 }

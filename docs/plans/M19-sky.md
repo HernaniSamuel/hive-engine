@@ -97,8 +97,9 @@ picture held up; the constants are starting points, tuned by eye and kept in the
 1. *Bend.* `t` is the angle from `d` to the body, `e = bend * radius`. The direction the light came
    from is at the angle `t - min(e² / t, π) * fade` from the body, in the same plane, where `fade`
    falls from 1 at `min(4 e, 2)` to 0 at `min(8 e, 3)` radians, before the point opposite the body.
-   This is the lens equation of a point mass. `d` becomes it. With `e` 0, or `t` under 1e-4, where
-   there is no plane, `d` stays.
+   This is the lens equation of a point mass. `d` becomes it. With `e` 0, `d` stays. With `e` over 0,
+   `t` is taken as at least the angle of the pixel, so that the middle one does as its neighbours;
+   under 1e-4, where the pixel gives no plane, any plane through the body serves.
 2. *Gradient.* From the horizon's color to the zenith's by `1 - (1 - max(d.y, 0))³`.
 3. *Sun*, by `t`, all times `1 - hole`. A disc of `radius`, its edge one pixel soft, of `color`, and
    outside it a glow added, `0.5 * color * exp(-(t - radius) / (0.8 radius))`. With `radius` 0 this
@@ -107,7 +108,8 @@ picture held up; the constants are starting points, tuned by eye and kept in the
    over `size`, less the drift, gives cells. Five octaves of value noise, each half the size and the
    weight of the one before, hashed with `u32` arithmetic, never `sin`, so that every GPU agrees. An
    octave fades to its mean as a pixel's footprint on the plane, times the bend's stretching
-   `1 + e²/t²` (1 where part 1 leaves `d` alone), grows from a quarter to a whole cell of it: no shimmer
+   `1 + e²/t²` (1 where part 1 leaves `d` alone, `t` as part 1 takes it), grows from a quarter to a
+   whole cell of it: no shimmer
    at the horizon or the ring.
    Where the noise, 0..=1, passes a threshold of `0.75 - 0.62 cover` over a width of 0.12 there is
    cloud, a grey of `brightness` mixed over what is behind by up to 0.95; `cover` 0 is
@@ -262,7 +264,7 @@ records it asks for nothing. The scene `sky` is the terrain from (0, 140, 200), 
     of view. It fails with the aspect dropped or inverted, or `fov_y` ignored.
 
 ## 3. feat(render): draw clouds in the sky
-- Status: todo
+- Status: done
 - Changes: `hive-render` (`sky.rs`, `sky.wgsl`), ARCHITECTURE.md. New `tests/golden/sky.png`, 320×180,
   gradient, clouds and a black hole (38 KB in the prototype; the limit is 50). The gate fails until the
   owner accepts it, so the step stops there for them.
@@ -273,6 +275,56 @@ records it asks for nothing. The scene `sky` is the terrain from (0, 140, 200), 
   the clouds are below the horizon and none
   above; the reduced origin (a pure function) is right 2^40 blocks from the origin.
   The ignored test of "Done when", which prints the time of the worst case.
+- Decisions:
+  - The uniform grows to 9 `vec4` (144 bytes): `clouds` (the pattern's origin,
+    the layer's height above the camera in cells, the cover); the clouds' grey
+    goes in the free `w` of `zenith`. The size is applied on the CPU and the
+    shader works in cells.
+  - `sky.rs::cloud_origin` reduces the position and the drift modulo 256 each
+    before subtracting them, so that a large one does not take the other's
+    precision. Its tests are in `sky.rs`, beside it, and need no GPU.
+  - The noise is the PCG hash of the lattice point and the octave. The lattice
+    of octave k is masked to `256 << k`, so that every octave repeats only
+    after 256 cells of the first one.
+  - "No cloud at cover 0 and no gap at 1" is forced, since the noise can pass
+    0.75 and fail 0.13: the density is multiplied by `smoothstep(0, 0.1, cover)`
+    and mixed to 1 by `smoothstep(0.9, 1, cover)`. A cover between 0.1 and 0.9
+    is the plan's threshold alone.
+  - The threshold's width of 0.12 goes from the threshold up, with
+    `smoothstep`.
+  - A pixel's footprint is its angle times the distance along the ray over
+    `|d.y|`, the longer side of it on the plane, times the bend's stretching.
+    A faded octave is not computed, which also keeps coordinates too large for
+    an `i32` out of the lattice near the horizon.
+  - The fade within a quarter of a cell of the layer's height is a `smoothstep`.
+  - `bent` returns the source and the stretching; the stretching is 1 wherever
+    it returns `d`.
+  - Decided by the owner, after the step's report: no lone pixel shows at the
+    middle of a sun that bends the sky.
+  - From the review: for that, a ray under a pixel from a body that bends is
+    bent as one a pixel away (`t` is taken as at least the pixel's angle, for
+    the fade, the bend and the stretching), and under 1e-4 rad in any plane
+    through the body. Parts 1 and 4 of the Design say so. Sending the middle to
+    `-body`, the limit of far closer rays, left it bare under clouds wherever
+    the Einstein radius is under, or little over, a pixel, whatever the disc's
+    size; doing so only past a pixel still did at little over one (bend 0.2 on
+    the test's sun).
+  - Decided by the owner: clouds are sampled along the bent ray, for a sun too,
+    so they cover one only as far as the bend lets them. The test of a cloud
+    covering a sun has bends of 0, 0.01, 0.05 and 0.2, where it does, and 2,
+    where the middle shows the bare disc.
+  - `the_worst_case_of_the_sky` looks straight up from (0, 140, 200), where
+    every pixel computes all five octaves, and prints three runs, in turns, of
+    the median of 200 `gpu.scene` times with and without the sky. On the RTX
+    3060: 0.005 ms empty, 0.314 ms with the sky, 0.31 ms more (limit 0.5).
+  - The reference image is 320x180, the sandbox's view and body of the scene
+    `sky` with the engine's default colors and clouds, without terrain (32 KB).
+  - Added to the plan's tests: the shader's period has no seam where the
+    reduced origin wraps, and no cloud is seen from the layer's own altitude.
+  - From the review: the edge-on fade is tested 4 blocks under and over the
+    layer, against 100 blocks, where it ends, and the fade to no cloud by a
+    cover of 0.01, against 0.1, with cells of 50 blocks so that the view holds
+    some noise past the threshold.
 
 ## 4. feat(hive): let games ask for the sky
 - Status: todo
