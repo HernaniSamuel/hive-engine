@@ -186,6 +186,9 @@ enum Scene {
     /// `Biomes` with the debug panel, the map of the chunks folded and the map
     /// of the biomes under it, in a picture of `PANEL_SIZE`.
     BiomeMap,
+    /// Among the trees of the world of biomes, at eye height, loaded whole,
+    /// borders on, no panel.
+    Forest,
 }
 
 /// Ticks of every scene, at `SCREENSHOT_HZ`; the first one fills the chunk of
@@ -253,7 +256,7 @@ fn screenshot_dir() -> PathBuf {
 }
 
 impl Scene {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::Chunk,
         Self::Panel,
         Self::Wireframe,
@@ -271,6 +274,7 @@ impl Scene {
         Self::Sky,
         Self::Biomes,
         Self::BiomeMap,
+        Self::Forest,
     ];
 
     /// The name on the command line and in the file name.
@@ -293,6 +297,7 @@ impl Scene {
             Self::Sky => "sky",
             Self::Biomes => "biomes",
             Self::BiomeMap => "biome-map",
+            Self::Forest => "forest",
         }
     }
 
@@ -321,7 +326,7 @@ impl Scene {
             | Self::Saving
             | Self::Reload => WorldKind::Shapes,
             Self::Rooms => WorldKind::Rooms,
-            Self::Biomes | Self::BiomeMap => WorldKind::Biomes,
+            Self::Biomes | Self::BiomeMap | Self::Forest => WorldKind::Biomes,
         }
     }
 
@@ -333,6 +338,7 @@ impl Scene {
             Self::Collision => Opening::Collision,
             Self::Blast => Opening::Blast,
             Self::Sky => Opening::Sky,
+            Self::Forest => Opening::Forest,
             _ => Opening::View,
         };
         options(self.world(), opening)
@@ -373,9 +379,11 @@ impl Scene {
             ),
             // Stated in every scene, so that a picture does not depend on the
             // build (`RenderSettings::chunk_borders` is on in debug only). The
-            // terrain's thousand chunks would bury it in edges.
-            chunk_borders: self.world() == WorldKind::Shapes
-                && !matches!(self, Self::Editing | Self::Collision),
+            // terrain's thousand chunks would bury it in edges. `forest` has it
+            // on, to show that no tree is cut at one.
+            chunk_borders: self == Self::Forest
+                || self.world() == WorldKind::Shapes
+                    && !matches!(self, Self::Editing | Self::Collision),
             // What the window starts with, stated so that a change of the
             // default does not change the scenes. `xray` is the naive mesh,
             // whose faces between blocks the x-ray shows.
@@ -1105,9 +1113,9 @@ pub(crate) mod tests {
     /// depends on a default: `xray` is the naive mesh with `x-ray` and the
     /// others the greedy one, `wireframe` has `on` and the rest `off`; only
     /// `terrain`, `streaming`, `mountains`, `blast` and `sky` show the terrain,
-    /// and only `biomes` and `biome-map` the biomes; the shapes have
-    /// borders but in `editing` and `collision`; only `streaming` is partly
-    /// loaded.
+    /// and only `biomes`, `biome-map` and `forest` the biomes; the shapes have
+    /// borders but in `editing` and `collision`, and so does `forest`; only
+    /// `streaming` is partly loaded.
     #[test]
     fn the_scenes_carry_their_drawing_and_wireframe() {
         use WorldKind::{Biomes, Rooms, Shapes, Terrain};
@@ -1119,7 +1127,7 @@ pub(crate) mod tests {
                 | Scene::Blast
                 | Scene::Sky => Terrain,
                 Scene::Rooms => Rooms,
-                Scene::Biomes | Scene::BiomeMap => Biomes,
+                Scene::Biomes | Scene::BiomeMap | Scene::Forest => Biomes,
                 _ => Shapes,
             };
             let (drawing, wireframe) = match scene {
@@ -1133,7 +1141,8 @@ pub(crate) mod tests {
             assert_eq!(spec.wireframe, wireframe, "{}", scene.name());
             assert_eq!(
                 spec.chunk_borders,
-                world == Shapes && !matches!(scene, Scene::Editing | Scene::Collision),
+                matches!(scene, Scene::Forest)
+                    || world == Shapes && !matches!(scene, Scene::Editing | Scene::Collision),
                 "{}",
                 scene.name()
             );
@@ -1259,6 +1268,21 @@ pub(crate) mod tests {
         assert_eq!(
             Scene::Biomes.options(),
             options(WorldKind::Biomes, Opening::View)
+        );
+    }
+
+    #[test]
+    fn the_forest_scene_is_the_biomes_scene_among_the_trees_with_borders() {
+        assert_eq!(
+            Scene::Forest.spec(),
+            Screenshot {
+                chunk_borders: true,
+                ..Scene::Biomes.spec()
+            }
+        );
+        assert_eq!(
+            Scene::Forest.options(),
+            options(WorldKind::Biomes, Opening::Forest)
         );
     }
 

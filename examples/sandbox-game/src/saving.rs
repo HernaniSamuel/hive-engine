@@ -709,6 +709,191 @@ mod tests {
         ));
     }
 
+    /// Where [`BeforeTrees`] builds a brick: in the air beside the player, over
+    /// the forest that is there now.
+    const BUILT: WorldPos = WorldPos::new(-178, 100, 80);
+
+    /// The world of biomes as M20 had it, before the trees: its nine blocks,
+    /// four biomes and the sliders of its land, with no `sandbox:trees`. It
+    /// asks for that world around a player flying at (-180, 100, 80), builds a
+    /// brick in it and saves the state M20 did.
+    struct BeforeTrees {
+        brick: BlockId,
+    }
+
+    impl Game for BeforeTrees {
+        fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
+            let mut blocks = Vec::new();
+            for name in [
+                "stone",
+                "dirt",
+                "brick",
+                "grass",
+                "scorched",
+                "sand",
+                "sandstone",
+                "snow",
+                "frost",
+            ] {
+                blocks.push(setup.block(&hive_api::BlockDef {
+                    name: format!("sandbox:{name}"),
+                    color: hive_api::Color::default(),
+                    opaque: true,
+                    textures: None,
+                })?);
+            }
+            let [stone, dirt, brick, grass, _, sand, sandstone, snow, frost] = blocks[..] else {
+                unreachable!("nine names");
+            };
+            self.brick = brick;
+            // M20's table: name, climate, base, amplitude and wavelength,
+            // octaves and roughness, then surface, soil and rock.
+            for (name, climate, (base, amplitude, wavelength), (octaves, roughness), land) in [
+                (
+                    "plains",
+                    (0.55, 0.60),
+                    (68.0, 10.0, 220.0),
+                    (4, 0.45),
+                    [grass, dirt, stone],
+                ),
+                (
+                    "desert",
+                    (0.85, 0.20),
+                    (72.0, 16.0, 140.0),
+                    (3, 0.40),
+                    [sand, sandstone, stone],
+                ),
+                (
+                    "mountains",
+                    (0.35, 0.35),
+                    (150.0, 130.0, 420.0),
+                    (6, 0.50),
+                    [stone, stone, stone],
+                ),
+                (
+                    "tundra",
+                    (0.12, 0.60),
+                    (70.0, 14.0, 260.0),
+                    (4, 0.45),
+                    [frost, dirt, stone],
+                ),
+            ] {
+                let [surface, soil, rock] = land;
+                setup.biome(hive_api::BiomeDef {
+                    name: format!("sandbox:{name}"),
+                    color: hive_api::Color::default(),
+                    climate: hive_api::Climate {
+                        temperature: climate.0,
+                        humidity: climate.1,
+                    },
+                    land: hive_api::TerrainDef {
+                        base_height: base,
+                        amplitude,
+                        wavelength,
+                        octaves,
+                        roughness,
+                        soil_depth: 3,
+                        surface,
+                        soil,
+                        rock,
+                    },
+                    high: (name == "mountains").then_some(hive_api::HighGround {
+                        from: 170.0,
+                        surface: snow,
+                        soil: snow,
+                    }),
+                })?;
+            }
+            setup.param("sandbox:seed", 0.0..=999.0, 7.0)?;
+            setup.param("sandbox:biome_size", 256.0..=8192.0, 2048.0)?;
+            setup.param("sandbox:biome_blend", 0.01..=0.5, 0.12)?;
+            setup.param("sandbox:view_distance", 4.0..=16.0, 4.0)?;
+            Ok(())
+        }
+
+        fn tick(&mut self, _: &TickInput, world: &mut World) {
+            let def = hive_api::WorldGenDef {
+                seed: 7,
+                land: hive_api::Land::Biomes(hive_api::BiomeLayout {
+                    size: 2048.0,
+                    blend: 0.12,
+                    trees: 1.0,
+                }),
+            };
+            let area = hive_api::StreamArea {
+                center: WorldPos::new(-180, 100, 80),
+                radius: 4,
+            };
+            world.stream(&def, &area).unwrap();
+            if world.is_loaded(BUILT) {
+                world.set_block(BUILT, self.brick).unwrap();
+            }
+        }
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+
+        fn save(&self, out: &mut Vec<u8>) {
+            // Version 1, the biomes, flying; position (-180, 100, 80), yaw 0.5,
+            // pitch -0.25; no body; hue 0, not paused, interpolating; brick.
+            out.extend([1, 3, 0]);
+            out.extend([0, 0, 0x34, 0xc3, 0, 0, 0xc8, 0x42, 0, 0, 0xa0, 0x42]);
+            out.extend([0, 0, 0, 0x3f, 0, 0, 0x80, 0xbe]);
+            out.extend([0, 0, 0, 0, 0, 0, 1, 13]);
+            out.extend_from_slice(b"sandbox:brick");
+        }
+    }
+
+    /// A save made before the trees opens over its terrain's record, which has
+    /// no trees: the player and the sliders come back, `sandbox:trees` takes
+    /// its default, the trees grow and what was built goes out of view.
+    #[test]
+    fn a_save_of_the_biomes_from_before_the_trees_opens() {
+        let rate = TickRate::new(HZ).unwrap();
+        let mut older = Runner::new(
+            BeforeTrees {
+                brick: BlockId::AIR,
+            },
+            rate,
+        )
+        .unwrap();
+        older.step();
+        older.finish_loading();
+        older.step();
+        assert_eq!(older.world().block(BUILT), older.simulation().game().brick);
+        let mut files = Files::new();
+        for file in older.save() {
+            files.insert(
+                file.name,
+                file.parts.iter().flat_map(|part| part.to_vec()).collect(),
+            );
+        }
+        // A terrain's record is written with its edited chunks alone.
+        assert!(files.keys().any(|name| name.starts_with("region.")));
+
+        let mut r = open(Sandbox::in_window(WorldKind::Biomes), HZ, &files);
+        r.step();
+        r.finish_loading();
+        let game = r.simulation().game();
+        assert_eq!(game.mode, Mode::Flying);
+        assert_eq!(game.position, Vec3::new(-180.0, 100.0, 80.0));
+        let blocks = game.blocks.unwrap();
+        assert_eq!(chosen(&r), blocks.brick);
+        assert_eq!(
+            r.param_value(id_of(&r, "sandbox:biome_size")).to_bits(),
+            2048.0_f32.to_bits()
+        );
+        assert_eq!(
+            r.param_value(id_of(&r, "sandbox:trees")).to_bits(),
+            1.0_f32.to_bits()
+        );
+        let wood = (0..320).any(|y| {
+            (-196..-164)
+                .any(|x| (64..96).any(|z| r.world().block(WorldPos::new(x, y, z)) == blocks.wood))
+        });
+        assert!(wood, "no tree around the player");
+        assert_eq!(r.world().block(BUILT), BlockId::AIR);
+    }
+
     /// The sandbox's `world` opened over a save whose game state is `state`.
     fn open_over(world: WorldKind, state: &[u8]) -> Result<Runner<Sandbox>, OpenError> {
         let mut forged = Runner::new(Forged(state.to_vec()), TickRate::DEFAULT).unwrap();

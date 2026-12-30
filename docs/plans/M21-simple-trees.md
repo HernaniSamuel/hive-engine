@@ -298,7 +298,7 @@ Dependencies: none.
     needles can copy grass's.
 
 ## 5. feat(sandbox): a forest, pines and cacti
-- Status: todo
+- Status: done
 - Changes: `sandbox-game` (`biomes.rs`, `trees.rs`, `terrain.rs`, `lib.rs`); the launcher (the
   scene `forest`); README, CLAUDE.md (the scenes). The commit body has the desktop and web
   benchmarks before and after.
@@ -306,3 +306,36 @@ Dependencies: none.
   the column of the start and those the body covers have no tree; a player walks under an oak
   on flat ground; the slider at 0 leaves no tree; an old save of the world opens; the scene
   linked and hosted.
+- Decisions:
+  - The trees are declared by `trees.rs`, after the biomes, with the values of the plan's table:
+    the pictures showed no reason to tune them.
+  - The forest's map color is (0.10, 0.38, 0.16) in sRGB, a darker green than the plains', for
+    its crowns. `biomes.rs` declares each biome through a function in place of a closure, since
+    with a fifth `declare` passed clippy's limit of lines.
+  - `sandbox:trees` is declared between `sandbox:biome_blend` and `sandbox:view_distance`, with
+    the other sliders of the land.
+  - The scene `forest` is a new `Opening::Forest`, as `mountains` and `sky` are: the view is the
+    game's (`terrain::FOREST`), and the launcher only names it, so `--view` still goes over it.
+    It does nothing outside the biomes.
+  - `FOREST` is (-179.5, 79.62, 80.5), looking west and up a tenth: the eyes of a body standing
+    on the ground at y = 77 there, 79.5 blocks west of the start, chosen by looking at pictures.
+  - The kinds of tree are "near the start" if within 384 blocks of it, the default view
+    distance: oaks and pines at (-200, 80), cacti at (-20, 320), found by a search (the nearest
+    is some 260 blocks away).
+  - The walk under an oak searches the forest for an oak whose row two columns from the trunk is
+    flat and clear, so that it does not depend on where one tree is.
+  - An old save of the world is made by a game declaring M20's nine blocks, four biomes and four
+    sliders, which asks for that world, builds a brick in it and saves M20's game-state bytes.
+    The brick is needed, since a terrain's record is written only with its edited chunks: the
+    save then holds the record without trees. The test sees it open, with the brick out of view,
+    as the plan says of what was built in M20's world. (From the review: the first version
+    requested no world, so its save had no record.)
+  - Benchmarks on the development machine (RTX 3060), before is `Base` (5d3f3f3), runs
+    alternated. Desktop, `--benchmark --world biomes`, 2 runs each, before -> after: work 99th
+    percentile 0.63, 0.64 -> 0.72, 0.71 ms; work mean 0.36 -> 0.42 ms; `loaded` 1.19 -> 1.22 s;
+    meshes 1.9 -> 4.8 MiB; triangles 96k -> 248k; `gpu.scene` 0.074 -> 0.122 ms. Web, medians:
+    hills (8 runs each) work mean 0.58 -> 0.58 ms, work 99th 2.5 -> 2.5 ms, page 99th
+    3.45 -> 3.45 ms, `loaded` 0.96 -> 1.07 s (runs 0.56 to 1.08 -> 0.98 to 1.14 s); biomes
+    (3 runs each) work mean 0.54 -> 0.58 ms, work 99th 2.5 -> 2.5 ms, page 99th 2.7 -> 3.0 ms,
+    `loaded` 0.95 -> 1.07 s.
+  - `terrain` and `mountains` rendered at `Base` and now are the same files, byte for byte.
