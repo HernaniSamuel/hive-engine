@@ -381,8 +381,43 @@ records it asks for nothing. The scene `sky` is the terrain from (0, 140, 200), 
     drift fails it. It reads both from the `SceneSky` the app would draw.
 
 ## 5. feat(sandbox): a blue sky with a black hole
-- Status: todo
+- Status: done
 - Changes: `sandbox-game` (`sky.rs`, `lib.rs`), `sandbox` (`desktop.rs`: the scene `sky`), README,
   CLAUDE.md (the list of scenes). The commit body has the numbers of "Done when".
 - Tests: the window's opening asks for the sky in every world and the other openings but `sky` ask for
   none; nothing is asked for while recording; the scene `sky` is the same linked and hosted.
+- Decisions:
+  - `sandbox-game/src/sky.rs` holds what is asked (one `set_settings` of the
+    eight values), the scene's view and `Sky` (`Flat` or `Asked`), a field of
+    `Sandbox` set by the window's opening and by `sky`. The ask is the last
+    thing of `tick`, after the pilot, so that the tick that starts a recording
+    is already red. A flight played with F keeps the sky.
+  - `Opening::Sky` moves the camera in the terrain only; the shapes and the
+    rooms keep their start view, under the sky.
+  - `--record` opens its game with the opening `view`, not `window`, so it has
+    no sky at all, before R as well. "While R records" is for a game of the
+    window given a `Recording`, which no launcher makes today; it is tested so.
+  - `a_hosted_scene_is_the_linked_one` takes `editing` and `sky`, with the one
+    limit of 1 pixel in 1000. Measured: 22 pixels differ in `editing`, 0 in
+    `sky`.
+  - Added to the plan's tests: the camera of the opening `sky` in each world,
+    and that the scene `sky` has the picture's settings of `terrain`.
+  - Numbers of "Done when", on the RTX 3060 (driver 621.40) at 1920x1080,
+    medians of three `--benchmark` runs taken in turns with f2e1be8 (release,
+    built from a `git archive` of it). `gpu.scene` without a sky: 0.1045 ms at
+    f2e1be8 (0.1044 to 0.1048), 0.1045 ms now (0.1044 to 0.1050). With
+    `--set sky.amount=1`: 0.1625 ms, 0.058 ms more; the mean frame goes from
+    0.45 to 0.51 ms.
+  - On the page (`web-benchmark.mjs benchmark ticks=1800`, three runs each, in
+    turns, both of this step's build): median frame 10.00 ms and median work
+    0.50 ms with and without `set=sky.amount=1`. The page's `gpu.scene` jumps
+    between two levels from run to run, so it does not give the sky's cost:
+    1.567, 0.923 and 0.901 ms without it, 1.033, 1.827 and 1.824 ms with it.
+  - The worst case (`the_worst_case_of_the_sky`, three runs): 0.31 ms of
+    `gpu.scene` over an empty scene, under the 0.5 ms allowed.
+  - `ui` with `--benchmark --panel`, the group `sky` folded: 0.0092 ms at
+    f2e1be8, 0.0091 ms now (limit 15 % over).
+  - `chunk`, `terrain`, `editing` and `mountains`, and `terrain` and `editing`
+    with `--hosted`, differ from f2e1be8 in 0 pixels at the end of the
+    milestone. The only reference image of the branch is the new
+    `tests/golden/sky.png`, accepted by the owner. `wire::ABI` is 1.

@@ -1489,6 +1489,9 @@ run their tests under Miri.
   of T.
   `echo.rs` casts six rays from the camera on every tick and asks for the echo
   by the material they hit (`World::set_settings`, ADR 0038).
+  `sky.rs` asks on every tick, in the window and in `--screenshot sky`, for the
+  sky, a wind and a black hole (ADR 0048), and for nothing while a flight is
+  recorded.
   `player.rs` walks and jumps the player's body with `World::move_box`
   (`walk`, a function of the body, the input and the tick), lands it on the
   ground and brings it to the camera; the window's terrain starts by landing,

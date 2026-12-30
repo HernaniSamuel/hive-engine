@@ -250,28 +250,35 @@ fn node_times() {
     write!(std::io::stdout(), "{printed}").unwrap();
 }
 
-/// The scene `editing`, whose edits the module makes, is the same picture both
-/// ways, but for the few pixels on the edges of faces that a camera off by the
-/// last bits of a float moves: the module's `sin` and `atan2` are not the
-/// system's. Measured on Windows: 32 pixels of 921 600. A GPU test.
+/// The scene `editing`, whose edits the module makes, and `sky`, whose sky the
+/// module asks for, are the same pictures both ways, but for the few pixels on
+/// the edges of faces that a camera off by the last bits of a float moves: the
+/// module's `sin` and `atan2` are not the system's. Measured on Windows: 32
+/// pixels of 921 600 of `editing`. A GPU test.
 #[test]
 fn a_hosted_scene_is_the_linked_one() {
-    let scene = Scene::Editing;
-    let linked = shoot(scene);
-    let _turn = ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let hosted = ModuleGame::new(&built_module(), scene.options()).unwrap();
-    let hosted = hive::screenshot(hosted, &scene.spec()).unwrap();
-    assert_eq!((hosted.width, hosted.height), (linked.width, linked.height));
-    let differing = linked
-        .rgba
-        .chunks_exact(4)
-        .zip(hosted.rgba.chunks_exact(4))
-        .filter(|(a, b)| a != b)
-        .count();
-    // One pixel in a thousand: the outline, a placed block or a hole that is
-    // missing or elsewhere takes many times that.
-    let pixels = linked.rgba.len() / 4;
-    assert!(differing * 1000 <= pixels, "{differing} pixels differ");
+    for scene in [Scene::Editing, Scene::Sky] {
+        let linked = shoot(scene);
+        let _turn = ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let hosted = ModuleGame::new(&built_module(), scene.options()).unwrap();
+        let hosted = hive::screenshot(hosted, &scene.spec()).unwrap();
+        assert_eq!((hosted.width, hosted.height), (linked.width, linked.height));
+        let differing = linked
+            .rgba
+            .chunks_exact(4)
+            .zip(hosted.rgba.chunks_exact(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        // One pixel in a thousand: the outline, a placed block, a hole or a
+        // black hole that is missing or elsewhere takes many times that.
+        let pixels = linked.rgba.len() / 4;
+        eprintln!("{}: {differing} pixels differ", scene.name());
+        assert!(
+            differing * 1000 <= pixels,
+            "{}: {differing} pixels differ",
+            scene.name()
+        );
+    }
 }
