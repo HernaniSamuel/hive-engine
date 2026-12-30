@@ -19,6 +19,7 @@
 //! request and on the edits; *when* it arrives depends on the machine, since it
 //! arrives when its job is done.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
@@ -306,8 +307,35 @@ struct GenerateChunk {
     def: WorldGenDef,
     pos: ChunkPos,
     /// The generator of `def`. The jobs of one request share it; a decoded
-    /// job makes its own.
+    /// job shares the one of the job decoded before it, if that had the same
+    /// definition ([`decoded_generator`]).
     generator: Arc<Generator>,
+}
+
+thread_local! {
+    /// The definition of the job decoded last, and its generator.
+    static LAST_DECODED: RefCell<Option<(WorldGenDef, Arc<Generator>)>> =
+        const { RefCell::new(None) };
+}
+
+/// The generator of `def` for a decoded job: that of the job decoded before on
+/// this thread if it had the same definition, else a new one, which replaces
+/// it.
+///
+/// Only a Web Worker, which has one thread, decodes jobs (tests aside). A
+/// generator of its own for each job would keep no column heights
+/// ([`Generator::new`]), so the chunks of a column would compute its noise
+/// again each. A worker holds one such generator, so two definitions whose
+/// jobs alternate (an edit owed to an old terrain) only lose the reuse.
+fn decoded_generator(def: &WorldGenDef) -> Arc<Generator> {
+    LAST_DECODED.with_borrow_mut(|last| match last {
+        Some((last_def, generator)) if last_def == def => Arc::clone(generator),
+        _ => {
+            let generator = Arc::new(Generator::new(def));
+            *last = Some((*def, Arc::clone(&generator)));
+            generator
+        }
+    })
 }
 
 impl PortableJob for GenerateChunk {
@@ -338,7 +366,7 @@ impl PortableJob for GenerateChunk {
         Self {
             def,
             pos: ChunkPos::new(x, y, z).expect("the position of a chunk"),
-            generator: Arc::new(Generator::new(&def)),
+            generator: decoded_generator(&def),
         }
     }
 
@@ -2666,6 +2694,41 @@ mod tests {
             assert!(back == in_place, "{}", case.name);
             // A chunk of one block stays stored as one.
             assert_eq!(format!("{back:?}"), format!("{blocks:?}"), "{}", case.name);
+        }
+    }
+
+    #[test]
+    fn decoded_jobs_of_one_definition_share_a_generator() {
+        let fixture = Fixture::new();
+        let registry = fixture.world.inner().registry().clone();
+        let first = convert::engine_world_gen(&registry, &hills(fixture.ids)).expect("declared");
+        let mut second = first;
+        second.seed += 1;
+        let pos = chunk(0, 0, 0);
+        let decode = |def: hive_worldgen::WorldGenDef| {
+            let job = GenerateChunk {
+                def,
+                pos,
+                generator: Arc::new(Generator::new(&def)),
+            };
+            let mut bytes = Vec::new();
+            job.encode(&mut bytes);
+            GenerateChunk::decode(&bytes)
+        };
+        let generated = |def: hive_worldgen::WorldGenDef| {
+            let mut blocks = ChunkBlocks::new();
+            Generator::new(&def).generate(pos, &mut blocks);
+            blocks
+        };
+        assert!(generated(first) != generated(second), "the seeds differ");
+
+        let jobs = [first, first, second, first].map(decode);
+        assert!(Arc::ptr_eq(&jobs[0].generator, &jobs[1].generator));
+        assert!(!Arc::ptr_eq(&jobs[1].generator, &jobs[2].generator));
+        // Only the last definition is kept.
+        assert!(!Arc::ptr_eq(&jobs[0].generator, &jobs[3].generator));
+        for job in &jobs {
+            assert!(job.run() == generated(job.def), "{:?}", job.def);
         }
     }
 

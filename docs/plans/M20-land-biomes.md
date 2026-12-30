@@ -210,11 +210,32 @@ Dependencies: none.
     (0.29 of it).
 
 ## 2. perf(hive): reuse the generator of a worker's last job
-- Status: todo
+- Status: done
 - Changes: `streaming.rs`; ARCHITECTURE.md. The commit body has the web benchmark before
   step 1 and after this one.
 - Tests: two jobs of one definition decode to the same generator, one of another does
   not, and each gives the chunk that its own definition gives.
+- Decisions:
+  - The "static" is a `thread_local!` (`LAST_DECODED` in `streaming.rs`), not a `static`
+    with a lock: only a Web Worker decodes jobs outside tests, and it has one thread, so
+    nothing needs sharing, and tests that decode other definitions on other threads cannot
+    replace the entry between the two decodes of the test.
+  - The entry is the clamped definition with its generator, since a `Generator` does not
+    hold its definition; they are compared with `WorldGenDef`'s `==`, under which `-0.0`
+    and `0.0` are equal and give the same blocks.
+  - One entry, as the Design says: jobs of an old terrain (owed orders, ADR 0045) that
+    alternate with those of the new one only lose the reuse.
+  - A worker holds its last generator, up to 4 MB of columns, until a job of another
+    definition arrives.
+  - The test also decodes the first definition again after the second, to show that only
+    the last one is kept, and compares each job's blocks with a generator of its own.
+  - Web benchmark (`benchmark`, hills, release, 300 ticks, three runs, medians), before
+    step 1 (`Base`) and after this step: `loaded` 1.03 to 0.99 s; work 99th percentile
+    2.50 to 2.60 ms (runs 2.4-2.6 before, 2.5-2.6 after); work mean 0.54 to 0.61 ms;
+    frame 99th percentile 10.20 to 10.30 ms; page 99th percentile 3.30 to 3.50 ms;
+    `worldgen` per frame 0.183 to 0.123 ms, its longest frame 8.2 to 6.9 ms. Three more
+    runs after it, since work mean and page had risen: `loaded` 0.95-0.96 s, work mean
+    0.53-0.56 ms, work 99th percentile 2.50 ms, page 3.30-3.50 ms.
 
 ## 3. feat(worldgen): generate blended biomes
 - Status: todo

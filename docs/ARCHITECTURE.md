@@ -135,7 +135,9 @@ Each is defined (in code, with docs) by the milestone listed.
    (`hive-world`, `WorldGenDef` in `hive-worldgen`, `ChunkSnapshot` and
    `ChunkMesh` in `hive-mesh`), and the gate `mesh-wasm` meshes from bytes in
    WebAssembly with every import throwing. Decoding a saved edit stays a
-   closure.
+   closure. A worker keeps the generator of the job it decoded last and reuses
+   it while the definition is the same, so that the column heights it keeps
+   serve the other chunks of a column.
 3. **Render graph** (`hive-render`, phase 3; a fixed pass list until then).
    Every visual feature is a pass that declares what it reads and writes. A
    feature can be turned off, replaced or measured on its own.
