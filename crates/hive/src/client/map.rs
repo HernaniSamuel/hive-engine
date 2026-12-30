@@ -13,6 +13,7 @@
 use hive_render::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, Vec2, vec2};
 use hive_world::ChunkPos;
 
+use super::biome_map::BiomeMap;
 use super::chunks::ChunkCache;
 use super::panel::{MARGIN, MapPlace};
 use crate::streaming::{ChunkStatus, Slice};
@@ -170,11 +171,16 @@ fn loaded_state(world: &crate::WorldState, cache: &ChunkCache, pos: ChunkPos) ->
 /// north (−Z) up and east (+X) to the right, and under it from the south, up
 /// (+Y) up and east to the right.
 ///
+/// In a world of biomes the map of the biomes is under it, behind a header of
+/// its own, which starts as `place.open` says while the chunks' starts
+/// folded, so that the two do not push each other off the screen; the window
+/// then scrolls when taller than the screen.
+///
 /// The title is a header inside the window, not egui's title bar: in egui
 /// 0.38.1 the title bar of a folded `auto_sized` window takes no width
 /// (`title_ui`), so the window anchored at the right is as narrow as its
 /// margins and the title is drawn past it, under what stands there.
-pub(super) fn show(ctx: &egui::Context, map: &ChunkMap, place: MapPlace) {
+pub(super) fn show(ctx: &egui::Context, map: &ChunkMap, place: MapPlace, biomes: &mut BiomeMap) {
     egui::Window::new("Chunks")
         .anchor(Align2::RIGHT_TOP, [-place.right, MARGIN])
         .title_bar(false)
@@ -182,10 +188,31 @@ pub(super) fn show(ctx: &egui::Context, map: &ChunkMap, place: MapPlace) {
         // width.
         .auto_sized()
         .show(ctx, |ui| {
-            egui::CollapsingHeader::new(egui::RichText::new("Chunks").heading())
-                .default_open(place.open)
-                .show_unindented(ui, |ui| views(ui, map));
+            if !biomes.has_source() {
+                header(ui, "Chunks", place.open, |ui| views(ui, map));
+                return;
+            }
+            // What the screen has under the window's top, less its frame.
+            let frame = ui.style().spacing.window_margin;
+            let edges = f32::from(frame.top) + f32::from(frame.bottom);
+            let height = (ui.ctx().content_rect().height() - 2.0 * MARGIN - edges).max(0.0);
+            egui::ScrollArea::vertical()
+                .max_height(height)
+                // Or the area would not grow past the window's height so far.
+                .min_scrolled_height(height)
+                .show(ui, |ui| {
+                    header(ui, "Chunks", false, |ui| views(ui, map));
+                    header(ui, "Biomes", place.open, |ui| biomes.show(ui));
+                });
         });
+}
+
+/// A header titled `title`, at first unfolded if `open`, with `contents` under
+/// it while it is.
+fn header(ui: &mut egui::Ui, title: &str, open: bool, contents: impl FnOnce(&mut egui::Ui)) {
+    egui::CollapsingHeader::new(egui::RichText::new(title).heading())
+        .default_open(open)
+        .show_unindented(ui, contents);
 }
 
 /// The two views, one over the other, and the legend.
@@ -230,7 +257,7 @@ fn grid(ui: &mut egui::Ui, reach: u32, cells: &[Cell], down: f32) {
 }
 
 /// A line of the legend: a sample square, painted by `paint`, and `name`.
-fn legend(ui: &mut egui::Ui, name: &str, paint: impl FnOnce(&egui::Painter, Rect)) {
+pub(super) fn legend(ui: &mut egui::Ui, name: &str, paint: impl FnOnce(&egui::Painter, Rect)) {
     ui.horizontal(|ui| {
         let (square, _) = ui.allocate_exact_size(Vec2::splat(SQUARE), Sense::hover());
         paint(ui.painter(), square);
@@ -541,7 +568,9 @@ mod tests {
                 right: 8.0,
                 open: true,
             };
-            let mut output = ctx.run_ui(RawInput::default(), |ui| show(ui.ctx(), map, place));
+            let mut output = ctx.run_ui(RawInput::default(), |ui| {
+                show(ui.ctx(), map, place, &mut BiomeMap::default());
+            });
             output.textures_delta.clear();
             output
         });

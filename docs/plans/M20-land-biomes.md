@@ -403,7 +403,7 @@ Dependencies: none.
     differ). No reference image, as the plan says.
 
 ## 7. feat(hive): map the biomes on the debug panel
-- Status: todo
+- Status: done
 - Changes: `client/biome_map.rs`, `map.rs`, `panel.rs`, `debug.rs`, `streaming.rs` (the
   request's generator and centre), `screenshot.rs` (the wait); the scene `biome-map`;
   README, CLAUDE.md, ARCHITECTURE.md. The commit body has `ui` with the map open and
@@ -413,3 +413,45 @@ Dependencies: none.
   dropped; folded, or in a world of hills, no job is submitted; a reload that only
   recolors a biome recolors the map; the screenshot has the whole map; the job's bytes
   round-trip.
+- Decisions:
+  - The map's state is a `BiomeMap` in `PanelState`, not a field of `PanelData`:
+    `DebugPanel::show` gives it what the world streams (`Source`, a copy of the
+    definition with its generator, colors, centre and view distance) before the run,
+    and the body of the header `Biomes` takes the results, asks again and draws. So a
+    folded header submits nothing with no flag of its own, and the panel's other
+    callers did not change.
+  - A job is a `Band` of 16 rows. It works out one row and one column more, so that
+    every sample has its slope with nothing shared between jobs, and returns two bytes
+    a sample: biome and brightness. The color is applied when all 8 are in. A decoded
+    job takes its generator from `streaming::decoded_generator`, so a worker builds no
+    noise again.
+  - The jobs share one group and each request has a number; a band of another number
+    is dropped. A request is compared with the latest one, in the making or shown.
+  - The shade is `1 + 0.35 * ((east - h) + (south - h)) / step`, between 0.6 and 1.4,
+    so the light comes from the north-west and flat ground has the biome's color
+    exactly. Both numbers are by eye.
+  - The centre is the middle block of the stream's centre chunk. "8 samples from the
+    middle" is on either axis. A new view distance only redraws the circle.
+  - Colors are matched to the definition's biomes by name, since a reload replaces the
+    world's list before the game asks for the land again; a name no longer declared is
+    magenta.
+  - A sample is 2 points, so the picture is 256 points wide, wider than the chunks'
+    views. While it is shifted, what it does not cover is dark gray, and the mark,
+    circle and shift use the scale of the picture shown, not the one just chosen.
+  - `Biomes` starts as the chunks' map does in other worlds (folded under 1200
+    points). `Chunks` starts folded at any width in a world of biomes. Only such a
+    world's window has a scroll area, so that of the hills is laid out as before.
+  - The scale is a choice on the map, not a setting: it has no name in `Values` and
+    `copy state` does not list it. The map stays live while the metrics are frozen.
+  - The screenshot waits after every run of the panel (`DebugPanel::finish_biome_map`);
+    only the first has anything to wait for.
+  - `WorldState::biomes` is no longer only for tests, and `Streaming::terrain_in_view`
+    lends the request's definition, generator, centre and radius.
+  - Tests read the uploaded texture from egui's output, and the whole screenshot is
+    checked by counting the pixels of one cyan biome. The scroll test finds the window
+    by the id egui 0.38 gives it.
+  - `ui`, `--benchmark --world biomes --panel` on desktop, three runs each, per run of
+    the panel (598 of them; the average a frame times the frames): 1.51-1.55 ms with
+    the map unfolded and 1.49-1.50 ms with it folded (the header's default changed for
+    the measurement only); longest 1.9-2.3 ms in both. On the web (`world=biomes
+    panel`) the map is drawn from the workers' results.

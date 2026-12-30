@@ -35,6 +35,7 @@ use std::fmt;
 use hive_diagnostics::{Metric, Settings};
 use hive_render::egui::{self, Align2, Color32, RichText, vec2};
 
+use super::biome_map::BiomeMap;
 use super::edits::Compared;
 use super::map::{self, ChunkMap};
 use super::modules::GameStatus;
@@ -313,6 +314,9 @@ pub(super) struct PanelState {
     metrics: metrics::State,
     /// What the last run showed of the metrics and the map, or what was frozen.
     drawn: Option<Snapshot>,
+    /// The map of the biomes, under that of the chunks. It is live even when
+    /// the metrics and the map of the chunks are frozen: it measures nothing.
+    pub(super) biomes: BiomeMap,
 }
 
 /// What a run showed of the metrics, live or frozen.
@@ -449,6 +453,7 @@ pub(super) fn show(
         copied,
         metrics,
         drawn,
+        biomes,
     } = state;
     let copied = *copied;
     let live = View {
@@ -487,7 +492,7 @@ pub(super) fn show(
         });
     }
     if let Some(map) = view.map {
-        map::show(ctx, map, map_place(ctx));
+        map::show(ctx, map, map_place(ctx), biomes);
     }
     // A run that just froze or resumed leaves the copy as it is: it is what is
     // frozen, or what is on the screen.

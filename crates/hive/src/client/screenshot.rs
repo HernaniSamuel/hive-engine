@@ -399,6 +399,8 @@ fn picture<P: Program>(game: P, spec: &Screenshot) -> Result<(Image, FrameTimer)
                 &mut save_settings,
                 (spec, &mut timer, &chunk_cache),
             );
+            // The later renders then have the whole map of the biomes.
+            panel.finish_biome_map();
         }
         if !partial {
             chunk_cache.finish(runner.world(), chunk_settings, &mut metrics);
@@ -759,6 +761,76 @@ mod tests {
             });
             assert_eq!(settings.frustum_culling, culling);
         }
+    }
+
+    /// Streams one biome of cyan around the origin.
+    struct Mapped;
+
+    impl Game for Mapped {
+        fn init(&mut self, setup: &mut crate::Setup) -> Result<(), SetupError> {
+            setup.block(&crate::BlockDef::new("test:stone"))?;
+            let stone = crate::BlockId::new(1);
+            setup.biome(crate::BiomeDef {
+                name: "test:cyan".to_owned(),
+                color: Color::from_srgb(0.0, 1.0, 1.0),
+                climate: crate::Climate {
+                    temperature: 0.5,
+                    humidity: 0.5,
+                },
+                land: crate::TerrainDef {
+                    base_height: 8.0,
+                    amplitude: 0.0,
+                    wavelength: 64.0,
+                    octaves: 1,
+                    roughness: 0.5,
+                    soil_depth: 1,
+                    surface: stone,
+                    soil: stone,
+                    rock: stone,
+                },
+                high: None,
+            })?;
+            Ok(())
+        }
+
+        fn tick(&mut self, _input: &TickInput, world: &mut crate::World) {
+            let def = crate::WorldGenDef {
+                seed: 1,
+                land: crate::Land::Biomes(crate::BiomeLayout {
+                    size: 1024.0,
+                    blend: 0.1,
+                }),
+            };
+            let area = crate::StreamArea {
+                center: crate::WorldPos::new(0, 0, 0),
+                radius: 2,
+            };
+            world.stream(&def, &area).expect("valid");
+        }
+
+        fn present(&self, _: &crate::PresentInput, _: &mut Frame) {}
+    }
+
+    #[test]
+    fn a_screenshot_with_the_panel_has_the_whole_map_of_the_biomes() {
+        let image = shoot(
+            Mapped,
+            &Screenshot {
+                width: 1280,
+                height: 720,
+                debug_panel: true,
+                ..spec(2, 30)
+            },
+        )
+        .unwrap();
+        let cyan = image
+            .rgba
+            .chunks_exact(4)
+            .filter(|p| p[0] < 3 && p[1] > 252 && p[2] > 252)
+            .count();
+        // 128 samples of 2 points a side, less the mark, the circle and what
+        // the legend's square adds.
+        assert!(cyan > 60_000, "{cyan} pixels of the biome");
     }
 
     /// Streams hills around the origin, seen from above them.

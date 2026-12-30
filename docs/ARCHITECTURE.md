@@ -1264,7 +1264,19 @@ and z) and from the side (x and y, from the south, up is up) (`client/map.rs`,
 `ChunkMap`). Each chunk is waiting, generating, loaded and not meshed, drawn,
 or has nothing to draw (air, which the world does not hold, or an empty mesh),
 with a dot on those that hold edits and an outline on the centre's. The panel
-reads it while it runs, so its cost counts in `ui`. The loop
+reads it while it runs, so its cost counts in `ui`. In a world of biomes that
+window has under it a header `Biomes` (`client/biome_map.rs`), the chunks' map
+then starting folded and the window scrolling when taller than the screen: a
+map of 128×128 samples, north up, one every 8, 16, 32 (at first) or 64 blocks,
+each the color of its biome, shaded by the slope to the next samples, with a
+mark on the centre of the stream, a circle at the view distance and the names.
+It is far wider than what is loaded, so it is worked out with
+`Generator::ground` by 8 portable jobs of 16 rows on the world's pool, only
+while unfolded, and drawn as one egui texture. It is made again when the
+definition, a biome's color or the scale changes, or when the centre is 8
+samples from the picture's middle; until all 8 jobs are in, the old picture
+stays, shifted, and those of an older request are dropped. A screenshot with
+the panel waits for them after its first run of the panel. The loop
 records its own metrics (`frame`,
 `frame.work`, `sim`, `sim.ticks`, `worldgen.chunks`, `worldgen`, `chunks`,
 `jobs`, `jobs.in_flight`, `chunks.waiting`, `jobs.threads`, `jobs.messages`, `present`, `ui`,

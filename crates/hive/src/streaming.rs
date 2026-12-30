@@ -303,6 +303,20 @@ struct Owed {
     orders: Vec<Arc<Fill>>,
 }
 
+/// What a stream is generating now, for the debug panel's map of the biomes.
+// Only the client (feature `client`) reads it outside the tests.
+#[cfg_attr(not(feature = "client"), allow(dead_code))]
+pub(crate) struct TerrainInView<'a> {
+    /// The definition of the request, clamped.
+    pub(crate) def: &'a WorldGenDef,
+    /// Its generator.
+    pub(crate) generator: &'a Arc<Generator>,
+    /// The chunk the request is centred on.
+    pub(crate) center: ChunkPos,
+    /// The view distance, in chunks.
+    pub(crate) radius: u32,
+}
+
 /// The job that generates one chunk, portable (ADR 0043). A saved edit is
 /// decoded by a closure instead, since that needs the names of the blocks.
 struct GenerateChunk {
@@ -324,12 +338,15 @@ thread_local! {
 /// this thread if it had the same definition, else a new one, which replaces
 /// it.
 ///
+/// The jobs of the biomes' map use it too, so that a worker builds no noise
+/// again for each.
+///
 /// Only a Web Worker, which has one thread, decodes jobs (tests aside). A
 /// generator of its own for each job would keep no column heights
 /// ([`Generator::new`]), so the chunks of a column would compute its noise
 /// again each. A worker holds one such generator, so two definitions whose
 /// jobs alternate (an edit owed to an old terrain) only lose the reuse.
-fn decoded_generator(def: &WorldGenDef) -> Arc<Generator> {
+pub(crate) fn decoded_generator(def: &WorldGenDef) -> Arc<Generator> {
     LAST_DECODED.with_borrow_mut(|last| match last {
         Some((last_def, generator)) if last_def == def => Arc::clone(generator),
         _ => {
@@ -707,6 +724,18 @@ impl Streaming {
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn center(&self) -> Option<ChunkPos> {
         self.request.as_ref().map(|request| request.center)
+    }
+
+    /// What the request generates and where; `None` without a request.
+    // Only the client (feature `client`) reads it outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn terrain_in_view(&self) -> Option<TerrainInView<'_>> {
+        self.request.as_ref().map(|request| TerrainInView {
+            def: &request.def,
+            generator: &request.generator,
+            center: request.center,
+            radius: request.radius,
+        })
     }
 
     /// The chunks that arrived or left, the newest last. Empty without a

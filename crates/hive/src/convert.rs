@@ -94,10 +94,8 @@ pub(crate) struct WorldBiomes {
     /// Sorted by name.
     pub(crate) biomes: hive_worldgen::Biomes,
     /// The colors of the debug map, in the order of `biomes`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the map of the biomes reads them (M20, step 7)")
-    )]
+    // Only the client (feature `client`) reads them outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) colors: Vec<Color>,
 }
 

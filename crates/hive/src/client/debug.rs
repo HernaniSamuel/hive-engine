@@ -22,6 +22,7 @@ use hive_platform::window::winit::keyboard::KeyCode;
 use hive_render::UiFrame;
 use hive_render::egui::{self, ClippedPrimitive, TexturesDelta};
 
+use super::biome_map::Source;
 use super::chunks::ChunkCache;
 use super::edits::{self, Edits, Sets};
 use super::map::ChunkMap;
@@ -374,6 +375,12 @@ impl DebugPanel {
         self.next = Some(now + repaint_delay.min(REDRAW));
     }
 
+    /// Waits for the map of the biomes that the last run asked for, so that
+    /// the next one shows it whole: for a screenshot.
+    pub(super) fn finish_biome_map(&mut self) {
+        self.state.biomes.finish();
+    }
+
     /// What the last run drew, for `render`; `None` if there is none.
     pub(super) fn ui(&self) -> Option<UiFrame<'_>> {
         self.kept.as_ref().map(|kept| UiFrame {
@@ -479,6 +486,9 @@ impl DebugPanel {
         let params = (runner.simulation().params(), self.before.as_slice());
         shown.tuning.read(settings, params, save, &mut self.states);
         let map = ChunkMap::new(runner.world(), shown.chunks);
+        self.state
+            .biomes
+            .set_source(Source::of(runner.world()), runner.jobs());
         let mut data = PanelData {
             readings: shown.readings,
             map: map.as_ref(),

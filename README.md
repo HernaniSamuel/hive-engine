@@ -159,6 +159,12 @@ comes with a map of the chunks around the camera, left of the settings (folded
 under 1200 points; its title folds and unfolds it), seen from above (at its
 height) and under that from the side (from the south, up is up), colored by how far each chunk has
 got: waiting, generating, loaded and not meshed, drawn, or nothing to draw.
+In the world of biomes the chunks' map starts folded and under its title
+`Biomes` shows the ground of some 4 km around the camera, far beyond what is
+loaded: north up, each biome in its color, shaded by the slope, with a mark on
+the camera's chunk, a circle at the view distance and the names. `blocks per
+sample` takes it from 1 km to 8 km across (8 to 64 blocks a sample). The
+window scrolls when taller than the screen.
 
 Chunks outside the camera's view are not drawn. The panel's `render` group has
 the choice `frustum culling`: `on`; `off`, which draws every chunk, with the

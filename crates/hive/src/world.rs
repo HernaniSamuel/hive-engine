@@ -21,7 +21,7 @@ use hive_worldgen::GENERATOR_VERSION;
 use crate::convert::{self, WorldBiomes};
 use crate::settings::SettingRequests;
 use crate::sound::SoundRequests;
-use crate::streaming::{ChangeLog, ChunkStatus, Slice, Streaming};
+use crate::streaming::{ChangeLog, ChunkStatus, Slice, Streaming, TerrainInView};
 
 /// A box [`World::move_box`] moved in the latest tick, for the debug view of
 /// collision boxes (ADR 0026).
@@ -161,8 +161,9 @@ impl WorldState {
         self
     }
 
-    /// The biomes the game declared, for the tests of this crate.
-    #[cfg(test)]
+    /// The biomes the game declared, which the map of the biomes colors.
+    // Only the client (feature `client`) reads it outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn biomes(&self) -> Option<&WorldBiomes> {
         self.biomes.as_ref()
     }
@@ -315,6 +316,13 @@ impl WorldState {
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn stream_center(&self) -> Option<ChunkPos> {
         self.streaming.center()
+    }
+
+    /// What the stream is generating, as [`Streaming::terrain_in_view`].
+    // Only the client (feature `client`) reads it outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn terrain_in_view(&self) -> Option<TerrainInView<'_>> {
+        self.streaming.terrain_in_view()
     }
 
     /// Whether the chunk at `pos` is loaded, as [`is_loaded`](Self::is_loaded).

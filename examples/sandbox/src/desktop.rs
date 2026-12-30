@@ -183,6 +183,9 @@ enum Scene {
     /// The world of biomes from its start view, loaded whole, borders off: a
     /// border between biomes.
     Biomes,
+    /// `Biomes` with the debug panel, the map of the chunks folded and the map
+    /// of the biomes under it, in a picture of `PANEL_SIZE`.
+    BiomeMap,
 }
 
 /// Ticks of every scene, at `SCREENSHOT_HZ`; the first one fills the chunk of
@@ -211,7 +214,7 @@ const SCREENSHOT_HZ: u32 = 30;
 /// quickly.
 const SCREENSHOT_SIZE: (u32, u32) = (1280, 720);
 
-/// Size of the scenes `panel`, `saving`, `reload` and `rooms`: the width of
+/// Size of the scenes `panel`, `saving`, `reload`, `rooms` and `biome-map`: the width of
 /// the others, and a height at which both of the panel's columns are whole,
 /// the group `save` included.
 const PANEL_SIZE: (u32, u32) = (SCREENSHOT_SIZE.0, 1360);
@@ -250,7 +253,7 @@ fn screenshot_dir() -> PathBuf {
 }
 
 impl Scene {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 17] = [
         Self::Chunk,
         Self::Panel,
         Self::Wireframe,
@@ -267,6 +270,7 @@ impl Scene {
         Self::Blast,
         Self::Sky,
         Self::Biomes,
+        Self::BiomeMap,
     ];
 
     /// The name on the command line and in the file name.
@@ -288,6 +292,7 @@ impl Scene {
             Self::Blast => "blast",
             Self::Sky => "sky",
             Self::Biomes => "biomes",
+            Self::BiomeMap => "biome-map",
         }
     }
 
@@ -316,7 +321,7 @@ impl Scene {
             | Self::Saving
             | Self::Reload => WorldKind::Shapes,
             Self::Rooms => WorldKind::Rooms,
-            Self::Biomes => WorldKind::Biomes,
+            Self::Biomes | Self::BiomeMap => WorldKind::Biomes,
         }
     }
 
@@ -341,7 +346,7 @@ impl Scene {
 
     fn spec(self) -> Screenshot {
         let (width, height) = match self {
-            Self::Panel | Self::Saving | Self::Reload | Self::Rooms => PANEL_SIZE,
+            Self::Panel | Self::Saving | Self::Reload | Self::Rooms | Self::BiomeMap => PANEL_SIZE,
             Self::Narrow => NARROW_SIZE,
             _ => SCREENSHOT_SIZE,
         };
@@ -364,6 +369,7 @@ impl Scene {
                     | Self::Saving
                     | Self::Reload
                     | Self::Rooms
+                    | Self::BiomeMap
             ),
             // Stated in every scene, so that a picture does not depend on the
             // build (`RenderSettings::chunk_borders` is on in debug only). The
@@ -1099,7 +1105,7 @@ pub(crate) mod tests {
     /// depends on a default: `xray` is the naive mesh with `x-ray` and the
     /// others the greedy one, `wireframe` has `on` and the rest `off`; only
     /// `terrain`, `streaming`, `mountains`, `blast` and `sky` show the terrain,
-    /// and only `biomes` the biomes; the shapes have
+    /// and only `biomes` and `biome-map` the biomes; the shapes have
     /// borders but in `editing` and `collision`; only `streaming` is partly
     /// loaded.
     #[test]
@@ -1113,7 +1119,7 @@ pub(crate) mod tests {
                 | Scene::Blast
                 | Scene::Sky => Terrain,
                 Scene::Rooms => Rooms,
-                Scene::Biomes => Biomes,
+                Scene::Biomes | Scene::BiomeMap => Biomes,
                 _ => Shapes,
             };
             let (drawing, wireframe) = match scene {

@@ -80,6 +80,7 @@
 mod app;
 mod audio;
 mod benchmark;
+mod biome_map;
 mod bodies;
 mod buttons;
 mod capture;
