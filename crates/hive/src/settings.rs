@@ -4,18 +4,23 @@
 use hive_api::{Setting, SettingError};
 
 /// What was asked for of each [`Setting`] since [`reset`](Self::reset), or its
-/// default.
+/// default, and what had been before it.
 #[derive(Debug)]
 pub(crate) struct SettingRequests {
     /// One value per setting, at its place in [`Setting::ALL`], each finite and
     /// in its range.
     values: [f32; Setting::ALL.len()],
+    /// `values` as the last [`reset`](Self::reset) found them: the tick before,
+    /// which the sky is glided from (ADR 0048).
+    before: [f32; Setting::ALL.len()],
 }
 
 impl Default for SettingRequests {
     fn default() -> Self {
+        let defaults = Setting::ALL.map(Setting::default_value);
         Self {
-            values: Setting::ALL.map(Setting::default_value),
+            values: defaults,
+            before: defaults,
         }
     }
 }
@@ -23,6 +28,13 @@ impl Default for SettingRequests {
 impl SettingRequests {
     pub(crate) fn get(&self, setting: Setting) -> f32 {
         self.values[setting as usize]
+    }
+
+    /// What [`get`](Self::get) gave before the last [`reset`](Self::reset).
+    // Only the client (feature `client`) reads it outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn before(&self, setting: Setting) -> f32 {
+        self.before[setting as usize]
     }
 
     /// Takes `values` in order, each clamped to its range.
@@ -42,9 +54,13 @@ impl SettingRequests {
         Ok(())
     }
 
-    /// Puts every default back.
+    /// Puts every default back, keeping what was there as
+    /// [`before`](Self::before).
     pub(crate) fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            before: self.values,
+            ..Self::default()
+        };
     }
 }
 
@@ -73,6 +89,20 @@ mod tests {
         }
         requests.reset();
         assert_eq!(all(&requests), defaults());
+    }
+
+    #[test]
+    fn a_reset_keeps_the_values_of_the_tick_before() {
+        let mut requests = SettingRequests::default();
+        let amount = Setting::SkyAmount;
+        assert_eq!(requests.before(amount).to_bits(), 0.0_f32.to_bits());
+        requests.set(&[(amount, 0.5)]).unwrap();
+        requests.reset();
+        assert_eq!(requests.before(amount).to_bits(), 0.5_f32.to_bits());
+        assert_eq!(requests.get(amount).to_bits(), 0.0_f32.to_bits());
+        requests.set(&[(amount, 1.0)]).unwrap();
+        requests.reset();
+        assert_eq!(requests.before(amount).to_bits(), 1.0_f32.to_bits());
     }
 
     #[test]

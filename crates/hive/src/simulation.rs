@@ -285,6 +285,12 @@ impl<P: Program> Simulation<P> {
         }
     }
 
+    /// The rate of the ticks.
+    #[cfg(feature = "client")]
+    pub(crate) fn rate(&self) -> TickRate {
+        self.rate
+    }
+
     /// The number of ticks run so far, which is the number of the next one.
     pub fn tick(&self) -> Tick {
         self.tick

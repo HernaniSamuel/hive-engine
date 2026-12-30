@@ -318,6 +318,14 @@ impl<P: Program> Runner<P> {
         self.clock.alpha()
     }
 
+    /// The time of the simulation that the picture shows, in seconds: the
+    /// ticks run, and [`alpha`](Self::alpha) of one more, at the tick rate.
+    #[cfg(feature = "client")]
+    pub(crate) fn time(&self) -> f64 {
+        let ticks = self.tick().0 as f64 + f64::from(self.clock.alpha());
+        ticks / f64::from(self.simulation.rate().hz())
+    }
+
     /// The textures the game declared, for the client to decode.
     #[cfg(feature = "client")]
     pub(crate) fn textures(&self) -> &[crate::TextureDef] {

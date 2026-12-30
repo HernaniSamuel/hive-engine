@@ -31,6 +31,58 @@ pub enum Setting {
     GameVolume,
     /// The seconds between two saves the engine makes by itself (ADR 0032).
     SaveInterval,
+    /// How much of the sky covers the frame's clear color: 0 is no sky at all,
+    /// 1 the sky alone (ADR 0048, as are all that follow). While it is over 0
+    /// the light on the blocks goes towards the body in the same measure.
+    ///
+    /// The settings of the sky, from this one to the last, are glided by the
+    /// engine between two ticks. A color is three settings, its sRGB
+    /// channels.
+    SkyAmount,
+    /// The red of the color level with the camera, and below it.
+    HorizonRed,
+    /// The green of the horizon.
+    HorizonGreen,
+    /// The blue of the horizon.
+    HorizonBlue,
+    /// The red of the color straight up.
+    ZenithRed,
+    /// The green of the zenith.
+    ZenithGreen,
+    /// The blue of the zenith.
+    ZenithBlue,
+    /// How much of the layer of clouds is cloud: 0 none, 1 no gap.
+    CloudCover,
+    /// The altitude of the layer of clouds in the world, in metres.
+    CloudHeight,
+    /// The size of a cell of the clouds' pattern, in metres.
+    CloudSize,
+    /// The grey of a cloud, an sRGB value.
+    CloudBrightness,
+    /// The wind that moves the clouds along x, in metres per second.
+    WindX,
+    /// The wind along z, in metres per second.
+    WindZ,
+    /// The heading of the sun or black hole, in degrees: 0 is towards -Z and
+    /// positive turns left.
+    BodyHeading,
+    /// The elevation of the body, in degrees. It goes all the way round, past
+    /// the zenith and down the other side, so that an orbit is one growing
+    /// number: wrap it, since a value out of range is clamped.
+    BodyElevation,
+    /// The radius of the body's disc, as an angle in degrees; 0 is no body.
+    BodySize,
+    /// The red of the sun's disc and glow, or of the hole's ring.
+    BodyRed,
+    /// The green of the body's color.
+    BodyGreen,
+    /// The blue of the body's color.
+    BodyBlue,
+    /// What the body is: 0 a sun, 1 a black hole, between them a mix.
+    BodyHole,
+    /// How far the sky bends around the body, in radii of the disc; 0 not at
+    /// all.
+    BodyBend,
 }
 
 /// [`Setting::ALL`] from a list of the variants of [`Setting`], and a `match`
@@ -41,7 +93,7 @@ macro_rules! settings {
         impl Setting {
             /// Every setting, in the order of the variants, which is that of the
             /// numbers on the wire.
-            pub const ALL: [Self; 7] = [$(Self::$setting),*];
+            pub const ALL: [Self; 28] = [$(Self::$setting),*];
         }
 
         const _: fn(Setting) = |setting| match setting {
@@ -58,6 +110,27 @@ settings![
     MuffledCutoff,
     GameVolume,
     SaveInterval,
+    SkyAmount,
+    HorizonRed,
+    HorizonGreen,
+    HorizonBlue,
+    ZenithRed,
+    ZenithGreen,
+    ZenithBlue,
+    CloudCover,
+    CloudHeight,
+    CloudSize,
+    CloudBrightness,
+    WindX,
+    WindZ,
+    BodyHeading,
+    BodyElevation,
+    BodySize,
+    BodyRed,
+    BodyGreen,
+    BodyBlue,
+    BodyHole,
+    BodyBend,
 ];
 
 impl Setting {
@@ -71,6 +144,27 @@ impl Setting {
             Self::MuffledCutoff => "muffled_cutoff",
             Self::GameVolume => "game_volume",
             Self::SaveInterval => "save_interval",
+            Self::SkyAmount => "sky_amount",
+            Self::HorizonRed => "horizon_red",
+            Self::HorizonGreen => "horizon_green",
+            Self::HorizonBlue => "horizon_blue",
+            Self::ZenithRed => "zenith_red",
+            Self::ZenithGreen => "zenith_green",
+            Self::ZenithBlue => "zenith_blue",
+            Self::CloudCover => "cloud_cover",
+            Self::CloudHeight => "cloud_height",
+            Self::CloudSize => "cloud_size",
+            Self::CloudBrightness => "cloud_brightness",
+            Self::WindX => "wind_x",
+            Self::WindZ => "wind_z",
+            Self::BodyHeading => "body_heading",
+            Self::BodyElevation => "body_elevation",
+            Self::BodySize => "body_size",
+            Self::BodyRed => "body_red",
+            Self::BodyGreen => "body_green",
+            Self::BodyBlue => "body_blue",
+            Self::BodyHole => "body_hole",
+            Self::BodyBend => "body_bend",
         }
     }
 
@@ -81,16 +175,44 @@ impl Setting {
         match self {
             Self::EchoLevel => 0.0..=2.0,
             Self::EchoShortest => 0.1..=3.0,
-            Self::EchoPerMetre | Self::MuffledLevel | Self::GameVolume => 0.0..=1.0,
+            Self::EchoPerMetre
+            | Self::MuffledLevel
+            | Self::GameVolume
+            | Self::SkyAmount
+            | Self::HorizonRed
+            | Self::HorizonGreen
+            | Self::HorizonBlue
+            | Self::ZenithRed
+            | Self::ZenithGreen
+            | Self::ZenithBlue
+            | Self::CloudCover
+            | Self::CloudBrightness
+            | Self::BodyRed
+            | Self::BodyGreen
+            | Self::BodyBlue
+            | Self::BodyHole => 0.0..=1.0,
             Self::MuffledCutoff => 100.0..=20_000.0,
             Self::SaveInterval => 1.0..=60.0,
+            Self::CloudHeight => 0.0..=4096.0,
+            Self::CloudSize => 50.0..=2000.0,
+            Self::WindX | Self::WindZ => -100.0..=100.0,
+            Self::BodyHeading | Self::BodyElevation => -180.0..=180.0,
+            Self::BodySize => 0.0..=30.0,
+            Self::BodyBend => 0.0..=4.0,
         }
     }
 
     /// The value when no game asks for another.
+    #[expect(
+        clippy::match_same_arms,
+        reason = "two values that happen to be equal are not one value"
+    )]
     pub const fn default_value(self) -> f32 {
         // What the engine does with no game asking: `hive-audio`'s and the
-        // save's own defaults.
+        // save's own defaults. The sky's are those of the M19 plan; the two
+        // of the body's place are the direction of the engine's fixed light,
+        // (0.3, 1, 0.5), so that a game that asks for the sky alone keeps its
+        // light.
         match self {
             Self::EchoLevel | Self::GameVolume => 1.0,
             Self::EchoShortest => 0.8,
@@ -98,6 +220,22 @@ impl Setting {
             Self::MuffledLevel => 0.4,
             Self::MuffledCutoff => 800.0,
             Self::SaveInterval => 5.0,
+            Self::SkyAmount | Self::WindX | Self::WindZ | Self::BodyHole | Self::BodyBend => 0.0,
+            Self::HorizonRed => 0.72,
+            Self::HorizonGreen => 0.84,
+            Self::HorizonBlue | Self::CloudBrightness => 0.95,
+            Self::ZenithRed => 0.16,
+            Self::ZenithGreen => 0.36,
+            Self::ZenithBlue => 0.72,
+            Self::CloudCover => 0.4,
+            Self::CloudHeight => 800.0,
+            Self::CloudSize => 400.0,
+            Self::BodyHeading => -149.04,
+            Self::BodyElevation => 59.75,
+            Self::BodySize => 2.0,
+            Self::BodyRed => 1.0,
+            Self::BodyGreen => 0.85,
+            Self::BodyBlue => 0.6,
         }
     }
 }

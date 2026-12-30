@@ -191,7 +191,14 @@ Each is defined (in code, with docs) by the milestone listed.
    `World::setting` reads it back. A value out of range is clamped, one that is
    not finite is a `SettingError`. A setting crosses the module boundary as one
    byte, its place in `Setting::ALL`, so a new one goes at the end and leaves
-   `wire::ABI` alone. What is the player's alone has no `Setting`.
+   `wire::ABI` alone. What is the player's alone has no `Setting`. The echo,
+   the game's volume and the save interval are seven of them, and the sky
+   (ADR 0048) the 21 after them, from `SkyAmount` (0 by default: no sky, only
+   the frame's clear color) to `BodyBend`: the colors of the horizon and the
+   zenith as three sRGB channels each, the clouds' cover, altitude, cell size
+   and brightness, the wind along x and z, and the body's heading and elevation
+   (in degrees; together by default where the fixed light comes from), radius,
+   color, `hole` and `bend`.
 
    A game runs **linked** or **hosted** (ADR 0035), from the same source. A
    `hive::Runner` runs a `Program`, which is every `Game` and `ModuleGame`, an
@@ -503,21 +510,36 @@ side. `Frame::crosshair` (a color) asks for the cross in the middle. Both are
 
 The settings a game asked for (`Setting`, contract 6) are held by the
 `WorldState`, one `f32` each, for one tick: `Simulation::step` puts back the
-defaults before `Game::tick`, as it clears the moves. So a frame that owes no
+defaults before `Game::tick`, as it clears the moves, and keeps the values it
+took away, those of the tick before. So a frame that owes no
 tick, a paused game, a sleeping window and a reload keep what the last tick left
 (after a fault, what the failed tick had set) until a tick runs, and before the
 first tick there are the defaults. Nothing saves them. `WorldState::setting`
 reads them from outside.
 
 The window and screenshots apply them (`client/tuning.rs`). `Tuning` takes the
-values from the world after the ticks of each frame and keeps those the player
-holds: one edited on the panel stays until it is put back to not changed (its
+values from the world after the ticks of each frame: for the settings of the
+sky, those in the panel's group `sky`, the value the clock's `alpha` of the way
+from the tick before to the latest, the body's heading and elevation the short
+way round (ADR 0048), and for the others the latest. It keeps those the player
+holds, which do not glide: one edited on the panel stays until it is put back to not changed (its
 dot, its group's `reset` or `reset all`) or the end of the program, over a
 reload too. It lays both over the crates' settings
 structs, which know neither: `Tuning::over` gives a `Settings` whose sliders
 that have a `Setting` show the held value or the game's, and `Tuning::settle`
 writes them into the structs before the save and the sound read them, with the
 panel hidden too.
+
+The sky is the client's `SkySettings` (`client/sky.rs`), which says what the
+scene's `SceneSky` and `SceneLight` are: colors to linear, angles to a direction
+(heading 0 is -Z, positive turns left), and no sky at an amount of 0. The light
+goes from the fixed direction to the body's by the amount, and its strength is
+1 while the body's elevation has a sine over 0.1, 0 under -0.1 and smooth
+between, in the same measure. `CloudDrift`, beside it, adds once a frame the
+wind in force over the cloud size times the simulation's time since the last
+call, `(tick + alpha) / rate`, in cells: presentation, which nothing saves and
+no tick reads. While no tick runs the clouds stand still. A screenshot adds the
+wind of its ticks once.
 
 **Changed values** (ADR 0047). `Tuning` is also the one place that knows which
 values differ from their default. Its creation visits a default of every
@@ -674,9 +696,9 @@ it is given (a broken rotation is the identity, a non-finite position the
 origin, the field of view clamped to 1–179 degrees), so a bad camera gives a
 plausible picture rather than a blank frame. The app turns the `Frame` into a
 `hive_render::Scene` (a `SceneCamera`, a slice of `CubeInstance`, the clear
-color, the light, no sky yet, the target's box and the crosshair), reusing one
-`Vec<CubeInstance>` between frames; the sandbox's
-screenshot does the same.
+color, the target's box, the crosshair, and the light and the sky that the
+client's `SkySettings` say, `client/sky.rs`), reusing one
+`Vec<CubeInstance>` between frames; `hive::screenshot` does the same.
 
 **The frame's passes** (`hive-render`, a fixed list until the render graph of
 phase 3). The *scene* pass clears the target to the scene's color and the depth
@@ -1104,8 +1126,10 @@ line of the picked frame; the settings' search field, its `clear` and the
 buttons `undo`, `redo`, `A`, `B`, `drop`, `changed` and `reset all`, in two
 rows, grey when they have nothing to do, the set in force selected) and the
 rest scrolls under it. The settings are the groups in their
-order, then `parameters` (the game's), then `save`, each a header that folds,
-open at the start. While the search has text, a field is drawn only if the text
+order (`render`, `chunks`, `frame`, `physics`, `audio`, `sky` and, on the web,
+`jobs`), then `parameters` (the game's), then `save`, each a header that folds,
+open at the start but `sky`, whose 21 sliders would push the rest off the
+screen. While the search has text, a field is drawn only if the text
 of its label or its group's name holds it, whatever the case (a budget's text is
 `frame budget`); the groups with such a field are open, under ids of their own,
 so that what was folded is folded again once the search is emptied; the lines
@@ -1365,6 +1389,8 @@ run their tests under Miri.
 - `crates/hive/src/client/tuning.rs`: how what a game asks of the engine's
   settings, and what the player holds, reach the crates' settings structs, and
   how a value given by name does; `values.rs` beside it is the text of values.
+- `crates/hive/src/client/sky.rs`: the sky's settings, the scene's sky and
+  light they say, and how far the clouds drifted.
 - The debug panel (`crates/hive/src/client/panel.rs`, run by `debug.rs`): what
   the window and `hive::screenshot` show of `hive_diagnostics::Metrics`, the
   crates' settings and the game's parameters. The rows of the metrics and their

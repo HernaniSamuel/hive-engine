@@ -189,6 +189,18 @@ the program with a message that names it.
 cargo run -p sandbox -- --no-save --set sandbox:gravity=20,render.textures=off,audio.echo_level=2
 ```
 
+The sky's values are the panel's `sky` group: `sky.amount` (0 is no sky, 1
+only the sky), `sky.horizon_red`, `_green` and `_blue`, the same for
+`sky.zenith_`, `sky.cloud_cover`, `sky.cloud_height`, `sky.cloud_size`,
+`sky.cloud_brightness`, `sky.wind_x`, `sky.wind_z`, `sky.body_heading`,
+`sky.body_elevation`, `sky.body_size`, `sky.body_red`, `_green`, `_blue`,
+`sky.body_hole` (0 a sun, 1 a black hole) and `sky.body_bend`. Colors are
+0 to 1, angles degrees. A game may ask for them too.
+
+```sh
+cargo run -p sandbox -- --no-save --set sky.amount=1,sky.cloud_cover=0.7,sky.body_hole=1,sky.body_bend=2
+```
+
 On a window with a save the values act as a hand on the sliders: the game's
 sliders are saved with them. `--no-save` keeps the save as it was.
 `--screenshot` and `--benchmark` take `--set` too: a screenshot with it is

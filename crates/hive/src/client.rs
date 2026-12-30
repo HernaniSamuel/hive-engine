@@ -98,6 +98,7 @@ mod saving;
 mod scene;
 mod screenshot;
 mod served;
+mod sky;
 mod state_text;
 mod stats;
 mod target;

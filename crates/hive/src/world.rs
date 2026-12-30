@@ -136,6 +136,13 @@ impl WorldState {
         self.settings.get(setting)
     }
 
+    /// The value [`setting`](Self::setting) had before the latest tick.
+    // Only the client (feature `client`) reads it outside the tests.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
+    pub(crate) fn setting_before(&self, setting: Setting) -> f32 {
+        self.settings.before(setting)
+    }
+
     /// Puts every setting back to its default. The simulation calls it before
     /// each [`Game::tick`](crate::Game::tick).
     pub(crate) fn reset_settings(&mut self) {

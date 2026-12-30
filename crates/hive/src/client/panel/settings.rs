@@ -1,6 +1,7 @@
 //! The settings' side of the panel: the search field, and under it the groups
 //! of the engine's settings, the game's parameters and the group `save`, each
-//! one a header that folds and each field the widget of its kind.
+//! one a header that folds, open at the start but `sky`, and each field the
+//! widget of its kind.
 //!
 //! A changed value (ADR 0047) has a dot in the gutter at the left of its field
 //! and counts in its group's header; the dot, the header's `reset` and the
@@ -21,6 +22,7 @@ use hive_render::egui::{self, RichText, pos2, vec2};
 
 use super::super::edits::{Compared, Set};
 use super::super::saving::{SaveSettings, SaveStatus};
+use super::super::sky::SkySettings;
 use super::super::tuning::{Key, Reset, ValueState};
 use super::super::values::{BUDGET_MAX_MS, PARAMETERS, Value, budget_label};
 use super::{Action, Copied, PanelData, SAVE_ERROR, SavePanel};
@@ -270,7 +272,8 @@ fn header(
     let filtering = filter.active();
     let response = egui::CollapsingHeader::new(RichText::new(name).strong())
         .id_salt((name, filtering))
-        .default_open(true)
+        // The sky's 21 sliders would push the rest off the screen.
+        .default_open(name != SkySettings::NAME)
         .open(filtering.then_some(true))
         // Indented, the five levels of a quality would not fit the window.
         .show_unindented(ui, |ui| {

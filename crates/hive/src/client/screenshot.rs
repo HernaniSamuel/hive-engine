@@ -38,6 +38,7 @@ use super::modules::GameStatus;
 use super::panel::{PRESENT, RENDER, SIM, SavePanel};
 use super::saving::{SaveSettings, SaveStatus};
 use super::scene::scene_of;
+use super::sky::{CloudDrift, SkySettings};
 use super::textures;
 use super::tuning::Tuning;
 use super::values::Values;
@@ -296,6 +297,10 @@ pub fn screenshot<P: Program>(game: P, spec: &Screenshot) -> Result<Image, Scree
 
 /// [`screenshot`], with the timer of its frames, so that a test can see which
 /// metrics the picture recorded.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear render: a split would hand on most of its locals"
+)]
 fn picture<P: Program>(game: P, spec: &Screenshot) -> Result<(Image, FrameTimer), ScreenshotError> {
     if IS_WEB {
         return Err(ScreenshotError::Unsupported);
@@ -307,6 +312,7 @@ fn picture<P: Program>(game: P, spec: &Screenshot) -> Result<(Image, FrameTimer)
         mut frame_settings,
         mut physics_settings,
         mut audio_settings,
+        mut sky_settings,
         mut save_settings,
         mut tuning,
     } = given(spec, &mut runner)?;
@@ -348,8 +354,7 @@ fn picture<P: Program>(game: P, spec: &Screenshot) -> Result<(Image, FrameTimer)
     // Never started, so no output is opened and no sound decoded: it is here
     // for the panel to show the group and the metrics the window has.
     let mut audio = Audio::new(Vec::new());
-    // What the last tick asked for, as in the window.
-    tuning.follow(runner.world());
+    let clouds = follow_ticks(&mut tuning, &mut sky_settings, &runner);
     for render in 0..renders {
         timer.begin(&mut metrics, Instant::now());
         record_job_threads(&mut metrics, runner.jobs().threads());
@@ -363,6 +368,7 @@ fn picture<P: Program>(game: P, spec: &Screenshot) -> Result<(Image, FrameTimer)
             &mut frame_settings,
             &mut physics_settings,
             &mut audio_settings,
+            &mut sky_settings,
             &mut save_settings,
         ]);
         audio.frame(
@@ -388,6 +394,7 @@ fn picture<P: Program>(game: P, spec: &Screenshot) -> Result<(Image, FrameTimer)
                     &mut frame_settings,
                     &mut physics_settings,
                     &mut audio_settings,
+                    &mut sky_settings,
                 ],
                 &mut save_settings,
                 (spec, &mut timer, &chunk_cache),
@@ -404,7 +411,13 @@ fn picture<P: Program>(game: P, spec: &Screenshot) -> Result<(Image, FrameTimer)
             runner.alpha(),
             &mut boxes,
         );
-        let scene = scene_of(&frame, &mut instances, &chunks, &boxes);
+        let scene = scene_of(
+            &frame,
+            &mut instances,
+            &chunks,
+            &boxes,
+            (&sky_settings, &clouds),
+        );
         let stopwatch = Stopwatch::start();
         render_with_panel(&mut offscreen, &scene, panel.as_mut(), &mut metrics)?;
         metrics.record(RENDER, stopwatch.elapsed());
@@ -416,6 +429,21 @@ fn picture<P: Program>(game: P, spec: &Screenshot) -> Result<(Image, FrameTimer)
     Ok((read_image(&offscreen, spec)?, timer))
 }
 
+/// Takes what the last tick asked for, as the window does, and returns where
+/// the wind of all the ticks, added once, has the clouds. With `alpha` 0 the
+/// sky is that of the tick before the last, as positions are.
+fn follow_ticks<P: Program>(
+    tuning: &mut Tuning,
+    sky: &mut SkySettings,
+    runner: &Runner<P>,
+) -> CloudDrift {
+    tuning.follow(runner.world(), runner.alpha());
+    tuning.settle(&mut [&mut *sky]);
+    let mut clouds = CloudDrift::default();
+    clouds.advance(sky, runner.time());
+    clouds
+}
+
 /// The engine's settings as a screenshot starts with them, and what of them is
 /// held.
 struct Given {
@@ -424,6 +452,7 @@ struct Given {
     frame_settings: FrameSettings,
     physics_settings: PhysicsSettings,
     audio_settings: AudioSettings,
+    sky_settings: SkySettings,
     save_settings: SaveSettings,
     tuning: Tuning,
 }
@@ -439,6 +468,7 @@ fn given<P: Program>(spec: &Screenshot, runner: &mut Runner<P>) -> Result<Given,
             collision_boxes: spec.collision_boxes,
         },
         audio_settings: AudioSettings::default(),
+        sky_settings: SkySettings::default(),
         save_settings: SaveSettings::default(),
         // Nobody holds anything but what the values give.
         tuning: Tuning::default(),
@@ -453,6 +483,7 @@ fn given<P: Program>(spec: &Screenshot, runner: &mut Runner<P>) -> Result<Given,
                 &mut given.frame_settings,
                 &mut given.physics_settings,
                 &mut given.audio_settings,
+                &mut given.sky_settings,
                 // A desktop has no workers to switch, so this does nothing.
                 &mut JobSettings::default(),
                 &mut given.save_settings,
@@ -495,7 +526,7 @@ fn run_panel<P: Program>(
     input: RawInput,
     (runner, metrics): (&mut Runner<P>, &mut Metrics),
     tuning: &Tuning,
-    groups: [&mut dyn Settings; 5],
+    groups: [&mut dyn Settings; 6],
     save: &mut SaveSettings,
     (spec, timer, chunks): (&Screenshot, &mut FrameTimer, &ChunkCache),
 ) {
@@ -1028,7 +1059,7 @@ mod tests {
             }
         };
         assert_eq!(max(&timer), 2);
-        let mut groups: [ChunkSettings; 5] = Default::default();
+        let mut groups: [ChunkSettings; 6] = Default::default();
         run_panel(
             &mut DebugPanel::new(spec.tick_rate),
             raw_input(spec.width, spec.height, 2048, 0.0),
@@ -1731,6 +1762,45 @@ mod tests {
         assert_eq!(hosted, linked);
         // The blocks, not the clear color alone.
         assert!(drawn_pixels(&hosted) > 300);
+    }
+
+    #[test]
+    fn a_screenshot_of_a_game_that_asks_for_a_sky_shows_it_linked_and_hosted() {
+        let picture = Screenshot {
+            width: 96,
+            height: 64,
+            ..spec(8, 30)
+        };
+        let shot = |extra: &[(&str, &str)]| {
+            let options = hosted_options(extra);
+            let linked = shoot(fixture::create(&options), &picture).unwrap();
+            let game = crate::ModuleGame::new(module(), options).unwrap();
+            assert_eq!(shoot(game, &picture).unwrap(), linked, "{extra:?}");
+            linked
+        };
+        let without = shot(&[]);
+        let with = shot(&[("sky", "1")]);
+        // Most of the picture is around the row of blocks.
+        assert!(compare(&without, &with, 8).1 > 96 * 64 / 2);
+    }
+
+    #[test]
+    fn a_screenshot_drifts_the_clouds_with_the_wind_of_its_ticks() {
+        let shot = |wind: &str| {
+            let values = format!(
+                "sky.amount=1,sky.cloud_cover=0.5,sky.cloud_height=100,sky.cloud_size=50,\
+                 sky.wind_x={wind}"
+            );
+            let picture = Screenshot {
+                width: 96,
+                height: 64,
+                values: values.parse().unwrap(),
+                ..spec(8, 30)
+            };
+            shoot(Cubed, &picture).unwrap()
+        };
+        // 100 m/s over 8 ticks is more than half a cell.
+        assert!(compare(&shot("0"), &shot("100"), 8).1 > 100);
     }
 
     #[test]

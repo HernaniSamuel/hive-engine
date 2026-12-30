@@ -327,7 +327,7 @@ records it asks for nothing. The scene `sky` is the terrain from (0, 140, 200), 
     some noise past the threshold.
 
 ## 4. feat(hive): let games ask for the sky
-- Status: todo
+- Status: done
 - Changes: `hive-api` (`setting.rs`), `hive` (`settings.rs`, `world.rs`, `client/sky.rs`,
   `client/tuning.rs`, `client/scene.rs`, `client/app.rs`, `client/screenshot.rs`,
   `client/panel/settings.rs`), ARCHITECTURE.md (contract 6, the settings a game asked for, the panel's
@@ -339,6 +339,46 @@ records it asks for nothing. The scene `sky` is the terrain from (0, 140, 200), 
   frame or in ten, a drift stands while no tick runs and does not jump when the size changes; the list of
   every value's name; a screenshot, after two ticks or more, of a game that asks for a sky differs from
   one that does not, linked and hosted alike.
+- Decisions:
+  - `tuning::place` stays the one list of where each setting is drawn: a setting
+    of the sky is one whose group is `sky`. It is what glides, and what
+    `SkySettings` visits, so there is no second list of the 21.
+  - `SkySettings` keeps one value per `Setting`, indexed like `SettingRequests`,
+    the slots of the other groups unused, so that neither the struct nor the
+    conversion maps between two numberings.
+  - `SettingRequests::reset` keeps what it took away as `before`; the world
+    gives it as `setting_before`, within the crate.
+  - `Tuning::follow` glides as `from + (to - from) * alpha`, and an angle by
+    `(to - from + 180) mod 360 - 180` wrapped into -180..=180, so that a value
+    that stays is exactly the game's and no slider seems changed.
+  - `Runner::time` (in the crate, feature `client`) is `(tick + alpha) / rate`,
+    with `Simulation::rate` behind it.
+  - `CloudDrift` counts its time from 0, not from its first call, so that the
+    screenshot's one call has the wind of all its ticks; a time that did not
+    grow moves nothing. It lives in `client/sky.rs`.
+  - `App::settle` advances the drift, being what runs once a frame after the
+    values are in force.
+  - `scene_of` takes "the two" as one pair, `(&SkySettings, &CloudDrift)`, and
+    asks them for the sky and the light.
+  - `light` returns `SceneLight::default()` itself at amount 0, not a blend that
+    rounding could move.
+  - The group `sky` is after `audio` in every list, so before `jobs` on the web
+    and before `parameters`.
+  - Lints: `App::draw` was split out of `redraw`; `screenshot::picture` expects
+    `too_many_lines`; `Setting::default_value` expects `match_same_arms`, since
+    equal numbers of different settings are not one value; the settings of
+    range 0..=1 share one arm.
+  - `CloudBrightness` is a grey: linear from sRGB as a channel of a color is.
+  - The fixture of hosting has an option `sky`, which asks for `SkyAmount` 1,
+    for the screenshot test of a hosted game.
+  - Tests added to the plan's: the panel starts with `sky` folded and, unfolded,
+    holds nothing while the values glide; a screenshot with a wind has its
+    clouds moved; the conversion to the renderer's units, and the body's
+    direction for headings and elevations.
+  - From the review: a test of the app's frames, apart from the panel's, has a
+    game asking for a wind and for clouds higher on each tick, so that
+    `App::settle` failing to glide by the runner's `alpha` or to advance the
+    drift fails it. It reads both from the `SceneSky` the app would draw.
 
 ## 5. feat(sandbox): a blue sky with a black hole
 - Status: todo

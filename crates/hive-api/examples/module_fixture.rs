@@ -18,6 +18,7 @@
 //! | `refuse` | `init` or `restore`: an error of the game's, not a fault |
 //! | `bad_ids` | any: each tick also gives the engine ids it did not declare |
 //! | `fill` | any: each tick also gives an order of the last block around the block it writes, and two the engine refuses, counted with the ids refused |
+//! | `sky` | any: each tick also asks for the sky alone, with no clear color left |
 //! | `echo` | a number: the ticks `0`, `2`, `4`, ... ask for it as the echo level, and for what they read back of that level as the shortest echo |
 //!
 //! The calls of a tick go round writing a block, reading it back, a ray, a box,
@@ -289,6 +290,9 @@ impl Game for Fixture {
         {
             let heard = world.setting(Setting::EchoLevel);
             let _ = world.set_setting(Setting::EchoShortest, heard);
+        }
+        if self.options.get("sky").is_some() {
+            let _ = world.set_setting(Setting::SkyAmount, 1.0);
         }
         if self.jump.is_some_and(|jump| input.down(jump)) {
             self.jumps += 1;
