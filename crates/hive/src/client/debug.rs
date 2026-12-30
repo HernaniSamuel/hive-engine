@@ -27,8 +27,8 @@ use super::edits::{self, Edits, Sets};
 use super::map::ChunkMap;
 use super::modules::GameStatus;
 use super::panel::{
-    self, Action, FRAME, FRAME_WORK, JOBS_MESSAGES, JOBS_THREADS, PanelData, PanelState,
-    ReloadFailure, SIM_TICKS, SavePanel, UI, WORLDGEN, WORLDGEN_CHUNKS,
+    self, Action, Copied, Drawn, FRAME, FRAME_WORK, JOBS_MESSAGES, JOBS_THREADS, PanelData,
+    PanelState, ReloadFailure, SIM_TICKS, SavePanel, UI, WORLDGEN, WORLDGEN_CHUNKS,
 };
 use super::readings::Readings;
 use super::tuning::{Tuning, ValueState};
@@ -44,6 +44,9 @@ pub(super) const TOGGLE_KEY: KeyCode = KeyCode::Backquote;
 /// change 4 times a second. A touch or a shorter `repaint_delay` of egui's
 /// adds runs: this is no upper bound on them.
 pub(super) const REDRAW: Duration = Duration::from_millis(100);
+
+/// How long the button `copy state` says how a copy went (the M18c plan).
+const COPIED_FOR: Duration = Duration::from_secs(2);
 
 /// Whether `code` is the key that shows and hides the panel.
 pub(super) fn is_toggle_key(code: KeyCode) -> bool {
@@ -273,6 +276,8 @@ pub(super) struct DebugPanel {
     states_after: Vec<ValueState>,
     /// The two sets of values, with the steps of undo and redo of each.
     sets: Sets,
+    /// When the button `copy state` began to say how a copy went.
+    copied_at: Option<Instant>,
 }
 
 impl DebugPanel {
@@ -293,6 +298,7 @@ impl DebugPanel {
             states: Vec::new(),
             states_after: Vec::new(),
             sets: Sets::default(),
+            copied_at: None,
         }
     }
 
@@ -325,6 +331,29 @@ impl DebugPanel {
     /// The sets of values, which whoever carries out an [`Action`] changes.
     pub(super) fn sets(&mut self) -> &mut Sets {
         &mut self.sets
+    }
+
+    /// The simulation's rate, which the panel shows.
+    pub(super) fn tick_rate(&self) -> TickRate {
+        self.tick_rate
+    }
+
+    /// What the last run showed ([`PanelState::shown`]).
+    pub(super) fn shown(&self) -> Option<Drawn<'_>> {
+        self.state.shown()
+    }
+
+    /// The sets of values, to read.
+    pub(super) fn compared_sets(&self) -> &Sets {
+        &self.sets
+    }
+
+    /// Has the button `copy state` say how the copy made at `now` went, for
+    /// `COPIED_FOR`.
+    pub(super) fn copied(&mut self, how: Copied, now: Instant) {
+        self.state.copied = Some(how);
+        self.copied_at = Some(now);
+        self.touch();
     }
 
     /// Whether the panel should [`run`](Self::run) at `now`, instead of
@@ -399,6 +428,14 @@ impl DebugPanel {
         shown: Shown<'_, '_>,
     ) -> (egui::PlatformOutput, Option<Action>) {
         let stopwatch = Stopwatch::start();
+        // The panel reads no clock: what it says of a copy ends here.
+        if self
+            .copied_at
+            .is_some_and(|at| now.saturating_duration_since(at) >= COPIED_FOR)
+        {
+            self.state.copied = None;
+            self.copied_at = None;
+        }
         let (mut output, action) = self.show(input, runner, settings, shown);
 
         let primitives = self

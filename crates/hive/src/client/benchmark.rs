@@ -657,6 +657,7 @@ pub(super) fn config(benchmark: &Benchmark) -> Config {
         hot_reload: false,
         save: None,
         values: benchmark.values.clone(),
+        start: String::new(),
     }
 }
 

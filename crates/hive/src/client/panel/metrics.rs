@@ -12,15 +12,14 @@ use hive_diagnostics::{Metric, Quality, Settings, SettingsVisitor, Slider};
 use hive_render::egui::{self, Pos2, Response, RichText, Sense};
 
 use super::super::edits::{Set, SetNumbers};
-use super::super::readings::{self, Kind, Numbers, Readings, Row};
+use super::super::readings::{self, Kind, Numbers, Readings, Row, value_text};
 use super::{FRAME, OVER_BUDGET, Snapshot, View, graph, scrolled};
 use crate::TickRate;
 
 /// What stands before the name of a metric that is a part of a group.
 const PART_INDENT: &str = "  ";
 
-/// What stands in place of a number that was never read.
-pub(super) const NO_NUMBER: &str = "-";
+pub(super) use super::super::readings::NO_NUMBER;
 
 /// What the metrics' side remembers: the metric of the large graph and what is
 /// frozen.
@@ -190,14 +189,6 @@ fn picked_line(readings: &Readings, frozen: bool, picked: Option<u64>) -> String
     format!("{before} frames before the last: frame {frame} ms")
 }
 
-/// One value of a history, as the columns write it.
-fn value_text(kind: Kind, value: f32) -> String {
-    match kind {
-        Kind::Timing => format!("{value:.3}"),
-        Kind::Gauge => format!("{value:.0}"),
-    }
-}
-
 /// The value the top of the large graph of `row` stands for, with its unit and
 /// no trailing zeros.
 fn top_text(row: &Row, budget: Option<Duration>) -> String {
@@ -319,17 +310,17 @@ fn metric_row(
         }
     } else {
         let (first, second, over) = match row.shown {
-            Some(Numbers::Timing { mean, max }) => {
-                let over = budget.is_some_and(|budget| mean > budget);
-                (millis(mean), millis(max), over)
+            Some(numbers) => {
+                let over = matches!(numbers, Numbers::Timing { mean, .. }
+                    if budget.is_some_and(|budget| mean > budget));
+                (numbers.first(), numbers.max(), over)
             }
-            Some(Numbers::Gauge { last, max }) => (last.to_string(), max.to_string(), false),
             None => (NO_NUMBER.to_owned(), NO_NUMBER.to_owned(), false),
         };
         let second = match other {
             Some(numbers) => numbers
                 .get(row.metric, row.kind)
-                .map_or_else(|| NO_NUMBER.to_owned(), first_column),
+                .map_or_else(|| NO_NUMBER.to_owned(), Numbers::first),
             None => second,
         };
         (first, second, over, row.idle)
@@ -364,23 +355,9 @@ fn metric_row(
     )
 }
 
-/// The number of the first column: a timing's mean, a gauge's last value.
-fn first_column(numbers: Numbers) -> String {
-    match numbers {
-        Numbers::Timing { mean, .. } => millis(mean),
-        Numbers::Gauge { last, .. } => last.to_string(),
-    }
-}
-
 /// `text` right-aligned in a number column.
 fn number(text: &str) -> String {
     format!("{text:>NUMBER_WIDTH$}")
-}
-
-/// A time in milliseconds with three decimals (microseconds), without the
-/// unit, which the table's head says once.
-fn millis(time: Duration) -> String {
-    format!("{:.3}", time.as_secs_f64() * 1000.0)
 }
 
 /// The budgets that the settings declare, by metric.

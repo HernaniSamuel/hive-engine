@@ -715,12 +715,14 @@ fn take_screenshot(
     Ok(path)
 }
 
-/// The window of the sandbox at `tick_rate`, over `save` if there is one.
-pub(crate) fn window(tick_rate: TickRate, save: Option<SaveName>) -> Config {
+/// The window of the sandbox at `tick_rate` on `world`, over `save` if there
+/// is one.
+pub(crate) fn window(tick_rate: TickRate, world: WorldKind, save: Option<SaveName>) -> Config {
     Config {
         title: "HIVE sandbox".to_owned(),
         tick_rate,
         save,
+        start: format!("--world {}", world.name()),
         ..Config::default()
     }
 }
@@ -759,7 +761,7 @@ fn record(path: &Path) -> Result<(), Box<dyn Error>> {
     let game =
         create(&options(WorldKind::Terrain, Opening::View)).recording_into(recording.clone());
     // A recording is not play: it opens no save.
-    let ran = hive::run(game, window(TickRate::DEFAULT, None));
+    let ran = hive::run(game, window(TickRate::DEFAULT, WorldKind::Terrain, None));
     // Written even if the window failed: the flight is the user's work.
     let message = match write_recording(&recording, TickRate::DEFAULT, path)? {
         Some(poses) => format!("{}: {poses} ticks recorded", path.display()),
@@ -780,7 +782,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         Command::Run(tick_rate, world, save) => {
             let config = Config {
                 values,
-                ..window(tick_rate, save)
+                ..window(tick_rate, world, save)
             };
             let options = viewed(options(world, Opening::Window), view.as_deref());
             play(&options, config)?;
@@ -933,11 +935,13 @@ pub(crate) mod tests {
         ] {
             assert!(parse_command(args(line)).is_err(), "{line:?}");
         }
-        assert_eq!(window(TickRate::DEFAULT, None).save, None);
-        assert_eq!(
-            window(TickRate::DEFAULT, Some(save("terrain"))).save,
-            Some(save("terrain"))
-        );
+        let opened = |save| window(TickRate::DEFAULT, WorldKind::Terrain, save);
+        assert_eq!(opened(None).save, None);
+        assert_eq!(opened(Some(save("terrain"))).save, Some(save("terrain")));
+        // What the copied text says was opened.
+        assert_eq!(opened(None).start, "--world terrain");
+        let rooms = window(TickRate::DEFAULT, WorldKind::Rooms, None);
+        assert_eq!(rooms.start, "--world rooms");
     }
 
     fn shot(scene: Scene) -> Command {

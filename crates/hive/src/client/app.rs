@@ -34,6 +34,7 @@ use hive_assets::{SoundClip, TextureArray};
 use hive_audio::AudioSettings;
 use hive_diagnostics::{Metrics, Settings, Stopwatch};
 use hive_platform::IS_WEB;
+use hive_platform::clipboard::Clipboard;
 use hive_platform::time::Instant;
 use hive_platform::watch::{FileWatcher, read_bytes, read_to_string};
 use hive_platform::window::winit::application::ApplicationHandler;
@@ -68,9 +69,12 @@ use super::edits;
 use super::history::FrameSettings;
 use super::jobs::JobSettings;
 use super::modules::Hosting;
-use super::panel::{Action, JOBS, PRESENT, RENDER, ReloadFailures, SAVE, SIM, SavePanel};
+use super::panel::{
+    Action, Copied, Drawn, JOBS, PRESENT, RENDER, ReloadFailures, SAVE, SIM, SavePanel,
+};
 use super::saving::{SaveSettings, Saving};
 use super::scene::scene_of;
+use super::state_text;
 use super::stats::FrameStats;
 use super::textures;
 use super::tuning::{Tuning, ValueState};
@@ -335,6 +339,13 @@ pub(super) struct App<P: Program> {
     benchmark: Option<Rc<RefCell<BenchmarkRun>>>,
     /// The game's save; `None` when it names none.
     saving: Option<Saving>,
+    /// What the launcher says it opened ([`Config::start`](super::Config::start)),
+    /// for the copied text.
+    start: String,
+    /// The system's clipboard, and the text it was last given until it says how
+    /// that went: a failure sends it to the log.
+    clipboard: Clipboard,
+    copying: Option<String>,
     /// The modules of a hosted game; `None` for a linked one.
     hosting: Option<Hosting<P>>,
 }
@@ -395,6 +406,9 @@ impl<P: Program> App<P> {
             texture_errors: ReloadFailures::default(),
             benchmark: None,
             saving: None,
+            start: String::new(),
+            clipboard: Clipboard::default(),
+            copying: None,
             hosting: None,
         }
     }
@@ -414,6 +428,11 @@ impl<P: Program> App<P> {
         self.panel.set_visible(run.borrow().panel());
         self.audio.disable();
         self.benchmark = Some(run);
+    }
+
+    /// Takes what the launcher says it opened, before the loop starts.
+    pub(super) fn opened_as(&mut self, start: String) {
+        self.start = start;
     }
 
     /// Makes the loop write `saving`, before the loop starts.
@@ -494,8 +513,62 @@ impl<P: Program> App<P> {
                 }
             }
             Action::Drop => self.panel.sets().drop_other(),
+            Action::Copy => {
+                let text = self.state_text();
+                self.clipboard.copy(text.clone());
+                self.copying = Some(text);
+            }
         }
         self.panel.touch();
+    }
+
+    /// The state of the panel as text ([`state_text`](super::state_text)).
+    fn state_text(&mut self) -> String {
+        let states = self.states_of_every_group();
+        let values = edits::named(&states, self.runner.simulation().params());
+        // The panel has run by the time its button is pressed.
+        let drawn = self.panel.shown().unwrap_or(Drawn {
+            readings: self.timer.readings(),
+            tick: self.runner.tick(),
+            picked: None,
+        });
+        state_text::text(&state_text::Report {
+            debug: cfg!(debug_assertions),
+            web: IS_WEB,
+            size: (self.size.width, self.size.height),
+            scale: self.panel.context().pixels_per_point(),
+            start: &self.start,
+            tick: drawn.tick,
+            tick_rate: self.panel.tick_rate(),
+            camera: self.frame.camera,
+            values: &values,
+            other: self.panel.compared_sets().parked(),
+            readings: drawn.readings,
+            picked: drawn.picked,
+        })
+    }
+
+    /// Asks the clipboard how the last copy went, and follows the answer if it
+    /// has come.
+    fn poll_clipboard(&mut self, now: Instant) {
+        if let Some(answer) = self.clipboard.poll() {
+            self.copy_answered(answer, now);
+        }
+    }
+
+    /// Has the panel say how a copy went; a failed one's text goes to the log.
+    fn copy_answered(&mut self, answer: Result<(), String>, now: Instant) {
+        let Some(text) = self.copying.take() else {
+            return;
+        };
+        let how = match answer {
+            Ok(()) => Copied::Clipboard,
+            Err(reason) => {
+                log::warn!("cannot copy to the clipboard: {reason}\n{text}");
+                Copied::Log
+            }
+        };
+        self.panel.copied(how, now);
     }
 
     /// The state of every value, of the structs the panel does not show too.
@@ -753,6 +826,8 @@ impl<P: Program> App<P> {
         };
         self.last_frame = now;
         self.begin_frame(now);
+        // Before the panel, which says how the copy went.
+        self.poll_clipboard(now);
         // Before the frame is drawn, so a saved file shows in this one. The
         // cost (reading it, then building the pipeline or decoding and
         // uploading the textures) lands in this frame's time, which can
@@ -1567,8 +1642,12 @@ mod tests {
     const ASKED: f32 = 0.25;
 
     /// Runs the app's panel on `events` on a screen tall enough for every
-    /// group, carries out what was pressed and returns where the texts are.
-    fn press_panel(app: &mut App<Asking>, events: Vec<egui::Event>) -> Vec<(String, egui::Pos2)> {
+    /// group and returns where the texts are and what was pressed, which is
+    /// not carried out.
+    fn run_panel_events(
+        app: &mut App<Asking>,
+        events: Vec<egui::Event>,
+    ) -> (Vec<(String, egui::Pos2)>, Option<Action>) {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -1581,17 +1660,24 @@ mod tests {
             panel.show(input, runner, settings, shown)
         });
         output.textures_delta.clear();
-        if let Some(action) = action {
-            app.act(action, Instant::now());
-        }
-        output
+        let texts = output
             .shapes
             .iter()
             .filter_map(|clipped| match &clipped.shape {
                 egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos)),
                 _ => None,
             })
-            .collect()
+            .collect();
+        (texts, action)
+    }
+
+    /// [`run_panel_events`], with what was pressed carried out.
+    fn press_panel(app: &mut App<Asking>, events: Vec<egui::Event>) -> Vec<(String, egui::Pos2)> {
+        let (texts, action) = run_panel_events(app, events);
+        if let Some(action) = action {
+            app.act(action, Instant::now());
+        }
+        texts
     }
 
     #[test]
@@ -1948,6 +2034,170 @@ mod tests {
             .collect();
         // Frozen: the mean of the first frame. A's: of both.
         assert_eq!(numbers, ["1.000", "2.000"]);
+    }
+
+    /// The line of `text` that starts with `head`, without it.
+    fn line_after<'a>(text: &'a str, head: &str) -> &'a str {
+        text.lines()
+            .find_map(|line| line.strip_prefix(head))
+            .unwrap_or_else(|| panic!("no line {head:?} in {text}"))
+    }
+
+    /// The M18c plan's "Done when": the `values` line, given to `--set`, gives
+    /// the same `values` line.
+    #[test]
+    fn the_values_line_given_to_set_gives_the_same_line() {
+        let mut app = asking();
+        drag(&mut app, "test:speed", BACK);
+        drag(&mut app, "echo level", BACK);
+        click_on(&mut app, "textures");
+        // What the panel does not list on desktop or without a save, a value
+        // a game asks for held at what it asks for, and a budget.
+        app.set_values(
+            &"jobs.web_workers=off,save.interval=9,audio.echo_shortest=1,\
+              frame.frame_budget=8.25,audio.volume=25%"
+                .parse()
+                .unwrap(),
+        )
+        .unwrap();
+        app.settle();
+        let text = app.state_text();
+        let line = line_after(&text, "values: ");
+        assert!(!text.contains("values B: "), "{text}");
+        for name in [
+            "test:speed=",
+            "audio.echo_level=",
+            "render.textures=off",
+            "render.chunk_borders=",
+            "jobs.web_workers=off",
+            "save.interval=9",
+            "frame.frame_budget=8.25",
+        ] {
+            assert!(line.contains(name), "{name}: {line}");
+        }
+
+        let mut again = app_of(Asking);
+        again.set_values(&line.parse().unwrap()).unwrap();
+        again.runner.step();
+        again.settle();
+        press_panel(&mut again, vec![]);
+        assert_eq!(line_after(&again.state_text(), "values: "), line);
+    }
+
+    #[test]
+    fn the_text_has_both_sets_and_the_live_values_of_a_frozen_panel() {
+        let mut app = asking();
+        app.opened_as("--world test".to_owned());
+        let take = |app: &mut App<Asking>, ms| {
+            app.metrics.record(SIM, Duration::from_millis(ms));
+            app.timer.end(&mut app.metrics, 1, false);
+        };
+        take(&mut app, 1);
+        press_panel(&mut app, vec![]);
+        press_setting(&mut app, "B");
+        click_on(&mut app, "textures");
+        click_on(&mut app, "freeze");
+        take(&mut app, 3);
+        app.timer.refresh_readings(&app.metrics);
+        app.runner.step();
+
+        let text = app.state_text();
+        assert_eq!(line_after(&text, "start: "), "--world test");
+        assert_eq!(line_after(&text, "tick: "), "1 at 30 Hz", "as frozen");
+        assert!(line_after(&text, "values: ").contains("render.textures=off"));
+        assert!(!line_after(&text, "values A: ").contains("render.textures"));
+        assert_eq!(line_after(&text, "metrics (ms; "), "mean or last, max, A):");
+        // The live numbers would be 2 and 3; A kept those of its one frame.
+        assert_eq!(line_after(&text, "sim "), "1.000 1.000 1.000");
+    }
+
+    #[test]
+    fn the_text_of_a_picked_frame_gives_its_numbers() {
+        let mut app = asking();
+        for ms in [2, 7, 3] {
+            app.metrics.record(SIM, Duration::from_millis(ms));
+            app.metrics
+                .record(super::super::panel::FRAME, Duration::from_millis(ms));
+            app.timer.end(&mut app.metrics, 1, false);
+        }
+        app.timer.refresh_readings(&app.metrics);
+        press_panel(&mut app, vec![]);
+        // The largest of the worst frames, over the rows.
+        let worst = press_panel(&mut app, vec![])
+            .into_iter()
+            .filter(|(text, at)| text.trim() == "7.000" && at.x < 330.0)
+            .min_by(|(_, a), (_, b)| a.y.total_cmp(&b.y))
+            .expect("the worst value")
+            .1;
+        click(&mut app, worst + egui::vec2(3.0, 4.0));
+
+        let text = app.state_text();
+        // `frame` arrives a frame late, so its 7 is of the first one.
+        assert_eq!(
+            line_after(&text, "metrics (ms; "),
+            "the picked frame, 2 before the last):"
+        );
+        assert_eq!(line_after(&text, "sim "), "2.000");
+        assert_eq!(line_after(&text, "frame "), "7.000");
+    }
+
+    /// The `copy state` button as `DebugPanel::run` draws it at `now`, under
+    /// whichever of its texts.
+    fn copy_button(app: &mut App<Asking>, now: Instant) -> String {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 2400.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        app.lend_to_panel(|panel, runner, metrics, settings, shown| {
+            let _ = panel.run(now, input, runner, metrics, settings, shown);
+        });
+        // Drawn again without a clock, so with what the run left.
+        let (texts, _) = run_panel_events(app, vec![]);
+        ["copy state", "copied", "in the log"]
+            .into_iter()
+            .find(|wanted| texts.iter().any(|(text, _)| text == wanted))
+            .expect("the button")
+            .to_owned()
+    }
+
+    #[test]
+    fn copy_state_says_how_a_copy_went_for_two_seconds() {
+        let mut app = asking();
+        let now = Instant::now();
+        assert_eq!(copy_button(&mut app, now), "copy state");
+        for (answer, said) in [
+            (Ok(()), "copied"),
+            (Err("refused".to_owned()), "in the log"),
+        ] {
+            // As the press leaves it, without the user's clipboard.
+            app.copying = Some("the text".to_owned());
+            app.copy_answered(answer, now);
+            assert!(app.copying.is_none());
+            let soon = now + Duration::from_millis(1999);
+            assert_eq!(copy_button(&mut app, soon), said);
+            let late = now + Duration::from_secs(2);
+            assert_eq!(copy_button(&mut app, late), "copy state");
+        }
+    }
+
+    /// A press on it asks for a copy. The action is not carried out: a test
+    /// must not write to the user's clipboard.
+    #[test]
+    fn a_press_on_copy_state_asks_for_a_copy() {
+        let mut app = asking();
+        let at = at(&mut app, "copy state");
+        run_panel_events(&mut app, vec![egui::Event::PointerMoved(at)]);
+        let press = [true, false].map(|pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let (_, action) = run_panel_events(&mut app, press.to_vec());
+        assert_eq!(action, Some(Action::Copy));
     }
 
     #[test]

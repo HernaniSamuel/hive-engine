@@ -494,9 +494,57 @@ Dependencies:
     checked: Firefox, Linux, macOS, and the owner's desktop session.
 
 ## 9. feat(hive): copy the state of the panel as text
-- Status: todo
+- Status: done
 - Changes: `state_text.rs`, `app.rs`, `client.rs` (`Config::start`), `panel/settings.rs`, the
   sandbox's launchers, README, CLAUDE.md; ARCHITECTURE.md.
 - Tests: the text of a fixed state, whole, live, frozen, picked and with two sets; "Done when"'s
   round trip; the view read from a camera and given to the sandbox gives that camera, within the
   tolerance of step 3. The commit body has the numbers of "Done when" for `ui`.
+- Decisions:
+  - `ui`, the median of three runs of each taken in turns with 78b6406 (built in
+    a worktree), RTX 3060, `--benchmark --panel` of a release build and
+    `web-benchmark.mjs benchmark panel` of a release page (Chromium, headless).
+    Over the frames that ran the panel (the report's mean times its frames, over
+    the count in "longest, and in how many frames"): desktop 1.685 ms before and
+    1.762 ms after (+4.6 %), web 2.115 and 2.250 ms (+6.4 %). Over all frames:
+    desktop 0.0086 and 0.0090 ms (limit 0.10), web 0.206 and 0.219 ms (limit
+    0.51).
+  - `state_text.rs` is a function of plain data (`Report`); `App::state_text`
+    fills it, and only `App::act` gives the text to the clipboard, so that the
+    tests read the text without writing to the user's. No test carries out
+    `Action::Copy`.
+  - The values are read from all seven structs (`Tuning::read_structs`), as a
+    set's are, so one the panel does not list (`jobs.web_workers` on desktop,
+    `save.interval` without a save) is in the line. They go in the order of that
+    read: the structs, `save` among them, then the parameters. The values are
+    live even while the panel is frozen, since the settings never freeze; the
+    tick and the metrics are those the panel shows.
+  - The line of the other set leaves out a parameter the game no longer
+    declares, which `--set` would refuse. A drawing the other set holds that its
+    world has stopped offering stays in its line.
+  - With a picked frame a metric's line has its one number (`-` for what the
+    frame did not record, or for the GPU's), with no `max`, no `idle` and no
+    column of the other set, and the heading is `metrics (ms; the picked frame,
+    N before the last):`. The set's `values` line is still written. The plan
+    said the same columns always; the owner chose this.
+  - The camera's roll is left out of `view`, and a `-0` angle is written `0`.
+  - The numbers' texts (`Numbers::first` and `max`, `millis`, `value_text`,
+    `NO_NUMBER`) moved from `panel/metrics.rs` to `readings.rs`, so that the
+    panel and the text write them alike.
+  - What the button says is in `PanelState`, and `DebugPanel::run` ends it after
+    2 s by the `now` it is given, as the panel reads no clock. The button is the
+    last of its row, so its changing width moves nothing. The clipboard is
+    polled at the start of each frame.
+  - A refused copy logs a warning with the reason and the whole text.
+  - `Config::start` reaches the app by `App::opened_as`. The sandbox's `window`
+    takes the world to write it, so `--record`'s window has it too; a benchmark's
+    is empty.
+  - The view's round trip is tested in `hive`, which cannot link the game: the
+    test rebuilds the camera from the numbers of `view` as `sandbox-game`'s
+    `orientation` does, over yaws of both signs and pitches to 89 degrees. That
+    the sandbox takes such numbers to that camera is step 3's test.
+  - CLAUDE.md gained one sentence under "Screenshots": the copied `values` and
+    `view` lines go behind `--set` and `--view`.
+  - Not checked by hand: a press of the button with a real clipboard, since the
+    owner's holds an image. Step 8 checked the clipboard itself; the press, the
+    text and the label are tested apart.

@@ -175,6 +175,17 @@ pub(super) enum Action {
     Switch,
     /// Forget the set of values not in force.
     Drop,
+    /// Copy the state of the panel as text.
+    Copy,
+}
+
+/// How the last `copy state` went, which its button says for a while.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Copied {
+    /// The clipboard has the text.
+    Clipboard,
+    /// The clipboard refused it; the log has it.
+    Log,
 }
 
 /// Everything the panel shows and may change.
@@ -295,10 +306,34 @@ pub(super) struct PanelState {
     search: String,
     /// Whether only the changed values are listed.
     changed_only: bool,
+    /// What `copy state` says it did, until [`DebugPanel`](super::debug::DebugPanel)
+    /// takes it away.
+    pub(super) copied: Option<Copied>,
     /// The chosen metric and what is frozen.
     metrics: metrics::State,
     /// What the last run showed of the metrics and the map, or what was frozen.
     drawn: Option<Snapshot>,
+}
+
+/// What a run showed of the metrics, live or frozen.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Drawn<'a> {
+    pub(super) readings: &'a Readings,
+    pub(super) tick: Tick,
+    /// The number of the picked frame.
+    pub(super) picked: Option<u64>,
+}
+
+impl PanelState {
+    /// What the last run showed; `None` before the first one.
+    pub(super) fn shown(&self) -> Option<Drawn<'_>> {
+        let drawn = self.drawn.as_ref()?;
+        Some(Drawn {
+            readings: &drawn.readings,
+            tick: drawn.tick,
+            picked: self.metrics.picked.filter(|_| self.metrics.frozen),
+        })
+    }
 }
 
 /// What the metrics' side and the map show: the live data or a [`Snapshot`].
@@ -411,9 +446,11 @@ pub(super) fn show(
         tab,
         search,
         changed_only,
+        copied,
         metrics,
         drawn,
     } = state;
+    let copied = *copied;
     let live = View {
         readings: data.readings,
         tick: data.tick,
@@ -431,7 +468,7 @@ pub(super) fn show(
             tabs(ui, tab);
         }
         if narrow && *tab == Tab::Settings {
-            settings_side(ui, data, search, changed_only, &mut action);
+            settings_side(ui, data, search, (changed_only, copied), &mut action);
         } else {
             let other = data.compared.other_column();
             let rate = data.tick_rate;
@@ -446,7 +483,7 @@ pub(super) fn show(
             SETTINGS_WIDTH,
         );
         window(ctx, right, |ui| {
-            settings_side(ui, data, search, changed_only, &mut action);
+            settings_side(ui, data, search, (changed_only, copied), &mut action);
         });
     }
     if let Some(map) = view.map {
@@ -466,7 +503,7 @@ fn settings_side(
     ui: &mut egui::Ui,
     data: &mut PanelData<'_, '_, '_>,
     search: &mut String,
-    changed_only: &mut bool,
+    (changed_only, copied): (&mut bool, Option<Copied>),
     action: &mut Option<Action>,
 ) {
     settings::search_field(ui, search);
@@ -476,7 +513,7 @@ fn settings_side(
         data.states,
         history,
         data.compared,
-        changed_only,
+        (changed_only, copied),
         action,
     );
     scrolled(ui, "groups", |ui| {

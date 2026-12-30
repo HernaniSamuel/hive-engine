@@ -1109,6 +1109,16 @@ an idle row, whose numbers are older than the window, keeps none. While there is
 another set, the second column is its numbers under its name instead of `max`,
 `-` where it has none; a picked frame leaves it empty.
 
+The panel's `copy state` copies what it shows as text (`client/state_text.rs`, a
+function of plain data): the build, its size and scale, `Config::start` (what
+the launcher says it opened), the tick, the frame's camera as
+`x,y,z,yaw,pitch`, the changed values of the set in force and of the other one
+(with `render.chunk_borders` changed or not, so that no line is empty, ADR 0047),
+as `--set` reads them, and a line per metric ever read, with the frozen or picked
+numbers the panel shows. The app gives the text to `hive-platform`'s
+`Clipboard`; the button then says for two seconds `copied`, or `in the log`,
+where the text of a refused copy goes.
+
 Each row has a small graph of the metric's last 240 frames (`HISTORY`), 60 bars
 of a point each, the largest of 4 frames grouped by the frame's number; a click
 on the row makes it the large one, of 240 bars, with the mean of the last second

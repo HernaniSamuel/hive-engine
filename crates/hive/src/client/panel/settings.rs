@@ -23,7 +23,7 @@ use super::super::edits::{Compared, Set};
 use super::super::saving::{SaveSettings, SaveStatus};
 use super::super::tuning::{Key, Reset, ValueState};
 use super::super::values::{BUDGET_MAX_MS, PARAMETERS, Value, budget_label};
-use super::{Action, PanelData, SAVE_ERROR, SavePanel};
+use super::{Action, Copied, PanelData, SAVE_ERROR, SavePanel};
 use crate::ParamDef;
 
 /// The button in a group's header that puts its values back.
@@ -40,6 +40,15 @@ pub(super) const DROP: &str = "drop";
 
 /// The button over the groups that puts every value back.
 pub(super) const RESET_ALL: &str = "reset all";
+
+/// The button that copies the state of the panel as text.
+pub(super) const COPY_STATE: &str = "copy state";
+
+/// What that button says for a while after the clipboard took the text.
+pub(super) const COPIED: &str = "copied";
+
+/// What it says for a while after the clipboard refused it.
+pub(super) const IN_THE_LOG: &str = "in the log";
 
 /// The button that lists only the changed values.
 pub(super) const CHANGED: &str = "changed";
@@ -113,16 +122,18 @@ pub(super) fn search_field(ui: &mut egui::Ui, search: &mut String) {
 }
 
 /// Draws the two rows of buttons over the groups: `undo`, `redo`, the sets
-/// `A` and `B`, the one in force selected, and `drop`; and `changed`, which lists only the changed values, and `reset all`. All are
-/// always there, grey when they have nothing to do, so that nothing under them
-/// moves. `history` says whether there is a change to undo and one to redo,
-/// and `compared` which set is in force and whether there is another.
+/// `A` and `B`, the one in force selected, and `drop`; and `changed`, which
+/// lists only the changed values, `reset all` and `copy state`. All are always
+/// there, grey when they have nothing to do, so that nothing under them moves.
+/// `history` says whether there is a change to undo and one to redo,
+/// `compared` which set is in force and whether there is another, and `copied`
+/// what `copy state` says it did.
 pub(super) fn buttons(
     ui: &mut egui::Ui,
     states: &[ValueState],
     (undo, redo): (bool, bool),
     compared: Compared<'_>,
-    changed_only: &mut bool,
+    (changed_only, copied): (&mut bool, Option<Copied>),
     action: &mut Option<Action>,
 ) {
     let any = states.iter().any(|value| value.state.is_some());
@@ -151,6 +162,15 @@ pub(super) fn buttons(
         });
         if ui.add_enabled(any, egui::Button::new(RESET_ALL)).clicked() {
             *action = Some(Action::Reset(Reset::All));
+        }
+        // Last, so that the change of its text moves nothing.
+        let copy = match copied {
+            None => COPY_STATE,
+            Some(Copied::Clipboard) => COPIED,
+            Some(Copied::Log) => IN_THE_LOG,
+        };
+        if ui.button(copy).clicked() {
+            *action = Some(Action::Copy);
         }
     });
 }

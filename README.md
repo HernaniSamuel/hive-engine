@@ -115,6 +115,25 @@ its own `undo`. While there is another set, the metrics show its numbers (mean
 or last, from when it was left, if it was in force for more than a second) in
 place of `max`. `drop` forgets the set that is not in force.
 
+`copy state` puts what the panel shows on the clipboard as text: the build, what
+was opened, the tick, the view, the changed values (`values`, and `values A` or
+`values B` for the other set) and the metrics, frozen or of a picked frame if
+the panel is. The `values` line goes behind `--set` and the `view` line behind
+`--view`. The button says `copied`, or `in the log` when the clipboard refused,
+where the text then is (a browser gives a clipboard only to a page served over
+HTTPS or from `localhost`).
+
+```
+HIVE state
+build: release, desktop, 1920x1080 at scale 1.25
+start: --world terrain
+tick: 5123 at 30 Hz
+view: 12.5,40,-3,1.57,-0.3
+values: render.chunk_borders=off,sandbox:amplitude=200
+metrics (ms; mean or last, max):
+frame 2.110 10.531
+```
+
 Each metric's row has a small graph of its last 240 frames; a click on the row
 shows it large on top, with the mean of the last second, the frame's budget and
 its three worst values. A press on a bar of the large graph, or on a worst

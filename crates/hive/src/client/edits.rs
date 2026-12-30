@@ -123,6 +123,16 @@ impl SetNumbers {
     }
 }
 
+/// The set not in force, to read.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct OtherSet<'a> {
+    pub(super) set: Set,
+    /// Every value it was left with, by name.
+    pub(super) values: &'a [(String, State)],
+    /// The metrics' numbers it was left with.
+    pub(super) numbers: &'a SetNumbers,
+}
+
 /// What the panel shows of the sets.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Compared<'a> {
@@ -164,6 +174,15 @@ pub(super) struct Sets {
 }
 
 impl Sets {
+    /// The set not in force; `None` while it is empty.
+    pub(super) fn parked(&self) -> Option<OtherSet<'_>> {
+        self.other.as_ref().map(|other| OtherSet {
+            set: self.current.other(),
+            values: &other.states,
+            numbers: &other.numbers,
+        })
+    }
+
     /// Puts the other set in force at `now`. `left` is the state of every value
     /// of the one in force ([`named`]), and `readings` the live ones, whose
     /// numbers it keeps if they were read more than `WINDOW` after it came

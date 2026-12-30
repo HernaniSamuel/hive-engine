@@ -61,7 +61,8 @@
 //! Every value has a name in text ([`values`], ADR 0047): [`Config::values`]
 //! and its counterparts set values by name before the first tick, and a wrong
 //! one ends the run before any window; a drawing the world cannot draw is only
-//! known after the first tick, and ends it then ([`drawing`]).
+//! known after the first tick, and ends it then ([`drawing`]). The panel's
+//! `copy state` copies what it shows as text, values included ([`state_text`]).
 //!
 //! [`run_module`] is the same loop for a game hosted as a module, which takes
 //! new modules while it runs ([`modules`], ADR 0036): the swap, the textures
@@ -97,6 +98,7 @@ mod saving;
 mod scene;
 mod screenshot;
 mod served;
+mod state_text;
 mod stats;
 mod target;
 mod textures;
@@ -163,6 +165,10 @@ pub struct Config {
     /// (`chunks.drawing`, `chunks.remesh_every_frame`) is refused only after
     /// the first tick, which tells what kind of world it is.
     pub values: Values,
+    /// What the launcher opened, in words its own command line or address takes,
+    /// such as `--world terrain`: the line `start` of the text that the panel's
+    /// button `copy state` copies. Empty, the default, has no such line.
+    pub start: String,
 }
 
 impl Default for Config {
@@ -173,6 +179,7 @@ impl Default for Config {
             hot_reload: cfg!(debug_assertions),
             save: None,
             values: Values::default(),
+            start: String::new(),
         }
     }
 }
@@ -478,6 +485,7 @@ fn launch<P: Program>(
         config.tick_rate,
         config.hot_reload,
     );
+    app.opened_as(config.start);
     if let Some(saving) = saving {
         app.keep(saving);
     }

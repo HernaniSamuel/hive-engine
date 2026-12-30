@@ -145,6 +145,7 @@ fn config(values: Values) -> Config {
         tick_rate: TickRate::DEFAULT,
         save: Some(SaveName::new("sandbox", "terrain").expect("`terrain` can name a save")),
         values,
+        start: "page, --world terrain".to_owned(),
         ..Config::default()
     }
 }
@@ -375,7 +376,14 @@ mod tests {
         let (rate, world, save) = parse_window([]).unwrap();
         assert_eq!(world, WorldKind::Terrain);
         assert_eq!(options(), sandbox_game::options(world, Opening::Window));
-        assert_eq!(config(Values::default()), window(rate, save));
+        // All but what the copied text says was opened.
+        assert_eq!(
+            config(Values::default()),
+            Config {
+                start: "page, --world terrain".to_owned(),
+                ..window(rate, world, save)
+            }
+        );
     }
 
     /// Desktop has no page: the launcher builds the module there.

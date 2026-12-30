@@ -86,7 +86,8 @@ uses them does not apply.
   `target/screenshots/<scene>-hosted.png`. `--set <name=value,...>`, in any
   place, sets values first (README) and writes `<scene>-changed.png`
   (`<scene>-hosted-changed.png`), and so does `--view <x,y,z,yaw,pitch>`, which
-  starts the camera there (not in `editing`).
+  starts the camera there (not in `editing`). The `values` and `view` lines of
+  the text the owner copies with the panel's `copy state` go behind the two.
   Agents use it whenever a step changes what is drawn, and open the image
   to look at it; they check `terrain` and `editing` with `--hosted` too.
   Screenshots go to `target/screenshots/`: never committed.
