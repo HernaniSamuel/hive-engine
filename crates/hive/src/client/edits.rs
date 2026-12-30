@@ -1,5 +1,7 @@
-//! The steps of undo and redo of the panel's values (ADR 0047): what a step
-//! is, when a hand's changes are one and what undoing one writes.
+//! The changes of the panel's values (ADR 0047): the steps of undo and redo
+//! (what a step is, when a hand's changes are one and what undoing one writes)
+//! and the two sets of values, A and B, that are compared. Each set has its
+//! own steps and keeps the metrics' numbers it was left with.
 //!
 //! An edit is a value whose state differs after a run of the panel, or after a
 //! reset. Edits are kept by the value's name, so that a reload that moves or
@@ -7,15 +9,23 @@
 //! value: [`super::tuning`] does.
 
 use std::collections::VecDeque;
+use std::time::Duration;
 
+use hive_diagnostics::{Instant, Metric};
 use hive_render::egui;
 
+use super::readings::{Kind, Numbers, Readings};
 use super::tuning::ValueState;
 use super::values::{MICROPHONE, State};
 use crate::ParamDef;
 
 /// The most steps kept to undo (the M18c plan); older ones are forgotten.
 const STEPS: usize = 100;
+
+/// How long after a set came into force its numbers must have been read to be
+/// kept: the window of [`Metrics`](hive_diagnostics::Metrics), a second, after
+/// which none of its frames are of the set before.
+const WINDOW: Duration = Duration::from_secs(1);
 
 /// One value's state before and after a change.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +58,159 @@ pub(super) fn differences(
         })
         .filter(|edit| edit.name != MICROPHONE)
         .collect()
+}
+
+/// The value of every state but the microphone's, which no set holds (ADR
+/// 0047), by name.
+pub(super) fn named(states: &[ValueState], params: &[ParamDef]) -> Vec<(String, State)> {
+    states
+        .iter()
+        .map(|value| (value.name(params), value.state))
+        .filter(|(name, _)| name != MICROPHONE)
+        .collect()
+}
+
+/// One of the two sets of values.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Set {
+    /// In force at the start.
+    #[default]
+    A,
+    B,
+}
+
+impl Set {
+    /// What its button and the head of its column say.
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::A => "A",
+            Self::B => "B",
+        }
+    }
+
+    fn other(self) -> Self {
+        match self {
+            Self::A => Self::B,
+            Self::B => Self::A,
+        }
+    }
+}
+
+/// The metrics' numbers a set was left with, by metric.
+#[derive(Debug, Default)]
+pub(super) struct SetNumbers(Vec<(Metric, Kind, Numbers)>);
+
+impl SetNumbers {
+    /// The numbers of the rows of `readings` that are not idle: those of an
+    /// idle one are from before the window, maybe of the other set.
+    pub(super) fn of(readings: &Readings) -> Self {
+        Self(
+            readings
+                .rows()
+                .iter()
+                .filter(|row| !row.idle)
+                .filter_map(|row| row.shown.map(|numbers| (row.metric, row.kind, numbers)))
+                .collect(),
+        )
+    }
+
+    /// Those of `metric`, if the set has them.
+    pub(super) fn get(&self, metric: Metric, kind: Kind) -> Option<Numbers> {
+        self.0
+            .iter()
+            .find(|&&(of, of_kind, _)| of == metric && of_kind == kind)
+            .map(|&(_, _, numbers)| numbers)
+    }
+}
+
+/// What the panel shows of the sets.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Compared<'a> {
+    /// The set in force.
+    pub(super) set: Set,
+    /// The numbers of the other one; `None` while it is empty.
+    pub(super) other: Option<&'a SetNumbers>,
+}
+
+impl<'a> Compared<'a> {
+    /// The other set and its numbers, for its column of the metrics.
+    pub(super) fn other_column(self) -> Option<(Set, &'a SetNumbers)> {
+        self.other.map(|numbers| (self.set.other(), numbers))
+    }
+}
+
+/// The set not in force.
+#[derive(Debug)]
+struct Parked {
+    states: Vec<(String, State)>,
+    edits: Edits,
+    numbers: SetNumbers,
+}
+
+/// The two sets. The values of the one in force are in the structs; the other
+/// is empty until it is first pressed, and again once dropped.
+#[derive(Debug, Default)]
+pub(super) struct Sets {
+    current: Set,
+    /// When the set in force came into it; `None` for A from the start, before
+    /// which there is no other set whose frames could be in its numbers.
+    since: Option<Instant>,
+    /// The steps of the set in force.
+    pub(super) edits: Edits,
+    /// The numbers the set in force was last left with.
+    numbers: SetNumbers,
+    /// The other set; `None` while it is empty.
+    other: Option<Parked>,
+}
+
+impl Sets {
+    /// Puts the other set in force at `now`. `left` is the state of every value
+    /// of the one in force ([`named`]), and `readings` the live ones, whose
+    /// numbers it keeps if they were read more than `WINDOW` after it came
+    /// into force, and those it had otherwise.
+    ///
+    /// Returns the states the caller is to write: those of the other set, or
+    /// none if it was empty, which makes it a copy of what is in force.
+    pub(super) fn switch(
+        &mut self,
+        left: Vec<(String, State)>,
+        readings: &Readings,
+        now: Instant,
+    ) -> Vec<(String, State)> {
+        self.edits.close();
+        let fresh = readings.read_at().is_some_and(|read| {
+            self.since
+                .is_none_or(|since| read.saturating_duration_since(since) > WINDOW)
+        });
+        if fresh {
+            self.numbers = SetNumbers::of(readings);
+        }
+        let (states, edits, numbers) = match self.other.take() {
+            Some(other) => (other.states, other.edits, other.numbers),
+            None => Default::default(),
+        };
+        self.other = Some(Parked {
+            states: left,
+            edits: std::mem::replace(&mut self.edits, edits),
+            numbers: std::mem::replace(&mut self.numbers, numbers),
+        });
+        self.current = self.current.other();
+        self.since = Some(now);
+        states
+    }
+
+    /// Forgets the set not in force.
+    pub(super) fn drop_other(&mut self) {
+        self.other = None;
+    }
+
+    /// What the panel shows of them.
+    pub(super) fn compared(&self) -> Compared<'_> {
+        Compared {
+            set: self.current,
+            other: self.other.as_ref().map(|other| &other.numbers),
+        }
+    }
 }
 
 /// The last step, while more changes of its value may still join it.
@@ -168,6 +331,9 @@ impl Edits {
 
 #[cfg(test)]
 mod tests {
+    use hive_diagnostics::Metrics;
+
+    use super::super::panel::SIM;
     use super::super::tuning::Key;
     use super::super::values::Value;
     use super::*;
@@ -260,6 +426,110 @@ mod tests {
         assert!(edits.can_redo() && !edits.can_undo());
     }
 
+    /// Readings in which `sim` took `ms`, read `read` after `start`.
+    fn readings(start: Instant, read: u64, ms: u64) -> Readings {
+        let mut metrics = Metrics::new();
+        metrics.record(SIM, Duration::from_millis(ms));
+        let now = start + Duration::from_millis(read);
+        metrics.end_frame(now);
+        let mut readings = Readings::empty();
+        readings.take(now, &metrics);
+        readings
+    }
+
+    fn mean(numbers: Option<&SetNumbers>) -> Option<u128> {
+        numbers?
+            .get(SIM, Kind::Timing)
+            .map(|numbers| match numbers {
+                Numbers::Timing { mean, .. } => mean.as_millis(),
+                Numbers::Gauge { .. } => panic!("a time"),
+            })
+    }
+
+    fn states(value: f32) -> Vec<(String, State)> {
+        vec![("x".to_owned(), Some(Value::Number(value)))]
+    }
+
+    #[test]
+    fn a_set_keeps_its_numbers_unless_they_were_read_within_a_second() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut sets = Sets::default();
+        // A, from the start: any reading is of it.
+        assert!(
+            sets.switch(states(0.0), &readings(start, 10, 1), at(20))
+                .is_empty()
+        );
+        assert_eq!(mean(sets.compared().other), Some(1));
+        // B left exactly a second after it came: the reading may be of A.
+        assert_eq!(
+            sets.switch(states(1.0), &readings(start, 1020, 2), at(1100)),
+            states(0.0)
+        );
+        assert_eq!(mean(sets.compared().other), None);
+        // A left too soon keeps what it had.
+        assert_eq!(
+            sets.switch(states(2.0), &readings(start, 1500, 3), at(1600)),
+            states(1.0)
+        );
+        assert_eq!(mean(sets.compared().other), Some(1));
+        // B, later than a second.
+        assert_eq!(
+            sets.switch(states(3.0), &readings(start, 2601, 4), at(2700)),
+            states(2.0)
+        );
+        assert_eq!(mean(sets.compared().other), Some(4));
+    }
+
+    #[test]
+    fn an_idle_row_keeps_no_number() {
+        let start = Instant::now();
+        let mut readings = readings(start, 0, 1);
+        // Two seconds on, the window has no frame with `sim`.
+        let mut metrics = Metrics::new();
+        metrics.end_frame(start + Duration::from_secs(2));
+        readings.refresh(&metrics);
+        let row = readings.row(SIM, Kind::Timing).expect("the row stays");
+        assert!(row.idle && row.shown.is_some(), "grey, with its number");
+        assert_eq!(SetNumbers::of(&readings).get(SIM, Kind::Timing), None);
+    }
+
+    #[test]
+    fn each_set_has_its_own_steps_and_a_dropped_one_is_copied_again() {
+        let mut sets = Sets::default();
+        let (readings, now) = (Readings::empty(), Instant::now());
+        clicked(&mut sets.edits, edit("x", 0.0, 1.0));
+        assert!(sets.switch(states(1.0), &readings, now).is_empty());
+        assert_eq!(sets.compared().set, Set::B);
+        assert!(!sets.edits.can_undo(), "B's own");
+        clicked(&mut sets.edits, edit("y", 0.0, 1.0));
+        assert_eq!(sets.switch(states(2.0), &readings, now), states(1.0));
+        assert_eq!(sets.edits.undo(), Some(vec![edit("x", 0.0, 1.0)]));
+        assert!(!sets.edits.can_undo());
+
+        sets.drop_other();
+        assert!(sets.compared().other.is_none());
+        assert!(
+            sets.switch(states(5.0), &readings, now).is_empty(),
+            "a copy"
+        );
+        assert!(!sets.edits.can_undo());
+    }
+
+    #[test]
+    fn the_microphone_is_in_no_set() {
+        let states = [
+            Key::Field("audio", "microphone"),
+            Key::Field("audio", "reverb"),
+        ]
+        .map(|key| ValueState {
+            key,
+            state: None,
+            default: Value::Toggle(false),
+        });
+        assert_eq!(named(&states, &[]), [("audio.reverb".to_owned(), None)]);
+    }
+
     #[test]
     fn differences_name_each_changed_value_but_the_microphone() {
         let state = |key, state| ValueState {
@@ -270,7 +540,7 @@ mod tests {
         let budget = |state| ValueState {
             key: Key::Field("frame", "frame"),
             state,
-            default: Value::Time(std::time::Duration::from_millis(16)),
+            default: Value::Time(Duration::from_millis(16)),
         };
         let on = Some(Value::Toggle(true));
         let before = [
@@ -283,7 +553,7 @@ mod tests {
             state(Key::Field("audio", "microphone"), None),
             state(Key::Field("audio", "reverb"), on),
             state(Key::Field("audio", "occlusion"), on),
-            budget(Some(Value::Time(std::time::Duration::from_millis(8)))),
+            budget(Some(Value::Time(Duration::from_millis(8)))),
         ];
         let names: Vec<String> = differences(&before, &after, &[])
             .into_iter()

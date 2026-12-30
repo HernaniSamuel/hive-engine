@@ -35,6 +35,7 @@ use std::fmt;
 use hive_diagnostics::{Metric, Settings};
 use hive_render::egui::{self, Align2, Color32, RichText, vec2};
 
+use super::edits::Compared;
 use super::map::{self, ChunkMap};
 use super::modules::GameStatus;
 use super::readings::Readings;
@@ -170,6 +171,10 @@ pub(super) enum Action {
     Undo,
     /// Do again the last change taken back.
     Redo,
+    /// Put the other set of values in force.
+    Switch,
+    /// Forget the set of values not in force.
+    Drop,
 }
 
 /// Everything the panel shows and may change.
@@ -191,6 +196,8 @@ pub(super) struct PanelData<'a, 's, 'v> {
     pub(super) states: &'a [ValueState],
     /// Whether there is a change to undo and one to redo.
     pub(super) history: (bool, bool),
+    /// The set of values in force and the other one's numbers.
+    pub(super) compared: Compared<'a>,
     /// The simulation's rate.
     pub(super) tick_rate: TickRate,
     /// The number of the next tick.
@@ -426,7 +433,9 @@ pub(super) fn show(
         if narrow && *tab == Tab::Settings {
             settings_side(ui, data, search, changed_only, &mut action);
         } else {
-            metrics::show(ui, view, drawn.as_ref(), metrics, data.tick_rate, &budgets);
+            let other = data.compared.other_column();
+            let rate = data.tick_rate;
+            metrics::show(ui, view, drawn.as_ref(), metrics, rate, &budgets, other);
         }
     });
     if !narrow && settings::any(data) {
@@ -461,7 +470,15 @@ fn settings_side(
     action: &mut Option<Action>,
 ) {
     settings::search_field(ui, search);
-    settings::buttons(ui, data.states, data.history, changed_only, action);
+    let history = data.history;
+    settings::buttons(
+        ui,
+        data.states,
+        history,
+        data.compared,
+        changed_only,
+        action,
+    );
     scrolled(ui, "groups", |ui| {
         settings::show(ui, data, search, *changed_only, action);
     });

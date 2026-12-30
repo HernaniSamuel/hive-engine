@@ -464,8 +464,8 @@ impl<P: Program> App<P> {
     }
 
     /// Carries out what was pressed on the panel, which is then due again, to
-    /// show what became of it.
-    fn act(&mut self, action: Action) {
+    /// show what became of it. `now` is when it was pressed.
+    fn act(&mut self, action: Action, now: Instant) {
         match action {
             Action::Reset(reset) => {
                 let before = self.states_of_every_group();
@@ -485,6 +485,15 @@ impl<P: Program> App<P> {
                     self.write(&edit.name, edit.after);
                 }
             }
+            Action::Switch => {
+                let states = self.states_of_every_group();
+                let left = edits::named(&states, self.runner.simulation().params());
+                let readings = self.timer.readings();
+                for (name, state) in self.panel.sets().switch(left, readings, now) {
+                    self.write(&name, state);
+                }
+            }
+            Action::Drop => self.panel.sets().drop_other(),
         }
         self.panel.touch();
     }
@@ -906,7 +915,7 @@ impl<P: Program> App<P> {
             state.handle_platform_output(window, platform_output);
         }
         if let Some(action) = action {
-            self.act(action);
+            self.act(action, now);
         }
     }
 
@@ -1573,7 +1582,7 @@ mod tests {
         });
         output.textures_delta.clear();
         if let Some(action) = action {
-            app.act(action);
+            app.act(action, Instant::now());
         }
         output
             .shapes
@@ -1863,6 +1872,84 @@ mod tests {
         assert!(app.tuning.holds_nothing());
     }
 
+    /// Presses the settings' button `text`: the metrics have a column named
+    /// after a set too.
+    fn press_setting(app: &mut App<Asking>, text: &str) {
+        let at = press_panel(app, vec![])
+            .into_iter()
+            .find(|(drawn, at)| drawn == text && at.x > 640.0)
+            .unwrap_or_else(|| panic!("no {text}"))
+            .1
+            + egui::vec2(3.0, 4.0);
+        click(app, at);
+    }
+
+    #[test]
+    fn b_starts_as_a_and_each_set_keeps_its_values_and_its_steps() {
+        let mut app = asking();
+        drag(&mut app, "test:speed", BACK);
+        let in_a = param(&app, 0);
+        press_setting(&mut app, "B");
+        assert_eq!(param(&app, 0), in_a, "a copy");
+        assert!(!app.panel.edits().can_undo(), "B's own");
+
+        drag(&mut app, "test:size", BACK);
+        drag(&mut app, "echo level", BACK);
+        click_on(&mut app, "textures");
+        let (size, render) = (param(&app, 1), app.render_settings);
+        assert_ne!(size, 2.0_f32.to_bits());
+        assert!(!app.tuning.holds_nothing());
+
+        press_setting(&mut app, "A");
+        assert_eq!(param(&app, 0), in_a);
+        assert_eq!(param(&app, 1), 2.0_f32.to_bits());
+        assert_eq!(app.render_settings, RenderSettings::default());
+        assert!(app.tuning.holds_nothing(), "A follows the game");
+        click_on(&mut app, "undo");
+        assert_eq!(param(&app, 0), 5.0_f32.to_bits());
+        assert!(!app.panel.edits().can_undo());
+
+        press_setting(&mut app, "B");
+        assert_eq!(param(&app, 0), in_a, "B has it still");
+        assert_eq!(param(&app, 1), size);
+        assert_eq!(app.render_settings, render);
+        assert!(!app.tuning.holds_nothing());
+        click_on(&mut app, "undo");
+        assert_eq!(app.render_settings, RenderSettings::default());
+
+        // Without A, a press on it copies what is in force again.
+        press_setting(&mut app, "drop");
+        press_setting(&mut app, "A");
+        assert_eq!(param(&app, 1), size);
+        assert!(!app.panel.edits().can_undo());
+    }
+
+    #[test]
+    fn a_set_keeps_the_live_numbers_of_a_frozen_panel() {
+        let mut app = asking();
+        let take = |app: &mut App<Asking>, ms| {
+            app.metrics.record(SIM, Duration::from_millis(ms));
+            app.timer.end(&mut app.metrics, 1, false);
+        };
+        take(&mut app, 1);
+        press_panel(&mut app, vec![]);
+        click_on(&mut app, "freeze");
+        take(&mut app, 3);
+        // The numbers change while the panel shows the old ones.
+        app.timer.refresh_readings(&app.metrics);
+        press_setting(&mut app, "B");
+
+        let texts = press_panel(&mut app, vec![]);
+        let row = texts.iter().find(|(text, _)| text == "sim").expect("sim").1;
+        let numbers: Vec<&str> = texts
+            .iter()
+            .filter(|(_, at)| (at.y - row.y).abs() < 0.5 && at.x > row.x && at.x < 330.0)
+            .map(|(text, _)| text.trim())
+            .collect();
+        // Frozen: the mean of the first frame. A's: of both.
+        assert_eq!(numbers, ["1.000", "2.000"]);
+    }
+
     #[test]
     fn a_step_passes_over_a_parameter_gone_after_a_reload() {
         let mut app = asking();
@@ -1874,10 +1961,10 @@ mod tests {
         app.panel
             .edits()
             .reset(vec![edit("test:gone"), edit("test:size")]);
-        app.act(Action::Undo);
+        app.act(Action::Undo, Instant::now());
         assert_eq!(param(&app, 0), 5.0_f32.to_bits());
         assert_eq!(param(&app, 1), 4.0_f32.to_bits());
-        app.act(Action::Redo);
+        app.act(Action::Redo, Instant::now());
         assert_eq!(param(&app, 1), 2.0_f32.to_bits());
     }
 

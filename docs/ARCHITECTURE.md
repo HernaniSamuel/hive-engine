@@ -1061,8 +1061,8 @@ listed, the chosen metric, what is frozen), shared by the window and by
 to the screen: what is on top stays (frames per second, tick, the button
 `freeze`, the large graph of the chosen metric, its three worst values and the
 line of the picked frame; the settings' search field, its `clear` and the
-buttons `undo`, `redo`, `changed` and `reset all`, in two rows, grey when
-they have nothing to do) and the
+buttons `undo`, `redo`, `A`, `B`, `drop`, `changed` and `reset all`, in two
+rows, grey when they have nothing to do, the set in force selected) and the
 rest scrolls under it. The settings are the groups in their
 order, then `parameters` (the game's), then `save`, each a header that folds,
 open at the start. While the search has text, a field is drawn only if the text
@@ -1096,6 +1096,18 @@ the names, `frame` first and the rest by name: the metric of the group's own
 name is its head, the parts are indented under it by their last segment, and
 a group without one (`gpu`, `memory`) has a head without numbers. Times are in
 milliseconds.
+
+The values can be kept in two sets, A and B, to compare them
+(`client/edits.rs`). A is in force at the start and B is empty. A press on an
+empty set makes it a copy of the values in force; `drop` forgets the one not in
+force, which is then empty again. A change of set keeps the states of every
+value by name (but the microphone's, ADR 0047) and writes the other's, and each
+set has its own steps of undo. It keeps the metrics' first column (mean or last)
+of the live readings, frozen or not, if they were read more than a second (the
+window of `Metrics`) after the set came into force, and those it had otherwise;
+an idle row, whose numbers are older than the window, keeps none. While there is
+another set, the second column is its numbers under its name instead of `max`,
+`-` where it has none; a picked frame leaves it empty.
 
 Each row has a small graph of the metric's last 240 frames (`HISTORY`), 60 bars
 of a point each, the largest of 4 frames grouped by the frame's number; a click

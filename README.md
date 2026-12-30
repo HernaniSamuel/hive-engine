@@ -109,6 +109,12 @@ microphone turns it off, and nothing turns it on but its own switch. `undo` and
 `redo` walk through the last 100 changes, a drag or what was typed into one
 field being one change and a reset being one too.
 
+`A` and `B` keep two sets of values to compare. `B` is empty at first: a press
+makes it a copy of what is in force, and each set then has its own values and
+its own `undo`. While there is another set, the metrics show its numbers (mean
+or last, from when it was left, if it was in force for more than a second) in
+place of `max`. `drop` forgets the set that is not in force.
+
 Each metric's row has a small graph of its last 240 frames; a click on the row
 shows it large on top, with the mean of the last second, the frame's budget and
 its three worst values. A press on a bar of the large graph, or on a worst

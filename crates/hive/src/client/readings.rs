@@ -339,6 +339,11 @@ impl Readings {
         }
     }
 
+    /// When [`take`](Self::take) last read the numbers; `None` before it did.
+    pub(super) fn read_at(&self) -> Option<Instant> {
+        self.read
+    }
+
     /// How many frames were taken: the newest one's number is one less.
     pub(super) fn taken(&self) -> u64 {
         self.taken

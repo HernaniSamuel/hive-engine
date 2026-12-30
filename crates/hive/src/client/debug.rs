@@ -23,7 +23,7 @@ use hive_render::UiFrame;
 use hive_render::egui::{self, ClippedPrimitive, TexturesDelta};
 
 use super::chunks::ChunkCache;
-use super::edits::{self, Edits};
+use super::edits::{self, Edits, Sets};
 use super::map::ChunkMap;
 use super::modules::GameStatus;
 use super::panel::{
@@ -271,8 +271,8 @@ pub(super) struct DebugPanel {
     /// reuse their storage.
     states: Vec<ValueState>,
     states_after: Vec<ValueState>,
-    /// The steps of undo and redo.
-    edits: Edits,
+    /// The two sets of values, with the steps of undo and redo of each.
+    sets: Sets,
 }
 
 impl DebugPanel {
@@ -292,7 +292,7 @@ impl DebugPanel {
             after: Vec::new(),
             states: Vec::new(),
             states_after: Vec::new(),
-            edits: Edits::default(),
+            sets: Sets::default(),
         }
     }
 
@@ -310,16 +310,21 @@ impl DebugPanel {
     /// panel is due: it is stale by the time it is shown again.
     pub(super) fn set_visible(&mut self, visible: bool) {
         // What a hand did before the panel went is a step of its own.
-        self.edits.close();
+        self.sets.edits.close();
         self.visible = visible;
         self.kept = None;
         self.touch();
     }
 
-    /// The steps of undo and redo, which whoever carries out an [`Action`]
-    /// takes from and adds to.
+    /// The steps of undo and redo of the set in force, which whoever carries
+    /// out an [`Action`] takes from and adds to.
     pub(super) fn edits(&mut self) -> &mut Edits {
-        &mut self.edits
+        &mut self.sets.edits
+    }
+
+    /// The sets of values, which whoever carries out an [`Action`] changes.
+    pub(super) fn sets(&mut self) -> &mut Sets {
+        &mut self.sets
     }
 
     /// Whether the panel should [`run`](Self::run) at `now`, instead of
@@ -444,7 +449,8 @@ impl DebugPanel {
             params: runner.simulation().params(),
             values: &mut self.after,
             states: &self.states,
-            history: (self.edits.can_undo(), self.edits.can_redo()),
+            history: (self.sets.edits.can_undo(), self.sets.edits.can_redo()),
+            compared: self.sets.compared(),
             tick_rate: self.tick_rate,
             tick: runner.tick(),
             shader_errors: shown.failed.shaders,
@@ -467,10 +473,11 @@ impl DebugPanel {
             .read(data.settings, params, save, &mut self.states_after);
         let params = runner.simulation().params();
         for edit in edits::differences(&self.states, &self.states_after, params) {
-            self.edits.edit(edit);
+            self.sets.edits.edit(edit);
         }
         let down = self.ctx.input(|input| input.pointer.primary_down());
-        self.edits
+        self.sets
+            .edits
             .end_run(down, panel::value_field_focus(&self.ctx));
         for (index, value) in changed(&self.before, &self.after) {
             runner.input_param(param_id(index), value);

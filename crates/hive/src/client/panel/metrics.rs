@@ -11,6 +11,7 @@ use std::time::Duration;
 use hive_diagnostics::{Metric, Quality, Settings, SettingsVisitor, Slider};
 use hive_render::egui::{self, Pos2, Response, RichText, Sense};
 
+use super::super::edits::{Set, SetNumbers};
 use super::super::readings::{self, Kind, Numbers, Readings, Row};
 use super::{FRAME, OVER_BUDGET, Snapshot, View, graph, scrolled};
 use crate::TickRate;
@@ -45,7 +46,8 @@ impl Default for State {
 
 /// Draws what stays on top, then the rows under it. `view` is what is shown, the
 /// live readings or the frozen ones, and `drawn` what the last run showed, in
-/// which a press is looked up.
+/// which a press is looked up. `other` is the set of values not in force and
+/// its numbers, if there is one.
 pub(super) fn show(
     ui: &mut egui::Ui,
     view: View<'_>,
@@ -53,6 +55,7 @@ pub(super) fn show(
     state: &mut State,
     tick_rate: TickRate,
     budgets: &Budgets,
+    other: Option<(Set, &SetNumbers)>,
 ) {
     let readings = view.readings;
     // As of the start of the run: a press in it shows in the next one.
@@ -86,7 +89,7 @@ pub(super) fn show(
     ui.label(picked_line(readings, frozen, picked));
     ui.separator();
     scrolled(ui, "rows", |ui| {
-        metrics_table(ui, readings, picked, budgets, state);
+        metrics_table(ui, readings, picked, budgets, other, state);
     });
 }
 
@@ -247,11 +250,14 @@ const COLUMN_GAP: f32 = 4.0;
 /// right-aligned in [`NUMBER_WIDTH`] characters. Each metric has its small
 /// graph, and a click on its row chooses it for the large one. With a `picked`
 /// frame the first column shows that frame's values and the second is empty.
+/// With an `other` set of values the second column is instead, under its name,
+/// the numbers it was left with, `-` in a row it has none for.
 fn metrics_table(
     ui: &mut egui::Ui,
     readings: &Readings,
     picked: Option<u64>,
     budgets: &Budgets,
+    other: Option<(Set, &SetNumbers)>,
     state: &mut State,
 ) {
     let spacing = [COLUMN_GAP, ui.spacing().item_spacing.y];
@@ -259,7 +265,7 @@ fn metrics_table(
     grid.show(ui, |ui| {
         let [name, first, second] = match picked {
             Some(_) => ["ms", "picked", ""],
-            None => ["ms", LIVE_HEAD, "max"],
+            None => ["ms", LIVE_HEAD, other.map_or("max", |(set, _)| set.name())],
         };
         ui.label(RichText::new(name).weak());
         let first = format!("{first:>width$}", width = LIVE_HEAD.len());
@@ -275,7 +281,8 @@ fn metrics_table(
                     ui.end_row();
                 }
             }
-            if metric_row(ui, readings, row, picked, budgets).clicked() {
+            let other = other.map(|(_, numbers)| numbers);
+            if metric_row(ui, readings, row, picked, budgets, other).clicked() {
                 state.chosen = (row.metric, row.kind);
             }
         }
@@ -293,6 +300,7 @@ fn metric_row(
     row: &Row,
     picked: Option<u64>,
     budgets: &Budgets,
+    other: Option<&SetNumbers>,
 ) -> Response {
     let full = row.metric.name();
     let name = match full.rsplit_once('.') {
@@ -317,6 +325,12 @@ fn metric_row(
             }
             Some(Numbers::Gauge { last, max }) => (last.to_string(), max.to_string(), false),
             None => (NO_NUMBER.to_owned(), NO_NUMBER.to_owned(), false),
+        };
+        let second = match other {
+            Some(numbers) => numbers
+                .get(row.metric, row.kind)
+                .map_or_else(|| NO_NUMBER.to_owned(), first_column),
+            None => second,
         };
         (first, second, over, row.idle)
     };
@@ -348,6 +362,14 @@ fn metric_row(
         ui.scope_id().with(("row", full, row.kind)),
         Sense::click(),
     )
+}
+
+/// The number of the first column: a timing's mean, a gauge's last value.
+fn first_column(numbers: Numbers) -> String {
+    match numbers {
+        Numbers::Timing { mean, .. } => millis(mean),
+        Numbers::Gauge { last, .. } => last.to_string(),
+    }
 }
 
 /// `text` right-aligned in a number column.

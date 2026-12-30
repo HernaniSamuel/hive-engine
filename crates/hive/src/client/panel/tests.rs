@@ -7,6 +7,7 @@ use hive_platform::IS_WEB;
 use hive_render::egui::{Event, PointerButton, Pos2, RawInput, Rect, Shape, Vec2, pos2};
 
 use super::super::drawing::ChunkSettings;
+use super::super::edits::{Compared, Set, SetNumbers};
 use super::super::history::FrameSettings;
 use super::super::map::ChunkMap;
 use super::super::readings::{self, HISTORY, Kind, Readings};
@@ -172,6 +173,7 @@ fn every_metric_and_gauge_it_is_given_is_listed() {
             values: &mut [],
             states: &[],
             history: (false, false),
+            compared: Compared::default(),
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -209,6 +211,7 @@ fn table_of(readings: &Readings) -> Vec<(String, Pos2, Color32)> {
             values: &mut [],
             states: &[],
             history: (false, false),
+            compared: Compared::default(),
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -314,6 +317,7 @@ fn frames_without_a_frame_time_say_so() {
             values: &mut [],
             states: &[],
             history: (false, false),
+            compared: Compared::default(),
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -344,6 +348,7 @@ fn a_slider_per_parameter_shows_its_name() {
             values: &mut values,
             states: &[],
             history: (false, false),
+            compared: Compared::default(),
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -375,6 +380,7 @@ fn settings_get_a_checkbox_the_five_levels_and_a_budget_field() {
             values: &mut [],
             states: &[],
             history: (false, false),
+            compared: Compared::default(),
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -418,6 +424,7 @@ fn settings_frame(
             values: &mut [],
             states: &[],
             history: (false, false),
+            compared: Compared::default(),
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -567,6 +574,7 @@ fn groups_acting(
             values: &mut [],
             states: &states,
             history: (false, false),
+            compared: Compared::default(),
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -861,6 +869,7 @@ fn two_groups_with_the_same_label_keep_their_combo_boxes_apart() {
                 values: &mut [],
                 states: &[],
                 history: (false, false),
+                compared: Compared::default(),
                 tick_rate: TickRate::DEFAULT,
                 shader_errors: &[],
                 texture_errors: &[],
@@ -909,6 +918,7 @@ fn a_metric_over_its_budget_is_red_and_one_within_is_not() {
             values: &mut [],
             states: &[],
             history: (false, false),
+            compared: Compared::default(),
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -937,6 +947,7 @@ fn a_metric_over_its_budget_is_red_and_one_within_is_not() {
             values: &mut [],
             states: &[],
             history: (false, false),
+            compared: Compared::default(),
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -1100,6 +1111,7 @@ fn panel_of(
         values: &mut [],
         states: &[],
         history: (false, false),
+        compared: Compared::default(),
         tick_rate: TickRate::DEFAULT,
         shader_errors: &[],
         texture_errors: &[],
@@ -1665,6 +1677,7 @@ fn tall(count: usize, scroll: f32) -> (Rect, Vec<(String, Pos2, Color32)>) {
             values: &mut values,
             states: &[],
             history: (false, false),
+            compared: Compared::default(),
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -1737,6 +1750,7 @@ fn a_click_on_the_checkbox_changes_the_setting_and_nothing_else() {
                 values: &mut [],
                 states: &[],
                 history: (false, false),
+                compared: Compared::default(),
                 tick_rate: TickRate::DEFAULT,
                 shader_errors: &[],
                 texture_errors: &[],
@@ -1796,6 +1810,7 @@ fn an_untouched_budget_does_not_drift() {
                     values: &mut [],
                     states: &[],
                     history: (false, false),
+                    compared: Compared::default(),
                     tick_rate: TickRate::DEFAULT,
                     shader_errors: &[],
                     texture_errors: &[],
@@ -1828,6 +1843,7 @@ fn with_failures(
             values: &mut [],
             states: &[],
             history: (false, false),
+            compared: Compared::default(),
             tick_rate: TickRate::DEFAULT,
             shader_errors: shaders.as_slice(),
             texture_errors: textures.as_slice(),
@@ -1853,6 +1869,7 @@ fn with_save(save: Option<SavePanel<'_, '_>>) -> Vec<(String, Pos2, Color32)> {
             values: &mut [],
             states: &[],
             history: (false, false),
+            compared: Compared::default(),
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -1880,6 +1897,7 @@ fn with_game(status: &GameStatus, paused: bool) -> Vec<(String, Pos2, Color32)> 
             values: &mut [],
             states: &[],
             history: (false, false),
+            compared: Compared::default(),
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -2135,6 +2153,7 @@ impl Screen {
             values: &mut all.values,
             states: &[],
             history: (false, false),
+            compared: Compared::default(),
             tick_rate: TickRate::DEFAULT,
             shader_errors: all.shaders.as_slice(),
             texture_errors: &[],
@@ -2636,6 +2655,7 @@ fn a_hidden_field_is_never_written() {
             values: &mut [],
             states: &[],
             history: (false, false),
+            compared: Compared::default(),
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -2749,6 +2769,7 @@ fn with_states(
             values: &mut all.values,
             states,
             history: (false, false),
+            compared: Compared::default(),
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -2866,6 +2887,7 @@ fn the_button_changed_is_pressed_and_released() {
             values: &mut [],
             states: &states,
             history: (false, false),
+            compared: Compared::default(),
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -2934,6 +2956,7 @@ impl ChangedOnly {
             values: &mut self.values,
             states: &states,
             history: (false, false),
+            compared: Compared::default(),
             tick_rate: TickRate::DEFAULT,
             shader_errors: &[],
             texture_errors: &[],
@@ -3032,4 +3055,81 @@ fn under_changed_a_value_typed_through_its_default_stays_until_the_box_is_left()
     let texts = panel.run(vec![]);
     assert_eq!(panel.settings.values[0].to_bits(), 2.5_f32.to_bits());
     assert!(!has(&texts, "near") && !has(&texts, "echo"), "{texts:?}");
+}
+
+/// The texts of the panel on `readings` with `compared`.
+fn compared_texts(readings: &Readings, compared: Compared<'_>) -> Vec<(String, Pos2, Color32)> {
+    let ctx = egui::Context::default();
+    drawn(&frame(
+        &ctx,
+        vec![],
+        &mut PanelData {
+            readings,
+            map: None,
+            settings: &mut [],
+            params: &[],
+            values: &mut [],
+            states: &[],
+            history: (false, false),
+            compared,
+            tick_rate: TickRate::DEFAULT,
+            shader_errors: &[],
+            texture_errors: &[],
+            game: None,
+            save: None,
+            tick: Tick(0),
+        },
+    ))
+}
+
+#[test]
+fn the_other_set_stands_where_max_does_and_drop_gives_max_back() {
+    let (kept, live) = (
+        history_of(SIM, &[7_000]),
+        // `ui` has no number in the other set.
+        history_of(SIM, &[1_000, 3_000]),
+    );
+    let mut live = live;
+    let mut metrics = Metrics::new();
+    metrics.record(SIM, Duration::from_millis(1));
+    metrics.record(UI, Duration::from_millis(5));
+    metrics.end_frame(Instant::now());
+    live.refresh(&metrics);
+    let numbers = SetNumbers::of(&kept);
+
+    let alone = compared_texts(&live, Compared::default());
+    let compared = compared_texts(
+        &live,
+        Compared {
+            set: Set::B,
+            other: Some(&numbers),
+        },
+    );
+
+    // The head, then the numbers of `sim` and of `ui` in that column.
+    let head = position(&alone, &format!("{:>7}", "max"), 0);
+    let at_head = |texts: &[(String, Pos2, Color32)]| {
+        texts
+            .iter()
+            .find(|(_, at, _)| *at == head)
+            .map(|(text, ..)| text.trim().to_owned())
+    };
+    assert_eq!(at_head(&alone).as_deref(), Some("max"));
+    assert_eq!(at_head(&compared).as_deref(), Some("A"));
+    let column = |texts: &[(String, Pos2, Color32)], name: &str| {
+        let row = position(texts, name, 0).y;
+        texts
+            .iter()
+            .find(|(_, at, _)| (at.x - head.x).abs() < 0.5 && (at.y - row).abs() < 0.5)
+            .map(|(text, ..)| text.trim().to_owned())
+            .expect("a number")
+    };
+    assert_eq!(column(&compared, "sim"), "7.000");
+    assert_eq!(column(&compared, "ui"), NO_NUMBER);
+    assert_eq!(column(&alone, "ui"), "5.000");
+
+    // Every metric's name and its first number are where they were.
+    for name in ["sim", "ui"] {
+        assert_eq!(position(&alone, name, 0), position(&compared, name, 0));
+    }
 }

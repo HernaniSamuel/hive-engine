@@ -19,6 +19,7 @@ use std::time::Duration;
 use hive_diagnostics::{Metric, Quality, Settings, SettingsVisitor, Slider};
 use hive_render::egui::{self, RichText, pos2, vec2};
 
+use super::super::edits::{Compared, Set};
 use super::super::saving::{SaveSettings, SaveStatus};
 use super::super::tuning::{Key, Reset, ValueState};
 use super::super::values::{BUDGET_MAX_MS, PARAMETERS, Value, budget_label};
@@ -33,6 +34,9 @@ pub(super) const UNDO: &str = "undo";
 
 /// The button over the groups that does again the last change taken back.
 pub(super) const REDO: &str = "redo";
+
+/// The button over the groups that forgets the set of values not in force.
+pub(super) const DROP: &str = "drop";
 
 /// The button over the groups that puts every value back.
 pub(super) const RESET_ALL: &str = "reset all";
@@ -108,14 +112,16 @@ pub(super) fn search_field(ui: &mut egui::Ui, search: &mut String) {
     });
 }
 
-/// Draws the two rows of buttons over the groups: `undo` and `redo`, and
-/// `changed`, which lists only the changed values, and `reset all`. All are
+/// Draws the two rows of buttons over the groups: `undo`, `redo`, the sets
+/// `A` and `B`, the one in force selected, and `drop`; and `changed`, which lists only the changed values, and `reset all`. All are
 /// always there, grey when they have nothing to do, so that nothing under them
-/// moves. `history` says whether there is a change to undo and one to redo.
+/// moves. `history` says whether there is a change to undo and one to redo,
+/// and `compared` which set is in force and whether there is another.
 pub(super) fn buttons(
     ui: &mut egui::Ui,
     states: &[ValueState],
     (undo, redo): (bool, bool),
+    compared: Compared<'_>,
     changed_only: &mut bool,
     action: &mut Option<Action>,
 ) {
@@ -126,6 +132,16 @@ pub(super) fn buttons(
         }
         if ui.add_enabled(redo, egui::Button::new(REDO)).clicked() {
             *action = Some(Action::Redo);
+        }
+        for set in [Set::A, Set::B] {
+            let in_force = set == compared.set;
+            if ui.selectable_label(in_force, set.name()).clicked() && !in_force {
+                *action = Some(Action::Switch);
+            }
+        }
+        let other = compared.other.is_some();
+        if ui.add_enabled(other, egui::Button::new(DROP)).clicked() {
+            *action = Some(Action::Drop);
         }
     });
     ui.horizontal(|ui| {

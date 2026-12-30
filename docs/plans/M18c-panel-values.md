@@ -430,12 +430,35 @@ Dependencies:
     app's own panel wiring.
 
 ## 7. feat(hive): compare two sets of values
-- Status: todo
+- Status: done
 - Changes: `edits.rs`, `app.rs`, `panel/settings.rs`, `panel/metrics.rs`; ARCHITECTURE.md.
 - Tests: B starts as A; each keeps its values and its undo; the other's numbers and head are in the
   second column and `drop` gives back `max`, with every row in place; a press after `drop` copies
   again; numbers read within a second of the change are not kept, and those of a frozen panel are the
   live ones.
+- Decisions:
+  - `Sets` (`client/edits.rs`) holds the set in force (its `Edits`, the numbers
+    it was last left with) and the other one as `Option<Parked>`, `None` being
+    empty. `DebugPanel` owns it in place of its `Edits`, and the panel is given
+    a `Compared` (the set in force, the other's numbers).
+  - A set's states are every value by name, not changed ones too (`named`),
+    read from all the structs as a reset's are. A change of set writes all of
+    them with `Tuning::write`, not only what differs: writing what a value
+    already has changes nothing. A value the other set does not name (a
+    parameter new since a reload) keeps what it has.
+  - `App::act` takes the time of the press, and `Readings::read_at` says when
+    the numbers were read. "More than a second" is strict; `WINDOW` repeats
+    the private one of `hive-diagnostics`.
+  - A from the start has no time it came into force, so any reading of it is
+    kept: no other set's frames can be in it.
+  - An idle row keeps no number: its own is from before the window of
+    `Metrics`, so it may be of the other set. It shows `-`, as does a metric
+    that had none. The owner chose this; the plan did not say. From the review:
+    a test in `edits.rs` covers it.
+  - The other set's numbers are coloured as their row is (red over budget, grey
+    idle, by the live numbers). They are not part of a frozen panel's picture.
+  - `A` and `B` are selectable labels, the one in force selected and doing
+    nothing when pressed; only `drop` is ever grey.
 
 ## 8. feat(platform): copy text to the clipboard
 - Status: todo
