@@ -3,13 +3,13 @@
 //! the command line, takes the screenshots, and names the files; what is played
 //! is the game's.
 //!
-//! `cargo run -p sandbox` opens the window on the terrain, the default and the
-//! only world on the web, with the player walking once the ground has loaded;
-//! `--world shapes` opens the chunk of test shapes, where the player flies, and
-//! `--world rooms` two closed rooms, of brick and of dirt, where the player
-//! walks.
+//! `cargo run -p sandbox` opens the window on the terrain, the default, with
+//! the player walking once the ground has loaded; `--world biomes` opens the
+//! world of biomes, the same way, `--world shapes` the chunk of test shapes,
+//! where the player flies, and `--world rooms` two closed rooms, of brick and of
+//! dirt, where the player walks.
 //! `--tick-rate <hz>` sets the ticks per second. The window saves (ADR 0032):
-//! the save has the world's name, `terrain`, `shapes` or `rooms`;
+//! the save has the world's name, `terrain`, `biomes`, `shapes` or `rooms`;
 //! `--save <name>` uses another, the world's name before it
 //! (`terrain-<name>`), and `--no-save` plays without one.
 //! `--record`, `--benchmark` and `--screenshot` never open a save.
@@ -34,6 +34,7 @@
 //! fetches the module beside it and follows its build file (`page.rs`). Both
 //! are written by `build-module.mjs`, a hook of Trunk's (`Trunk.toml`), so that
 //! under `trunk serve` the open page takes each new build as the window does.
+//! The page opens the terrain or the biomes, by the address's `world`.
 //! The address `?benchmark` measures the page instead (`page.rs`), and
 //! `scripts/web-benchmark.mjs` runs it in a browser. The page takes `--set` as
 //! `?set=<values>` and, without `benchmark`, `--view` as `?view=<view>`.
@@ -47,10 +48,12 @@
 //! radius 100 ahead of the camera every 2 s. `--no-culling`, after any, draws the chunks outside the camera's
 //! view too, and `--mesher culling`, after it, meshes the chunks with the culling
 //! mesher instead of the greedy one, both to measure against; `--panel`, last,
-//! shows the debug panel, to measure what it costs. The report's first line
-//! then says `, culling off`, `, mesher culling` or `, panel on`, and with `--set`
-//! ends in `, set <values>`. All are desktop only and use the terrain at the
-//! default tick rate.
+//! shows the debug panel, to measure what it costs. `--world biomes`, in any
+//! place, flies over the biomes instead of the terrain, `--benchmark`'s only two
+//! worlds. The report's first line then says `, world biomes`, `, culling off`,
+//! `, mesher culling` or `, panel on`, and with `--set` ends in `, set <values>`.
+//! All are desktop only and use the default tick rate, and `--record` the
+//! terrain.
 //!
 //! `cargo run -p sandbox -- --screenshot chunk` renders the scene `chunk` (the
 //! shapes from the start view after a fixed number of ticks, the greedy mesh,
@@ -82,7 +85,8 @@
 //! scene `blast` is `terrain` after a crater and a ball of brick were ordered
 //! on its first tick, before any of the terrain had loaded. The scene `sky`
 //! is the terrain under the window's sky, turned to its black hole, borders
-//! off; every other scene has a flat background. Every
+//! off; every other scene has a flat background. The scene `biomes` is the
+//! world of biomes from its start view, borders off. Every
 //! scene leaves out the chunks outside its view, as the window does, which
 //! does not change the picture.
 //! `--screenshot` is desktop only; with `--hosted` after the scene it takes the

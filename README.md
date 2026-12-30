@@ -36,6 +36,11 @@ amplitude, wavelength, octaves and roughness, which regenerate it from the
 camera outwards, and for the view distance (4 to 16 chunks of 32 m).
 `--world shapes` opens one chunk of test shapes instead (a checkerboard
 floor, a staircase and a sphere, textured: stone, dirt, brick and grass).
+`--world biomes` opens plains, desert, mountains with snow above 170 and tundra,
+placed by climate and blended where two meet, which you fly, walk, edit and save
+as the terrain; its sliders are the seed, the size of the climate's zones
+(`sandbox:biome_size`, 256 to 8192 blocks), the width of the blend
+(`sandbox:biome_blend`) and the view distance.
 `--world rooms` opens two closed rooms of the same size, one of brick and one of
 dirt, joined by a corridor: you start walking in the brick one. The
 debug panel's `chunk borders` toggle shows or hides the chunks' edges, and
@@ -181,6 +186,7 @@ Desktop:
 cargo run -p sandbox
 cargo run -p sandbox -- --world shapes  # the chunk of test shapes
 cargo run -p sandbox -- --world rooms   # two rooms, of brick and of dirt
+cargo run -p sandbox -- --world biomes  # plains, desert, mountains and tundra
 cargo run -p sandbox -- --tick-rate 2   # 2 ticks/s: the steps show
 cargo run -p sandbox -- --save castle   # another world, saved as terrain-castle
 cargo run -p sandbox -- --no-save       # a new world, never saved
@@ -258,6 +264,7 @@ only, each alone on the command line but for `--set`, which `--record` refuses
 
 ```sh
 cargo run --release -p sandbox -- --benchmark             # fly it, print the frame times
+cargo run --release -p sandbox -- --benchmark --world biomes  # over the biomes
 cargo run --release -p sandbox -- --benchmark vertical    # the same, down underground and up
 cargo run --release -p sandbox -- --benchmark blasts      # the recorded one, blowing holes
 cargo run --release -p sandbox -- --benchmark --no-culling  # also drawing what is out of view
@@ -265,6 +272,10 @@ cargo run --release -p sandbox -- --benchmark --mesher culling  # without mergin
 cargo run --release -p sandbox -- --benchmark --panel     # with the debug panel shown
 cargo run -p sandbox -- --record my.flight                # R records a flight of your own
 ```
+
+`--benchmark` takes `--world terrain`, its default, or `--world biomes`, in any
+place, with each of its flights; the report's first line then says
+`, world biomes`.
 
 `--benchmark` needs a screen of at least 1920×1080 and closes by itself after
 about a minute; do not touch its window. Its report has the frame times, the
@@ -290,7 +301,9 @@ and the file is written when the window closes. To make it the flight that F
 and `--benchmark` fly, copy it over
 `examples/sandbox-game/assets/flights/default.flight` and rebuild.
 
-The web build always opens the terrain.
+The web build opens the terrain, or with `?world=biomes` the biomes, each over
+the save of its name; `world` takes `terrain` and `biomes`, with `benchmark` or
+without, and the page shows an error for any other.
 
 In a browser, the address `?benchmark` flies the first 10 s of the recorded
 flight and shows the report in the page, the same one as `--benchmark`'s. With
@@ -321,6 +334,7 @@ says how):
 trunk -C examples/sandbox build --release
 node scripts/web-benchmark.mjs benchmark              # as is
 node scripts/web-benchmark.mjs benchmark blasts       # blowing holes
+node scripts/web-benchmark.mjs benchmark world=biomes # over the biomes
 node scripts/web-benchmark.mjs benchmark panel        # with the debug panel shown
 node scripts/web-benchmark.mjs benchmark set=render.textures=off  # with values set
 node scripts/web-benchmark.mjs --picture page.png view=12.5,80,-3,1.57,-0.3  # from there
@@ -332,7 +346,7 @@ node scripts/web-benchmark.mjs --picture page.png     # the page after 10 s, wit
 
 The words after the script are those of the address (`benchmark`, `blasts`, `heavy`,
 `panel`, `ticks=<n>`, `workers=0`, which keeps every job on the page's thread,
-`set=<values>` and `view=<view>`).
+`world=<name>`, `set=<values>` and `view=<view>`).
 `--slowed <n>` is the browser's throttling of the page's thread,
 `--forbid-workers` serves the page with `Content-Security-Policy: worker-src
 'none'`, and `--picture <file>` takes the page as it is 10 s after it opens,

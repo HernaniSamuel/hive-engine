@@ -361,7 +361,7 @@ Dependencies: none.
   - The README names the new blocks already, though no world has them until step 6.
 
 ## 6. feat(sandbox): a world of biomes
-- Status: todo
+- Status: done
 - Changes: `sandbox-game` (`biomes.rs`, `terrain.rs`, `lib.rs`, `saving.rs`); the launcher
   (`--world biomes`; `--benchmark` takes `--world terrain`, its default, or `biomes`, with
   each of its flights, still refuses the other worlds, and names `biomes` in the report;
@@ -371,6 +371,36 @@ Dependencies: none.
 - Tests: the declared biomes and parameters; what `--benchmark` takes and refuses; the
   four biomes are all found within 4 km of the start; the player lands; the page's words
   match the desktop's options; the state round-trips; the scene linked and hosted.
+- Decisions:
+  - The world `biomes` is `Scenery::Terrain` too: `TerrainWorld` holds a `Shape`, the
+    hills' four sliders or the biomes' two, beside the seed and the view distance, each
+    a `Slider` (value and id). So flying, landing, editing, the flights and the restored
+    state's first request need no second path.
+  - The four biomes are declared in every world, as the blocks are: they are content,
+    and a world of hills asks for none of them (a hills' record does not list them).
+  - The scenes of the hills do nothing to the biomes: `mountains`, which would have
+    replaced the world by hills, `blast` and the view of `sky` (140 high, inside the
+    mountains) leave them at their start view. The option `octaves` is ignored there.
+  - The values of the biomes are the table's: the pictures showed no reason to move
+    them. Map colors, in sRGB and by eye: plains (0.36, 0.66, 0.24), desert (0.90,
+    0.76, 0.38), mountains (0.52, 0.50, 0.50), tundra (0.78, 0.88, 0.95).
+  - The camera starts at (-100, 300, 80) looking at (228, 126, 230): over tundra at
+    height 70, with a mountain with snow ahead, desert to the right and plains around,
+    seen with the default seed. At 300 the ground is 8 chunks below, so the window's
+    player lands only with a view distance of 7 or more (the default is 12); below
+    that it waits until the slider is raised.
+  - `--benchmark`'s `--world` is taken out of the line before the other words, which
+    keep their fixed order, as `--set` is. The report adds `, world biomes` after the
+    flight and nothing for the terrain, so old reports compare. The page's report does
+    not name the world.
+  - The page writes its worlds out (`WORLDS` in `page.rs`), as it does its other
+    defaults, since the game is not linked into it; a test compares them with the
+    desktop. An empty or wrongly cased name is refused like any other.
+  - The test of "four biomes within 4 km" reads top blocks through `hive`'s world at
+    four places (found with `Generator::ground`), since the game may not depend on
+    `hive-worldgen`; the snow stands for the mountains.
+  - The hosted comparison takes the scene `biomes` with `editing` and `sky` (0 pixels
+    differ). No reference image, as the plan says.
 
 ## 7. feat(hive): map the biomes on the debug panel
 - Status: todo

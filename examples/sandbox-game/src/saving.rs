@@ -12,7 +12,7 @@
 //! | What | As |
 //! |---|---|
 //! | version | `u8` |
-//! | world | `u8`: 0 terrain, 1 shapes, 2 rooms |
+//! | world | `u8`: 0 terrain, 1 shapes, 2 rooms, 3 biomes |
 //! | mode | `u8`: 0 flying, 1 landing, 2 walking |
 //! | camera position, yaw, pitch | 5 `f32` |
 //! | whether there is a body | `bool` |
@@ -49,9 +49,10 @@ fn choices(blocks: Blocks) -> [(&'static str, BlockId); 9] {
 impl Sandbox {
     fn world_byte(&self) -> u8 {
         match self.scenery {
-            Scenery::Terrain(_) => 0,
+            Scenery::Terrain(ref terrain) if terrain.is_hills() => 0,
             Scenery::Shapes { .. } => 1,
             Scenery::Rooms { .. } => 2,
+            Scenery::Terrain(_) => 3,
         }
     }
 
@@ -606,7 +607,7 @@ mod tests {
         assert_ne!(again.world().block(WorldPos::new(0, 0, 0)), BlockId::AIR);
 
         let rooms = state_of(&r);
-        for other in [WorldKind::Terrain, WorldKind::Shapes] {
+        for other in [WorldKind::Terrain, WorldKind::Shapes, WorldKind::Biomes] {
             let opened = open_over(other, &rooms);
             assert!(matches!(opened, Err(OpenError::Game(_))), "{opened:?}");
         }
@@ -640,6 +641,8 @@ mod tests {
         };
         let (got, want) = bytes(WorldKind::Terrain, 0);
         assert_eq!(got, want);
+        let (got, want) = bytes(WorldKind::Biomes, 3);
+        assert_eq!(got, want);
         // The shapes add whether they were written.
         let (got, mut want) = bytes(WorldKind::Shapes, 1);
         want.push(0);
@@ -661,6 +664,45 @@ mod tests {
         fn save(&self, out: &mut Vec<u8>) {
             out.extend_from_slice(&self.0);
         }
+    }
+
+    /// A world of biomes comes back with its player, its sliders and its
+    /// blocks, and no other world opens its save.
+    #[test]
+    fn a_save_of_the_biomes_opens_as_the_biomes_only() {
+        let rate = TickRate::new(HZ).unwrap();
+        let mut r = Runner::new(Sandbox::in_window(WorldKind::Biomes), rate).unwrap();
+        r.input_param(id_of(&r, "sandbox:view_distance"), 8.0);
+        r.input_param(id_of(&r, "sandbox:biome_size"), 2048.0);
+        r.step();
+        r.finish_loading();
+        r.step();
+        assert_eq!(r.simulation().game().mode, Mode::Walking);
+        // Straight down, at the ground under the body's feet.
+        r.input_look(Vec2::new(0.0, 4000.0));
+        r.step();
+        let broken = target(&r).block;
+        tap(&mut r, Button::MouseLeft);
+        tap(&mut r, Button::Digit3);
+        let mut files = Files::new();
+        store(&mut r, &mut files);
+        assert_eq!(r.world().block(broken), BlockId::AIR);
+
+        let mut again = open(Sandbox::in_window(WorldKind::Biomes), HZ, &files);
+        assert_eq!(player(&again), player(&r));
+        assert_eq!(
+            again
+                .param_value(id_of(&again, "sandbox:biome_size"))
+                .to_bits(),
+            2048.0_f32.to_bits()
+        );
+        again.step();
+        again.finish_loading();
+        assert_eq!(again.world().block(broken), BlockId::AIR);
+        assert!(matches!(
+            open_over(WorldKind::Terrain, &state_of(&r)),
+            Err(OpenError::Game(_))
+        ));
     }
 
     /// The sandbox's `world` opened over a save whose game state is `state`.

@@ -14,6 +14,10 @@
 //! the hold, `workers=0`, which keeps every job on the page's thread, and
 //! `panel`, which shows the debug panel.
 //!
+//! `world=<name>`, with `benchmark` or without, is desktop's `--world`: the
+//! terrain, the default, or the biomes, which are all a page opens. Its save is
+//! the one of the world's name.
+//!
 //! `set=<values>`, with `benchmark` or without, is desktop's `--set`. It is read
 //! as the address has it, with nothing percent-decoded: a browser leaves the
 //! `%`, `:`, `,` and `=` of a query as typed, so `set=audio.volume=25%` arrives
@@ -36,6 +40,10 @@ const MODULE: &str = "sandbox_game.wasm";
 
 /// The build file beside it, which a published site does not have.
 const BUILD_FILE: &str = "sandbox_game.build";
+
+/// The worlds a page opens, the first of them without the word `world`:
+/// desktop's names of the two the engine generates.
+const WORLDS: [&str; 2] = ["terrain", "biomes"];
 
 /// The canvas of a measured page and the longest a frame may take, those of
 /// desktop's `--benchmark`.
@@ -70,42 +78,64 @@ enum Asked {
     Play(Options, Config),
 }
 
-/// The run that the words of the address ask for, which `word` reads, with the
-/// values of `set` and, if played, from the `view`.
+/// The world of [`WORLDS`] the word `world` names, the first of them without
+/// it.
 ///
 /// # Errors
 ///
-/// The message for a `set` whose text is no list of values, or for a `view`
-/// that is none.
+/// The message for another name.
+fn world_of(word: &impl Fn(&str) -> Option<String>) -> Result<&'static str, String> {
+    let Some(name) = word("world") else {
+        return Ok(WORLDS[0]);
+    };
+    WORLDS
+        .into_iter()
+        .find(|&world| world == name)
+        .ok_or_else(|| {
+            format!(
+                "world: the page opens {}, not {name:?}",
+                WORLDS.join(" or ")
+            )
+        })
+}
+
+/// The run that the words of the address ask for, which `word` reads, of the
+/// `world`, with the values of `set` and, if played, from the `view`.
+///
+/// # Errors
+///
+/// The message for a `world` the page does not open, for a `set` whose text is
+/// no list of values, or for a `view` that is none.
 fn asked(word: impl Fn(&str) -> Option<String>) -> Result<Asked, String> {
+    let opened = world_of(&word)?;
     let values = match word("set") {
         Some(text) => text
             .parse::<Values>()
             .map_err(|error| format!("set: {error}"))?,
         None => Values::default(),
     };
-    if let Some(mut measured) = measured(&word) {
+    if let Some(mut measured) = measured(opened, &word) {
         measured.benchmark.values = values;
         return Ok(Asked::Measure(Box::new(measured)));
     }
-    let mut played = options();
+    let mut played = options(opened);
     if let Some(text) = word("view") {
         view::check(&text).map_err(|message| format!("view: {message}"))?;
         played = played.with("view", &text);
     }
-    Ok(Asked::Play(played, config(values)))
+    Ok(Asked::Play(played, config(opened, values)))
 }
 
-/// The measured run that the words of the address ask for, which `word` reads;
-/// `None` without `benchmark`. A `ticks` that is not a whole number above zero
+/// The measured run of the world `opened` that the words of the address ask for, which
+/// `word` reads; `None` without `benchmark`. A `ticks` that is not a whole number above zero
 /// is the default, and only `workers=0` turns the web workers off.
-fn measured(word: impl Fn(&str) -> Option<String>) -> Option<Measured> {
+fn measured(opened: &str, word: impl Fn(&str) -> Option<String>) -> Option<Measured> {
     word("benchmark")?;
     let ticks = word("ticks")
         .and_then(|ticks| ticks.parse().ok())
         .filter(|&ticks| ticks > 0)
         .unwrap_or(DEFAULT_TICKS);
-    let mut options = options().with("opening", "benchmark");
+    let mut options = options(opened).with("opening", "benchmark");
     if word("heavy").is_some() {
         options = options
             .with("octaves", HEAVY_OCTAVES)
@@ -130,22 +160,23 @@ fn measured(word: impl Fn(&str) -> Option<String>) -> Option<Measured> {
     Some(Measured { options, benchmark })
 }
 
-/// The terrain, as the window opens it.
-fn options() -> Options {
+/// `world`, as the window opens it.
+fn options(world: &str) -> Options {
     Options::new()
-        .with("world", "terrain")
+        .with("world", world)
         .with("opening", "window")
 }
 
-/// The window, over the save `terrain` of the sandbox: the one desktop opens,
-/// and the one a page had when the game was linked into it, with `values` set.
-fn config(values: Values) -> Config {
+/// The window, over the save of the sandbox with `world`'s name: the one
+/// desktop opens, and, for the terrain, the one a page had when the game was
+/// linked into it, with `values` set.
+fn config(world: &str, values: Values) -> Config {
     Config {
         title: "HIVE sandbox".to_owned(),
         tick_rate: TickRate::DEFAULT,
-        save: Some(SaveName::new("sandbox", "terrain").expect("`terrain` can name a save")),
+        save: Some(SaveName::new("sandbox", world).expect("`WORLDS` can name saves")),
         values,
-        start: "page, --world terrain".to_owned(),
+        start: format!("page, --world {world}"),
         ..Config::default()
     }
 }
@@ -192,17 +223,25 @@ mod tests {
         }
     }
 
+    /// The measured run of the terrain, if the words ask for one.
+    fn measured_terrain(words: &[(&str, &str)]) -> Option<Measured> {
+        measured("terrain", address(words))
+    }
+
     fn measured_at(words: &[(&str, &str)]) -> Measured {
-        measured(address(words)).expect("the address asks for a benchmark")
+        match asked(address(words)).expect("the address is well formed") {
+            Asked::Measure(measured) => *measured,
+            Asked::Play(..) => panic!("{words:?} asks for no benchmark"),
+        }
     }
 
     #[test]
     fn only_the_word_benchmark_asks_for_a_measured_run() {
-        assert!(measured(address(&[])).is_none());
+        assert!(measured_terrain(&[]).is_none());
         // The others are read only with it.
-        assert!(measured(address(&[("heavy", ""), ("ticks", "5")])).is_none());
-        assert!(measured(address(&[("blasts", "")])).is_none());
-        assert!(measured(address(&[("benchmark", "")])).is_some());
+        assert!(measured_terrain(&[("heavy", ""), ("ticks", "5")]).is_none());
+        assert!(measured_terrain(&[("blasts", "")]).is_none());
+        assert!(measured_terrain(&[("benchmark", "")]).is_some());
     }
 
     #[test]
@@ -237,7 +276,7 @@ mod tests {
         let panel = |words: &[(&str, &str)]| measured_at(words).benchmark.panel;
         assert!(!panel(&[("benchmark", "")]));
         assert!(panel(&[("benchmark", ""), ("panel", "")]));
-        assert!(measured(address(&[("panel", "")])).is_none());
+        assert!(measured_terrain(&[("panel", "")]).is_none());
     }
 
     /// The values the address sets, in the run it asks for.
@@ -262,7 +301,7 @@ mod tests {
         assert!(matches!(
             played,
             Asked::Play(options_given, played)
-                if options_given == options() && played == config(values)
+                if options_given == options("terrain") && played == config("terrain", values)
         ));
     }
 
@@ -296,8 +335,11 @@ mod tests {
     #[test]
     fn view_is_read_only_without_benchmark() {
         let text = "12.5,40,-3,1.57,-0.3";
-        assert_eq!(played(&[("view", text)]), options().with("view", text));
-        assert_eq!(played(&[]), options());
+        assert_eq!(
+            played(&[("view", text)]),
+            options("terrain").with("view", text)
+        );
+        assert_eq!(played(&[]), options("terrain"));
         // A measured run flies: no view goes to it, and none is checked.
         for view in [text, "nonsense"] {
             let asked = asked(address(&[("benchmark", ""), ("view", view)]));
@@ -373,17 +415,60 @@ mod tests {
 
     #[test]
     fn the_page_opens_what_the_desktop_opens_on_the_terrain() {
-        let (rate, world, save) = parse_window([]).unwrap();
-        assert_eq!(world, WorldKind::Terrain);
-        assert_eq!(options(), sandbox_game::options(world, Opening::Window));
-        // All but what the copied text says was opened.
-        assert_eq!(
-            config(Values::default()),
-            Config {
-                start: "page, --world terrain".to_owned(),
-                ..window(rate, world, save)
+        // Without the word, and with each world named.
+        let (.., default, _) = parse_window([]).unwrap();
+        assert_eq!(default.name(), WORLDS[0]);
+        for name in WORLDS {
+            let line = ["--world", name].map(str::to_owned);
+            let (rate, world, save) = parse_window(line).unwrap();
+            assert_eq!(world.name(), name);
+            assert_eq!(options(name), sandbox_game::options(world, Opening::Window));
+            // All but what the copied text says was opened.
+            assert_eq!(
+                config(name, Values::default()),
+                Config {
+                    start: format!("page, --world {name}"),
+                    ..window(rate, world, save)
+                }
+            );
+        }
+    }
+
+    /// The word `world` goes to the game's option and names the save, played
+    /// or measured; a world the page does not open is refused.
+    #[test]
+    fn the_word_world_chooses_the_terrain_or_the_biomes() {
+        for name in WORLDS {
+            let Ok(Asked::Play(options, config)) = asked(address(&[("world", name)])) else {
+                panic!("{name} does not play");
+            };
+            assert_eq!(options.get("world"), Some(name));
+            assert_eq!(config.save.unwrap().name(), name);
+            let measured = measured_at(&[("benchmark", ""), ("world", name)]);
+            assert_eq!(measured.options.get("world"), Some(name));
+            assert_eq!(measured.options.get("opening"), Some("benchmark"));
+            assert_eq!(
+                measured.benchmark,
+                measured_at(&[("benchmark", "")]).benchmark
+            );
+        }
+        assert_eq!(played(&[]), played(&[("world", "terrain")]));
+        for name in ["shapes", "rooms", "moon", "", "Biomes"] {
+            for words in [
+                &[("world", name)][..],
+                &[("benchmark", ""), ("world", name)],
+            ] {
+                let Err(message) = asked(address(words)) else {
+                    panic!("{words:?} was taken");
+                };
+                assert!(
+                    message.starts_with("world: ")
+                        && message.contains(&format!("{name:?}"))
+                        && message.contains("terrain or biomes"),
+                    "{message}"
+                );
             }
-        );
+        }
     }
 
     /// Desktop has no page: the launcher builds the module there.
