@@ -85,7 +85,8 @@ keeps of its loudness and of its high tones; and three sliders for the echo:
 `echo level`, `echo shortest (s)`, the decay time in the smallest closed space,
 and `echo per metre (s)`, what each metre of the space adds to it.
 In a browser, sound starts with the first click or key. The
-sandbox's sounds are written by `node scripts/make-sounds.mjs`.
+sandbox's textures come from a pack by Kenney and its sounds from recordings by
+several people, all CC0: [CREDITS.md](examples/sandbox-game/assets/CREDITS.md).
 
 The game also has blocks of sand, sandstone, snow and frost. No key chooses
 them: the middle button copies one you target. Sand, snow and frost sound and

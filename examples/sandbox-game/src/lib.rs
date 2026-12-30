@@ -137,8 +137,8 @@
 //! breaking or the placing of a block from where it is, and a beacon: T
 //! (`sandbox:beacon`) makes the targeted block sound once a second, until T
 //! again or the block is gone. Flying and a playing flight make no steps. The
-//! sounds are the WAV files in `assets/sounds/`, written by
-//! `scripts/make-sounds.mjs`.
+//! sounds are the WAV files in `assets/sounds/`, made from
+//! recordings (`assets/CREDITS.md`).
 //!
 //! The echo follows the material around (`echo.rs`): on every tick the game
 //! asks the engine for a louder and longer one among stone and brick, and a
