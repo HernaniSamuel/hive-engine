@@ -184,7 +184,7 @@ Four rules keep the three open:
 - **The engine's land can be left out.** A world works without biomes, without a
   sea and without trees, and none of them reaches into the inside of another.
   Today the trees use the biomes' own code and the sea is part of the biomes;
-  M23 separates what stands in its way.
+  M23a separates what stands in its way.
 - **The rest of the engine sees only chunks.** Nothing outside the generator may
   need a biome, or a column to have one height of ground: a floating island has
   several, and a stage of a game may have none to tell. Streaming, saves,
@@ -194,12 +194,11 @@ Four rules keep the three open:
 - **The engine's land does not grow by default.** A new idea of how a world is
   made starts as a stage outside the engine. It enters the engine only for a
   reason its plan gives, such as speed, with numbers. Whether what is there today
-  leaves it for a library is decided by M23.
+  leaves it for a library is decided by M23b.
 
 All ways keep the stages and seeds of ADR 0019 and the same world on native and
 web (ADR 0004). Each milestone that touches generation, level of detail, saves
-or the Game API keeps them possible, and its planner records how. M23 writes the
-ADR.
+or the Game API keeps them possible, and its planner records how (ADR 0055).
 
 Some geography cannot be decided one chunk at a time: a river that rises in the
 mountains and runs down to the sea, a road between two villages. For these the
@@ -332,16 +331,15 @@ builds on them; they measure what they cost the scenes that exist today.
   - What distant terrain shows of a forest, for level of detail.
 - [x] **M22a Sea.** The world of biomes gets a sea, declared by the game: its level, how much of the world it covers, its water, its bed and its beaches; the sandbox gets an ocean. The land comes down to it near the shore (ADR 0053). Until see-through textures and liquids arrive, water is a block like the others: opaque, still, and solid enough to walk on. The climate stays where M20 put it, so no biome moves.
   *You see:* fly from a forest over plains and a beach to the ocean, and the sea on the debug map; a slider takes the sea away and brings back M21's world, with what was built in it.
-- [ ] **M23 Stages of generation by games.** A game writes stages of generation in its own module, in WebAssembly, for what biomes as data cannot say. They run in the engine's generation jobs, apart from the game's tick, on desktop and web, alone or among the engine's own stages, and can ask for the biome and the ground of a place. A game also writes region maps of its own, for its stages to read: rivers by its own rules, erosion, where villages stand and the roads between them. The map is a general tool, which knows nothing of water. Before M22b, whose rivers are its first serious test, and before caves, structures and level of detail, which would otherwise be built for the engine's land alone. The stages of several mods wait for "Several modules at once" ("Mods and entities"). Probably more than one milestone; its planner splits it.
-  *You see:* floating islands over the world of biomes, made by the game's module, and a road it laid between two villages.
+- [ ] **M23a Stages of generation by games.** A game writes stages of generation in its own module, in WebAssembly, for what biomes as data cannot say. They run in the engine's generation jobs, apart from the game's tick, on desktop and web, alone or among the engine's own stages, and can ask for the biome and the ground of a place (ADRs 0055 to 0058). Before M22b, whose rivers are the first serious test of a game's stages and maps, and before caves, structures and level of detail, which would otherwise be built for the engine's land alone. The stages of several mods wait for "Several modules at once" ("Mods and entities").
+  *You see:* floating islands over the world of biomes, made by the game's module; their shape changes while the game is open, and what was built stays.
+- [ ] **M23b Region maps by games.** A game writes region maps of its own, for its stages to read: rivers by its own rules, erosion, where villages stand and the roads between them. The map is a general tool, which knows nothing of water. A stage may also change the ground, and those after it see the change.
+  *You see:* a road that the game's module laid between two villages, over the land of the world of biomes.
   *Risks for the planner:*
-  - Speed, measured first by a prototype that runs today's biomes in a module and compares them with native: copying a chunk's 32,768 blocks across the boundary took some 45 µs (ADR 0033), and making a chunk alone some 130 µs, without trees (ADR 0051). Chunks of a single block may need no copy.
-  - Whether the engine's land (how biomes are placed and blended, the sea, the trees) leaves the engine for a library that a game links into its module, so that the engine only asks for a chunk to be filled. M23 decides it at its end, with the numbers; until then the land stays where it is. It also needs an answer for mods, whose biomes add up today because the engine joins the lists (ADR 0049), and the same blocks as before, or what players built goes out of view (ADR 0031).
-  - How a stage gets and returns a chunk, its time limit, and how its output stays the same whatever the order of the chunks.
+  - Whether the engine's land (how biomes are placed and blended, the sea, the trees) leaves the engine for a library that a game links into its module, so that the engine only asks for a chunk to be filled. M23b decides it at its end, with the numbers; until then the land stays where it is. A prototype of M23a's planner found the module as fast as native on one thread and 2.8 times slower on eight, since each copy of the module works out the same columns again (ADR 0055): whether a map can be what the copies share is the question. It also needs an answer for mods, whose biomes add up today because the engine joins the lists (ADR 0049), and the same blocks as before, or what players built goes out of view (ADR 0031).
   - A stage that changes the ground, as a river does, must be seen by those after it that ask for it, such as the trees, for any column and without its chunk (ADR 0051).
-  - What trees, the debug map and later distant terrain do on land with no single height: questions that name no biome, such as the color and the height of a place, which a game answers if it can.
-  - How a save names the version of a stage (`GENERATOR_VERSION` covers only the engine's), and what becomes of edits when the game's module is reloaded with another one (ADRs 0031, 0036).
-- [ ] **M22b Rivers.** Rivers from the mountains to the sea, declared by the game, with a region map, which holds their course. After M23, whose number is higher because the ADRs already call the rivers M22b: they are made with its stages and maps, through the same door as a game's. Its planner settles whether they live in the engine or in a package that a game links into its module, by the fourth rule of the intention above. Where the land falls steeply a river gathers its descent into waterfalls, with a pool below, instead of a stair of small steps; a wide river makes a wide one. Their shape comes now because it is part of the terrain, which a later change would alter again (ADR 0031); until liquids arrive a fall is a still, opaque wall of water. Falling water comes with liquids, foam and mist with phase 3, the sound with the sounds that go on.
+  - What a map costs to make, keep and hand to every copy, on native threads and in Web Workers, and who throws it away.
+- [ ] **M22b Rivers.** Rivers from the mountains to the sea, declared by the game, with a region map, which holds their course. After M23b, whose number is higher because the ADRs already call the rivers M22b: they are made with its stages and maps, through the same door as a game's. Its planner settles whether they live in the engine or in a package that a game links into its module, by the fourth rule of the intention above. Where the land falls steeply a river gathers its descent into waterfalls, with a pool below, instead of a stair of small steps; a wide river makes a wide one. Their shape comes now because it is part of the terrain, which a later change would alter again (ADR 0031); until liquids arrive a fall is a still, opaque wall of water. Falling water comes with liquids, foam and mist with phase 3, the sound with the sounds that go on.
   *You see:* follow a river from the mountains, over a waterfall, down to the sea across a beach, and the rivers on the debug map.
   *Risks for the planner:*
   - The map's scale, its cost when the player moves fast, and how a river goes on from one region to the next in a world without end. A prototype of M22a's planner (branch `exp/rivers`, `experiments/rivers`) found a way: a point every 128 blocks, each led to the sea by the cheapest path (climbing is dear), found from the sea inland (Dijkstra); a river where enough of these paths join, more of them from wet and high places. A path has a longest length, so a region that also reads twice that length around it finds the same rivers as any other: 1.25 million columns from regions cut in different places were equal. The water's level is the lowest ground passed so far, and the banks follow it. A region of 4 km took some 33 ms of one thread, and every Web Worker needs its own.
@@ -471,7 +469,9 @@ chosen:
   weighs letting the GPU choose the levels, as
   [Voxy](https://github.com/MCRcortex/voxy) does: it walks a tree of sections,
   leaves out the hidden ones, and goes into detail only where a section is large
-  enough on the screen. Probably more than one milestone
+  enough on the screen. Distant land may have no biome and no single height (ADR
+  0055), so what it asks for is the color and the height of a place, which a
+  game's stages answer if they can. Probably more than one milestone
 - Giant orders: one order (ADR 0045) thousands of blocks across, so that a game
   asks for the largest bomb ever designed as it asks for TNT. Raising today's
   limit, a radius of 128, is not enough: a ball of radius 4,000, about the
