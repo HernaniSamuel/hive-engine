@@ -4,6 +4,7 @@ description = "HIVE foundation layer: metric names, the stopwatch and per-frame 
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [lints]
 workspace = true

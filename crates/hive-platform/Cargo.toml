@@ -4,6 +4,7 @@ description = "HIVE platform layer: time, logging, windows and the event loop, n
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [lints]
 workspace = true

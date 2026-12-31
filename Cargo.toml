@@ -6,6 +6,7 @@ members = ["crates/*", "examples/*"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
+license = "Apache-2.0"
 
 # Every external dependency is declared here, once, with its version. Crates opt
 # in with `name.workspace = true`. Adding one is a decision that needs the
