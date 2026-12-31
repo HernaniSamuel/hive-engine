@@ -412,3 +412,9 @@ one frame.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — crates, layers and contracts
 - [docs/adr/](docs/adr/) — why things are the way they are
 - [CLAUDE.md](CLAUDE.md) — workflow and quality gate
+
+## License
+
+Copyright 2026 Hernani Samuel Diniz. Licensed under the
+[Apache License 2.0](LICENSE). The textures and sounds of the sandbox are CC0:
+see [CREDITS.md](examples/sandbox-game/assets/CREDITS.md).
