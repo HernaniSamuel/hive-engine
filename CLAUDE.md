@@ -128,7 +128,11 @@ uses them does not apply.
 - **Layering:** follow the dependency rule in ARCHITECTURE.md. Breaking it needs an ADR.
 - **Performance claims** come with numbers, before and after, from a
   benchmark or a `hive-diagnostics` metric, in the commit body.
-- **ARCHITECTURE.md** changes in the same commit as the code it describes.
+- **ARCHITECTURE.md** is a map of about 3 000 words, and changes in the same
+  commit as the code it describes. It changes only for a crate, a layer, a
+  contract, a rule that holds across crates or an entry point. How a module
+  works, with its numbers and special cases, goes in that module's docs and is
+  not repeated there.
 - **Reading:** for Rust symbols prefer the `LSP` tool over text search; read
   ranges of large files, not whole files; do not reread what has not changed.
 
