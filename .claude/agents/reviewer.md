@@ -53,7 +53,8 @@ checking less: every changed line is read.
 3. **Local reasoning:** could someone understand each file from the file
    alone? Crate and module `//!` docs present and true; invariants stated;
    constants explained; `# Panics`, `# Errors`, `# Safety` where needed;
-   `docs/ARCHITECTURE.md` matching the code.
+   `docs/ARCHITECTURE.md` matching the code, and free of what belongs in one
+   module's docs.
 4. **Tests:** every new behavior tested; every bug fix with a test that
    fails without it; edge cases covered (chunk borders, negative
    coordinates, empty and full chunks); tests that assert something.
