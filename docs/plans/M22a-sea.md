@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0053, 0054 (builds on 0012, 0019, 0031, 0033, 0049 to 0052)
 Implementer model: sonnet
+Base: 2e4f86c
 Goal: the world of biomes gets a sea, declared by the game, with beaches where the land meets
 it.
 
@@ -156,7 +157,7 @@ above and below it take the shortcuts. Recording: the sea follows from the defin
 Dependencies: none.
 
 ## 1. feat(worldgen): give the biomes a sea
-- Status: todo
+- Status: done
 - Changes: `sea.rs`, `biomes.rs`, `columns.rs`, `trees.rs`, `generator.rs` (`Ground`, the
   encoding), the crate docs; the benches `load/sea-inland` and `load/sea-none` (centred on chunk
   (-60, 4, 0)), `load/sea-coast` and `load/sea-none-coast` (on (20, 4, 0)), with the biomes of
@@ -174,6 +175,41 @@ Dependencies: none.
   chunks and the save's record are as before; the encoded definition, which gains a byte saying
   whether there is a sea, round-trips with and without one; the record changes with each
   setting.
+- Decisions:
+  - `sea.rs` holds the public `Sea` (clamping, encoding) and the private `SeaField` (noise,
+    shift, width, the rules of the height and of being near the shore). `BiomeField` owns the
+    field, so the plan's "one function" is `BiomeField::at`, which returns a new `Spot`
+    (height, biome, beach), with `BiomeField::top` for the surface and soil: the biomes stage,
+    the tree stage and `Generator::ground` all go through them. `BiomeField::unfloored` is now
+    for tests alone.
+  - `BiomeField::sea_over(height)` is the one test of "under water" (the ground below the
+    level); `Ground::water` also filters out a water of air. The tree stage refuses by height
+    alone, so a water of air grows no trees on its dry bed.
+  - A share that is infinite clamps to 0.95 like any other too large; a NaN level becomes
+    -65 536, the minimum, and the level is floored after it is clamped.
+  - `Column` keeps the beach as `[u32; 32]`, bit x of word z, and `Column::new`'s closure
+    returns a third value, so the terrain stage passes `false`.
+  - `ground_bounds` takes `Option<Sea>` and is still shared with the tree stage, whose two
+    shortcuts stay right with wider bounds.
+  - The chunk shortcut for water is taken only when the chunk is above the column's highest
+    ground and its bottom is at most the level: that already implies the lowest ground is below
+    the level, so it is not tested.
+  - On the wire of `WorldGenDef`, after the factor on the trees: a byte (1 with a sea), then
+    level, share, size, coast and depth as `f32`, the beach height as a byte, and water, floor
+    and beach as block ids.
+  - In the record, the beach height is `U32`, the other numbers `F32`, the blocks by name,
+    air included.
+  - The slow version of the tests takes height and water from `Generator::ground`, which has no
+    beach, so it works out `c` from the noise and the plan's numbers itself.
+  - The share is tested as the part of 400x400 samples with `c < 0` (the field), over three
+    seeds, not as the part of the ground under water, which the biomes' heights also move.
+  - Fingerprint cases have a new `Kind::Sea` (blocks that must be in the chunk) and block
+    `test:water`, id 12; their chunks were found by searching `ground`. The tree by the water is
+    cacti on a beach: with the level at 62, no chunk that holds water held a trunk of the other
+    kinds near the places searched.
+  - Benchmarks: `bench:water` is a twelfth block of `tree_blocks`; `load/sea-none*` is the world
+    of `load/trees-none` around another centre. The bench asserts the part of each view's chunk
+    columns that is wet (below 10 % inland, 20 to 80 % on the coast; measured 0 % and 37 %).
 
 ## 2. feat(api): let games ask for a sea
 - Status: todo

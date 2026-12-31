@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use hive_world::{BlockId, CHUNK_SIZE, ChunkBlocks, ChunkPos, LocalPos};
 
-use crate::biomes::{BiomeField, Biomes, ground_bounds};
+use crate::biomes::{BiomeField, Biomes, ground_bounds, kept};
 use crate::columns::{Column, Columns, Store};
 use crate::generator::take;
 use crate::seed::{self, mix};
@@ -497,7 +497,7 @@ impl TreeStage {
                 Kind { chance, most }
             })
             .collect();
-        let (lowest, highest) = ground_bounds(biomes);
+        let (lowest, highest) = ground_bounds(biomes, field.sea());
         let mut tallest = 0;
         let mut spacing = 1;
         for tree in trees.as_slice() {
@@ -537,24 +537,20 @@ impl TreeStage {
             // The heights if they are kept: a column at the edge of the search
             // is not kept here, so that it pushes out no heights that the
             // view needs.
-            let kept = self.columns.get(key);
+            let stored = self.columns.get(key);
             let mut worked_out = [None; (CHUNK_SIZE * CHUNK_SIZE) as usize];
-            let mut ground = |x: u8, z: u8| -> (i32, u8) {
-                if let Some(column) = &kept {
-                    return (column.height(x, z), column.biome(x, z));
+            let mut ground = |x: u8, z: u8| -> (i32, u8, bool) {
+                if let Some(column) = &stored {
+                    return (column.height(x, z), column.biome(x, z), column.beach(x, z));
                 }
                 let slot = &mut worked_out[usize::from(z) * 32 + usize::from(x)];
                 *slot.get_or_insert_with(|| {
-                    let (height, biome) = self
-                        .field
-                        .at(origin_x + i64::from(x), origin_z + i64::from(z));
-                    (
-                        i32::try_from(height).expect("a clamped height"),
-                        u8::try_from(biome).expect("an index of a biome"),
+                    kept(
+                        self.field
+                            .at(origin_x + i64::from(x), origin_z + i64::from(z)),
                     )
                 })
             };
-            let biomes = self.field.biomes().as_slice();
             let mut found = Vec::new();
             for (index, (tree, kind)) in self.trees.as_slice().iter().zip(&self.kinds).enumerate() {
                 if kind.most <= 0.0 {
@@ -576,11 +572,15 @@ impl TreeStage {
                     // Both below 32.
                     let x = (cell_x * CELL) as u8 + (second & 3) as u8;
                     let z = (cell_z * CELL) as u8 + ((second >> 2) & 3) as u8;
-                    let (height, biome) = ground(x, z);
+                    let (height, biome, beach) = ground(x, z);
                     if draw >= kind.chance[usize::from(biome)] {
                         continue;
                     }
-                    let (surface, _) = biomes[usize::from(biome)].top(i64::from(height));
+                    // No tree starts under water, whatever it stands on.
+                    if self.field.sea_over(i64::from(height)).is_some() {
+                        continue;
+                    }
+                    let (surface, _) = self.field.top(usize::from(biome), i64::from(height), beach);
                     if surface == BlockId::AIR
                         || !(tree.on.is_empty() || tree.on.contains(&surface))
                     {

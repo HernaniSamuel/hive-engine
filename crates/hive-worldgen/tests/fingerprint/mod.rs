@@ -10,8 +10,8 @@
 
 use hive_world::{BlockId, BlockProperties, ChunkBlocks, ChunkPos, RegistryBuilder};
 use hive_worldgen::{
-    Biome, BiomeLayout, Biomes, Crown, CrownShape, Generator, HighGround, Land, TerrainDef, Tree,
-    Trees, WorldGenDef,
+    Biome, BiomeLayout, Biomes, Crown, CrownShape, Generator, HighGround, Land, Sea, TerrainDef,
+    Tree, Trees, WorldGenDef,
 };
 
 /// The terrain settings of a case: a [`TerrainDef`] without its blocks.
@@ -77,6 +77,7 @@ pub(crate) const WOOD: u16 = 8;
 pub(crate) const LEAVES: u16 = 9;
 pub(crate) const NEEDLES: u16 = 10;
 pub(crate) const CACTUS: u16 = 11;
+pub(crate) const WATER: u16 = 12;
 
 /// A biome of the cases: one of the table of the plan of M20.
 struct BiomeSettings {
@@ -199,6 +200,9 @@ enum CaseLand {
     Biomes,
     /// The same with the [`TREES`] on them.
     Trees,
+    /// The same with the sea of the sandbox (the plan of M22a), whose bed and
+    /// beach are sand.
+    Sea,
 }
 
 /// What a case's chunk holds, so that a case cannot come to pin another path
@@ -221,6 +225,9 @@ pub(crate) enum Kind {
     Border(u16),
     /// The same over one of its vertical edges, where four chunks meet.
     Corner(u16),
+    /// Each of these blocks, by id, is in it: the water and the ground of the
+    /// sea, and what grows by it.
+    Sea(&'static [u16]),
 }
 
 /// One chunk and the hash it must have.
@@ -287,6 +294,23 @@ const fn tree_case(
     }
 }
 
+const fn sea_case(
+    name: &'static str,
+    kind: Kind,
+    seed: u64,
+    chunk: [i64; 3],
+    expected: u64,
+) -> Case {
+    Case {
+        name,
+        kind,
+        seed,
+        land: CaseLand::Sea,
+        chunk,
+        expected,
+    }
+}
+
 /// The chunk of the block `i32::MIN` and that of `i32::MAX`, on any axis.
 const I32_MIN: i64 = (i32::MIN / 32) as i64;
 const I32_MAX: i64 = (i32::MAX / 32) as i64;
@@ -308,7 +332,7 @@ pub(crate) const HASHES_VERSION: u32 = 1;
 // The hashes are pasted as the native test prints them, without separators.
 #[allow(clippy::unreadable_literal)]
 pub(crate) const CASES: &[Case] = {
-    use Kind::{Border, Corner, Deep, Mixed, Sky, Surface, Trees};
+    use Kind::{Border, Corner, Deep, Mixed, Sea, Sky, Surface, Trees};
     &[
         case("hills", Surface, 7, HILLS, [0, 1, 0], 0x65a17d653e01a89e),
         case("hills at a negative position", Surface, 7, HILLS, [-3, 1, -5], 0x7813ba269bfef196),
@@ -341,8 +365,30 @@ pub(crate) const CASES: &[Case] = {
         tree_case("oaks at a negative position", Trees(&[WOOD, LEAVES]), 7, [-600, 3, -586], 0x80931ee825478e17),
         tree_case("pines beyond i32", Trees(&[WOOD, NEEDLES]), 7, [1 << 30, 5, -(1 << 30)], 0x72cc97cb06e46fed),
         tree_case("cacti", Trees(&[CACTUS]), 7, [-200, 2, -140], 0xd1ef8d9613403657),
+        // The sea (ADRs 0053 and 0054): a shore with its beach, the open sea,
+        // cacti on a beach by the water, negative and far positions.
+        sea_case("a shore", Sea(&[WATER, SAND, GRASS]), 7, [92, 1, -147], 0x234c9ad132830ae8),
+        sea_case("the open sea", Sea(&[WATER, SAND]), 7, [-125, 1, -150], 0xfb8813f86973e06a),
+        sea_case("cacti by the water", Sea(&[WATER, SAND, CACTUS]), 7, [66, 1, -217], 0x2a4f6d03cb77e23a),
+        sea_case("a shore at a negative position", Sea(&[WATER, SAND]), 7, [-523, 1, -716], 0xde38aae340e02fc5),
+        sea_case("a shore beyond i32", Sea(&[WATER, SAND]), 7, [1_073_741_931, 1, -1_073_741_964], 0x9c352149126905aa),
     ]
 };
+
+/// The sea of the sandbox (the plan of M22a), whose bed and beach are `sand`.
+fn sandbox_sea(water: BlockId, sand: BlockId) -> Sea {
+    Sea {
+        level: 62.0,
+        share: 0.4,
+        size: 3000.0,
+        coast: 160.0,
+        depth: 30.0,
+        beach_height: 2,
+        water,
+        floor: sand,
+        beach: sand,
+    }
+}
 
 impl Case {
     /// What the case generates: the definition and the chunk's position, and
@@ -361,6 +407,7 @@ impl Case {
             "test:leaves",
             "test:needles",
             "test:cactus",
+            "test:water",
         ]
         .map(|name| {
             let properties = BlockProperties {
@@ -384,7 +431,7 @@ impl Case {
         };
         let land = match &self.land {
             CaseLand::Hills(settings) => Land::Hills(terrain(settings, GRASS, DIRT)),
-            CaseLand::Biomes | CaseLand::Trees => {
+            CaseLand::Biomes | CaseLand::Trees | CaseLand::Sea => {
                 let biomes = Biomes::new(
                     BIOMES
                         .iter()
@@ -401,7 +448,7 @@ impl Case {
                         })
                         .collect(),
                 );
-                let trees = if matches!(self.land, CaseLand::Trees) {
+                let trees = if matches!(self.land, CaseLand::Trees | CaseLand::Sea) {
                     TREES
                         .iter()
                         .map(|tree| Tree {
@@ -430,6 +477,8 @@ impl Case {
                         size: 1024.0,
                         blend: 0.12,
                         trees: 1.0,
+                        sea: matches!(self.land, CaseLand::Sea)
+                            .then(|| sandbox_sea(block(WATER), block(SAND))),
                     },
                     biomes,
                     trees,

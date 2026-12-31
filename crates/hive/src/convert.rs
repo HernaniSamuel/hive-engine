@@ -289,7 +289,13 @@ pub(crate) fn engine_world_gen(
         Land::Biomes(BiomeLayout { size, blend, trees }) => {
             let world = biomes.ok_or(StreamError::NoBiomes)?;
             hive_worldgen::Land::Biomes {
-                layout: hive_worldgen::BiomeLayout { size, blend, trees },
+                layout: hive_worldgen::BiomeLayout {
+                    size,
+                    blend,
+                    trees,
+                    // The Game API asks for none yet.
+                    sea: None,
+                },
                 // Cheap: the lists are shared.
                 biomes: world.biomes.clone(),
                 trees: world.trees.clone(),

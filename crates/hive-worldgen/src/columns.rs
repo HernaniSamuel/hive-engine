@@ -30,6 +30,8 @@ pub(crate) struct Column {
     /// The index of each one's biome, in the same order; 0 where there are no
     /// biomes.
     biomes: [u8; SIDE * SIDE],
+    /// Whether each one is a beach: bit `x` of word `z`.
+    beaches: [u32; SIDE],
     /// The lowest of the heights.
     low: i32,
     /// The highest of the heights.
@@ -37,22 +39,26 @@ pub(crate) struct Column {
 }
 
 impl Column {
-    /// The column whose height and biome at local `(x, z)` are
+    /// The column whose height, biome and beach at local `(x, z)` are
     /// `ground(x, z)`, asked for once each, `x` fastest.
-    pub(crate) fn new(mut ground: impl FnMut(u8, u8) -> (i32, u8)) -> Self {
+    pub(crate) fn new(mut ground: impl FnMut(u8, u8) -> (i32, u8, bool)) -> Self {
         let mut heights = [0; SIDE * SIDE];
         let mut biomes = [0; SIDE * SIDE];
+        let mut beaches = [0_u32; SIDE];
         let (mut low, mut high) = (i32::MAX, i32::MIN);
         for (index, (slot, biome)) in heights.iter_mut().zip(&mut biomes).enumerate() {
             // Both below 32.
             let (x, z) = ((index % SIDE) as u8, (index / SIDE) as u8);
-            (*slot, *biome) = ground(x, z);
+            let beach;
+            (*slot, *biome, beach) = ground(x, z);
+            beaches[usize::from(z)] |= u32::from(beach) << x;
             low = low.min(*slot);
             high = high.max(*slot);
         }
         Self {
             heights,
             biomes,
+            beaches,
             low,
             high,
         }
@@ -66,6 +72,11 @@ impl Column {
     /// The biome's index at local `(x, z)`, both below 32.
     pub(crate) fn biome(&self, x: u8, z: u8) -> u8 {
         self.biomes[usize::from(z) * SIDE + usize::from(x)]
+    }
+
+    /// Whether local `(x, z)`, both below 32, is a beach.
+    pub(crate) fn beach(&self, x: u8, z: u8) -> bool {
+        self.beaches[usize::from(z)] >> x & 1 == 1
     }
 
     /// Every column's biome.
@@ -211,7 +222,10 @@ mod tests {
 
     /// A column that tells its key apart from the others.
     fn marked(mark: i32) -> Column {
-        Column::new(|x, z| (mark + i32::from(x) + 100 * i32::from(z), x ^ z))
+        Column::new(|x, z| {
+            let height = mark + i32::from(x) + 100 * i32::from(z);
+            (height, x ^ z, (x + z) % 3 == 0)
+        })
     }
 
     #[test]
@@ -221,6 +235,7 @@ mod tests {
             for x in 0..32 {
                 assert_eq!(column.height(x, z), -50 + i32::from(x) + 100 * i32::from(z));
                 assert_eq!(column.biome(x, z), x ^ z);
+                assert_eq!(column.beach(x, z), (x + z) % 3 == 0);
             }
         }
         assert_eq!((column.low(), column.high()), (-50, -50 + 31 + 3100));

@@ -30,8 +30,8 @@ use hive_jobs::{Finished, JobGroup, Jobs, PortableJob};
 use hive_persistence::{Save, Setting, TerrainId, TerrainRecord};
 use hive_world::{BlockId, BlockRegistry, Chunk, ChunkBlocks, ChunkPos, Fill};
 use hive_worldgen::{
-    BiomeLayout, Crown, CrownShape, GENERATOR_VERSION, Generator, HighGround, Land, TerrainDef,
-    Tree, Trees, WorldGenDef,
+    BiomeLayout, Crown, CrownShape, GENERATOR_VERSION, Generator, HighGround, Land, Sea,
+    TerrainDef, Tree, Trees, WorldGenDef,
 };
 
 use crate::convert;
@@ -449,12 +449,13 @@ fn submit_chunk(
 /// blocks of `registry` (ADR 0031). The names of the settings are part of the
 /// format: `terrain.*` for the hills, and `biomes.*` with a `biome.<name>.*`
 /// group each for a world of biomes, and, only where there are trees,
-/// `biomes.trees` with a `tree.<name>.*` group each. A biome's and a tree's
-/// name has no `.`, so no two settings can be one.
+/// `biomes.trees` with a `tree.<name>.*` group each, and, only where there is a
+/// sea, the `biomes.sea.*` group. A biome's and a tree's name has no `.`, so no
+/// two settings can be one.
 ///
 /// Each group is at most 88 settings for a tree and 14 for a biome, so 256 of
-/// each and the three of the layout are 26 115, below the 65 535 that a record
-/// holds.
+/// each, the three of the layout and the nine of the sea are 26 124, below the
+/// 65 535 that a record holds.
 pub(crate) fn terrain_record(def: &WorldGenDef, registry: &BlockRegistry) -> TerrainRecord {
     // The save compares bits, and the game's `-0.0` is the same terrain as its
     // `0.0`: adding `0.0` turns the first into the second.
@@ -510,9 +511,13 @@ pub(crate) fn terrain_record(def: &WorldGenDef, registry: &BlockRegistry) -> Ter
                 size,
                 blend,
                 trees: factor,
+                sea,
             } = *layout;
             settings.push(("biomes.blend".to_owned(), number(blend)));
             settings.push(("biomes.size".to_owned(), number(size)));
+            if let Some(sea) = sea {
+                sea_settings(sea, registry, &mut settings);
+            }
             for biome in biomes.as_slice() {
                 let prefix = format!("biome.{}.", biome.name);
                 let named = |name: &str, value| (format!("{prefix}{name}"), value);
@@ -541,6 +546,47 @@ pub(crate) fn terrain_record(def: &WorldGenDef, registry: &BlockRegistry) -> Ter
         seed: def.seed,
         settings,
     }
+}
+
+/// The settings of `sea` in a [`terrain_record`], under `biomes.sea.`.
+fn sea_settings(sea: Sea, registry: &BlockRegistry, settings: &mut Vec<(String, Setting)>) {
+    // Taken apart whole, so that a new setting does not compile until it has a
+    // name here.
+    let Sea {
+        level,
+        share,
+        size,
+        coast,
+        depth,
+        beach_height,
+        water,
+        floor,
+        beach,
+    } = sea;
+    // Adding `0.0` turns a `-0.0` into `0.0`, as for the other numbers.
+    let number = |value: f32| Setting::F32(value + 0.0);
+    let block = |id: BlockId| {
+        let name = registry
+            .name(id)
+            .expect("the request's blocks were checked against this registry");
+        Setting::Block(name.to_owned())
+    };
+    let named = [
+        ("beach", block(beach)),
+        ("beach_height", Setting::U32(beach_height.into())),
+        ("coast", number(coast)),
+        ("depth", number(depth)),
+        ("floor", block(floor)),
+        ("level", number(level)),
+        ("share", number(share)),
+        ("size", number(size)),
+        ("water", block(water)),
+    ];
+    settings.extend(
+        named
+            .into_iter()
+            .map(|(name, value)| (format!("biomes.sea.{name}"), value)),
+    );
 }
 
 /// The settings of each of `trees` in a [`terrain_record`], under
@@ -2062,6 +2108,7 @@ mod tests {
                     size: 1024.0,
                     blend: 0.12,
                     trees: 0.0,
+                    sea: None,
                 },
                 biomes: hive_worldgen::Biomes::new(vec![high, biome("test:a", 0.5, -0.0)]),
                 trees: Trees::default(),
@@ -2275,6 +2322,106 @@ mod tests {
         }
     }
 
+    /// [`two_biomes`] with a sea.
+    fn with_sea(ids: [hive_world::BlockId; 3], sea: Sea) -> hive_worldgen::WorldGenDef {
+        let mut def = two_biomes(ids);
+        let Land::Biomes { layout, .. } = &mut def.land else {
+            panic!("biomes");
+        };
+        layout.sea = Some(sea);
+        def.clamped()
+    }
+
+    fn a_sea([surface, soil, rock]: [hive_world::BlockId; 3]) -> Sea {
+        Sea {
+            level: 62.0,
+            share: 0.4,
+            size: 3000.0,
+            coast: 160.0,
+            depth: 30.0,
+            beach_height: 2,
+            water: surface,
+            floor: soil,
+            beach: rock,
+        }
+    }
+
+    #[test]
+    fn the_record_of_a_sea_adds_its_nine_settings() {
+        let (registry, ids) = blocks();
+        let ids = engine_ids(&registry, ids);
+        let dry = terrain_record(&two_biomes(ids), &registry);
+        let record = terrain_record(&with_sea(ids, a_sea(ids)), &registry);
+        let added: BTreeMap<&str, &Setting> = record
+            .settings
+            .iter()
+            .filter(|setting| !dry.settings.contains(setting))
+            .map(|(name, value)| (name.as_str(), value))
+            .collect();
+        assert_eq!(record.settings.len(), dry.settings.len() + 9);
+        let named = |block: hive_world::BlockId| {
+            Setting::Block(registry.name(block).expect("declared").to_owned())
+        };
+        let expected = [
+            ("beach", named(ids[2])),
+            ("beach_height", Setting::U32(2)),
+            ("coast", Setting::F32(160.0)),
+            ("depth", Setting::F32(30.0)),
+            ("floor", named(ids[1])),
+            ("level", Setting::F32(62.0)),
+            ("share", Setting::F32(0.4)),
+            ("size", Setting::F32(3000.0)),
+            ("water", named(ids[0])),
+        ]
+        .map(|(name, value)| (format!("biomes.sea.{name}"), value));
+        assert_eq!(added.len(), expected.len());
+        for (name, value) in &expected {
+            assert_eq!(added[name.as_str()], value, "{name}");
+        }
+        // A sea that covers nothing is none, and a sea of air is named.
+        let none = Sea {
+            share: 0.0,
+            ..a_sea(ids)
+        };
+        assert_eq!(terrain_record(&with_sea(ids, none), &registry), dry);
+        let dry_bed = Sea {
+            water: hive_world::BlockId::AIR,
+            ..a_sea(ids)
+        };
+        let record = terrain_record(&with_sea(ids, dry_bed), &registry);
+        assert_eq!(record.settings.len(), dry.settings.len() + 9);
+    }
+
+    #[test]
+    fn the_record_of_a_sea_changes_with_each_setting() {
+        let (registry, ids) = blocks();
+        let ids = engine_ids(&registry, ids);
+        let base = with_sea(ids, a_sea(ids));
+        let differs = |def: &hive_worldgen::WorldGenDef| {
+            let mut save = Save::new();
+            let first = save.terrain(terrain_record(&base, &registry));
+            save.terrain(terrain_record(def, &registry)) != first
+        };
+        assert!(!differs(&with_sea(ids, a_sea(ids))));
+        assert!(differs(&two_biomes(ids)));
+        let changes: [fn(&mut Sea); 9] = [
+            |s| s.level = 63.0,
+            |s| s.share = 0.5,
+            |s| s.size = 2000.0,
+            |s| s.coast = 80.0,
+            |s| s.depth = 31.0,
+            |s| s.beach_height = 3,
+            |s| s.water = s.floor,
+            |s| s.floor = s.water,
+            |s| s.beach = s.water,
+        ];
+        for (i, change) in changes.iter().enumerate() {
+            let mut sea = a_sea(ids);
+            change(&mut sea);
+            assert!(differs(&with_sea(ids, sea)), "change {i}");
+        }
+    }
+
     #[test]
     fn without_trees_the_record_is_that_of_the_land_alone() {
         let (registry, ids) = blocks();
@@ -2411,13 +2558,24 @@ mod tests {
                     size: 1024.0,
                     blend: 0.12,
                     trees: 1.0,
+                    sea: Some(Sea {
+                        level: 62.0,
+                        share: 0.4,
+                        size: 3000.0,
+                        coast: 160.0,
+                        depth: 30.0,
+                        beach_height: 2,
+                        water: ids[0],
+                        floor: ids[1],
+                        beach: ids[2],
+                    }),
                 },
                 trees: Trees::new(trees, &biomes),
                 biomes,
             },
         };
         let record = terrain_record(&def, &registry);
-        assert_eq!(record.settings.len(), 26_115);
+        assert_eq!(record.settings.len(), 26_124);
         let mut save = Save::new();
         let id = save.terrain(record.clone());
         // A terrain is written with an edit of it.

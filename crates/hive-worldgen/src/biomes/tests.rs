@@ -102,6 +102,7 @@ const LAYOUT: BiomeLayout = BiomeLayout {
     size: 1024.0,
     blend: 0.12,
     trees: 1.0,
+    sea: None,
 };
 
 fn definition(seed: u64, layout: BiomeLayout, biomes: Vec<Biome>) -> WorldGenDef {
@@ -142,7 +143,11 @@ fn block_by_block(field: &BiomeField, at: ChunkPos) -> ChunkBlocks {
     let mut out = ChunkBlocks::new();
     for (local, _) in ChunkBlocks::new().blocks() {
         let block: WorldPos = at.block(local);
-        let (height, index) = field.at(block.x, block.z);
+        let Spot {
+            height,
+            biome: index,
+            ..
+        } = field.at(block.x, block.z);
         let biome = &field.biomes.as_slice()[index];
         let land = biome.land;
         let high = biome
@@ -524,6 +529,7 @@ fn settings_out_of_range_are_clamped() {
         size,
         blend,
         trees: 0.0,
+        sea: None,
     };
     for (given, clamped) in [
         (layout(f32::NAN, f32::NAN), layout(64.0, 0.01)),
@@ -568,6 +574,7 @@ fn a_definition_of_biomes_survives_its_bytes() {
             size: 777.5,
             blend: 0.3,
             trees: 0.0,
+            sea: None,
         },
         table(),
     );

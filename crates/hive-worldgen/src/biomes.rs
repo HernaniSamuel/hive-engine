@@ -9,6 +9,7 @@ use hive_world::{BlockId, CHUNK_SIZE, ChunkBlocks, LocalPos};
 use crate::columns::{Column, Columns};
 use crate::generator::take;
 use crate::noise::Fractal;
+use crate::sea::{Sea, SeaField};
 use crate::seed;
 use crate::stage::{Stage, StageContext};
 use crate::terrain::{TerrainDef, clamp};
@@ -28,8 +29,8 @@ const CLIMATE_ROUGHNESS: f64 = 0.5;
 /// clamped.
 const CLIMATE_SPREAD: f64 = 0.9;
 
-/// The scale of the climate's zones and of the blend between biomes, which
-/// the game can change in any tick (ADR 0049).
+/// The scale of the climate's zones and of the blend between biomes, and the
+/// sea, which the game can change in any tick (ADRs 0049 and 0054).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BiomeLayout {
     /// The wavelength of the first octave of the climate's noise, in blocks,
@@ -40,6 +41,8 @@ pub struct BiomeLayout {
     pub blend: f32,
     /// A factor on every tree's density, 0..=4: 0 grows none.
     pub trees: f32,
+    /// The sea, if the land has one.
+    pub sea: Option<Sea>,
 }
 
 impl BiomeLayout {
@@ -49,6 +52,7 @@ impl BiomeLayout {
             size: clamp(self.size, 64.0, 65_536.0),
             blend: clamp(self.blend, 0.01, 1.0),
             trees: clamp(self.trees, 0.0, 4.0),
+            sea: self.sea.and_then(Sea::clamped),
         }
     }
 }
@@ -217,8 +221,19 @@ impl Biomes {
     }
 }
 
-/// The noise of the climate and of each biome's land, in one world: what says
-/// the height and biome of any column.
+/// The ground of one block column of a world of biomes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Spot {
+    /// The height of the surface block.
+    pub(crate) height: i64,
+    /// The index of the biome whose climate is nearest.
+    pub(crate) biome: usize,
+    /// Whether the column is a beach of the sea.
+    pub(crate) beach: bool,
+}
+
+/// The noise of the climate, of each biome's land and of the sea, in one world:
+/// what says the ground of any column.
 pub(crate) struct BiomeField {
     biomes: Biomes,
     /// Clamped.
@@ -227,6 +242,7 @@ pub(crate) struct BiomeField {
     humidity: Fractal,
     /// One per biome, in the same order.
     land: Vec<Fractal>,
+    sea: Option<SeaField>,
 }
 
 impl BiomeField {
@@ -259,7 +275,13 @@ impl BiomeField {
                 })
                 .collect(),
             biomes: biomes.clone(),
+            sea: layout.sea.map(|sea| SeaField::new(stage_seed, sea)),
         }
+    }
+
+    /// The sea of this world, clamped.
+    pub(crate) fn sea(&self) -> Option<Sea> {
+        self.sea.as_ref().map(SeaField::def)
     }
 
     /// The biomes whose land this is the noise of.
@@ -273,9 +295,18 @@ impl BiomeField {
             .map(|noise| (0.5 + CLIMATE_SPREAD * noise.sample(x, z)).clamp(0.0, 1.0))
     }
 
-    /// The height at `(x, z)` before it is floored to a block, and the index
-    /// of the biome whose climate is nearest, the first by name in a tie.
+    /// The height at `(x, z)` before it is floored to a block, the sea
+    /// included, and the index of the biome whose climate is nearest, the
+    /// first by name in a tie.
+    #[cfg(test)]
     pub(crate) fn unfloored(&self, x: f64, z: f64) -> (f64, usize) {
+        let (height, biome, _) = self.shape(x, z);
+        (height, biome)
+    }
+
+    /// As [`unfloored`](Self::unfloored), with whether the column is near
+    /// enough the sea's shore to be beach.
+    fn shape(&self, x: f64, z: f64) -> (f64, usize, bool) {
         let [temperature, humidity] = self.climate(x, z);
         let distance = |biome: &Biome| {
             let t = temperature - f64::from(biome.temperature);
@@ -290,6 +321,20 @@ impl BiomeField {
                 (nearest, least) = (index, d);
             }
         }
+        let blended = || self.blended(x, z, distance, least);
+        match &self.sea {
+            Some(sea) => {
+                let c = sea.sample(x, z);
+                (sea.height(c, blended), nearest, sea.near_shore(c))
+            }
+            None => (blended(), nearest, false),
+        }
+    }
+
+    /// The land's height at `(x, z)`, the sea aside: the mean of the heights
+    /// of the biomes near in climate to the nearest one, which is `least` far.
+    fn blended(&self, x: f64, z: f64, distance: impl Fn(&Biome) -> f64, least: f64) -> f64 {
+        let biomes = self.biomes.as_slice();
         // The nearest one weighs 1, so the total is never 0. Biomes that weigh
         // nothing are skipped, so that one far away in climate leaves the sums
         // bit for bit as they were.
@@ -310,41 +355,76 @@ impl BiomeField {
         }
         // Against rounding: the weighted mean of equal heights can come out a
         // hair below them, which floors a block down.
-        ((sum / total).clamp(low, high), nearest)
+        (sum / total).clamp(low, high)
     }
 
-    /// The height and biome of the block column `(x, z)`.
-    pub(crate) fn at(&self, x: i64, z: i64) -> (i64, usize) {
+    /// The ground of the block column `(x, z)`.
+    pub(crate) fn at(&self, x: i64, z: i64) -> Spot {
         // Exact up to 2^53 blocks, as in the hills (ADR 0024).
-        let (height, biome) = self.unfloored(x as f64, z as f64);
-        (height.floor() as i64, biome)
+        let (height, biome, near_shore) = self.shape(x as f64, z as f64);
+        let height = height.floor() as i64;
+        let beach = near_shore
+            && self.sea().is_some_and(|sea| {
+                let level = sea.level_block();
+                (level..=level + i64::from(sea.beach_height)).contains(&height)
+            });
+        Spot {
+            height,
+            biome,
+            beach,
+        }
+    }
+
+    /// The sea, if the surface at `height` is under its water.
+    pub(crate) fn sea_over(&self, height: i64) -> Option<Sea> {
+        self.sea().filter(|sea| height < sea.level_block())
+    }
+
+    /// The top block of a column of the biome of index `biome` whose surface is
+    /// at `height` and is a beach or not, and the soil under it.
+    pub(crate) fn top(&self, biome: usize, height: i64, beach: bool) -> (BlockId, BlockId) {
+        match self.sea() {
+            Some(sea) if height < sea.level_block() => (sea.floor, sea.floor),
+            Some(sea) if beach => (sea.beach, sea.beach),
+            _ => self.biomes.as_slice()[biome].top(height),
+        }
     }
 
     /// The columns of the chunk that starts at `(x, z)`.
     pub(crate) fn column(&self, x: i64, z: i64) -> Column {
         Column::new(|local_x, local_z| {
-            let (height, biome) = self.at(x + i64::from(local_x), z + i64::from(local_z));
-            (
-                // Within 65 536 + 4096 of zero, once clamped.
-                i32::try_from(height).expect("a clamped height"),
-                // At most 256 biomes.
-                u8::try_from(biome).expect("an index of a biome"),
-            )
+            kept(self.at(x + i64::from(local_x), z + i64::from(local_z)))
         })
     }
 }
 
-/// The lowest and highest that any column of `biomes` can be: the bounds of
-/// every biome's heights, which the weighted mean stays between.
-pub(crate) fn ground_bounds(biomes: &Biomes) -> (i64, i64) {
+/// A spot as a [`Column`] keeps it.
+pub(crate) fn kept(spot: Spot) -> (i32, u8, bool) {
+    (
+        // Within 65 536 + 4096 of zero, once clamped.
+        i32::try_from(spot.height).expect("a clamped height"),
+        // At most 256 biomes.
+        u8::try_from(spot.biome).expect("an index of a biome"),
+        spot.beach,
+    )
+}
+
+/// The lowest that any column of `biomes` can be, and the highest ground or
+/// water: the bounds of every biome's heights, which the weighted mean stays
+/// between, and the sea's bed and level.
+pub(crate) fn ground_bounds(biomes: &Biomes, sea: Option<Sea>) -> (i64, i64) {
     let lands = biomes.as_slice().iter().map(|biome| &biome.land);
     let bound = |land: &TerrainDef, value| land.height_at(value).floor() as i64;
     let lowest = lands.clone().map(|land| bound(land, -1.0)).min();
     let highest = lands.map(|land| bound(land, 1.0)).max();
-    (
-        lowest.expect("at least one biome"),
-        highest.expect("at least one biome"),
-    )
+    let lowest = lowest.expect("at least one biome");
+    let highest = highest.expect("at least one biome");
+    sea.map_or((lowest, highest), |sea| {
+        (
+            lowest.min(sea.lowest_block()),
+            highest.max(sea.level_block()),
+        )
+    })
 }
 
 /// What lies under the soil of some biomes.
@@ -378,8 +458,8 @@ pub(crate) struct BiomeStage {
     /// The world's noise of this stage, seeded with its stage seed, shared
     /// with the generator and the tree stage.
     field: Arc<BiomeField>,
-    /// No column is lower than this or higher than `highest`
-    /// ([`ground_bounds`]).
+    /// No ground is lower than this, and no ground or water higher than
+    /// `highest` ([`ground_bounds`]).
     lowest: i64,
     highest: i64,
     /// Under every biome.
@@ -394,7 +474,7 @@ impl BiomeStage {
     pub(crate) const NAME: &'static str = "hive:biomes";
 
     pub(crate) fn new(field: Arc<BiomeField>) -> Self {
-        let (lowest, highest) = ground_bounds(field.biomes());
+        let (lowest, highest) = ground_bounds(field.biomes(), field.sea());
         let underground =
             Underground::of(field.biomes().as_slice().iter().map(|biome| &biome.land));
         Self {
@@ -459,7 +539,16 @@ impl Stage for BiomeStage {
         // The same two shortcuts, with the bounds of this column's heights and
         // the biomes it has.
         if bottom > i64::from(column.high()) {
-            return;
+            // Above the ground there is only water, up to the level.
+            match self.field.sea() {
+                Some(sea) if bottom <= sea.level_block() => {
+                    if top <= sea.level_block() {
+                        blocks.fill(sea.water);
+                        return;
+                    }
+                }
+                _ => return,
+            }
         }
         if top < i64::from(column.low()) {
             let Underground { depth, rock } = self.underground_of(&column);
@@ -475,15 +564,21 @@ impl Stage for BiomeStage {
         for z in 0..side {
             for x in 0..side {
                 let height = i64::from(column.height(x, z));
-                let biome = &biomes[usize::from(column.biome(x, z))];
-                let (surface, soil) = biome.top(height);
+                let index = usize::from(column.biome(x, z));
+                let biome = &biomes[index];
+                let (surface, soil) = self.field.top(index, height, column.beach(x, z));
                 let depth = i64::from(biome.land.soil_depth);
+                let sea = self.field.sea_over(height);
+                let filled = sea.map_or(height, Sea::level_block);
                 for y in 0..side {
                     let block_y = bottom + i64::from(y);
-                    if block_y > height {
+                    if block_y > filled {
                         break;
                     }
-                    let id = if block_y == height {
+                    let id = if block_y > height {
+                        // Above the ground and at most the level: under water.
+                        sea.map_or(BlockId::AIR, |sea| sea.water)
+                    } else if block_y == height {
                         surface
                     } else if block_y >= height - depth {
                         soil
