@@ -83,11 +83,12 @@ uses them does not apply.
   from inside, with the panel, at the size of `panel`, borders off), `sky`
   (the terrain under the window's sky, turned to its black hole, borders off;
   the other scenes have a flat background), `biomes` (the world of biomes
-  from its start view, where mountains with snow, tundra, desert and plains
-  meet, borders off), `biome-map` (the same with the panel, at the size of
-  `panel`, the map of the chunks folded and that of the biomes under it) and
-  `forest` (among the trees of the world of biomes at eye height, borders on,
-  no panel). Every
+  from its start view, where the sea, a beach, plains, desert and pines on
+  a mountain meet, borders off), `biome-map` (the same with the panel, at the
+  size of `panel`, the map of the chunks folded and that of the biomes under
+  it), `forest` (among the trees of the world of biomes at eye height, borders
+  on, no panel) and `coast` (that world from a little above a beach, the sea on
+  one side and land on the other, borders off). Every
   scene has the crosshair and the cube of the chosen block.
   `--hosted` after the scene plays the game as a WebAssembly module and writes
   `target/screenshots/<scene>-hosted.png`. `--set <name=value,...>`, in any
@@ -96,7 +97,8 @@ uses them does not apply.
   starts the camera there (not in `editing`). The `values` and `view` lines of
   the text the owner copies with the panel's `copy state` go behind the two.
   Agents use it whenever a step changes what is drawn, and open the image
-  to look at it; they check `terrain` and `editing` with `--hosted` too.
+  to look at it; they check `terrain`, `editing` and `coast` with `--hosted`
+  too.
   Screenshots go to `target/screenshots/`: never committed.
 - **The page (M16).** `node scripts/web-benchmark.mjs benchmark` (README)
   runs the built web page in an installed Chromium browser without a window

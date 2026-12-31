@@ -282,16 +282,16 @@ mod tests {
     }
 
     /// With the default sliders, each biome is found by its surface within
-    /// 4 km of the start, the mountains by their snow. The tundra under the
-    /// start and the snow are both within the start's view distance.
+    /// 4 km of the start, the mountains by their snow. The plains under the
+    /// start and the desert are both within the start's view distance.
     #[test]
     fn the_four_biomes_are_found_near_the_start() {
         let start = terrain::BIOMES_START.position;
         let places: [(i64, i64, Surface); 4] = [
-            (-704, 0, |b| b.grass),
-            (512, 0, |b| b.sand),
-            (-100, 80, |b| b.frost),
-            (160, 256, |b| b.snow),
+            (600, 500, |b| b.grass),
+            (628, 256, |b| b.sand),
+            (224, -292, |b| b.frost),
+            (1096, 284, |b| b.snow),
         ];
         for (x, z, want) in places {
             assert!(Vec2::new(x as f32 - start.x, z as f32 - start.z).length() < 4000.0);
@@ -302,7 +302,7 @@ mod tests {
             assert_eq!(top(&r, x, z).1, want(blocks), "at {x}, {z}");
         }
         // Two biomes in view from the start: its view distance is 384 blocks.
-        assert!(Vec2::new(160.0 - start.x, 256.0 - start.z).length() < 384.0);
+        assert!(Vec2::new(628.0 - start.x, 256.0 - start.z).length() < 384.0);
     }
 
     /// The camera starts above the highest ground there can be, flying.
@@ -336,7 +336,7 @@ mod tests {
         let body = game.body.unwrap();
         let start = terrain::BIOMES_START.position;
         assert_eq!((body.position.x, body.position.z), (start.x, start.z));
-        let highest = [(-101, 79), (-101, 80), (-100, 79), (-100, 80)]
+        let highest = [(599, 499), (599, 500), (600, 499), (600, 500)]
             .into_iter()
             .map(|(x, z)| top(&r, x, z).0)
             .max()

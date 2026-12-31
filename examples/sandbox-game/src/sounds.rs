@@ -5,8 +5,8 @@
 //! `tick`, with `World::play_sound`; the engine makes it heard from the camera.
 //! The files are made from recordings (`assets/CREDITS.md`): for each of stone, dirt,
 //! brick and grass two steps and the sound of its breaking, and the blast. The
-//! scorched block of a crater, sand, snow, frost, wood and cactus have the
-//! sounds of dirt, leaves and needles those of grass, and sandstone those of
+//! scorched block of a crater, sand, snow, frost, wood, cactus and water have
+//! the sounds of dirt, leaves and needles those of grass, and sandstone those of
 //! stone.
 
 use hive_api::math::{I64Vec3, Vec2, Vec3};
@@ -50,15 +50,15 @@ pub(super) struct Material {
     broken: SoundId,
 }
 
-/// The sounds of the game's thirteen blocks.
+/// The sounds of the game's fourteen blocks.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Materials([Material; 13]);
+pub(super) struct Materials([Material; 14]);
 
 impl Materials {
     /// Declares the twelve sounds, in the order stone, dirt, brick, grass, each
     /// with its two steps and then its breaking. The scorched block, sand,
-    /// snow, frost, wood and cactus share those of dirt, leaves and needles
-    /// those of grass, and sandstone those of stone.
+    /// snow, frost, wood, cactus and water share those of dirt, leaves and
+    /// needles those of grass, and sandstone those of stone.
     ///
     /// # Errors
     ///
@@ -142,6 +142,11 @@ impl Materials {
             },
             Material {
                 block: blocks.cactus,
+                ..dirt
+            },
+            // Water sounds as sand does (the M22a plan).
+            Material {
+                block: blocks.water,
                 ..dirt
             },
         ]))
@@ -623,6 +628,7 @@ mod tests {
             blocks.frost,
             blocks.wood,
             blocks.cactus,
+            blocks.water,
         ] {
             assert_eq!(sounds(block), sounds(blocks.dirt));
         }

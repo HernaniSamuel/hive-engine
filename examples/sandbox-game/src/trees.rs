@@ -221,16 +221,16 @@ mod tests {
     }
 
     /// Each kind of tree stands within the view distance of the start's
-    /// default, 384 blocks across the ground: oaks and pines in the forest to
-    /// its west, pines on the mountain and cacti in the desert beyond it.
+    /// default, 384 blocks across the ground: oaks by the start, pines to its
+    /// south-east and cacti in the desert to its north.
     #[test]
     fn each_kind_of_tree_is_found_near_the_start() {
         /// Picks the block that says the kind.
         type Kind = fn(Blocks) -> BlockId;
         let start = terrain::BIOMES_START.position;
         let places: [(i64, i64, Kind); 3] = [
-            (-200, 80, |b| b.leaves),
-            (-200, 80, |b| b.needles),
+            (598, 490, |b| b.leaves),
+            (656, 547, |b| b.needles),
             (CACTUS_PLACE.0, CACTUS_PLACE.1, |b| b.cactus),
         ];
         for (x, z, kind) in places {
@@ -242,7 +242,7 @@ mod tests {
     }
 
     /// A place of the desert with cacti, with the default seed.
-    const CACTUS_PLACE: (i64, i64) = (-20, 320);
+    const CACTUS_PLACE: (i64, i64) = (551, 261);
 
     /// No tree stands on the columns the body covers when the window lands the
     /// player at the start, nor hangs over them.
@@ -251,7 +251,7 @@ mod tests {
         let start = terrain::BIOMES_START.position;
         let r = loaded(&format!("{},140,{},0,0", start.x, start.z), "4", None);
         let blocks = r.simulation().game().blocks.unwrap();
-        for (x, z) in [(-101, 79), (-101, 80), (-100, 79), (-100, 80)] {
+        for (x, z) in [(599, 499), (599, 500), (600, 499), (600, 500)] {
             for y in 0..320 {
                 assert!(
                     !tree_blocks(blocks).contains(&block(&r, x, y, z)),
@@ -269,8 +269,8 @@ mod tests {
             [blocks.grass, blocks.dirt].contains(&block(r, x, ground, z))
                 && (1..=3).all(|up| block(r, x, ground + up, z) == BlockId::AIR)
         };
-        for x in -230..-170 {
-            for z in 50..110 {
+        for x in 810..870 {
+            for z in 670..730 {
                 // The ground under an oak is the block under its lowest wood.
                 let Some(ground) = (60..100).find(|&y| block(r, x, y + 1, z) == blocks.wood) else {
                     continue;
@@ -289,7 +289,7 @@ mod tests {
     /// stopped or lifted.
     #[test]
     fn a_player_walks_under_an_oak() {
-        let r = loaded("-200,100,80,0,0", "4", None);
+        let r = loaded("840,100,700,0,0", "4", None);
         let blocks = r.simulation().game().blocks.unwrap();
         let (x, z, ground) = oak_on_flat_ground(&r, blocks);
         // Looking +X, over the row two columns from the trunk, the eyes of a
@@ -338,15 +338,15 @@ mod tests {
     /// At 0 the slider leaves no tree, and at 1 the same place has them.
     #[test]
     fn the_slider_at_zero_leaves_no_tree() {
-        let mut r = loaded("-200,140,80,0,0", "4", None);
+        let mut r = loaded("840,140,700,0,0", "4", None);
         let blocks = r.simulation().game().blocks.unwrap();
         let trees = tree_blocks(blocks);
-        assert!(on_top_of(&r, -200, 80, 48, &trees));
+        assert!(on_top_of(&r, 840, 700, 48, &trees));
         r.input_param(id_of(&r, "sandbox:trees"), 0.0);
         r.step();
         r.finish_loading();
-        assert!(!on_top_of(&r, -200, 80, 96, &trees));
+        assert!(!on_top_of(&r, 840, 700, 96, &trees));
         // The ground is still there.
-        assert!(on_top_of(&r, -200, 80, 48, &[blocks.grass]));
+        assert!(on_top_of(&r, 840, 700, 48, &[blocks.grass]));
     }
 }

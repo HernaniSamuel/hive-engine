@@ -89,7 +89,9 @@
 //! world of biomes from its start view, borders off. The scene `biome-map` is
 //! that view with the panel, in a picture of the size of `panel`, the map of
 //! the chunks folded and that of the biomes under it. The scene `forest` is
-//! among the trees of that world, at eye height, borders on. Every
+//! among the trees of that world, at eye height, borders on. The scene `coast`
+//! is that world from a little above a beach, the sea on one side and land on
+//! the other, borders off. Every
 //! scene leaves out the chunks outside its view, as the window does, which
 //! does not change the picture.
 //! `--screenshot` is desktop only; with `--hosted` after the scene it takes the

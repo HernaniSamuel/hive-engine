@@ -189,6 +189,9 @@ enum Scene {
     /// Among the trees of the world of biomes, at eye height, loaded whole,
     /// borders on, no panel.
     Forest,
+    /// The world of biomes from a little above a beach, the sea on one side,
+    /// loaded whole, borders off.
+    Coast,
 }
 
 /// Ticks of every scene, at `SCREENSHOT_HZ`; the first one fills the chunk of
@@ -256,7 +259,7 @@ fn screenshot_dir() -> PathBuf {
 }
 
 impl Scene {
-    const ALL: [Self; 18] = [
+    const ALL: [Self; 19] = [
         Self::Chunk,
         Self::Panel,
         Self::Wireframe,
@@ -275,6 +278,7 @@ impl Scene {
         Self::Biomes,
         Self::BiomeMap,
         Self::Forest,
+        Self::Coast,
     ];
 
     /// The name on the command line and in the file name.
@@ -298,6 +302,7 @@ impl Scene {
             Self::Biomes => "biomes",
             Self::BiomeMap => "biome-map",
             Self::Forest => "forest",
+            Self::Coast => "coast",
         }
     }
 
@@ -326,7 +331,7 @@ impl Scene {
             | Self::Saving
             | Self::Reload => WorldKind::Shapes,
             Self::Rooms => WorldKind::Rooms,
-            Self::Biomes | Self::BiomeMap | Self::Forest => WorldKind::Biomes,
+            Self::Biomes | Self::BiomeMap | Self::Forest | Self::Coast => WorldKind::Biomes,
         }
     }
 
@@ -339,6 +344,7 @@ impl Scene {
             Self::Blast => Opening::Blast,
             Self::Sky => Opening::Sky,
             Self::Forest => Opening::Forest,
+            Self::Coast => Opening::Coast,
             _ => Opening::View,
         };
         options(self.world(), opening)
@@ -1113,7 +1119,7 @@ pub(crate) mod tests {
     /// depends on a default: `xray` is the naive mesh with `x-ray` and the
     /// others the greedy one, `wireframe` has `on` and the rest `off`; only
     /// `terrain`, `streaming`, `mountains`, `blast` and `sky` show the terrain,
-    /// and only `biomes`, `biome-map` and `forest` the biomes; the shapes have
+    /// and only `biomes`, `biome-map`, `forest` and `coast` the biomes; the shapes have
     /// borders but in `editing` and `collision`, and so does `forest`; only
     /// `streaming` is partly loaded.
     #[test]
@@ -1127,7 +1133,7 @@ pub(crate) mod tests {
                 | Scene::Blast
                 | Scene::Sky => Terrain,
                 Scene::Rooms => Rooms,
-                Scene::Biomes | Scene::BiomeMap | Scene::Forest => Biomes,
+                Scene::Biomes | Scene::BiomeMap | Scene::Forest | Scene::Coast => Biomes,
                 _ => Shapes,
             };
             let (drawing, wireframe) = match scene {
@@ -1283,6 +1289,15 @@ pub(crate) mod tests {
         assert_eq!(
             Scene::Forest.options(),
             options(WorldKind::Biomes, Opening::Forest)
+        );
+    }
+
+    #[test]
+    fn the_coast_scene_is_the_biomes_scene_over_a_beach() {
+        assert_eq!(Scene::Coast.spec(), Scene::Biomes.spec());
+        assert_eq!(
+            Scene::Coast.options(),
+            options(WorldKind::Biomes, Opening::Coast)
         );
     }
 

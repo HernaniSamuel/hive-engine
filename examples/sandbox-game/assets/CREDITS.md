@@ -29,6 +29,7 @@ From https://opengameart.org/content/voxel-pack, `PNG/Tiles/`, at their own
 | `cactus_side` | `cactus_side` | |
 | `cactus_top` | `cactus_top` | |
 | `cactus_bottom` | `cactus_inside` | |
+| `water` | `water` | |
 
 ## Sounds
 

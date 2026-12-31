@@ -828,6 +828,7 @@ pub(crate) mod tests {
                 leaves: block("test:leaves")?,
                 needles: block("test:needles")?,
                 cactus: block("test:cactus")?,
+                water: block("test:water")?,
             });
             Ok(())
         }

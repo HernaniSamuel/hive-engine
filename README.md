@@ -37,13 +37,19 @@ camera outwards, and for the view distance (4 to 16 chunks of 32 m).
 `--world shapes` opens one chunk of test shapes instead (a checkerboard
 floor, a staircase and a sphere, textured: stone, dirt, brick and grass).
 `--world biomes` opens plains, desert, mountains with snow above 170, tundra and
-forest, placed by climate and blended where two meet, which you fly, walk, edit
-and save as the terrain. The forest has oaks and some pines, close to the start;
+forest, placed by climate and blended where two meet, with a sea and beaches of
+sand where the land meets it, which you fly, walk, edit and save as the terrain.
+You start over the plains by a coast. The forests have oaks and some pines;
 a few oaks stand in the plains, pines in the tundra and on the mountains below
-the snow, and cacti in the desert, and `sandbox:trees` thins or thickens them
-all (0 to 2, none at 0); its sliders are the seed, the size of the climate's zones
+the snow, and cacti in the desert and on its beaches, and `sandbox:trees` thins
+or thickens them all (0 to 2, none at 0). The water is solid and opaque, so you
+walk on it. Its sliders are the seed, the size of the climate's zones
 (`sandbox:biome_size`, 256 to 8192 blocks), the width of the blend
-(`sandbox:biome_blend`) and the view distance.
+(`sandbox:biome_blend`), how much of the world is sea (`sandbox:sea`, 0 to 0.95;
+at 0 there is none, and the world is the one from before the sea, with what you
+built in it), the height of the water (`sandbox:sea_level`, 0 to 128), how large
+the seas and continents are (`sandbox:sea_size`, 512 to 8192 blocks) and the view
+distance. Low land away from the sea is a lake.
 `--world rooms` opens two closed rooms of the same size, one of brick and one of
 dirt, joined by a corridor: you start walking in the brick one. The
 debug panel's `chunk borders` toggle shows or hides the chunks' edges, and
@@ -92,8 +98,8 @@ sandbox's textures come from a pack by Kenney and its sounds from recordings by
 several people, all CC0: [CREDITS.md](examples/sandbox-game/assets/CREDITS.md).
 
 The game also has blocks of sand, sandstone, snow, frost, wood, leaves,
-needles and cactus. No key chooses them: the middle button copies one you
-target. Sand, snow, frost, wood and cactus sound and echo as dirt does, leaves
+needles, cactus and water. No key chooses them: the middle button copies one you
+target. Sand, snow, frost, wood, cactus and water sound and echo as dirt does, leaves
 and needles as grass, sandstone as stone.
 
 Wear headphones for the microphone: speakers feed the echo back into it, and in

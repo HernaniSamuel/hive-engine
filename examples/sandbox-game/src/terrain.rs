@@ -2,12 +2,13 @@
 //! each asks the engine to stream around the camera, the sliders that shape it
 //! and say how far it reaches, and where its camera starts. The engine does the
 //! generating (ADR 0025); the game only says what and where, on every tick. The
-//! biomes themselves are declared by `biomes.rs`.
+//! biomes themselves are declared by `biomes.rs`; their sea (ADR 0054), whose
+//! blocks are water and sand, is part of what is asked for here.
 
 use hive_api::math::Vec3;
 use hive_api::{
-    BiomeLayout, Land, ParamId, Setup, SetupError, StreamArea, TerrainDef, TickInput, World,
-    WorldGenDef, WorldPos,
+    BiomeLayout, Land, ParamId, SeaDef, Setup, SetupError, StreamArea, TerrainDef, TickInput,
+    World, WorldGenDef, WorldPos,
 };
 
 use super::{Blocks, Start};
@@ -39,6 +40,22 @@ const BIOME_BLEND: (f32, f32, f32) = (0.01, 0.5, 0.12);
 /// (the M21 plan's values): 0 grows none, 2 twice as many.
 const TREES: (f32, f32, f32) = (0.0, 2.0, 1.0);
 
+/// Ranges and defaults of `sandbox:sea`, about how much of the world of biomes
+/// is sea (0 is none, the world of M21), `sandbox:sea_level`, the height of the
+/// top of the water, and `sandbox:sea_size`, how large seas and continents are
+/// (the M22a plan's values). A level of 62 is below most of the ground of the
+/// flat biomes, so that a lake away from the sea is rare.
+const SEA: (f32, f32, f32) = (0.0, 0.95, 0.4);
+const SEA_LEVEL: (f32, f32, f32) = (0.0, 128.0, 62.0);
+const SEA_SIZE: (f32, f32, f32) = (512.0, 8192.0, 3000.0);
+
+/// What the sea has no slider for (the M22a plan's values): the blocks from the
+/// shore to land at its full height, the depth of the open sea, and the blocks
+/// above the level that are beach.
+const SEA_COAST: f32 = 160.0;
+const SEA_DEPTH: f32 = 30.0;
+const BEACH_HEIGHT: u8 = 2;
+
 /// Range and default of `sandbox:view_distance`, in chunks, set by the M7 plan:
 /// 12 chunks are 384 m. An integer behind a slider of `f32`, rounded.
 const VIEW_DISTANCE: (f32, f32, f32) = (4.0, 16.0, 12.0);
@@ -53,13 +70,23 @@ pub(super) const START: Start = Start {
 };
 
 /// Where the camera of the world `biomes` starts: above the highest ground,
-/// 280 (the mountains' 150 + 130), over the tundra and looking south-east at a
-/// mountain with snow, the desert beyond it to the right and plains around
-/// them, with the default seed (chosen by looking at pictures). It flies as
-/// fast as in `terrain`.
+/// 280 (the mountains' 150 + 130), over the plains by a coast and looking north:
+/// the sea to the north-west, a beach under it, the desert beyond and, to the
+/// west, pines on a mountain that comes down to the water. With the
+/// default seed and sea (chosen by looking at pictures). It flies as fast as in
+/// `terrain`.
 pub(super) const BIOMES_START: Start = Start {
-    position: Vec3::new(-100.0, 300.0, 80.0),
-    target: Vec3::new(228.0, 126.0, 230.0),
+    position: Vec3::new(600.0, 300.0, 500.0),
+    target: Vec3::new(549.0, 66.0, 162.0),
+    speed: 25.0,
+};
+
+/// The view of the scene `coast`, from 22 blocks above the sea and over the
+/// land behind a beach: the sea to the left, the desert ahead and the plains to
+/// the right, with the default seed and sea (chosen by looking at pictures).
+pub(super) const COAST: Start = Start {
+    position: Vec3::new(545.0, 84.0, 390.0),
+    target: Vec3::new(560.0, 62.0, 331.6),
     speed: 25.0,
 };
 
@@ -73,14 +100,14 @@ pub(super) const MOUNTAINS: Start = Start {
     speed: 25.0,
 };
 
-/// The view of the scene `forest`, 79.5 blocks west of the start of the
-/// biomes and among its oaks and pines, with the default seed: the eyes of a
-/// body standing on the ground there, which is at y = 77 (1.62 above its feet
-/// at 78), looking west and slightly up at the crowns (chosen by looking at
-/// pictures).
+/// The view of the scene `forest`, among the oaks and pines of a forest 300
+/// blocks south-east of the start of the biomes, with the default seed and sea:
+/// the eyes of a body standing on the ground there, which is at y = 67 (1.62
+/// above its feet at 68), looking west and slightly up at the crowns (chosen by
+/// looking at pictures).
 pub(super) const FOREST: Start = Start {
-    position: Vec3::new(-179.5, 79.62, 80.5),
-    target: Vec3::new(-189.5, 80.62, 80.5),
+    position: Vec3::new(840.5, 69.62, 700.5),
+    target: Vec3::new(830.5, 70.62, 700.5),
     speed: 25.0,
 };
 
@@ -141,6 +168,9 @@ enum Shape {
         size: Slider,
         blend: Slider,
         trees: Slider,
+        sea: Slider,
+        sea_level: Slider,
+        sea_size: Slider,
     },
 }
 
@@ -174,6 +204,9 @@ impl TerrainWorld {
             size: Slider::new(BIOME_SIZE),
             blend: Slider::new(BIOME_BLEND),
             trees: Slider::new(TREES),
+            sea: Slider::new(SEA),
+            sea_level: Slider::new(SEA_LEVEL),
+            sea_size: Slider::new(SEA_SIZE),
         })
     }
 
@@ -239,10 +272,20 @@ impl TerrainWorld {
                 octaves.declare(setup, "sandbox:octaves", OCTAVES)?;
                 roughness.declare(setup, "sandbox:roughness", ROUGHNESS)?;
             }
-            Shape::Biomes { size, blend, trees } => {
+            Shape::Biomes {
+                size,
+                blend,
+                trees,
+                sea,
+                sea_level,
+                sea_size,
+            } => {
                 size.declare(setup, "sandbox:biome_size", BIOME_SIZE)?;
                 blend.declare(setup, "sandbox:biome_blend", BIOME_BLEND)?;
                 trees.declare(setup, "sandbox:trees", TREES)?;
+                sea.declare(setup, "sandbox:sea", SEA)?;
+                sea_level.declare(setup, "sandbox:sea_level", SEA_LEVEL)?;
+                sea_size.declare(setup, "sandbox:sea_size", SEA_SIZE)?;
             }
         }
         self.view_distance
@@ -274,8 +317,15 @@ impl TerrainWorld {
                     slider.read(input);
                 }
             }
-            Shape::Biomes { size, blend, trees } => {
-                for slider in [size, blend, trees] {
+            Shape::Biomes {
+                size,
+                blend,
+                trees,
+                sea,
+                sea_level,
+                sea_size,
+            } => {
+                for slider in [size, blend, trees, sea, sea_level, sea_size] {
                     slider.read(input);
                 }
             }
@@ -315,11 +365,30 @@ impl TerrainWorld {
                 soil: blocks.dirt,
                 rock: blocks.stone,
             }),
-            Shape::Biomes { size, blend, trees } => Land::Biomes(BiomeLayout {
+            Shape::Biomes {
+                size,
+                blend,
+                trees,
+                sea,
+                sea_level,
+                sea_size,
+            } => Land::Biomes(BiomeLayout {
                 size: size.value,
                 blend: blend.value,
                 trees: trees.value,
-                sea: None,
+                // At 0 the definition of a world with no sea, so that the world
+                // is the one of before it, with what was built there.
+                sea: (sea.value > 0.0).then_some(SeaDef {
+                    level: sea_level.value,
+                    share: sea.value,
+                    size: sea_size.value,
+                    coast: SEA_COAST,
+                    depth: SEA_DEPTH,
+                    beach_height: BEACH_HEIGHT,
+                    water: blocks.water,
+                    floor: blocks.sand,
+                    beach: blocks.sand,
+                }),
             }),
         };
         WorldGenDef {
@@ -337,8 +406,9 @@ pub(crate) mod tests {
     use hive::{BlockId, Camera, Runner, TickRate};
 
     use super::*;
+    use crate::player::Body;
     use crate::tests::{camera_of, fly};
-    use crate::{Opening, Sandbox, Scenery, WorldKind};
+    use crate::{Mode, Opening, Sandbox, Scenery, WorldKind};
 
     fn runner() -> Runner<Sandbox> {
         Runner::new(Sandbox::new(WorldKind::Terrain), TickRate::DEFAULT).unwrap()
@@ -397,7 +467,14 @@ pub(crate) mod tests {
                 octaves,
                 roughness,
             } => vec![amplitude, wavelength, octaves, roughness],
-            Shape::Biomes { size, blend, trees } => vec![size, blend, trees],
+            Shape::Biomes {
+                size,
+                blend,
+                trees,
+                sea,
+                sea_level,
+                sea_size,
+            } => vec![size, blend, trees, sea, sea_level, sea_size],
         };
         [world.seed]
             .into_iter()
@@ -484,12 +561,15 @@ pub(crate) mod tests {
     fn the_biomes_world_declares_its_parameters_after_the_others() {
         let r = biomes_runner();
         let params = r.simulation().params();
-        assert_eq!(params.len(), 14);
+        assert_eq!(params.len(), 17);
         for (def, (name, min, max, default)) in params.iter().skip(7).zip([
             ("sandbox:seed", 0.0, 999.0, 7.0),
             ("sandbox:biome_size", 256.0, 8192.0, 1024.0),
             ("sandbox:biome_blend", 0.01, 0.5, 0.12),
             ("sandbox:trees", 0.0, 2.0, 1.0),
+            ("sandbox:sea", 0.0, 0.95, 0.4),
+            ("sandbox:sea_level", 0.0, 128.0, 62.0),
+            ("sandbox:sea_size", 512.0, 8192.0, 3000.0),
             ("sandbox:view_distance", 4.0, 16.0, 12.0),
             ("sandbox:shout", 1.0, 100.0, 20.0),
             ("sandbox:blast", 2.0, 128.0, 16.0),
@@ -515,7 +595,8 @@ pub(crate) mod tests {
             (layout.size, layout.blend, layout.trees),
             (1024.0, 0.12, 1.0)
         );
-        // Over the tundra of the start, above what it and the mountains near it
+        assert_eq!(layout.sea, Some(default_sea(r.simulation().game())));
+        // Over the plains of the start, above what they and the mountains near
         // reach.
         let ground = |r: &Runner<Sandbox>| -> Vec<BlockId> {
             let at = BIOMES_START.position.floor().as_i64vec3();
@@ -529,13 +610,155 @@ pub(crate) mod tests {
         r.input_param(id_of(&r, "sandbox:biome_size"), 2048.0);
         r.input_param(id_of(&r, "sandbox:biome_blend"), 0.3);
         r.input_param(id_of(&r, "sandbox:trees"), 1.5);
+        r.input_param(id_of(&r, "sandbox:sea"), 0.2);
+        r.input_param(id_of(&r, "sandbox:sea_level"), 90.0);
+        r.input_param(id_of(&r, "sandbox:sea_size"), 1000.0);
         r.step();
         r.finish_loading();
         let after = def_of(&r);
         let layout = layout_of(after);
         assert_eq!((after.seed, layout.size, layout.blend), (8, 2048.0, 0.3));
         assert_eq!(layout.trees.to_bits(), 1.5_f32.to_bits());
+        assert_eq!(
+            layout.sea,
+            Some(SeaDef {
+                level: 90.0,
+                share: 0.2,
+                size: 1000.0,
+                ..default_sea(r.simulation().game())
+            })
+        );
         assert_ne!(ground(&r), first);
+    }
+
+    /// The sea the biomes ask for with the sliders at their defaults.
+    fn default_sea(game: &Sandbox) -> SeaDef {
+        let blocks = game.blocks.unwrap();
+        SeaDef {
+            level: 62.0,
+            share: 0.4,
+            size: 3000.0,
+            coast: 160.0,
+            depth: 30.0,
+            beach_height: 2,
+            water: blocks.water,
+            floor: blocks.sand,
+            beach: blocks.sand,
+        }
+    }
+
+    /// With `sandbox:sea` at 0 the definition is the one of M21, with no sea.
+    #[test]
+    fn the_sea_at_zero_gives_the_definition_of_m21() {
+        let mut r = biomes_runner();
+        r.input_param(id_of(&r, "sandbox:sea"), 0.0);
+        r.step();
+        assert_eq!(
+            def_of(&r),
+            WorldGenDef {
+                seed: 7,
+                land: Land::Biomes(BiomeLayout {
+                    size: 1024.0,
+                    blend: 0.12,
+                    trees: 1.0,
+                    sea: None,
+                }),
+            }
+        );
+    }
+
+    /// The top block of the column at `(x, z)` below y = 320, and its height.
+    fn top(r: &Runner<Sandbox>, x: i64, z: i64) -> (i64, BlockId) {
+        (0..320)
+            .rev()
+            .map(|y| (y, r.world().block(WorldPos::new(x, y, z))))
+            .find(|&(_, block)| block != BlockId::AIR)
+            .unwrap_or_else(|| panic!("nothing at {x}, {z}"))
+    }
+
+    /// The biomes' world flying at `view`, at `distance` chunks, all loaded.
+    fn biomes_at(view: &str, distance: &str) -> Runner<Sandbox> {
+        let asked = crate::options(WorldKind::Biomes, Opening::View)
+            .with("view_distance", distance)
+            .with("view", view);
+        let mut r = Runner::new(crate::create(&asked), TickRate::DEFAULT).unwrap();
+        r.step();
+        r.finish_loading();
+        r
+    }
+
+    /// Under the camera of the start is land, and the sea and a beach are in
+    /// view of it, within the 384 blocks of the default view distance.
+    #[test]
+    fn the_start_is_land_near_the_sea_and_a_beach() {
+        let start = BIOMES_START.position.floor().as_i64vec3();
+        let r = biomes_at(&format!("{},140,{},0,0", start.x, start.z), "12");
+        let blocks = r.simulation().game().blocks.unwrap();
+        assert_ne!(top(&r, start.x, start.z).1, blocks.water);
+        let near = |wanted: &dyn Fn(i64, BlockId) -> bool| {
+            (-300..=300_i64).step_by(8).any(|dx| {
+                (-300..=0_i64).step_by(8).any(|dz| {
+                    // A circle, which is loaded at every height of the ground.
+                    dx * dx + dz * dz <= 300 * 300 && {
+                        let (height, block) = top(&r, start.x + dx, start.z + dz);
+                        wanted(height, block)
+                    }
+                })
+            })
+        };
+        assert!(near(&|height, block| block == blocks.water && height == 62));
+        assert!(near(
+            &|height, block| block == blocks.sand && (62..=64).contains(&height)
+        ));
+    }
+
+    /// A body put on a beach walks off it onto the water, which is solid: it
+    /// stands on the top of the sea.
+    #[test]
+    fn a_player_walks_from_the_beach_onto_the_water() {
+        let r = biomes_at("520,120,300,0,0", "4");
+        let blocks = r.simulation().game().blocks.unwrap();
+        // The water's edge along -X: a beach column with water west of it.
+        let edge = (480..580)
+            .find(|&x| top(&r, x - 1, 300).1 == blocks.water && top(&r, x, 300).1 == blocks.sand)
+            .expect("a beach by the water");
+        let (height, _) = top(&r, edge + 3, 300);
+        let eyes = Body::at(Vec3::new(edge as f32 + 3.5, (height + 1) as f32, 300.5)).eyes();
+        // Looking -X.
+        let view = format!(
+            "{},{},{},{},0",
+            eyes.x,
+            eyes.y,
+            eyes.z,
+            std::f32::consts::FRAC_PI_2
+        );
+        let mut r = biomes_at(&view, "4");
+        r.input_button(hive::Button::G, true, false);
+        r.input_button(hive::Button::G, false, false);
+        for _ in 0..4 {
+            r.step();
+        }
+        assert_eq!(r.simulation().game().mode, Mode::Walking);
+        assert!(r.simulation().game().body.unwrap().on_ground);
+        r.input_button(hive::Button::W, true, false);
+        for _ in 0..60 {
+            r.step();
+            r.finish_loading();
+        }
+        r.input_button(hive::Button::W, false, false);
+        for _ in 0..30 {
+            r.step();
+        }
+        let body = r.simulation().game().body.unwrap();
+        assert!(body.position.x < (edge - 1) as f32, "{body:?} from {edge}");
+        assert!(body.on_ground);
+        // The top of the water's block, at the level 62.
+        assert_eq!(body.position.y.to_bits(), 63.0_f32.to_bits());
+        let under = body.position.floor().as_i64vec3();
+        assert_eq!(
+            r.world().block(WorldPos::new(under.x, 62, under.z)),
+            blocks.water
+        );
     }
 
     /// The options of a biomes game take the view distance; it has no octaves,

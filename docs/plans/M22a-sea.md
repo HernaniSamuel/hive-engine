@@ -263,7 +263,7 @@ Dependencies: none.
   - Issue #60 is fixed whole here, so this step's commit can close it.
 
 ## 4. feat(sandbox): an ocean and beaches
-- Status: todo
+- Status: done
 - Changes: the texture and `CREDITS.md`; `sandbox-game` (`lib.rs`, `terrain.rs`, `biomes.rs`,
   `trees.rs`, `sounds.rs`, `echo.rs`, `saving.rs`); the launcher (the scene `coast`); README,
   CLAUDE.md (the scenes); ARCHITECTURE.md. The commit body has the desktop and web benchmarks
@@ -273,3 +273,31 @@ Dependencies: none.
   the camera, with sea, a beach and each kind of tree near; a player lands, and walks from the
   beach onto the water; `sandbox:sea` at 0 gives the definition of M21; a save of M21 opens, and
   its brick is there at 0; the scene linked and hosted.
+- Decisions:
+  - Water is the fourteenth block and the nineteenth texture, both declared after the others, so
+    no id moves. Its color is the mean of its texture, (0.67, 0.90, 0.98), as for the others
+    (it is also what the map paints the sea with). The texture is the pack's `water` tile saved
+    without its alpha channel (all 255), 1 962 bytes.
+  - Water's sounds and echo are sand's, which are dirt's: `sounds.rs` gives it dirt's material
+    and `echo.rs` counts it soft.
+  - At `sandbox:sea` 0 the game asks for `sea: None`, not a sea of share 0, so that the
+    definition is literally M21's (the engine would make the same of both).
+  - Coast (160), depth (30) and beach height (2) are constants in `terrain.rs`, named there as
+    the plan's values.
+  - `BIOMES_START` is at (600, 300, 500), looking at (549, 66, 162), north and down: sea to the
+    north-west, a beach under the view, desert beyond, pines on a mountain to the west
+    that comes down to the water. Chosen by pictures; it is 200 blocks south of the plan's
+    point so that the sea, the mountain and the plains are all in the picture.
+  - `FOREST` is at (840.5, 69.62, 700.5), looking at (830.5, 70.62, 700.5): the ground there is
+    at y = 67, and the eyes are 1.62 above the feet.
+  - `COAST` is at (545, 84, 390), looking at (560, 62, 331.6): 22 blocks above the sea, over the
+    grass behind the beach, the sea to the left and the desert and plains to the right. A new
+    `Opening::Coast` puts the camera there, and `Opening::Forest` shares its helper
+    (`viewing_the_biomes`).
+  - The tests that named places near the old start moved to places near the new one (each
+    biome's surface, the trees' kinds, the forest's oak). The test of a save from before the
+    trees sets `sandbox:sea` to 0, since the sea would cover its place.
+  - The save of M21 is made by a test game, `BeforeSea`, as `BeforeTrees` is for M20: M21's
+    thirteen blocks and sliders, with the biomes and trees declared by today's `biomes.rs` and
+    `trees.rs`, which this milestone does not change.
+  - ARCHITECTURE.md is unchanged: no crate, contract, layer or entry point changed.
