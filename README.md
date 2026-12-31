@@ -167,7 +167,9 @@ got: waiting, generating, loaded and not meshed, drawn, or nothing to draw.
 In the world of biomes the chunks' map starts folded and under its title
 `Biomes` shows the ground of some 4 km around the camera, far beyond what is
 loaded: north up, each biome in its color, shaded by the slope, with a mark on
-the camera's chunk, a circle at the view distance and the names. `blocks per
+the camera's chunk, a circle at the view distance and the names. In a world
+with a sea, what is under water has the color of the water, darker where it is
+deeper, and the water's name follows the biomes'. `blocks per
 sample` takes it from 1 km to 8 km across (8 to 64 blocks a sample). The
 window scrolls when taller than the screen.
 

@@ -2,16 +2,24 @@
 //! sample in its biome's color and shaded by the slope, under the map of the
 //! chunks ([`map`](super::map)) in a world of biomes.
 //!
+//! A sample under the sea's water (ADR 0053) has the color of the water block,
+//! darker the deeper it is down to [`DEEP`] blocks, and no slope; a dry one
+//! next to it is shaded as sloping to the top of the water, not to the bed.
+//!
 //! The picture is far wider than what is loaded, so it is not read from the
 //! chunks: [`Generator::ground`] works out each sample, in [`BANDS`] portable
 //! jobs (ADR 0043), only while the header `Biomes` is unfolded. A request is
-//! made again when the definition, a biome's color or the scale changes, or
-//! when the camera is `REMAKE_AFTER` samples from its middle; until all its
-//! bands are in, the picture before stays on the screen, shifted to where it
-//! now stands, and the bands of an older request are dropped.
+//! made again when the definition, a biome's or the water's color or the scale
+//! changes, or when the camera is `REMAKE_AFTER` samples from its middle;
+//! until all its bands are in, the picture before stays on the screen, shifted
+//! to where it now stands, and the bands of an older request are dropped.
+//!
+//! The picture has [`MARGIN`] more samples on each side than are shown, so
+//! that a shifted one still covers the square on the screen (issue #60).
 //!
 //! North (−Z) is up and east (+X) to the right: column `i` and row `j` of the
-//! picture are at `origin + (i, j) * step` in x and z.
+//! picture are at `origin + (i, j) * step` in x and z, and the sample's color
+//! is centred on that block, so the camera's own is under the mark.
 
 use std::sync::Arc;
 
@@ -21,32 +29,42 @@ use hive_render::egui::{
     Vec2, pos2, vec2,
 };
 use hive_world::CHUNK_SIZE;
-use hive_worldgen::{Generator, Land, WorldGenDef};
+use hive_worldgen::{Generator, Ground, Land, WorldGenDef};
 
 use super::map::legend;
 use crate::streaming::decoded_generator;
 
-/// The samples along each side of the picture: at 32 blocks each, the 4 km of
-/// the plan.
-const SIDE: usize = 128;
+/// The samples along each side of the square on the screen: at 32 blocks each,
+/// the 4 km of the M20 plan.
+const SHOWN: usize = 128;
 
-/// The jobs a picture is made by, each [`ROWS`] rows of it: 0.5 ms each, by the
-/// plan's prototype.
+/// The samples the picture has beyond each side of the square: up to
+/// [`REMAKE_AFTER`] the camera has moved when another is asked for, and the
+/// other 4 cover the half sample the picture is drawn off by and the way flown
+/// while the new one is made (the M22a plan).
+const MARGIN: usize = 12;
+
+/// The samples along each side of the picture.
+const SIDE: usize = SHOWN + 2 * MARGIN;
+
+/// The jobs a picture is made by, each [`ROWS`] rows of it. The M20 prototype
+/// took 0.5 ms a job with 128 samples a side; with the margin there are 41 %
+/// more.
 const BANDS: usize = 8;
 
 /// The rows of one job.
 const ROWS: usize = SIDE / BANDS;
 
-/// A sample's side on the screen, in points: the picture is then 256 wide.
+/// A sample's side on the screen, in points: the square is then 256 wide.
 const POINTS: f32 = 2.0;
 
-/// The picture's side on the screen, in points.
-const EXTENT: f32 = SIDE as f32 * POINTS;
+/// The side of the square on the screen, in points.
+const EXTENT: f32 = SHOWN as f32 * POINTS;
 
 /// The distances between samples, in blocks (the M20 plan).
 const STEPS: [u32; 4] = [8, 16, 32, 64];
 
-/// The distance between samples at first: [`SIDE`] of them are 4 km.
+/// The distance between samples at first: [`SHOWN`] of them are 4 km.
 const DEFAULT_STEP: u32 = 32;
 
 /// How far, in samples, the camera may be from the middle of the picture on
@@ -64,6 +82,10 @@ const SHADE_PER_SLOPE: f64 = 0.35;
 /// The darkest and brightest a slope makes a color, by eye: a cliff is still
 /// of its biome's color.
 const SHADE_RANGE: (f64, f64) = (0.6, 1.4);
+
+/// The blocks of water at which a sample is at its darkest, half the water's
+/// color (the M22a plan).
+const DEEP: u8 = 64;
 
 /// Under the picture before there is one, and around one that has been shifted.
 const EMPTY: Color32 = Color32::from_rgb(40, 40, 40);
@@ -84,10 +106,18 @@ pub(super) struct Source {
     generator: Arc<Generator>,
     /// In the order of the biomes of `def`.
     colors: Vec<Color32>,
+    /// The water of the sea of `def`, where there is one that is not air.
+    water: Option<Water>,
     /// The block at the middle of the centre's chunk, x then z.
     center: [i64; 2],
     /// The view distance, in chunks.
     radius: u32,
+}
+
+/// The block of a sea's water, as the map and its legend show it.
+struct Water {
+    name: String,
+    color: Color32,
 }
 
 impl Source {
@@ -95,9 +125,21 @@ impl Source {
     /// not of biomes.
     pub(super) fn of(world: &crate::WorldState) -> Option<Self> {
         let view = world.terrain_in_view()?;
-        let Land::Biomes { biomes, .. } = &view.def.land else {
+        let Land::Biomes { layout, biomes, .. } = &view.def.land else {
             return None;
         };
+        let registry = world.inner().registry();
+        // The definition is clamped, so a sea in it covers something.
+        let water = layout
+            .sea
+            .filter(|sea| sea.water != hive_world::BlockId::AIR)
+            .and_then(|sea| {
+                let [r, g, b] = registry.properties(sea.water)?.color;
+                Some(Water {
+                    name: registry.name(sea.water)?.to_owned(),
+                    color: egui::Rgba::from_rgb(r, g, b).into(),
+                })
+            });
         let declared = world.biomes()?;
         let colors = biomes
             .as_slice()
@@ -123,6 +165,7 @@ impl Source {
             def: view.def.clone(),
             generator: Arc::clone(view.generator),
             colors,
+            water,
             center,
             radius: view.radius,
         })
@@ -134,8 +177,10 @@ impl Source {
 struct Sample {
     /// The index of the biome.
     biome: u8,
-    /// The brightness, [`FLAT`] on flat ground.
+    /// The brightness, [`FLAT`] on flat ground and under water.
     shade: u8,
+    /// The blocks of water over the ground, 0 on land, at most 255.
+    depth: u8,
 }
 
 /// The job that works out [`ROWS`] rows of a picture, from row `first`.
@@ -161,6 +206,14 @@ fn shade(height: i64, east: i64, south: i64, step: u32) -> u8 {
     (light * f64::from(FLAT)).round() as u8
 }
 
+/// The blocks of water over ground `height` high, where the top block of the
+/// water is at `water`: 0 without water, and at most 255.
+fn depth(height: i64, water: Option<i64>) -> u8 {
+    water.map_or(0, |level| {
+        u8::try_from(level.saturating_sub(height)).unwrap_or(u8::MAX)
+    })
+}
+
 impl PortableJob for Band {
     type Output = Vec<Sample>;
 
@@ -170,22 +223,34 @@ impl PortableJob for Band {
             let [x, z] = [(0, i), (1, self.first as usize + j)]
                 .map(|(axis, n)| self.origin[axis].saturating_add(n as i64 * i64::from(self.step)));
             // Only a generator of the engine's lands is given to a band.
-            let ground = self.generator.ground(x, z).expect("a generator of a land");
-            (ground.height, ground.biome.unwrap_or(0))
+            self.generator.ground(x, z).expect("a generator of a land")
         };
-        let grid: Vec<(i64, usize)> = (0..=ROWS)
+        let grid: Vec<Ground> = (0..=ROWS)
             .flat_map(|j| (0..=SIDE).map(move |i| (i, j)))
             .map(|(i, j)| ground(i, j))
             .collect();
         let at = |i: usize, j: usize| grid[j * (SIDE + 1) + i];
+        // What the light falls on: the top of the water, where there is some.
+        let surface = |i: usize, j: usize| {
+            let ground = at(i, j);
+            ground.water.unwrap_or(ground.height)
+        };
         (0..ROWS)
             .flat_map(|j| (0..SIDE).map(move |i| (i, j)))
             .map(|(i, j)| {
-                let (height, biome) = at(i, j);
+                let ground = at(i, j);
+                let depth = depth(ground.height, ground.water);
+                let shade = if depth > 0 {
+                    FLAT
+                } else {
+                    let (east, south) = (surface(i + 1, j), surface(i, j + 1));
+                    shade(ground.height, east, south, self.step)
+                };
                 Sample {
                     // At most 256 biomes.
-                    biome: u8::try_from(biome).unwrap_or(u8::MAX),
-                    shade: shade(height, at(i + 1, j).0, at(i, j + 1).0, self.step),
+                    biome: u8::try_from(ground.biome.unwrap_or(0)).unwrap_or(u8::MAX),
+                    shade,
+                    depth,
                 }
             })
             .collect()
@@ -224,16 +289,20 @@ impl PortableJob for Band {
 
     fn encode_output(samples: &Vec<Sample>, out: &mut Vec<u8>) {
         for sample in samples {
-            out.extend_from_slice(&[sample.biome, sample.shade]);
+            out.extend_from_slice(&[sample.biome, sample.shade, sample.depth]);
         }
     }
 
     fn decode_output(bytes: &[u8]) -> Vec<Sample> {
-        let (pairs, rest) = bytes.as_chunks();
+        let (samples, rest) = bytes.as_chunks();
         assert!(rest.is_empty(), "bytes that `encode_output` wrote");
-        pairs
+        samples
             .iter()
-            .map(|&[biome, shade]| Sample { biome, shade })
+            .map(|&[biome, shade, depth]| Sample {
+                biome,
+                shade,
+                depth,
+            })
             .collect()
     }
 }
@@ -243,6 +312,7 @@ impl PortableJob for Band {
 struct Key {
     def: WorldGenDef,
     colors: Vec<Color32>,
+    water: Option<Color32>,
     step: u32,
 }
 
@@ -380,7 +450,7 @@ impl BiomeMap {
         let pixels = pending
             .samples
             .iter()
-            .map(|&sample| pixel(&pending.key.colors, sample))
+            .map(|&sample| pixel(&pending.key.colors, pending.key.water, sample))
             .collect();
         let image = ColorImage::new([SIDE, SIDE], pixels);
         let texture = match self.shown.take() {
@@ -406,6 +476,7 @@ impl BiomeMap {
         let key = Key {
             def: source.def.clone(),
             colors: source.colors.clone(),
+            water: source.water.as_ref().map(|water| water.color),
             step: self.step,
         };
         let latest = match (&self.pending, &self.shown) {
@@ -462,10 +533,9 @@ impl BiomeMap {
             .as_ref()
             .map_or(self.step, |shown| shown.key.step);
         if let Some(shown) = &self.shown {
-            let corner = area.min + shift(shown.middle, source.center, step);
             painter.image(
                 shown.texture.id(),
-                Rect::from_min_size(corner, Vec2::splat(EXTENT)),
+                placed(area, shown.middle, source.center, step),
                 Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
                 Color32::WHITE,
             );
@@ -490,18 +560,29 @@ impl BiomeMap {
                 });
             }
         }
+        if let Some(water) = &source.water {
+            legend(ui, &water.name, |painter, square| {
+                painter.rect_filled(square, 0.0, water.color);
+            });
+        }
     }
 }
 
-/// The color of `sample` with the biomes' `colors`: the biome's, made lighter
-/// or darker.
-fn pixel(colors: &[Color32], sample: Sample) -> Color32 {
-    let color = colors
-        .get(usize::from(sample.biome))
-        .copied()
-        .unwrap_or(UNNAMED);
+/// The color of `sample` with the biomes' `colors` and the color of the
+/// `water`: on land the biome's, made lighter or darker by the slope; under
+/// water the water's, down to half of it at [`DEEP`] blocks.
+fn pixel(colors: &[Color32], water: Option<Color32>, sample: Sample) -> Color32 {
+    let (color, light, whole) = if sample.depth > 0 {
+        let deep = u16::from(2 * DEEP);
+        let light = deep - u16::from(sample.depth.min(DEEP));
+        (water, light, deep)
+    } else {
+        let color = colors.get(usize::from(sample.biome)).copied();
+        (color, u16::from(sample.shade), u16::from(FLAT))
+    };
+    let color = color.unwrap_or(UNNAMED);
     let [r, g, b] = [color.r(), color.g(), color.b()].map(|channel| {
-        let lit = u16::from(channel) * u16::from(sample.shade) / u16::from(FLAT);
+        let lit = u16::from(channel) * light / whole;
         u8::try_from(lit).unwrap_or(u8::MAX)
     });
     Color32::from_rgb(r, g, b)
@@ -514,6 +595,16 @@ fn shift(middle: [i64; 2], center: [i64; 2], step: u32) -> Vec2 {
     let [x, z] =
         [0, 1].map(|axis| middle[axis].saturating_sub(center[axis]) as f32 / step as f32 * POINTS);
     vec2(x, z)
+}
+
+/// Where the picture made around `middle` is drawn, on a screen whose square
+/// is `area` and with the camera over `center`: [`MARGIN`] samples beyond it
+/// on each side, and half a sample to the north and west, so that the middle
+/// of the sample at `center`, not its corner, is at the middle of `area`.
+fn placed(area: Rect, middle: [i64; 2], center: [i64; 2], step: u32) -> Rect {
+    let before = Vec2::splat((MARGIN as f32 + 0.5) * POINTS);
+    let corner = area.min - before + shift(middle, center, step);
+    Rect::from_min_size(corner, Vec2::splat(SIDE as f32 * POINTS))
 }
 
 #[cfg(test)]

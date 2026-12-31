@@ -235,12 +235,32 @@ Dependencies: none.
     and the sea's bytes are pinned by `wire/tests.rs` and crossed by the hosted tests.
 
 ## 3. feat(hive): show the sea on the map of the biomes
-- Status: todo
+- Status: done
 - Changes: `client/biome_map.rs`, issue #60 included; README; ARCHITECTURE.md.
 - Tests: the samples of a coast against `ground`; the depth's byte at 0, 1, 255 and beyond; a wet
   sample is `FLAT`, and a dry one beside it is shaded to the water's top; the picture covers the
   whole square at every shift up to 11 samples; the
   camera's sample is under the mark; the bytes round-trip.
+- Decisions:
+  - `SHOWN` (128) is the square on the screen and `SIDE` is `SHOWN + 2 * MARGIN` (152), so
+    `EXTENT`, and with it the panel's layout, stays 256 points.
+  - `placed` gives the rectangle the picture is drawn in, apart from `draw`, so that the
+    covering and the half sample are tested without reading egui's shapes back. The half sample
+    moves only the picture: the mark and the circle stay at the middle of the square.
+  - `Source::water` is the water block's name and color, read from the world's registry by the
+    id in the clamped definition, so there is none without a sea or with a water of air, and
+    then the legend has no line for it. The key holds the color alone: a new name comes only
+    with a new definition or a reload, which changes nothing in the picture.
+  - The darkening is whole-number, `channel * (128 - min(depth, 64)) / 128`, on the sRGB bytes,
+    as the slope's shade is for the land.
+  - `depth` saturates at 255; it cannot be negative, `Ground::water` being above the ground.
+  - A band's output is three bytes a sample: biome, shade, depth.
+  - The tests' expected picture is worked out sample by sample from `Generator::ground`, with
+    the slope and the darkening applied again, over a sea of level 2, below the flat ground of
+    the test's biomes.
+  - ARCHITECTURE.md is unchanged: no crate, contract or entry point changed, and it already
+    names `biome_map.rs`.
+  - Issue #60 is fixed whole here, so this step's commit can close it.
 
 ## 4. feat(sandbox): an ocean and beaches
 - Status: todo
