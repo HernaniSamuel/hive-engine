@@ -303,11 +303,14 @@ builds on them; they measure what they cost the scenes that exist today.
   *Risks for the planner:*
   - The rule must also serve things much larger than a tree, or say where it stops.
   - What distant terrain shows of a forest, for level of detail.
-- [ ] **M22 Sea and rivers.** The world gets a sea level and rivers, declared by the game, and the sandbox gets an ocean and beaches. It brings the region map of the intention above, which holds the climate and the course of the rivers. Until see-through textures and liquids arrive, water is a block like the others: opaque, still, and solid enough to walk on.
+- [ ] **M22a Sea.** The world of biomes gets a sea, declared by the game: its level, how much of the world it covers, its water, its bed and its beaches; the sandbox gets an ocean. The land comes down to it near the shore (ADR 0053). Until see-through textures and liquids arrive, water is a block like the others: opaque, still, and solid enough to walk on. The climate stays where M20 put it, so no biome moves.
+  *You see:* fly from a forest over plains and a beach to the ocean, and the sea on the debug map; a slider takes the sea away and brings back M21's world, with what was built in it.
+- [ ] **M22b Rivers.** Rivers from the mountains to the sea, declared by the game, with the region map of the intention above, which holds their course.
   *You see:* follow a river from the mountains down to the sea, across a beach, and the rivers on the debug map.
   *Risks for the planner:*
-  - The map's scale, its cost when the player moves fast, and how a river goes on from one region to the next in a world without end.
-  - Edits made in M20's world, once the sea and the rivers change its terrain (ADR 0031).
+  - The map's scale, its cost when the player moves fast, and how a river goes on from one region to the next in a world without end. A prototype of M22a's planner (branch `exp/rivers`, `experiments/rivers`) found a way: a point every 128 blocks, each led to the sea by the cheapest path (climbing is dear), found from the sea inland (Dijkstra); a river where enough of these paths join, more of them from wet and high places. A path has a longest length, so a region that also reads twice that length around it finds the same rivers as any other: 1.25 million columns from regions cut in different places were equal. The water's level is the lowest ground passed so far, and the banks follow it. A region of 4 km took some 33 ms of one thread, and every Web Worker needs its own.
+  - Banks a block too low beside a step of the water, in 1 to 3 % of a river's blocks in that prototype.
+  - Edits made in M22a's world, once the rivers change its terrain (ADR 0031).
 
 Not numbered yet, in the order suggested today; each gets its number when it is
 chosen:

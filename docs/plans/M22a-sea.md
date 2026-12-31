@@ -1,0 +1,204 @@
+# Plan: M22a Sea
+
+Status: Approved
+ADRs: 0053, 0054 (builds on 0012, 0019, 0031, 0033, 0049 to 0052)
+Implementer model: sonnet
+Goal: the world of biomes gets a sea, declared by the game, with beaches where the land meets
+it.
+
+You see:
+`cargo run -p sandbox -- --world biomes`, or `?world=biomes` on the page, opens on a coast:
+fly from the forest over plains and a beach to the ocean, with mountains that come down to the
+water. The map of the biomes shows the sea, darker where it is deeper. Sliders set how much of
+the world is sea (`sandbox:sea`; at 0 the world of M21 is back, with what was built in it), its
+level and the size of the seas. Agents screenshot the new scene `coast` (a beach from a little
+above it, with sea on one side and land on the other), `biomes`, `forest` and `biome-map`,
+`coast` also with `--hosted`.
+
+Done when:
+- With no sea, every committed hash of a chunk is unchanged, `GENERATOR_VERSION` is still 1,
+  and the sandbox's world with `sandbox:sea=0` is that of M21: the same definition and the same
+  record in the save (tests, steps 1 and 4). New cases with a sea give the same hashes on
+  native and in `worldgen-wasm`.
+- `load/sea-inland` takes at most 1.3 times `load/sea-none`, and `load/sea-coast` at most 1.2
+  times `load/sea-none-coast` (step 1; the prototype gave 1.22 and 1.07). The other `load`
+  benchmarks stay within 5 % of `Base`.
+- `cargo run --release -p sandbox -- --benchmark --world biomes` on the development machine, two
+  runs each, alternated with `Base`. The recorded flight has fixed positions, which the default
+  sea covers for the most part, so it is flown with other shares:
+  - `--set sandbox:sea=0`, the world and path of `Base`: the 99th percentile of a frame's work
+    and `loaded` are no worse than on `Base` beyond the spread of the runs (0.72 ms and 1.22 s
+    at M21).
+  - `--set sandbox:sea=0.2`, which starts on a coast (41 % of the view is sea), goes inland and
+    comes back: at most 1.0 ms and 1.5 s.
+- `node scripts/web-benchmark.mjs benchmark` (hills, three runs each, medians) is no worse than
+  on `Base` beyond the spread of the runs; with `world=biomes`, `Base` and `set=sandbox:sea=0.2`
+  are reported with no target.
+- The scenes `terrain` and `mountains` are pixel by pixel those of `Base`. The reference images
+  pass unchanged. The committed save opens with its edits.
+- `scripts/check.sh` passes.
+- Manual: the owner flies along the coast on desktop and in a browser, walks on the beach and
+  on the water, follows the coast on the map with no dark strip ahead, moves the three sliders,
+  and finds an old building again with `sandbox:sea` at 0.
+
+Out of scope:
+- Rivers and the region map: M22b.
+- Water that is see-through, that flows or that one swims in: the roadmap's items "see-through
+  textures" and "Liquids". Its look: phase 3.
+- Kinds of ocean, islands of their own, plants under water; a climate that follows the sea: not
+  planned (ADR 0053).
+- A sea in the hills (ADR 0054). A sound of its own for water: "Liquids".
+
+Defaults taken without asking:
+- The camera of the world `biomes` starts elsewhere, since the old place is now sea. A player
+  saved there stays where it was, over the water, and `player::walk` lifts it out if the ground
+  covers it, as today.
+- Land lower than the level, away from the sea, is a lake. The sandbox's sea is low enough (62)
+  that it is rare.
+- Where a biome has sand as its surface, what grows on sand grows on its beaches too: cacti on
+  the desert's.
+- The recorded flight (F and `--benchmark`) stays as it is, so that its numbers stay comparable;
+  over the default sea it shows mostly water.
+- No key chooses the water; the middle button copies it. It sounds and echoes as sand.
+- No reference image: `hive-render` draws nothing new.
+
+## Design
+
+**`hive-worldgen`** (layer 2), new module `sea.rs`, with the sea's settings, noise and rules.
+
+```rust
+pub struct BiomeLayout { pub size: f32, pub blend: f32, pub trees: f32, pub sea: Option<Sea> }
+pub struct Sea {
+    pub level: f32,       // the top block of the water, rounded down; -65 536..=65 536
+    pub share: f32,       // about how much of the world is sea, 0.05..=0.95; 0 or less: no sea
+    pub size: f32,        // wavelength of its noise, in blocks, 64..=65 536
+    pub coast: f32,       // blocks from the shore to land at its full height, 1..=4096
+    pub depth: f32,       // of the open sea, in blocks, 1..=4096
+    pub beach_height: u8, // blocks above the level that are beach, 0..=32
+    pub water: BlockId, pub floor: BlockId, pub beach: BlockId,
+}
+pub struct Ground { pub height: i64, pub biome: Option<usize>, pub water: Option<i64> }
+```
+
+`WorldGenDef::clamped` turns a sea whose share is 0, negative or NaN into `None`, and brings the
+rest into range, the level already rounded down.
+
+**The field.** With `S` the seed of `hive:biomes`, the noise is `Fractal::new(stage_seed(S,
+"sea"), size, 5 octaves, 0.5)`; no biome has a name without `:`. With `u = 1 - 2 * share`:
+
+- `c = noise + 0.235 u + 0.09 u³`. The formula fits the measured quantiles of the noise: the
+  part of the world under 0 is within 3 points of `share` from 0.05 to 0.95.
+- `w = coast * 1.25 / size`, since the noise's slope where it is 0 is 1.25 / size at the
+  median. `s(t) = t²(3 - 2t)`, with `t` clamped to 0..1.
+- `c < 0`: the height is `level - depth * s(-c / 3w)`. The land's noise is not worked out, only
+  the climate, for the biome.
+- `0 <= c < w`: `level + (land - level) * s(c / w)`, with `land` the blended height, unfloored.
+- Otherwise `land` itself, not computed again, so that its bits stay.
+
+Then the height is floored to `g`, and the column has, in this order:
+
+| | surface and soil | above |
+|---|---|---|
+| `g < level` | `floor` | `water` from `g + 1` to `level` |
+| `g <= level + beach_height` and `0 <= c < w / 2` | `beach` | |
+| otherwise | the biome's, high ground included | |
+
+The rock and the depth of soil are the biome's everywhere. This is one function, used by the
+biomes stage, the tree stage and `Generator::ground`. `Ground::water` is the level where `g` is
+below it, and `None` if the water block is air; `Ground::biome` is still the nearest climate's.
+
+**Kept columns.** `Column` gains one bit a column for the beach (`[u32; 32]`); water follows from
+the height. `ground_bounds` takes the sea in: the lowest is at most `floor(level - depth)`, the
+highest at least `level`.
+
+**The stage `hive:biomes`** writes the water too. A chunk is left as air if it is above the
+column's highest ground and, where the lowest is below the level, above the level. One that is
+above the highest ground and whose top is at most the level is filled with water, without a look
+at each block. The shortcuts for rock stay.
+
+**The stage `hive:trees`** refuses a candidate whose ground is below the level, whatever its
+`on`; a beach refuses it by its block, as any surface. Crowns are written over air alone, so
+water stays.
+
+**`hive-api`** (the contract; ABI 4), new `sea.rs`: `SeaDef`, the fields of `Sea` with the API's
+`BlockId`, `Copy`; `BiomeLayout::sea`. `World::stream` refuses the first of `water`, `floor` and
+`beach` that was not declared (`StreamError::UnknownBlock`), after `NoBiomes` and whatever the
+share; air is accepted. On the wire an option is a byte and then the struct.
+
+**`hive`** (layer 4). `convert.rs` passes the sea on. `terrain_record` writes, only where there is
+a sea, `biomes.sea.` and each of `level`, `share`, `size`, `coast`, `depth`, `beach_height`,
+`water`, `floor`, `beach`: nine more, so the most settings of a record are 26 124.
+
+**The map of the biomes** (`client/biome_map.rs`). A sample gains its depth, a byte: 0 for land,
+else the blocks of water, at most 255. A wet sample has the color of the water block in the
+registry times `1 - 0.5 * min(depth / 64, 1)` and always the brightness `FLAT`; a dry one next to
+it takes its slope to the top of the water, not to the bed. The legend gains the water block's
+name under the biomes. The color is part of the request's key. With issue #60: the picture is
+made of 152×152 samples, 12 more on each side than the 128 shown, in 8 bands of 19 rows, and is
+drawn half a sample to the north and west, so that the camera's sample is centred under the mark.
+It is still asked for again 8 samples off (`REMAKE_AFTER`); the other 4 cover the half sample and
+the way flown while the new picture is made. That is 41 % more samples.
+
+**The sandbox.** A fourteenth block after the others, in every world: `sandbox:water`, with the
+pack's `water` tile (2.3 KB, without its alpha channel). `terrain.rs` asks for:
+level 62, share 0.4, size 3000, coast 160, depth 30, beach height 2, bed and beach of sand.
+Parameters, only in the world `biomes`, after `sandbox:trees`: `sandbox:sea`, 0..=0.95 (0.4);
+`sandbox:sea_level`, 0..=128 (62); `sandbox:sea_size`, 512..=8192 (3000).
+
+With the default seed, the prototype has a coast near x = 560, z = 300: sea to the north-west,
+desert to the north, mountains to the north-east and on the shore to the west, forest near
+(840, 700). The implementer picks by pictures `BIOMES_START` (at y = 300, near there, the sea and
+the land both within 300 blocks), `FOREST` and the view of `coast`, and records them.
+
+Native and web run the same code. No y limit is assumed: the sea is at a height, and chunks far
+above and below it take the shortcuts. Recording: the sea follows from the definition.
+
+Dependencies: none.
+
+## 1. feat(worldgen): give the biomes a sea
+- Status: todo
+- Changes: `sea.rs`, `biomes.rs`, `columns.rs`, `trees.rs`, `generator.rs` (`Ground`, the
+  encoding), the crate docs; the benches `load/sea-inland` and `load/sea-none` (centred on chunk
+  (-60, 4, 0)), `load/sea-coast` and `load/sea-none-coast` (on (20, 4, 0)), with the biomes of
+  `load/trees`, no trees and the sandbox's sea; fingerprint cases (a shore, the open sea, a tree
+  by the water, negative and far positions); `hive` passes no sea and records it;
+  ARCHITECTURE.md.
+- Tests: chunks equal a slow version written block by block from `ground`; the height never jumps
+  across the shore and the coast's inner edge; land beyond the coast keeps its
+  heights, bit for bit, and its blocks where no tree is declared; the share
+  measured over a wide area is within 5 points of that asked, for 0.1, 0.4 and 0.8; no water
+  above the level nor over ground at or above it, and no air under it; chunks wholly of water,
+  and those the level crosses; a level at a chunk's first and last block, and below y = 0; a low
+  biome far from the sea is a lake; beaches only near the shore; no tree under water, also with
+  an empty `on`; clamping, NaN, a share of 0; without a sea, the
+  chunks and the save's record are as before; the encoded definition, which gains a byte saying
+  whether there is a sea, round-trips with and without one; the record changes with each
+  setting.
+
+## 2. feat(api): let games ask for a sea
+- Status: todo
+- Changes: `hive-api` (`sea.rs`, `terrain.rs`, the wire, `ABI` 4); `hive` (`convert.rs`);
+  callers of `BiomeLayout`; ARCHITECTURE.md, contract 6.
+- Tests: the refusal of each unknown block, also with a share of 0, linked and through a module's
+  bytes; the encodings, with and without a sea; linked and hosted games get the same world; edits
+  made without a sea come back when it is taken away; an edit of the water survives a save.
+
+## 3. feat(hive): show the sea on the map of the biomes
+- Status: todo
+- Changes: `client/biome_map.rs`, issue #60 included; README; ARCHITECTURE.md.
+- Tests: the samples of a coast against `ground`; the depth's byte at 0, 1, 255 and beyond; a wet
+  sample is `FLAT`, and a dry one beside it is shaded to the water's top; the picture covers the
+  whole square at every shift up to 11 samples; the
+  camera's sample is under the mark; the bytes round-trip.
+
+## 4. feat(sandbox): an ocean and beaches
+- Status: todo
+- Changes: the texture and `CREDITS.md`; `sandbox-game` (`lib.rs`, `terrain.rs`, `biomes.rs`,
+  `trees.rs`, `sounds.rs`, `echo.rs`, `saving.rs`); the launcher (the scene `coast`); README,
+  CLAUDE.md (the scenes); ARCHITECTURE.md. The commit body has the desktop and web benchmarks
+  before and after, and closes #60 if step 3 did not.
+- Tests: ids of the old blocks unchanged, and the new one has a color, a texture, a sound and a
+  place in the echo and can be saved as chosen; the parameters; at the start there is land under
+  the camera, with sea, a beach and each kind of tree near; a player lands, and walks from the
+  beach onto the water; `sandbox:sea` at 0 gives the definition of M21; a save of M21 opens, and
+  its brick is there at 0; the scene linked and hosted.
