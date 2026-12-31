@@ -56,8 +56,8 @@ const POS: [&[u8]; 3] = [
 ];
 
 #[test]
-fn the_abi_is_the_third() {
-    assert_eq!(ABI, 3);
+fn the_abi_is_the_fourth() {
+    assert_eq!(ABI, 4);
 }
 
 #[test]
@@ -441,16 +441,40 @@ fn a_biome_with_and_without_high_ground() {
 
 #[test]
 fn the_land_of_biomes() {
+    let def = |sea| WorldGenDef {
+        seed: 1,
+        land: Land::Biomes(BiomeLayout {
+            size: 2.0,
+            blend: 0.5,
+            trees: 1.0,
+            sea,
+        }),
+    };
+    let head: &[&[u8]] = &[&[1, 0, 0, 0, 0, 0, 0, 0], &[1], &TWO, &HALF, &ONE];
+    check(&def(None), &[&head.concat(), &[0]]);
+    let sea = SeaDef {
+        level: 2.0,
+        share: 0.5,
+        size: 2.0,
+        coast: 1.0,
+        depth: 0.5,
+        beach_height: 3,
+        water: BlockId::new(4),
+        floor: BlockId::new(5),
+        beach: BlockId::AIR,
+    };
     check(
-        &WorldGenDef {
-            seed: 1,
-            land: Land::Biomes(BiomeLayout {
-                size: 2.0,
-                blend: 0.5,
-                trees: 1.0,
-            }),
-        },
-        &[&[1, 0, 0, 0, 0, 0, 0, 0], &[1], &TWO, &HALF, &ONE],
+        &def(Some(sea)),
+        &[
+            &head.concat(),
+            &[1],
+            &TWO,
+            &HALF,
+            &TWO,
+            &ONE,
+            &HALF,
+            &[3, 4, 0, 5, 0, 0, 0],
+        ],
     );
     assert_eq!(Land::decode(&[2]), Err(WireError::BadTag));
 }

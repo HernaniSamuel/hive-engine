@@ -11,7 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use hive_api::{
     BiomeDef, BiomeLayout, BlockDef, BlockId, BlockTextures, BoxMove, Color, Crown, CrownShape,
     Fill, FillError, HighGround, KnownNames, Land, MAX_FILL_RADIUS, MoveStart, Moved, Over, Ray,
-    RayHit, SetupError, Shape, StreamError, TerrainDef, TextureDef, TreeDef, WorldGenDef, WorldPos,
+    RayHit, SeaDef, SetupError, Shape, StreamError, TerrainDef, TextureDef, TreeDef, WorldGenDef,
+    WorldPos,
 };
 use hive_persistence::SaveError;
 use hive_world::{BlockProperties, BlockRegistry, RegistryBuilder, RegistryError};
@@ -274,9 +275,11 @@ pub(crate) fn equal_climates(biomes: &hive_worldgen::Biomes) -> Vec<(&str, &str)
 ///
 /// # Errors
 ///
-/// [`StreamError::UnknownBlock`] with the first block of the hills (surface,
-/// soil, rock) that `registry` does not have, and [`StreamError::NoBiomes`]
-/// for a land of biomes without any.
+/// [`StreamError::UnknownBlock`] with the first block that `registry` does not
+/// have, of the hills (surface, soil, rock) or of the sea (water, floor,
+/// beach, whatever its share; air is in every registry), and
+/// [`StreamError::NoBiomes`] for a land of biomes without any, before the
+/// sea's blocks are looked at.
 pub(crate) fn engine_world_gen(
     registry: &BlockRegistry,
     biomes: Option<&WorldBiomes>,
@@ -286,15 +289,23 @@ pub(crate) fn engine_world_gen(
         Land::Hills(terrain) => hive_worldgen::Land::Hills(
             engine_terrain(registry, &terrain).map_err(StreamError::UnknownBlock)?,
         ),
-        Land::Biomes(BiomeLayout { size, blend, trees }) => {
+        Land::Biomes(BiomeLayout {
+            size,
+            blend,
+            trees,
+            sea,
+        }) => {
             let world = biomes.ok_or(StreamError::NoBiomes)?;
+            let sea = sea
+                .map(|sea| engine_sea(registry, &sea))
+                .transpose()
+                .map_err(StreamError::UnknownBlock)?;
             hive_worldgen::Land::Biomes {
                 layout: hive_worldgen::BiomeLayout {
                     size,
                     blend,
                     trees,
-                    // The Game API asks for none yet.
-                    sea: None,
+                    sea,
                 },
                 // Cheap: the lists are shared.
                 biomes: world.biomes.clone(),
@@ -305,6 +316,34 @@ pub(crate) fn engine_world_gen(
     Ok(hive_worldgen::WorldGenDef {
         seed: def.seed,
         land,
+    })
+}
+
+/// The engine's sea, or the first of its blocks that `registry` does not have.
+fn engine_sea(registry: &BlockRegistry, def: &SeaDef) -> Result<hive_worldgen::Sea, BlockId> {
+    // Taken apart whole, so that a new setting does not compile until it is
+    // passed on.
+    let SeaDef {
+        level,
+        share,
+        size,
+        coast,
+        depth,
+        beach_height,
+        water,
+        floor,
+        beach,
+    } = *def;
+    Ok(hive_worldgen::Sea {
+        level,
+        share,
+        size,
+        coast,
+        depth,
+        beach_height,
+        water: engine_block(registry, water)?,
+        floor: engine_block(registry, floor)?,
+        beach: engine_block(registry, beach)?,
     })
 }
 
@@ -814,6 +853,7 @@ mod tests {
                 size: 512.0,
                 blend: 0.1,
                 trees: 2.0,
+                sea: None,
             }),
         };
         let def = engine_world_gen(&registry, Some(&world), &def).unwrap();

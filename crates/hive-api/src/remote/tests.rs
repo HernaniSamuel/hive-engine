@@ -280,6 +280,7 @@ impl Walker {
                 size: 1024.0,
                 blend: 0.12,
                 trees: 0.5,
+                sea: None,
             }),
             ..def
         };

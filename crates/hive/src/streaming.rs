@@ -2705,6 +2705,7 @@ mod tests {
                 size: 1024.0,
                 blend: 0.12,
                 trees: 1.0,
+                sea: None,
             }),
         };
         assert_eq!(
@@ -2714,6 +2715,130 @@ mod tests {
         f.tick(|_| ());
         assert_eq!(f.loaded(), ball([0, 0, 0], 2));
         assert_eq!(f.world.block(block_of(0, 0, 0)), stone);
+    }
+
+    /// A fixture whose game declared one biome of its rock, and the
+    /// definition of that land, with `sea` if any.
+    fn biome_fixture() -> (Fixture, impl Fn(Option<crate::SeaDef>) -> WorldGenDef) {
+        let mut f = Fixture::new();
+        let stone = f.ids[2];
+        let biome = crate::BiomeDef {
+            name: "t:plains".to_owned(),
+            color: crate::Color::default(),
+            climate: crate::Climate {
+                temperature: 0.5,
+                humidity: 0.5,
+            },
+            // Flat ground around y = 0.
+            land: TerrainDef {
+                amplitude: 0.0,
+                base_height: 0.0,
+                ..*hills_of(&mut solid(stone))
+            },
+            high: None,
+        };
+        f.world = f.world.with_biomes(&[biome], &[]);
+        let def = |sea| WorldGenDef {
+            seed: 1,
+            land: crate::Land::Biomes(crate::BiomeLayout {
+                size: 1024.0,
+                blend: 0.12,
+                trees: 1.0,
+                sea,
+            }),
+        };
+        (f, def)
+    }
+
+    /// A sea over the ground of [`biome_fixture`] wherever it is at.
+    fn deep_sea([water, floor, beach]: [BlockId; 3]) -> crate::SeaDef {
+        crate::SeaDef {
+            // Above the flat ground, so every column of land is a lake too.
+            level: 5.0,
+            share: 0.5,
+            size: 64.0,
+            coast: 16.0,
+            depth: 6.0,
+            beach_height: 1,
+            water,
+            floor,
+            beach,
+        }
+    }
+
+    #[test]
+    fn a_sea_of_an_unknown_block_is_refused_and_the_stream_stays() {
+        let (mut f, def) = biome_fixture();
+        let [grass, dirt, stone] = f.ids;
+        f.load(stone, around(0, 0, 0, 1));
+        let good = deep_sea([grass, dirt, stone]);
+        let foreign = foreign_block();
+        let other = BlockId::new(u16::MAX);
+        let mut ask = |sea| f.world.stream(&def(Some(sea)), &around(5, 5, 5, 1));
+        for share in [0.5, 0.0, f32::NAN] {
+            for field in 0..3 {
+                let mut sea = crate::SeaDef { share, ..good };
+                *[&mut sea.water, &mut sea.floor, &mut sea.beach][field] = foreign;
+                assert_eq!(ask(sea), Err(StreamError::UnknownBlock(foreign)));
+            }
+        }
+        // The first of water, floor and beach is the one named.
+        let two = crate::SeaDef {
+            floor: foreign,
+            beach: other,
+            ..good
+        };
+        assert_eq!(ask(two), Err(StreamError::UnknownBlock(foreign)));
+        let two = crate::SeaDef {
+            water: other,
+            floor: foreign,
+            ..good
+        };
+        assert_eq!(ask(two), Err(StreamError::UnknownBlock(other)));
+        f.tick(|_| ());
+        assert_eq!(f.loaded(), ball([0, 0, 0], 2));
+
+        // A game without biomes is told that first.
+        let mut bare = Fixture::new();
+        assert_eq!(
+            bare.world.stream(&def(Some(two)), &around(0, 0, 0, 1)),
+            Err(StreamError::NoBiomes)
+        );
+
+        // Air is a block every game has.
+        let air = crate::SeaDef {
+            water: BlockId::AIR,
+            floor: BlockId::AIR,
+            beach: BlockId::AIR,
+            ..good
+        };
+        assert_eq!(f.world.stream(&def(Some(air)), &around(0, 0, 0, 1)), Ok(()));
+    }
+
+    #[test]
+    fn edits_made_without_a_sea_come_back_when_it_is_taken_away() {
+        let (mut f, def) = biome_fixture();
+        let [grass, dirt, stone] = f.ids;
+        let area = around(0, 0, 0, 1);
+        let load = |f: &mut Fixture, def: WorldGenDef| {
+            f.tick(|world| world.stream(&def, &area)).expect("valid");
+            f.world.finish_loading();
+        };
+        let edit = WorldPos::new(0, 3, 0);
+        let sea = deep_sea([grass, dirt, stone]);
+        load(&mut f, def(None));
+        assert_eq!(f.world.block(edit), BlockId::AIR);
+        f.world.set_block(edit, dirt).unwrap();
+
+        load(&mut f, def(Some(sea)));
+        assert_eq!(f.world.block(edit), grass, "the sea's water");
+
+        // A share of 0 is no sea: the very same terrain, with the edit.
+        load(&mut f, def(Some(crate::SeaDef { share: 0.0, ..sea })));
+        assert_eq!(f.world.block(edit), dirt);
+        load(&mut f, def(Some(sea)));
+        load(&mut f, def(None));
+        assert_eq!(f.world.block(edit), dirt);
     }
 
     /// What the walk relies on: every chunk before the cursor is loaded with

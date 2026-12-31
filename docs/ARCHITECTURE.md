@@ -122,7 +122,8 @@ Each is defined (in code, with docs) by the milestone listed.
    - **`tick` changes** the simulation, and is the only place that does. It
      edits blocks, orders whole regions (`World::fill`, completed later where
      the terrain is not loaded, ADR 0045), asks for terrain around a centre
-     (`World::stream`, ADR 0025), casts rays and moves boxes (ADRs 0022, 0026),
+     (`World::stream`, ADR 0025; a land of biomes may have a sea, ADR 0054),
+     casts rays and moves boxes (ADRs 0022, 0026),
      plays sounds, and asks for the engine's values (`Setting`, ADR 0038),
      which hold for one tick.
    - **`present` describes** the frame to draw, as plain data, from `&self`.

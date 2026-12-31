@@ -27,8 +27,8 @@
 //!   [`CHUNK_SIZE`];
 //! - rays and boxes: [`Ray`], [`RayHit`], [`BoxMove`], [`Moved`] and
 //!   [`MoveStart`] (ADR 0022, 0026);
-//! - terrain: [`WorldGenDef`], [`Land`], [`TerrainDef`] and [`BiomeLayout`]
-//!   (ADR 0025, 0049);
+//! - terrain: [`WorldGenDef`], [`Land`], [`TerrainDef`], [`BiomeLayout`]
+//!   and its sea, [`SeaDef`] (ADR 0025, 0049, 0054);
 //! - biomes: [`BiomeDef`], [`Climate`] and [`HighGround`] (ADR 0049, 0050);
 //! - trees: [`TreeDef`], [`Crown`], [`CrownShape`] and [`Growth`] (ADR 0051,
 //!   0052);
@@ -87,6 +87,7 @@ mod param;
 mod physics;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod remote;
+mod sea;
 mod setting;
 mod setup;
 mod sound;
@@ -109,6 +110,7 @@ pub use input::{
 pub use options::Options;
 pub use param::{MAX_PARAMS, ParamChanges, ParamDef, ParamId};
 pub use physics::{BoxMove, MoveStart, Moved, Ray, RayHit};
+pub use sea::SeaDef;
 pub use setting::{Setting, SettingError};
 pub use setup::{ActionDef, BlockDef, Declarations, KnownNames, Setup, SetupError, TextureDef};
 pub use sound::{MAX_SOUNDS, PlayError, SoundDef, SoundId, SoundPlay};

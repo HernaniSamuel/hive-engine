@@ -212,12 +212,27 @@ Dependencies: none.
     columns that is wet (below 10 % inland, 20 to 80 % on the coast; measured 0 % and 37 %).
 
 ## 2. feat(api): let games ask for a sea
-- Status: todo
+- Status: done
 - Changes: `hive-api` (`sea.rs`, `terrain.rs`, the wire, `ABI` 4); `hive` (`convert.rs`);
   callers of `BiomeLayout`; ARCHITECTURE.md, contract 6.
 - Tests: the refusal of each unknown block, also with a share of 0, linked and through a module's
   bytes; the encodings, with and without a sea; linked and hosted games get the same world; edits
   made without a sea come back when it is taken away; an edit of the water survives a save.
+- Decisions:
+  - `SeaDef` is in `hive-api`'s new `sea.rs` with no clamping of its own and no default: the
+    engine's `Sea` brings it into range, as for every other setting of a definition.
+  - `convert::engine_sea` checks water, floor and beach in that order, after `NoBiomes`, before
+    the share is looked at. Air is id 0, which every registry has, so it needs no case.
+  - The record of a sea was written in step 1, so this step changes nothing in `streaming.rs`
+    but its tests and a `sea: None`. The sandbox passes `sea: None` until step 4.
+  - The module fixture gains the options `sea` (the share; level 2, size 64, coast 16, depth 6,
+    beach height 1, so that the streamed area has sea and land) and `sea_unknown` (which of the
+    three blocks is undeclared).
+  - The fixture now counts a refused stream among its refused ids, which is how the refusal is
+    seen through a module's bytes: it has no other way to report one.
+  - The refusal is tested linked in `streaming.rs` and hosted in `module_game/tests.rs`. The toy
+    engine of `hive-api`'s `remote` tests does not check the sea's blocks: it is not the engine,
+    and the sea's bytes are pinned by `wire/tests.rs` and crossed by the hosted tests.
 
 ## 3. feat(hive): show the sea on the map of the biomes
 - Status: todo

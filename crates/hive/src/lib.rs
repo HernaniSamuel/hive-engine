@@ -60,7 +60,8 @@
 //! - **Biomes** (ADR 0049, 0050): a game declares each with [`Setup::biome`] and
 //!   a [`BiomeDef`] (name, map color, [`Climate`], land and [`HighGround`]) in
 //!   [`Game::init`], and asks for them with [`Land::Biomes`] and a
-//!   [`BiomeLayout`]; [`StreamError::NoBiomes`] if it declared none. A reload
+//!   [`BiomeLayout`], which may have a sea ([`SeaDef`], ADR 0053, 0054);
+//!   [`StreamError::NoBiomes`] if it declared none. A reload
 //!   replaces them, and the world regenerates only if one changed.
 //! - **Trees** (ADR 0051, 0052): a game declares each with [`Setup::tree`] and
 //!   a [`TreeDef`] (name, trunk, [`Crown`], spacing, surfaces and the biomes it
@@ -225,8 +226,8 @@ pub use hive_api::{
     BoxMove, Button, CHUNK_SIZE, Camera, ChunkPos, Climate, Color, Crown, CrownShape, Cube,
     EditError, Fill, FillError, Frame, Game, Growth, HighGround, Host, Land, LocalPos, Look,
     Loudness, MoveStart, Moved, Options, Over, ParamChanges, ParamDef, ParamId, PlayError,
-    PresentInput, Ray, RayHit, RestoreError, Setting, SettingError, Setup, SetupError, Shape,
-    SoundDef, SoundId, SoundPlay, StreamArea, StreamError, Target, TerrainDef, TextureDef,
+    PresentInput, Ray, RayHit, RestoreError, SeaDef, Setting, SettingError, Setup, SetupError,
+    Shape, SoundDef, SoundId, SoundPlay, StreamArea, StreamError, Target, TerrainDef, TextureDef,
     TextureId, Tick, TickInput, TickRate, TreeDef, World, WorldGenDef, WorldPos, math, sound,
     texture,
 };

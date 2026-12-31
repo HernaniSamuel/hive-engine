@@ -818,6 +818,7 @@ mod tests {
                     size: 2048.0,
                     blend: 0.12,
                     trees: 1.0,
+                    sea: None,
                 }),
             };
             let area = hive_api::StreamArea {

@@ -28,7 +28,7 @@ use crate::{
     Camera, Climate, Color, Crown, CrownShape, Cube, Declarations, EditError, Fill, FillError,
     Frame, Growth, HighGround, KnownNames, Land, Look, Loudness, MAX_PARAMS, MoveStart, Moved,
     Options, Over, ParamChanges, ParamDef, ParamId, PlayError, PresentInput, Ray, RayHit,
-    RestoreError, Setting, SettingError, SetupError, Shape, SoundDef, SoundId, SoundPlay,
+    RestoreError, SeaDef, Setting, SettingError, SetupError, Shape, SoundDef, SoundId, SoundPlay,
     StreamArea, StreamError, Target, TerrainDef, TextureDef, TextureId, Tick, TickInput, TickRate,
     TreeDef, WorldGenDef, WorldPos,
 };
@@ -38,7 +38,7 @@ use crate::{
 ///
 /// Adding an import leaves it alone. Any other change, to these bytes above
 /// all, raises it.
-pub const ABI: u32 = 3;
+pub const ABI: u32 = 4;
 
 /// The most items a list reserves room for before reading them, so that a
 /// count a module made up reserves little. A longer list grows as it is read.
@@ -365,7 +365,23 @@ struct_wire!(Moved {
     start
 });
 struct_wire!(WorldGenDef { seed, land });
-struct_wire!(BiomeLayout { size, blend, trees });
+struct_wire!(BiomeLayout {
+    size,
+    blend,
+    trees,
+    sea
+});
+struct_wire!(SeaDef {
+    level,
+    share,
+    size,
+    coast,
+    depth,
+    beach_height,
+    water,
+    floor,
+    beach
+});
 struct_wire!(TreeDef {
     name,
     trunk,

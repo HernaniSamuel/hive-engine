@@ -319,6 +319,7 @@ impl TerrainWorld {
                 size: size.value,
                 blend: blend.value,
                 trees: trees.value,
+                sea: None,
             }),
         };
         WorldGenDef {
