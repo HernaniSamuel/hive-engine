@@ -69,7 +69,8 @@ pub(super) const START: Start = Start {
     speed: 25.0,
 };
 
-/// Where the camera of the world `biomes` starts: above the highest ground,
+/// Where the camera of the world `biomes` starts, but in the window, which
+/// lands the player at [`BIOMES_LANDING`]: above the highest ground,
 /// 280 (the mountains' 150 + 130), over the plains by a coast and looking north:
 /// the sea to the north-west, a beach under it, the desert beyond and, to the
 /// west, pines on a mountain that comes down to the water. With the
@@ -78,6 +79,19 @@ pub(super) const START: Start = Start {
 pub(super) const BIOMES_START: Start = Start {
     position: Vec3::new(600.0, 300.0, 500.0),
     target: Vec3::new(549.0, 66.0, 162.0),
+    speed: 25.0,
+};
+
+/// Where the window puts a new player of the world `biomes`: on the ground
+/// under `position`, on grass behind a beach, looking level towards `target`,
+/// a point of the sea to the north-west some 80 blocks of land away, with a
+/// mountain that comes down to the water on the left. Until the ground there
+/// has loaded the camera waits at `position`, as high as
+/// [`BIOMES_START`], looking down at `target`. With the default seed and sea
+/// (chosen by looking at pictures from eye height).
+pub(super) const BIOMES_LANDING: Start = Start {
+    position: Vec3::new(580.5, 300.0, 340.5),
+    target: Vec3::new(455.0, 63.0, 241.0),
     speed: 25.0,
 };
 

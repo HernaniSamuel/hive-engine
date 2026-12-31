@@ -284,10 +284,27 @@ Dependencies: none.
     definition is literally M21's (the engine would make the same of both).
   - Coast (160), depth (30) and beach height (2) are constants in `terrain.rs`, named there as
     the plan's values.
-  - `BIOMES_START` is at (600, 300, 500), looking at (549, 66, 162), north and down: sea to the
+  - `BIOMES_START`, where the camera starts but in the window, is at (600, 300, 500), looking at (549, 66, 162), north and down: sea to the
     north-west, a beach under the view, desert beyond, pines on a mountain to the west
     that comes down to the water. Chosen by pictures; it is 200 blocks south of the plan's
     point so that the sea, the mountain and the plains are all in the picture.
+  - From qa: the window starts apart from that view, at `BIOMES_LANDING`, because the player
+    landed under `BIOMES_START` looked level into a forest with no sea in sight. It is at
+    (580.5, 340.5), on grass behind a beach (ground top 69), looking north-west at (455, 63, 241):
+    the sea across the view, the mountain on the left. On the sand itself the sea was a thin band,
+    so the higher grass was chosen, by pictures from eye height. The camera waits at y = 300, as
+    high as `BIOMES_START`, above the highest ground. The scenes, the recorded flight and the
+    flying start keep their views, and a save keeps its player.
+  - The landing place is fixed, so the dry ground facing the sea holds only near the defaults.
+    Measured in review, each value set before the first tick, always at that column: ground top
+    68 on grass with `trees` 2 or `biome_size` 512; 69 with `sea` 0 or 0.2 (dry); 70 with seed 1;
+    59 on grass with `sea_level` 0; 63 on sand with `sea_size` 512; on the water, which is solid,
+    at 62 with `sea` 0.95 or `sea_size` 8192 and at 128 with `sea_level` 128. None fails to land
+    or buries the player.
+  - The landing's test works from the loaded blocks, after loading again around the ground (the
+    area around the waiting camera reaches too little sideways): straight ahead and 20 degrees to
+    each side, water within 100 blocks that goes on for 64 more, seen over all before it. 20,
+    because the mountain takes the view beyond about 25 degrees on the left.
   - `FOREST` is at (840.5, 69.62, 700.5), looking at (830.5, 70.62, 700.5): the ground there is
     at y = 67, and the eyes are 1.62 above the feet.
   - `COAST` is at (545, 84, 390), looking at (560, 62, 331.6): 22 blocks above the sea, over the

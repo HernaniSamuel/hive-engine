@@ -39,7 +39,8 @@ floor, a staircase and a sphere, textured: stone, dirt, brick and grass).
 `--world biomes` opens plains, desert, mountains with snow above 170, tundra and
 forest, placed by climate and blended where two meet, with a sea and beaches of
 sand where the land meets it, which you fly, walk, edit and save as the terrain.
-You start over the plains by a coast. The forests have oaks and some pines;
+You start on the ground behind a beach, facing the sea (screenshots and the
+recorded flight have views of their own). The forests have oaks and some pines;
 a few oaks stand in the plains, pines in the tundra and on the mountains below
 the snow, and cacti in the desert and on its beaches, and `sandbox:trees` thins
 or thickens them all (0 to 2, none at 0). The water is solid and opaque, so you

@@ -90,9 +90,10 @@
 //! actions, applied on a tick (ADR 0004, 0005).
 //!
 //! The player walks or flies (`player.rs`, ADR 0026). In the window the
-//! terrain and the biomes wait at the start view until the ground under it has
-//! loaded, then put the player on it: W/A/S/D walk, Space jumps (held, it keeps jumping)
-//! and Left Shift runs. G switches between walking and flying: flying leaves
+//! terrain waits at its start view, and the biomes over a place by the sea
+//! (`terrain::BIOMES_LANDING`), until the ground below has loaded, then put
+//! the player on it: W/A/S/D walk, Space jumps (held, it keeps jumping) and
+//! Left Shift runs. G switches between walking and flying: flying leaves
 //! the body behind, still falling and standing by its own rules, and G again
 //! brings it to the camera. Flying, W/A/S/D go along the view, Space and Left
 //! Shift up and down, E four times faster. In the window the rooms start
@@ -618,7 +619,8 @@ pub enum Opening {
     #[default]
     View,
     /// As the window starts it: the terrain and the biomes wait to put the
-    /// player on the ground; the shapes fly; the rooms walk.
+    /// player on the ground, the biomes' by the sea; the shapes fly; the rooms
+    /// walk.
     Window,
     /// As the scene `editing`: the first ticks each move the camera and edit.
     Editing,
@@ -902,12 +904,14 @@ impl Sandbox {
     }
 
     /// The game as the window starts it: the terrain and the biomes land the
-    /// player, the shapes fly, the rooms walk, all under the sky.
+    /// player, the biomes by the sea ([`terrain::BIOMES_LANDING`]), the shapes
+    /// fly, the rooms walk, all under the sky.
     fn in_window(world: WorldKind) -> Self {
         let mut game = Self::new(world);
         game.sky = Sky::Asked;
         match world {
-            WorldKind::Terrain | WorldKind::Biomes => game.landing(),
+            WorldKind::Terrain => game.landing(),
+            WorldKind::Biomes => game.viewing_the_biomes(terrain::BIOMES_LANDING).landing(),
             WorldKind::Shapes => game,
             WorldKind::Rooms => game.standing(),
         }

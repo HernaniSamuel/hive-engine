@@ -161,7 +161,7 @@ pub(super) fn declare(setup: &mut Setup, blocks: Blocks) -> Result<(), SetupErro
 
 #[cfg(test)]
 mod tests {
-    use hive::math::Vec2;
+    use hive::math::{Quat, Vec2};
     use hive::{BlockId, Game, Runner, Setup, TickRate, WorldPos};
 
     use super::*;
@@ -321,10 +321,13 @@ mod tests {
         assert_eq!(r.simulation().game().mode, Mode::Flying);
     }
 
-    /// The window's player is put on the ground under the start, on the
-    /// highest block of the columns it covers, and stands.
+    /// The window's player is put on dry ground by the sea, on the highest
+    /// block of the column it is over, and stands. Looking level, as it lands,
+    /// the sea is ahead of it and across the middle of the view: near, wide,
+    /// and with no ground or tree rising into the line from its eyes to the
+    /// water.
     #[test]
-    fn the_player_lands_in_the_biomes() {
+    fn the_player_lands_in_the_biomes_facing_the_sea() {
         let asked = options(WorldKind::Biomes, Opening::Window).with("view_distance", "8");
         let mut r = Runner::new(create(&asked), TickRate::DEFAULT).unwrap();
         r.step();
@@ -334,15 +337,46 @@ mod tests {
         let game = r.simulation().game();
         assert_eq!(game.mode, Mode::Walking);
         let body = game.body.unwrap();
-        let start = terrain::BIOMES_START.position;
-        assert_eq!((body.position.x, body.position.z), (start.x, start.z));
-        let highest = [(599, 499), (599, 500), (600, 499), (600, 500)]
-            .into_iter()
-            .map(|(x, z)| top(&r, x, z).0)
-            .max()
-            .unwrap();
-        assert_eq!(body.position.y.to_bits(), ((highest + 1) as f32).to_bits());
+        let landing = terrain::BIOMES_LANDING.position;
+        assert_eq!((body.position.x, body.position.z), (landing.x, landing.z));
+        let blocks = game.blocks.unwrap();
+        // The body is narrower than a block and at the middle of one.
+        let column = body.position.floor().as_i64vec3();
+        let (height, under) = top(&r, column.x, column.z);
+        assert_eq!(under, blocks.grass);
+        assert_eq!(body.position.y.to_bits(), ((height + 1) as f32).to_bits());
         r.step();
         assert!(r.simulation().game().body.unwrap().on_ground);
+        // The area around the ground, not the one around where the camera
+        // waited.
+        r.finish_loading();
+
+        let camera = camera_of(&r, 0.0, Vec2::ZERO);
+        let (eyes, ahead) = (camera.position, camera.forward());
+        assert!(ahead.y.abs() < 1e-6, "{ahead:?}");
+        // The top of the water's block, at the level 62.
+        let surface = 63.0;
+        // The middle of the view and 20 degrees to each side of it.
+        for turn in [-20.0_f32, 0.0, 20.0] {
+            let along = Quat::from_rotation_y(turn.to_radians()) * ahead;
+            let ground = |distance: i32| {
+                let at = (eyes + along * distance as f32).floor().as_i64vec3();
+                top(&r, at.x, at.z)
+            };
+            let shore = (1..=100)
+                .find(|&distance| ground(distance).1 == blocks.water)
+                .unwrap_or_else(|| panic!("no sea within 100 blocks, turned {turn}"));
+            // A sea, not a pond.
+            for distance in shore..=shore + 64 {
+                assert_eq!(ground(distance).1, blocks.water, "{turn}: {distance}");
+            }
+            // The water 8 blocks past the shore is seen over all before it.
+            let seen = shore + 8;
+            for distance in 1..seen {
+                let sight = eyes.y + (surface - eyes.y) * distance as f32 / seen as f32;
+                let height = ground(distance).0 + 1;
+                assert!((height as f32) < sight, "{turn}: {distance} of {seen}");
+            }
+        }
     }
 }
