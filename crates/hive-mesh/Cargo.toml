@@ -4,6 +4,7 @@ description = "HIVE systems layer: turns a chunk into GPU-ready geometry, behind
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [lib]
 # The library has no libtest benchmarks; without this `cargo bench -p hive-mesh

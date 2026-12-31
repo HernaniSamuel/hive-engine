@@ -27,7 +27,7 @@ following CLAUDE.md and docs/ARCHITECTURE.md.
 - Write the tests the step names. Write the docs with the code: crate and
   module `//!` docs, public item docs, `// SAFETY:` comments, and
   `docs/ARCHITECTURE.md` when a crate's status, contract or entry point
-  changes.
+  changes: a line or two there, and how the module works in its own `//!`.
 - Record your decisions in the plan, in the same diff: under the step, after
   `Tests:`, a `- Decisions:` list with every choice the plan, the ADRs and the
   existing code do not dictate: where code lives and why, helpers and types

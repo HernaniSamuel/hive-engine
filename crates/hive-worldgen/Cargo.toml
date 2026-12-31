@@ -4,6 +4,7 @@ description = "HIVE systems layer: deterministic world generation in named stage
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [lib]
 # No libtest benchmarks here, so that `cargo bench` hands criterion's flags to
