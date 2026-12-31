@@ -8,6 +8,7 @@ use hive_world::{BlockId, ChunkBlocks, ChunkPos, is_valid_name};
 use crate::biomes::{BiomeField, BiomeLayout, BiomeStage, Biomes};
 use crate::columns::Columns;
 use crate::noise::Fractal;
+use crate::sea::Sea;
 use crate::seed;
 use crate::stage::{Stage, StageContext};
 use crate::terrain::{Terrain, TerrainDef};
@@ -103,10 +104,15 @@ impl WorldGenDef {
                     size,
                     blend,
                     trees: factor,
+                    sea,
                 } = *layout;
                 out.push(BIOMES);
                 for number in [size, blend, factor] {
                     out.extend_from_slice(&number.to_le_bytes());
+                }
+                out.push(u8::from(sea.is_some()));
+                if let Some(sea) = sea {
+                    sea.encode(out);
                 }
                 biomes.encode(out);
                 trees.encode(out);
@@ -128,6 +134,8 @@ impl WorldGenDef {
             [BIOMES] => {
                 let [size, blend, factor] =
                     std::array::from_fn(|_| f32::from_le_bytes(take(bytes)));
+                let [has_sea] = take(bytes);
+                let sea = (has_sea != 0).then(|| Sea::decode(bytes));
                 let biomes = Biomes::decode(bytes);
                 let trees = Trees::decode(bytes, &biomes);
                 Land::Biomes {
@@ -135,6 +143,7 @@ impl WorldGenDef {
                         size,
                         blend,
                         trees: factor,
+                        sea,
                     },
                     biomes,
                     trees,
@@ -163,6 +172,10 @@ pub struct Ground {
     /// The index of the column's biome in [`Biomes::as_slice`]; `None` in the
     /// hills.
     pub biome: Option<usize>,
+    /// The height of the top block of the water over the column, where the
+    /// sea's level is above the surface; `None` elsewhere, and where the sea's
+    /// water is air.
+    pub water: Option<i64>,
 }
 
 /// What answers [`Generator::ground`], with its noise built once.
@@ -271,12 +284,17 @@ impl Generator {
             Survey::Hills(terrain, noise) => Ground {
                 height: terrain.height(noise, x, z),
                 biome: None,
+                water: None,
             },
             Survey::Biomes(field) => {
-                let (height, biome) = field.at(x, z);
+                let spot = field.at(x, z);
                 Ground {
-                    height,
-                    biome: Some(biome),
+                    height: spot.height,
+                    biome: Some(spot.biome),
+                    water: field
+                        .sea_over(spot.height)
+                        .filter(|sea| sea.water != BlockId::AIR)
+                        .map(Sea::level_block),
                 }
             }
         })

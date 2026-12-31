@@ -1,6 +1,6 @@
 //! What a game says of the terrain it wants generated (ADR 0018, 0025).
 
-use crate::BlockId;
+use crate::{BlockId, SeaDef};
 
 /// The seed of a world and what its land is made of.
 ///
@@ -28,8 +28,9 @@ pub enum Land {
 }
 
 /// The scale of the climate's zones, of the blend between biomes and of the
-/// trees, which can change in any tick. A setting outside its range is clamped to it, and a NaN
-/// becomes the minimum.
+/// trees, and the sea, which can change in any tick. A setting outside its
+/// range is clamped to it, and a NaN becomes the minimum, but for the sea's
+/// share ([`SeaDef::share`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BiomeLayout {
     /// The width of the largest zones of climate, in blocks, 64..=65 536: the
@@ -42,6 +43,9 @@ pub struct BiomeLayout {
     /// ([`Setup::tree`](crate::Setup::tree)), 0..=4: 1 is as declared, 0 is a
     /// land without trees, which is also what a game that declared none has.
     pub trees: f32,
+    /// The sea, if the land has one (ADR 0054). There is one sea and one
+    /// level, and only a land of biomes has it.
+    pub sea: Option<SeaDef>,
 }
 
 /// The settings of the terrain stage: hills of one height per column.

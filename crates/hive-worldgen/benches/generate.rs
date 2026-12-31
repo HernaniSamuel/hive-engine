@@ -27,6 +27,13 @@
 //!   `load/trees-none`.
 //! - `load/trees-many`: 30 kinds of tree, all dense in the forest, for the
 //!   cost of many candidates; it has no target.
+//! - `load/sea-none` and `load/sea-inland` (M22a): the chunks around chunk
+//!   (-60, 4, 0), inland, of the world of five biomes without trees, without
+//!   and with the sandbox's sea. `load/sea-inland` takes at most 1.3 times
+//!   `load/sea-none`.
+//! - `load/sea-none-coast` and `load/sea-coast`: the same around chunk
+//!   (20, 4, 0), on a coast. `load/sea-coast` takes at most 1.2 times
+//!   `load/sea-none-coast`.
 
 // The criterion macros generate undocumented public items.
 #![allow(missing_docs)]
@@ -39,8 +46,8 @@ use std::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
 use hive_world::{BlockId, BlockProperties, ChunkBlocks, ChunkPos, RegistryBuilder};
 use hive_worldgen::{
-    Biome, BiomeLayout, Biomes, Crown, CrownShape, Generator, HighGround, Land, TerrainDef, Tree,
-    Trees, WorldGenDef,
+    Biome, BiomeLayout, Biomes, Crown, CrownShape, Generator, HighGround, Land, Sea, TerrainDef,
+    Tree, Trees, WorldGenDef,
 };
 
 /// The sandbox's default settings (the plan of M6).
@@ -155,6 +162,7 @@ fn biomes_definition() -> WorldGenDef {
                 size: 1024.0,
                 blend: 0.12,
                 trees: 0.0,
+                sea: None,
             },
             biomes: Biomes::new(biomes),
             trees: Trees::default(),
@@ -162,9 +170,9 @@ fn biomes_definition() -> WorldGenDef {
     }
 }
 
-/// The blocks of the trees: wood, leaves, needles and cactus, after the seven
-/// of [`biomes_definition`].
-fn tree_blocks() -> [BlockId; 11] {
+/// The blocks of the trees, wood, leaves, needles and cactus, and the sea's
+/// water, after the seven of [`biomes_definition`].
+fn tree_blocks() -> [BlockId; 12] {
     let mut builder = RegistryBuilder::new();
     [
         "bench:grass",
@@ -178,6 +186,7 @@ fn tree_blocks() -> [BlockId; 11] {
         "bench:leaves",
         "bench:needles",
         "bench:cactus",
+        "bench:water",
     ]
     .map(|name| {
         let properties = BlockProperties {
@@ -224,6 +233,7 @@ fn with_trees(trees: Vec<Tree>) -> WorldGenDef {
                 size: 1024.0,
                 blend: 0.12,
                 trees: 1.0,
+                sea: None,
             },
             biomes,
             trees,
@@ -268,6 +278,7 @@ fn trees() -> Vec<Tree> {
         leaves,
         needles,
         cactus,
+        _,
     ] = tree_blocks();
     let ball = |leaves| {
         Some(Crown {
@@ -318,7 +329,7 @@ fn trees() -> Vec<Tree> {
 
 /// 30 kinds in the forest, each of density 40, with spacings of 4 to 8 in turn.
 fn many_trees() -> Vec<Tree> {
-    let [grass, .., wood, leaves, _, _] = tree_blocks();
+    let [grass, .., wood, leaves, _, _, _] = tree_blocks();
     (0..30_u8)
         .map(|i| {
             tree(
@@ -337,9 +348,51 @@ fn many_trees() -> Vec<Tree> {
         .collect()
 }
 
-/// The chunks within [`LOAD_RADIUS`] of [`LOAD_CENTRE`], nearest first; ties
-/// by offset, x then y then z, as streaming orders them.
-fn load_positions() -> Vec<ChunkPos> {
+/// The world of `load/trees-none` with the sandbox's sea (the plan of M22a):
+/// level 62, a share of 0.4, 3000 blocks in size, a coast of 160, 30 deep,
+/// with 2 blocks of beach, and sand on the bed and the beach.
+fn sea_definition() -> WorldGenDef {
+    let mut def = with_trees(Vec::new());
+    let [_, _, _, sand, .., water] = tree_blocks();
+    let Land::Biomes { layout, .. } = &mut def.land else {
+        unreachable!("biomes");
+    };
+    layout.sea = Some(Sea {
+        level: 62.0,
+        share: 0.4,
+        size: 3000.0,
+        coast: 160.0,
+        depth: 30.0,
+        beach_height: 2,
+        water,
+        floor: sand,
+        beach: sand,
+    });
+    def
+}
+
+/// How many of the chunk columns of the view around `centre` hold water at
+/// their middle, out of a hundred.
+fn wet_percent(def: &WorldGenDef, [cx, _, cz]: [i64; 3]) -> usize {
+    let generator = Generator::new(def);
+    let (mut wet, mut all) = (0, 0);
+    for x in -LOAD_RADIUS..=LOAD_RADIUS {
+        for z in -LOAD_RADIUS..=LOAD_RADIUS {
+            if x * x + z * z <= LOAD_RADIUS * LOAD_RADIUS {
+                let ground = generator
+                    .ground((cx + x) * 32 + 16, (cz + z) * 32 + 16)
+                    .unwrap();
+                wet += usize::from(ground.water.is_some());
+                all += 1;
+            }
+        }
+    }
+    wet * 100 / all
+}
+
+/// The chunks within [`LOAD_RADIUS`] of `centre`, nearest first; ties by
+/// offset, x then y then z, as streaming orders them.
+fn load_positions(centre: [i64; 3]) -> Vec<ChunkPos> {
     let reach = -LOAD_RADIUS..=LOAD_RADIUS;
     let mut offsets: Vec<[i64; 3]> = reach
         .clone()
@@ -351,7 +404,7 @@ fn load_positions() -> Vec<ChunkPos> {
         .filter(|[x, y, z]| x * x + y * y + z * z <= LOAD_RADIUS * LOAD_RADIUS)
         .collect();
     offsets.sort_unstable_by_key(|&[x, y, z]| (x * x + y * y + z * z, [x, y, z]));
-    let [cx, cy, cz] = LOAD_CENTRE;
+    let [cx, cy, cz] = centre;
     offsets
         .into_iter()
         .map(|[x, y, z]| ChunkPos::new(cx + x, cy + y, cz + z).unwrap())
@@ -363,6 +416,10 @@ fn load_positions() -> Vec<ChunkPos> {
 const LOAD_RADIUS: i64 = 13;
 /// The chunk the sandbox's camera starts in, by height.
 const LOAD_CENTRE: [i64; 3] = [0, 4, 0];
+/// The centres of the loads of the sea: far from it, and on a coast of the
+/// sandbox's default seed (the plan of M22a).
+const INLAND_CENTRE: [i64; 3] = [-60, 4, 0];
+const COAST_CENTRE: [i64; 3] = [20, 4, 0];
 
 fn bench_generate(c: &mut Criterion) {
     let generator = Generator::new(&definition());
@@ -398,19 +455,32 @@ fn bench_generate(c: &mut Criterion) {
 }
 
 fn bench_load(c: &mut Criterion) {
-    let positions = load_positions();
-    assert_eq!(positions.len(), 9171);
+    // As above, a load of the sea that stopped being what its name says would
+    // time the wrong thing.
+    let sea = sea_definition();
+    let (inland, coast) = (
+        wet_percent(&sea, INLAND_CENTRE),
+        wet_percent(&sea, COAST_CENTRE),
+    );
+    assert!(inland < 10, "inland: {inland} %");
+    assert!((20..80).contains(&coast), "coast: {coast} %");
     let mut blocks = ChunkBlocks::new();
     let mut group = c.benchmark_group("load");
     // One pass takes a good part of a second: criterion's fewest samples.
     group.sample_size(10);
-    for (name, def) in [
-        ("hills", definition()),
-        ("biomes", biomes_definition()),
-        ("trees-none", with_trees(Vec::new())),
-        ("trees", with_trees(trees())),
-        ("trees-many", with_trees(many_trees())),
+    for (name, def, centre) in [
+        ("hills", definition(), LOAD_CENTRE),
+        ("biomes", biomes_definition(), LOAD_CENTRE),
+        ("trees-none", with_trees(Vec::new()), LOAD_CENTRE),
+        ("trees", with_trees(trees()), LOAD_CENTRE),
+        ("trees-many", with_trees(many_trees()), LOAD_CENTRE),
+        ("sea-none", with_trees(Vec::new()), INLAND_CENTRE),
+        ("sea-inland", sea.clone(), INLAND_CENTRE),
+        ("sea-none-coast", with_trees(Vec::new()), COAST_CENTRE),
+        ("sea-coast", sea, COAST_CENTRE),
     ] {
+        let positions = load_positions(centre);
+        assert_eq!(positions.len(), 9171);
         group.bench_function(name, |b| {
             b.iter(|| {
                 let generator = Generator::new(black_box(&def));

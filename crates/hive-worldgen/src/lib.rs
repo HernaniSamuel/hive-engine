@@ -4,7 +4,7 @@
 //! This crate is layer 2 and depends on `hive-world` only. It fills a
 //! [`hive_world::ChunkBlocks`], which its caller hands to
 //! [`hive_world::World::replace_chunk`] (contract 1 of
-//! `docs/ARCHITECTURE.md`). It follows ADRs 0019, 0025, 0049 to 0052. Entry point: build
+//! `docs/ARCHITECTURE.md`). It follows ADRs 0019, 0025, 0049 to 0054. Entry point: build
 //! a [`Generator`] from a [`WorldGenDef`] with [`Generator::new`], or from
 //! [`Stage`]s of its own with [`Generator::with_stages`], and call
 //! [`Generator::generate`] for each chunk. [`GENERATOR_VERSION`] names what
@@ -13,7 +13,7 @@
 //! # What it does
 //!
 //! - [`Generator`]: an ordered list of stages run over one chunk.
-//! - [`WorldGenDef`], [`Land`], [`TerrainDef`], [`BiomeLayout`],
+//! - [`WorldGenDef`], [`Land`], [`TerrainDef`], [`BiomeLayout`], [`Sea`],
 //!   [`Biomes`] and [`Trees`]: the seed and the settings of the engine's stages, as plain
 //!   data.
 //! - The stage `hive:terrain`, of [`Land::Hills`]: hills from gradient noise,
@@ -22,13 +22,18 @@
 //!   temperature and a humidity, the nearest biome's climate gives its blocks,
 //!   and its height is the mean of those of the biomes near in climate, so
 //!   that it never jumps (ADR 0050).
+//! - The sea of a world of biomes ([`BiomeLayout::sea`]), if it has one: a
+//!   third field of noise pulls the land down to the sea's level near the
+//!   shore and below it at sea, water stands over ground below the level up to
+//!   it, and the bed and the beaches have blocks of their own (ADRs 0053 and
+//!   0054).
 //! - The stage `hive:trees`, after `hive:biomes` and only where there are
 //!   trees: each column is tried for a tree by its kinds' densities, a tree
 //!   gives way to a stronger one too near, and each chunk writes the part of
 //!   the trunks and crowns of the trees around that falls inside it, over air
 //!   only, so that no block of the land is replaced (ADRs 0051 and 0052).
-//! - [`Generator::ground`] says the height and biome of one column without
-//!   making its chunk.
+//! - [`Generator::ground`] says the height, biome and water of one column
+//!   without making its chunk.
 //! - It keeps the heights and biomes of the last 1024 chunk columns it worked
 //!   out (about 5 MB a generator), which the chunks stacked over one another
 //!   share, and, with trees, the candidates and trees of up to 2048 chunk
@@ -50,7 +55,8 @@
 //! - It uses no thread, clock or file, and builds for the web like everything
 //!   else.
 //! - Its terrain is a heightmap, one height per column: no overhangs, caves,
-//!   ores, water or structures other than trees, which stand on it.
+//!   ores, rivers or structures other than trees, which stand on it. Its water
+//!   is a block like any other: nothing flows.
 //!
 //! # Invariants
 //!
@@ -70,7 +76,8 @@
 //! - In a world of biomes a column is a function of its x and z alone, and the
 //!   noise of a biome's land is seeded by its name: the order biomes are given
 //!   in changes nothing, and a new one changes only the columns whose climate
-//!   is near its own (ADR 0050).
+//!   is near its own (ADR 0050). The sea moves no biome, and land beyond its
+//!   coast and above its level keeps its blocks, bit for bit (ADR 0053).
 //! - A stage writes only the chunk it is given. What crosses a border, a tree,
 //!   has a start and a reach: each chunk finds every start that reaches it,
 //!   from the definition alone, and no two trunks are nearer than the larger
@@ -83,6 +90,7 @@ mod biomes;
 mod columns;
 mod generator;
 mod noise;
+mod sea;
 mod seed;
 mod stage;
 mod terrain;
@@ -90,6 +98,7 @@ mod trees;
 
 pub use biomes::{Biome, BiomeLayout, Biomes, HighGround};
 pub use generator::{Generator, Ground, Land, WorldGenDef};
+pub use sea::Sea;
 pub use stage::{Stage, StageContext};
 pub use terrain::TerrainDef;
 pub use trees::{Crown, CrownShape, Tree, Trees};

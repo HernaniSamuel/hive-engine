@@ -76,7 +76,7 @@ fn every_case_is_the_kind_of_chunk_it_says() {
                 }
                 assert!(count(BlockId::AIR) > 0, "{}: no air", case.name);
             }
-            Kind::Trees(holds) => {
+            Kind::Trees(holds) | Kind::Sea(holds) => {
                 for &id in holds {
                     assert!(
                         count(BlockId::from_bits(id)) > 0,

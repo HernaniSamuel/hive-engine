@@ -847,6 +847,105 @@ fn an_edit_of_a_tree_across_a_border_survives_a_save() {
     assert_eq!(tree_blocks(&runner), edited);
 }
 
+/// Biomes with a sea, of blocks of their own so that each can be told, and no
+/// writes of the fixture's own.
+const SEA: &[(&str, &str)] = &[
+    ("terrain", "fixture:stone"),
+    ("land", "biomes"),
+    ("biomes", "fixture:low=-4,fixture:high=8"),
+    (
+        "blocks",
+        "fixture:stone,fixture:water,fixture:floor,fixture:beach",
+    ),
+    ("sea", "0.5"),
+    ("calls", "0"),
+];
+
+/// The ids of the sea's blocks in [`SEA`].
+const WATER: BlockId = BlockId::new(2);
+const FLOOR: BlockId = BlockId::new(3);
+const BEACH: BlockId = BlockId::new(4);
+
+/// The blocks of the box of 64 around the origin that the sea's level crosses.
+fn coast_blocks<P: Program>(runner: &Runner<P>) -> Vec<(WorldPos, BlockId)> {
+    let mut found = Vec::new();
+    for x in -32..32 {
+        for y in -8..12 {
+            for z in -32..32 {
+                let at = WorldPos::new(x, y, z);
+                found.push((at, runner.world().block(at)));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_hosted_game_and_a_linked_one_give_the_same_world_with_a_sea() {
+    let mut hosted = start(SEA);
+    let mut linked = Runner::with_jobs(
+        fixture::create(&options(SEA)),
+        TickRate::DEFAULT,
+        Jobs::inline(),
+    )
+    .expect("the game starts");
+    load(&mut hosted);
+    load(&mut linked);
+    assert_eq!(hosted.fault(), None);
+    let blocks = coast_blocks(&hosted);
+    assert_eq!(blocks, coast_blocks(&linked));
+    for kind in [WATER, FLOOR, BEACH, ONE, BlockId::AIR] {
+        assert!(blocks.iter().any(|&(_, block)| block == kind), "{kind:?}");
+    }
+    assert_eq!(files(&mut hosted), files(&mut linked));
+}
+
+#[test]
+fn a_sea_of_a_block_the_module_did_not_declare_is_refused() {
+    for name in ["water", "floor", "beach"] {
+        // A sea that covers nothing is refused as one that covers something.
+        for share in ["0.5", "0"] {
+            // The later `sea` replaces that of `SEA`.
+            let pairs = [SEA, &[("sea", share), ("sea_unknown", name)]].concat();
+            let mut runner = start(&pairs);
+            load(&mut runner);
+            steps(&mut runner, 26);
+            assert_eq!(runner.fault(), None);
+            // Every tick of the 30 was refused, and nothing was streamed.
+            assert_eq!(
+                runner.simulation().last_state()[8..],
+                30_u64.to_le_bytes(),
+                "{name} {share}"
+            );
+            assert_eq!(runner.world().block(WorldPos::new(0, -10, 0)), BlockId::AIR);
+        }
+    }
+}
+
+#[test]
+fn an_edit_of_the_water_survives_a_save() {
+    let mut runner = start(SEA);
+    load(&mut runner);
+    let water = coast_blocks(&runner)
+        .into_iter()
+        .find(|&(_, block)| block == WATER)
+        .map(|(at, _)| at)
+        .expect("there is water");
+    let chop = format!("{}:{}:{}", water.x, water.y, water.z);
+    let chopped = [SEA, &[("chop", chop.as_str())]].concat();
+
+    let mut runner = start(&chopped);
+    load(&mut runner);
+    assert_eq!(runner.world().block(water), BlockId::AIR);
+    let files = files(&mut runner);
+
+    // Without the writes, only the save has it.
+    let mut runner = Runner::open(game(SEA), TickRate::DEFAULT, files).expect("it opens");
+    load(&mut runner);
+    assert_eq!(runner.fault(), None);
+    assert_eq!(runner.world().block(water), BlockId::AIR);
+}
+
 #[test]
 fn the_world_cannot_be_reached_outside_a_tick() {
     let module = Text {

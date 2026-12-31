@@ -271,7 +271,8 @@ impl<'a> World<'a> {
     /// # Errors
     ///
     /// [`StreamError::UnknownBlock`] if a block of `def` is not one this game
-    /// declared, [`StreamError::NoBiomes`] if `def` asks for biomes and the
+    /// declared (those of a sea too, whatever its share; air is accepted
+    /// there), [`StreamError::NoBiomes`] if `def` asks for biomes and the
     /// game declared none, and [`StreamError::RadiusTooLarge`] if the radius of
     /// `area` is above 16. The previous request stays in force.
     pub fn stream(&mut self, def: &WorldGenDef, area: &StreamArea) -> Result<(), StreamError> {

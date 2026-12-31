@@ -32,7 +32,7 @@ use super::{Blocks, MAX_PITCH, Mode, Sandbox, Scenery};
 const VERSION: u8 = 1;
 
 /// The blocks that can be saved as chosen, with their names in the bytes.
-fn choices(blocks: Blocks) -> [(&'static str, BlockId); 13] {
+fn choices(blocks: Blocks) -> [(&'static str, BlockId); 14] {
     [
         ("sandbox:stone", blocks.stone),
         ("sandbox:dirt", blocks.dirt),
@@ -47,6 +47,7 @@ fn choices(blocks: Blocks) -> [(&'static str, BlockId); 13] {
         ("sandbox:leaves", blocks.leaves),
         ("sandbox:needles", blocks.needles),
         ("sandbox:cactus", blocks.cactus),
+        ("sandbox:water", blocks.water),
     ]
 }
 
@@ -91,7 +92,7 @@ impl Sandbox {
                     .find(|&(_, id)| id == editing.chosen())
             })
             .map_or("sandbox:stone", |(name, _)| name);
-        // The nine names are a few bytes each.
+        // Every name is a few bytes.
         out.push(name.len() as u8);
         out.extend_from_slice(name.as_bytes());
         if let Scenery::Shapes { filled } | Scenery::Rooms { filled } = self.scenery {
@@ -241,7 +242,7 @@ mod tests {
     use super::*;
     use crate::terrain::tests::id_of;
     use crate::tests::{VIEW, assert_views, camera_of, fly, viewing};
-    use crate::{Opening, WorldKind};
+    use crate::{Blocks, Opening, WorldKind, biomes, trees};
 
     const HZ: u32 = 30;
 
@@ -818,6 +819,7 @@ mod tests {
                     size: 2048.0,
                     blend: 0.12,
                     trees: 1.0,
+                    sea: None,
                 }),
             };
             let area = hive_api::StreamArea {
@@ -871,6 +873,9 @@ mod tests {
         assert!(files.keys().any(|name| name.starts_with("region.")));
 
         let mut r = open(Sandbox::in_window(WorldKind::Biomes), HZ, &files);
+        // No sea, so that the ground is the one the save was made over; the sea
+        // has its own test.
+        r.input_param(id_of(&r, "sandbox:sea"), 0.0);
         r.step();
         r.finish_loading();
         let game = r.simulation().game();
@@ -892,6 +897,119 @@ mod tests {
         });
         assert!(wood, "no tree around the player");
         assert_eq!(r.world().block(BUILT), BlockId::AIR);
+    }
+
+    /// The world of biomes as M21 had it, before the sea: its thirteen blocks,
+    /// its biomes and trees, which are those of today, and its sliders, with
+    /// none of the sea. It asks for that world around the same player as
+    /// [`BeforeTrees`], builds its brick and saves the state M21 did.
+    struct BeforeSea {
+        brick: BlockId,
+    }
+
+    impl Game for BeforeSea {
+        fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
+            let mut block = |name: &str| {
+                setup.block(&hive_api::BlockDef {
+                    name: format!("sandbox:{name}"),
+                    color: hive_api::Color::default(),
+                    opaque: true,
+                    textures: None,
+                })
+            };
+            let blocks = Blocks {
+                stone: block("stone")?,
+                dirt: block("dirt")?,
+                brick: block("brick")?,
+                grass: block("grass")?,
+                scorched: block("scorched")?,
+                sand: block("sand")?,
+                sandstone: block("sandstone")?,
+                snow: block("snow")?,
+                frost: block("frost")?,
+                wood: block("wood")?,
+                leaves: block("leaves")?,
+                needles: block("needles")?,
+                cactus: block("cactus")?,
+                // M21 had no water, and neither its biomes nor its trees ask.
+                water: BlockId::AIR,
+            };
+            self.brick = blocks.brick;
+            biomes::declare(setup, blocks)?;
+            trees::declare(setup, blocks)?;
+            setup.param("sandbox:seed", 0.0..=999.0, 7.0)?;
+            setup.param("sandbox:biome_size", 256.0..=8192.0, 1024.0)?;
+            setup.param("sandbox:biome_blend", 0.01..=0.5, 0.12)?;
+            setup.param("sandbox:trees", 0.0..=2.0, 1.0)?;
+            setup.param("sandbox:view_distance", 4.0..=16.0, 4.0)?;
+            Ok(())
+        }
+
+        fn tick(&mut self, _: &TickInput, world: &mut World) {
+            let def = hive_api::WorldGenDef {
+                seed: 7,
+                land: hive_api::Land::Biomes(hive_api::BiomeLayout {
+                    size: 1024.0,
+                    blend: 0.12,
+                    trees: 1.0,
+                    sea: None,
+                }),
+            };
+            let area = hive_api::StreamArea {
+                center: WorldPos::new(-180, 100, 80),
+                radius: 4,
+            };
+            world.stream(&def, &area).unwrap();
+            if world.is_loaded(BUILT) {
+                world.set_block(BUILT, self.brick).unwrap();
+            }
+        }
+
+        fn present(&self, _: &PresentInput, _: &mut Frame) {}
+
+        fn save(&self, out: &mut Vec<u8>) {
+            BeforeTrees { brick: self.brick }.save(out);
+        }
+    }
+
+    /// A save made before the sea opens: under the sea's default the ground is
+    /// another, so what was built is not there, and at `sandbox:sea` 0 the world
+    /// of M21 is back with its brick.
+    #[test]
+    fn a_save_from_before_the_sea_has_its_brick_at_sea_zero() {
+        let rate = TickRate::new(HZ).unwrap();
+        let mut older = Runner::new(
+            BeforeSea {
+                brick: BlockId::AIR,
+            },
+            rate,
+        )
+        .unwrap();
+        older.step();
+        older.finish_loading();
+        older.step();
+        assert_eq!(older.world().block(BUILT), older.simulation().game().brick);
+        let mut files = Files::new();
+        for file in older.save() {
+            files.insert(
+                file.name,
+                file.parts.iter().flat_map(|part| part.to_vec()).collect(),
+            );
+        }
+
+        let mut r = open(Sandbox::in_window(WorldKind::Biomes), HZ, &files);
+        r.step();
+        r.finish_loading();
+        let brick = r.simulation().game().blocks.unwrap().brick;
+        assert_eq!(
+            r.simulation().game().position,
+            Vec3::new(-180.0, 100.0, 80.0)
+        );
+        assert_ne!(r.world().block(BUILT), brick);
+        r.input_param(id_of(&r, "sandbox:sea"), 0.0);
+        r.step();
+        r.finish_loading();
+        assert_eq!(r.world().block(BUILT), brick);
     }
 
     /// The sandbox's `world` opened over a save whose game state is `state`.
@@ -939,6 +1057,7 @@ mod tests {
             ("sandbox:leaves", blocks.leaves),
             ("sandbox:needles", blocks.needles),
             ("sandbox:cactus", blocks.cactus),
+            ("sandbox:water", blocks.water),
         ] {
             let mut state = state_of(&r);
             let filled = state.pop().unwrap();

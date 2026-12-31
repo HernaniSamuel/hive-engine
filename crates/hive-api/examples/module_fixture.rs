@@ -18,6 +18,8 @@
 //! | `tree` | the height of the trunk of the tree `fixture:tree`, of the blocks `fixture:wood` and `fixture:leaves`, dense in every biome of `biomes`; default none |
 //! | `chop` | `x:y:z` of blocks, with `;`: each tick also writes air at each |
 //! | `land` | `biomes`: `terrain` streams the declared biomes instead of hills |
+//! | `sea` | a number: the share of the sea the land of biomes has, at level 2, of the blocks `fixture:water`, `fixture:floor` and `fixture:beach`; default no sea |
+//! | `sea_unknown` | `water`, `floor` or `beach`: that block of the sea is one the game did not declare |
 //! | `panic` | `create`, `init`, `tick`, `present`, `save` or `restore` |
 //! | `at` | the number of ticks run before `tick`, `present` and `save` panic |
 //! | `refuse` | `init` or `restore`: an error of the game's, not a fault |
@@ -30,7 +32,8 @@
 //! a sound and a question of whether a chunk is loaded. Tick `n` writes at
 //! `(n % 1024, 0, 0)`, so that what each tick did can be seen in the world, and
 //! a benchmark of many ticks fills no more than 32 chunks. Its state
-//! is the number of ticks it ran and the number of ids refused. It presents one
+//! is the number of ticks it ran and the number of ids refused, a refused
+//! stream counting as one. It presents one
 //! cube, at (ticks, ticks with the action down, ids refused) and of the size of
 //! the parameter.
 
@@ -38,7 +41,7 @@ use hive_api::math::Vec3;
 use hive_api::{
     ActionId, BiomeDef, BiomeLayout, BlockDef, BlockId, BlockTextures, BoxMove, Button, Climate,
     Color, Crown, CrownShape, Cube, Fill, Frame, Game, Growth, Land, Options, Over, ParamId,
-    PresentInput, Ray, RestoreError, Setting, Setup, SetupError, Shape, SoundDef, SoundId,
+    PresentInput, Ray, RestoreError, SeaDef, Setting, Setup, SetupError, Shape, SoundDef, SoundId,
     SoundPlay, StreamArea, TerrainDef, TextureDef, TickInput, TreeDef, World, WorldGenDef,
     WorldPos,
 };
@@ -215,6 +218,32 @@ impl Fixture {
         }
     }
 
+    /// The sea the option `sea` asks for, if any.
+    fn sea(&self) -> Option<SeaDef> {
+        let share = self.options.get("sea")?.parse().ok()?;
+        let block = |name: &str| {
+            if self.options.get("sea_unknown") == Some(name) {
+                BlockId::new(999)
+            } else {
+                self.named(&format!("fixture:{name}"))
+                    .unwrap_or(BlockId::AIR)
+            }
+        };
+        Some(SeaDef {
+            level: 2.0,
+            share,
+            // The smallest the engine takes, so that the area the fixture
+            // streams has both sea and land.
+            size: 64.0,
+            coast: 16.0,
+            depth: 6.0,
+            beach_height: 1,
+            water: block("water"),
+            floor: block("floor"),
+            beach: block("beach"),
+        })
+    }
+
     /// An order over the air around the block this tick writes, then one with
     /// a block the game did not declare and one too large, which count as
     /// refused.
@@ -357,6 +386,7 @@ impl Game for Fixture {
                     size: 64.0,
                     blend: 0.01,
                     trees: 1.0,
+                    sea: self.sea(),
                 })
             } else {
                 Land::Hills(Self::flat(stone, -4.0))
@@ -365,7 +395,8 @@ impl Game for Fixture {
                 center: WorldPos::new(0, 0, 0),
                 radius: 1,
             };
-            let _ = world.stream(&WorldGenDef { seed: 1, land }, &area);
+            let asked = world.stream(&WorldGenDef { seed: 1, land }, &area);
+            self.refused += u64::from(asked.is_err());
         }
         if self.options.get("bad_ids").is_some() {
             let pos = WorldPos::new(0, 1, 0);

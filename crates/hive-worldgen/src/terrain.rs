@@ -175,7 +175,7 @@ impl Terrain {
         Column::new(|local_x, local_z| {
             let height = self.height(&noise, x + i64::from(local_x), z + i64::from(local_z));
             // Within 65 536 + 4096 of zero, once clamped.
-            (i32::try_from(height).expect("a clamped height"), 0)
+            (i32::try_from(height).expect("a clamped height"), 0, false)
         })
     }
 }

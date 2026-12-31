@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use hive_world::{BlockProperties, RegistryBuilder, WorldPos};
 
 use super::*;
-use crate::biomes::{Biome, BiomeLayout, HighGround};
+use crate::biomes::{Biome, BiomeLayout, HighGround, Spot};
 use crate::generator::{Generator, Land, WorldGenDef};
 use crate::terrain::TerrainDef;
 
@@ -189,6 +189,7 @@ const LAYOUT: BiomeLayout = BiomeLayout {
     size: 128.0,
     blend: 0.12,
     trees: 1.0,
+    sea: None,
 };
 
 fn definition_of(
@@ -335,7 +336,11 @@ fn tried_around(def: &WorldGenDef, field: &BiomeField, at: ChunkPos) -> Vec<Trie
                     let second = mix(first);
                     let x = i * 4 + i64::from((second & 3) as u8);
                     let z = j * 4 + i64::from(((second >> 2) & 3) as u8);
-                    let (ground, biome) = field.at(x, z);
+                    let Spot {
+                        height: ground,
+                        biome,
+                        ..
+                    } = field.at(x, z);
                     let biome = &biomes.as_slice()[biome];
                     let density: f64 = tree
                         .grows
@@ -420,7 +425,7 @@ fn block_by_block(def: &WorldGenDef, at: ChunkPos) -> ChunkBlocks {
         }
         let block = at.block(local);
         let (x, z) = (i64::from(local.x()), i64::from(local.z()));
-        let height = field.at(block.x, block.z).0;
+        let height = field.at(block.x, block.z).height;
         if block.y <= height {
             continue;
         }

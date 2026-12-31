@@ -800,6 +800,7 @@ mod tests {
                     size: 1024.0,
                     blend: 0.1,
                     trees: 1.0,
+                    sea: None,
                 }),
             };
             let area = crate::StreamArea {

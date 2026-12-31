@@ -12,7 +12,8 @@ use crate::client::readings::Readings;
 use crate::client::tuning::Tuning;
 use crate::{
     BiomeDef, BiomeLayout, BlockDef, BlockId, Climate, Color, Frame, Game, PresentInput, Runner,
-    Setup, SetupError, StreamArea, TerrainDef, TickInput, TickRate, World, WorldGenDef, WorldPos,
+    SeaDef, Setup, SetupError, StreamArea, TerrainDef, TickInput, TickRate, World, WorldGenDef,
+    WorldPos,
 };
 
 /// The view distance of the tests.
@@ -58,6 +59,25 @@ fn biomes(block: BlockId) -> Vec<BiomeDef> {
     ]
 }
 
+/// The color of the fixture's water, in linear RGB.
+const WATER: [f32; 3] = [0.0, 0.0, 0.8];
+
+/// A sea below the flat ground of the biomes, with land and water in the
+/// picture's 4.8 km.
+fn sea(water: BlockId, rock: BlockId) -> SeaDef {
+    SeaDef {
+        level: 2.0,
+        share: 0.5,
+        size: 1024.0,
+        coast: 64.0,
+        depth: 30.0,
+        beach_height: 1,
+        water,
+        floor: rock,
+        beach: rock,
+    }
+}
+
 fn def(seed: u64) -> WorldGenDef {
     WorldGenDef {
         seed,
@@ -65,6 +85,7 @@ fn def(seed: u64) -> WorldGenDef {
             size: 1024.0,
             blend: 0.1,
             trees: 1.0,
+            sea: None,
         }),
     }
 }
@@ -77,6 +98,8 @@ struct Fixture {
     registry: hive_world::BlockRegistry,
     ctx: egui::Context,
     map: BiomeMap,
+    /// The sea asked for by [`stream`](Self::stream).
+    sea: Option<SeaDef>,
 }
 
 impl Fixture {
@@ -90,6 +113,15 @@ impl Fixture {
         let rock = builder
             .register("test:rock", properties)
             .expect("a new name");
+        builder
+            .register(
+                "test:water",
+                BlockProperties {
+                    color: WATER,
+                    ..properties
+                },
+            )
+            .expect("a new name");
         let registry = builder.build();
         let jobs = Jobs::inline();
         let world = crate::WorldState::new(registry.clone(), &jobs)
@@ -100,9 +132,32 @@ impl Fixture {
             registry,
             ctx: egui::Context::default(),
             map: BiomeMap::default(),
+            sea: None,
         };
         fixture.stream(1, (0, 0), RADIUS);
         fixture
+    }
+
+    /// The block called `name`.
+    fn block(&self, name: &str) -> BlockId {
+        crate::convert::api_block(self.registry.id(name).expect("registered"))
+    }
+
+    /// A fixture whose world of seed 1 has a sea.
+    fn with_sea() -> Self {
+        let mut fixture = Self::new();
+        fixture.sea = Some(sea(fixture.block("test:water"), fixture.block("test:rock")));
+        fixture.stream(1, (0, 0), RADIUS);
+        fixture
+    }
+
+    /// The definition of `seed` with the fixture's sea.
+    fn def(&self, seed: u64) -> WorldGenDef {
+        let mut def = def(seed);
+        if let crate::Land::Biomes(layout) = &mut def.land {
+            layout.sea = self.sea;
+        }
+        def
     }
 
     /// Asks for the biomes of `seed` around the chunk `(x, 0, z)`.
@@ -111,7 +166,7 @@ impl Fixture {
             center: WorldPos::new(x * 32 + 1, 0, z * 32 + 1),
             radius,
         };
-        self.world.stream(&def(seed), &area).expect("valid");
+        self.world.stream(&self.def(seed), &area).expect("valid");
     }
 
     /// A run of the panel: the source, then the map; the images it uploaded.
@@ -146,22 +201,46 @@ impl Fixture {
         self.run().pop().expect("a whole picture")
     }
 
-    /// What `picture` of the world of `seed` around the block `center`, a
-    /// sample every `step` blocks, must be: the color of each sample's biome.
-    fn expected(&self, seed: u64, [x, z]: [i64; 2], step: i64) -> Vec<Color32> {
+    /// The generator of the world of `seed`.
+    fn generator(&self, seed: u64) -> Generator {
         let land =
-            crate::convert::engine_world_gen(&self.registry, self.world.biomes(), &def(seed))
+            crate::convert::engine_world_gen(&self.registry, self.world.biomes(), &self.def(seed))
                 .expect("biomes declared");
-        let generator = Generator::new(&land);
-        let colors = Source::of(&self.world).expect("biomes").colors;
-        let half = 64 * step;
+        Generator::new(&land)
+    }
+
+    /// What `picture` of the world of `seed` around the block `center`, a
+    /// sample every `step` blocks, must be, worked out sample by sample from
+    /// the ground.
+    fn expected(&self, seed: u64, center: [i64; 2], step: i64) -> Vec<Color32> {
+        let generator = self.generator(seed);
+        let source = Source::of(&self.world).expect("biomes");
+        let half = (SIDE / 2) as i64 * step;
+        let ground = |i: i64, j: i64| {
+            generator
+                .ground(center[0] - half + i * step, center[1] - half + j * step)
+                .expect("a land")
+        };
+        let surface = |i, j| {
+            let ground = ground(i, j);
+            ground.water.unwrap_or(ground.height)
+        };
         (0..SIDE as i64)
             .flat_map(|j| (0..SIDE as i64).map(move |i| (i, j)))
             .map(|(i, j)| {
-                let ground = generator
-                    .ground(x - half + i * step, z - half + j * step)
-                    .expect("a land");
-                colors[ground.biome.expect("a biome")]
+                let here = ground(i, j);
+                let (color, light, whole) = if let Some(level) = here.water {
+                    let water = source.water.as_ref().expect("a sea").color;
+                    (water, 128 - (level - here.height).min(64), 128)
+                } else {
+                    let color = source.colors[here.biome.expect("a biome")];
+                    let (east, south) = (surface(i + 1, j), surface(i, j + 1));
+                    let light = shade(here.height, east, south, step as u32);
+                    (color, i64::from(light), 128)
+                };
+                let [r, g, b] = [color.r(), color.g(), color.b()]
+                    .map(|c| (i64::from(c) * light / whole).min(255) as u8);
+                Color32::from_rgb(r, g, b)
             })
             .collect()
     }
@@ -177,6 +256,144 @@ fn a_sample_has_the_color_of_its_biome_with_north_up_and_east_right() {
     for color in colors {
         assert!(picture.contains(&color), "both biomes are in 4 km");
     }
+}
+
+#[test]
+fn a_coast_is_drawn_as_the_ground_says() {
+    let mut f = Fixture::with_sea();
+    let picture = f.picture();
+    assert!(picture == f.expected(1, [16, 16], 32));
+
+    let water = Source::of(&f.world).expect("biomes").water.expect("a sea");
+    assert_eq!(water.name, "test:water");
+    let [r, g, b] = WATER;
+    assert_eq!(water.color, Color32::from(egui::Rgba::from_rgb(r, g, b)));
+
+    // Both sides of the shore are in the picture, and a dry sample beside a
+    // wet one is shaded to the top of the water, not to the bed.
+    let generator = f.generator(1);
+    let half = (SIDE / 2) as i64 * 32;
+    let ground = |i: i64, j: i64| {
+        let at = [i, j].map(|n| 16 - half + n * 32);
+        generator.ground(at[0], at[1]).expect("a land")
+    };
+    let (mut wet, mut dry, mut shores) = (0, 0, 0);
+    for j in 0..SIDE as i64 {
+        for i in 0..SIDE as i64 {
+            let here = ground(i, j);
+            if here.water.is_some() {
+                wet += 1;
+                continue;
+            }
+            dry += 1;
+            let [east, south] = [ground(i + 1, j), ground(i, j + 1)];
+            let to_water = shade(
+                here.height,
+                east.water.unwrap_or(east.height),
+                south.water.unwrap_or(south.height),
+                32,
+            );
+            let to_bed = shade(here.height, east.height, south.height, 32);
+            shores += usize::from(to_water != to_bed);
+        }
+    }
+    assert!(wet > 1000 && dry > 1000, "{wet} wet, {dry} dry");
+    assert!(shores > 0, "the two shadings differ somewhere");
+
+    let mut source = Source::of(&f.world).expect("biomes");
+    source.water.as_mut().expect("a sea").color = Color32::WHITE;
+    f.map.set_source(Some(source), &f.jobs);
+    let map = &mut f.map;
+    let mut output = f.ctx.run_ui(RawInput::default(), |ui| map.show(ui));
+    output.textures_delta.clear();
+    assert_eq!(f.map.requests, 2, "another color of water");
+}
+
+#[test]
+fn there_is_water_in_the_legend_only_with_a_sea_that_has_some() {
+    let water = |f: &Fixture| Source::of(&f.world).expect("biomes").water.is_some();
+    let mut f = Fixture::new();
+    assert!(!water(&f), "no sea");
+    let rock = f.block("test:rock");
+    f.sea = Some(sea(BlockId::AIR, rock));
+    f.stream(1, (0, 0), RADIUS);
+    assert!(!water(&f), "a dry sea");
+    assert!(water(&Fixture::with_sea()));
+}
+
+#[test]
+fn the_depth_is_the_blocks_of_water_up_to_255() {
+    assert_eq!(depth(8, None), 0);
+    assert_eq!(depth(7, Some(8)), 1);
+    assert_eq!(depth(8 - 255, Some(8)), 255);
+    assert_eq!(depth(8 - 256, Some(8)), 255);
+    assert_eq!(depth(-70_000, Some(65_536)), 255);
+}
+
+#[test]
+fn water_is_darker_the_deeper_it_is_down_to_half() {
+    let water = Color32::from_rgb(64, 128, 200);
+    let at = |depth, shade| {
+        let sample = Sample {
+            biome: 0,
+            shade,
+            depth,
+        };
+        pixel(&[Color32::RED], Some(water), sample)
+    };
+    assert_eq!(at(0, FLAT), Color32::RED, "land");
+    assert_eq!(at(1, FLAT), Color32::from_rgb(63, 127, 198));
+    assert_eq!(at(32, FLAT), Color32::from_rgb(48, 96, 150));
+    let half = Color32::from_rgb(32, 64, 100);
+    assert_eq!(at(64, FLAT), half);
+    assert_eq!(at(255, FLAT), half);
+}
+
+#[test]
+fn a_wet_sample_is_flat() {
+    let f = Fixture::with_sea();
+    let source = Source::of(&f.world).expect("biomes");
+    let half = (SIDE / 2) as i64 * 32;
+    for first in (0..BANDS).map(|band| band * ROWS) {
+        let samples = Band {
+            def: source.def.clone(),
+            generator: Arc::clone(&source.generator),
+            origin: [-half, -half],
+            step: 32,
+            first: first as u32,
+        }
+        .run();
+        assert!(samples.iter().all(|s| s.depth == 0 || s.shade == FLAT));
+    }
+}
+
+#[test]
+fn the_picture_covers_the_square_at_every_shift_it_can_have() {
+    let area = Rect::from_min_size(pos2(10.0, 20.0), Vec2::splat(EXTENT));
+    let farthest = 11_i64;
+    for step in STEPS {
+        for x in -farthest..=farthest {
+            for z in -farthest..=farthest {
+                let middle = [x, z].map(|n| n * i64::from(step));
+                let picture = placed(area, middle, [0, 0], step);
+                assert!(picture.contains_rect(area), "{x} {z} by {step}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_cameras_sample_is_under_the_mark() {
+    let area = Rect::from_min_size(pos2(10.0, 20.0), Vec2::splat(EXTENT));
+    // The camera's block is the middle of the picture it was made around,
+    // which is the sample half a side from the origin.
+    let sample = (SIDE / 2) as f32;
+    let middle_of_it =
+        placed(area, [7, -7], [7, -7], 32).min + Vec2::splat((sample + 0.5) * POINTS);
+    assert_eq!(middle_of_it, area.center());
+    // And after the camera has gone 3 samples east, that sample is 3 left.
+    let moved = placed(area, [0, 0], [96, 0], 32).min + Vec2::splat((sample + 0.5) * POINTS);
+    assert_eq!(moved, area.center() - vec2(3.0 * POINTS, 0.0));
 }
 
 #[test]
@@ -276,7 +493,7 @@ fn a_slope_facing_the_north_west_is_lighter() {
 
 #[test]
 fn a_bands_bytes_give_the_same_samples() {
-    let f = Fixture::new();
+    let f = Fixture::with_sea();
     let source = Source::of(&f.world).expect("biomes");
     for origin in [[-5000, 123], [i64::MAX - 100, i64::MIN + 100]] {
         let band = Band {
@@ -284,7 +501,7 @@ fn a_bands_bytes_give_the_same_samples() {
             generator: Arc::clone(&source.generator),
             origin,
             step: 16,
-            first: 112,
+            first: 133,
         };
         let mut bytes = Vec::new();
         band.encode(&mut bytes);
@@ -292,7 +509,7 @@ fn a_bands_bytes_give_the_same_samples() {
         assert_eq!(decoded.def, band.def);
         assert_eq!(
             (decoded.origin, decoded.step, decoded.first),
-            (origin, 16, 112)
+            (origin, 16, 133)
         );
         let samples = band.run();
         assert_eq!(samples.len(), ROWS * SIDE);
