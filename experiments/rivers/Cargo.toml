@@ -1,0 +1,13 @@
+# Outside the engine's workspace on purpose: an experiment, not a crate of HIVE.
+[package]
+name = "rivers"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+hive-world = { path = "../../crates/hive-world" }
+hive-worldgen = { path = "../../crates/hive-worldgen" }
+png = "0.18.1"
