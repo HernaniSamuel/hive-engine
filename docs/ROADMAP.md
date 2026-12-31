@@ -168,11 +168,19 @@ landforms of its own, as varied as Minecraft's or nothing like them. The engine
 ships the generator and no biome (ADR 0012). There are two ways in: biomes
 declared as data, which the engine places and blends, enough for most games; and
 stages of generation written in the game's own module, for what data cannot say
-(floating islands, the ground of a planet). Today a game only tunes one kind of
-hills, the same everywhere. Both ways keep the stages and seeds of ADR 0019 and
-the same world on native and web (ADR 0004). Each milestone that touches
-generation, level of detail, saves or the Game API keeps both possible, and its
-planner records how. The first to need a decision writes the ADR.
+(floating islands, the ground of a planet). Today only the first exists: a game
+chooses between hills and biomes. Both ways keep the stages and seeds of ADR
+0019 and the same world on native and web (ADR 0004). Each milestone that
+touches generation, level of detail, saves or the Game API keeps both possible,
+and its planner records how. The first to need a decision writes the ADR.
+
+So hills, biomes, trees, the sea and rivers are ready-made choices, never the
+only way, and **nothing outside the generator may need a column to have one
+height of ground**: a floating island has several, and a stage of a game may
+have none to tell. Streaming, saves, meshing, physics and level of detail work
+from chunks, or do without the answer of `Generator::ground` where there is
+none. Today only the debug map of the biomes asks for it. Inside the generator,
+what stands on that height, such as the trees, says so in its docs.
 
 Some geography cannot be decided one chunk at a time: a river that rises in the
 mountains and runs down to the sea, a road between two villages. For these the
@@ -298,14 +306,14 @@ builds on them; they measure what they cost the scenes that exist today.
   *Risks for the planner:*
   - How a mod adds a biome to another's list, and what becomes of a world's edits when an update changes a biome (today they stay with the old terrain, ADR 0031).
   - Room for M22: the climate must be able to come from a region map later without changing how a biome is declared.
-- [x] **M21 Simple trees.** Trees made of full blocks, their leaves opaque until see-through textures arrive: the game declares them as data, and which biomes they grow in and how densely. The centre is the rule for what crosses the border of a chunk, since today a stage writes only its own chunk (ADR 0019): the result must be the same whatever the order the chunks are made in. It needs an ADR, on which the structures below, the building templates and the stages written by mods ("Mods and entities") also stand.
+- [x] **M21 Simple trees.** Trees made of full blocks, their leaves opaque until see-through textures arrive: the game declares them as data, and which biomes they grow in and how densely. The centre is the rule for what crosses the border of a chunk, since today a stage writes only its own chunk (ADR 0019): the result must be the same whatever the order the chunks are made in. It needs an ADR, on which the structures below, the building templates and the stages written by games and mods also stand.
   *You see:* walk through a forest whose trees are whole across the borders of the chunks, with the borders drawn.
   *Risks for the planner:*
   - The rule must also serve things much larger than a tree, or say where it stops.
   - What distant terrain shows of a forest, for level of detail.
 - [x] **M22a Sea.** The world of biomes gets a sea, declared by the game: its level, how much of the world it covers, its water, its bed and its beaches; the sandbox gets an ocean. The land comes down to it near the shore (ADR 0053). Until see-through textures and liquids arrive, water is a block like the others: opaque, still, and solid enough to walk on. The climate stays where M20 put it, so no biome moves.
   *You see:* fly from a forest over plains and a beach to the ocean, and the sea on the debug map; a slider takes the sea away and brings back M21's world, with what was built in it.
-- [ ] **M22b Rivers.** Rivers from the mountains to the sea, declared by the game, with the region map of the intention above, which holds their course. Where the land falls steeply a river gathers its descent into waterfalls, with a pool below, instead of a stair of small steps; a wide river makes a wide one. Their shape comes now because it is part of the terrain, which a later change would alter again (ADR 0031); until liquids arrive a fall is a still, opaque wall of water. Falling water comes with liquids, foam and mist with phase 3, the sound with the sounds that go on.
+- [ ] **M22b Rivers.** Rivers from the mountains to the sea, declared by the game, with the region map of the intention above, which holds their course. The map is a general tool of the generator, with rivers as its first user: it knows nothing of water, so that the stages written by games, the next item, can have maps of their own. Where the land falls steeply a river gathers its descent into waterfalls, with a pool below, instead of a stair of small steps; a wide river makes a wide one. Their shape comes now because it is part of the terrain, which a later change would alter again (ADR 0031); until liquids arrive a fall is a still, opaque wall of water. Falling water comes with liquids, foam and mist with phase 3, the sound with the sounds that go on.
   *You see:* follow a river from the mountains, over a waterfall, down to the sea across a beach, and the rivers on the debug map.
   *Risks for the planner:*
   - The map's scale, its cost when the player moves fast, and how a river goes on from one region to the next in a world without end. A prototype of M22a's planner (branch `exp/rivers`, `experiments/rivers`) found a way: a point every 128 blocks, each led to the sea by the cheapest path (climbing is dear), found from the sea inland (Dijkstra); a river where enough of these paths join, more of them from wet and high places. A path has a longest length, so a region that also reads twice that length around it finds the same rivers as any other: 1.25 million columns from regions cut in different places were equal. The water's level is the lowest ground passed so far, and the banks follow it. A region of 4 km took some 33 ms of one thread, and every Web Worker needs its own.
@@ -316,6 +324,21 @@ builds on them; they measure what they cost the scenes that exist today.
 Not numbered yet, in the order suggested today; each gets its number when it is
 chosen:
 
+- Stages of generation written by games and mods, in WebAssembly, for what
+  biomes as data cannot say. They run in the engine's generation jobs, apart
+  from the game's tick, on desktop and web, alone or after the engine's own
+  stages. A mod also writes region maps of its own, for its stages to read:
+  rivers by its own rules, erosion, where villages stand and the roads between
+  them. Right after M22b, and before caves, structures and level of detail,
+  which would otherwise be built for the engine's land alone, with one height of
+  ground a column. Its planner settles how a stage gets and returns a chunk, its
+  time limit, how its output stays the same whatever the order of the chunks,
+  how it answers for distant terrain, what trees and the debug map do on land
+  with no single height, and how a save names the version of a stage
+  (`GENERATOR_VERSION` covers only the engine's). The stages of several mods
+  wait for "Several modules at once" below. Probably more than one milestone.
+  *You see:* floating islands made by the game's module, and a road it laid
+  between two villages
 - Palette-compressed chunk storage: a chunk keeps the list of the blocks it has
   and, for each position, a short index into it. Before block states, which
   multiply the ids, and before caves, which leave few chunks of a single block
@@ -591,20 +614,11 @@ run. It has no number, so that what already says "phase 4" stays right.
   to find the first as it was left
 - Several modules at once: a list of mods, their load order and dependencies
 - Conflicts: what adds up, what has one owner, and the same result every time
-  when two mods change the same block
+  when two mods change the same block, or both bring stages of generation, whose
+  order must be settled
 - Mods that talk to each other
 - Turning a mod on or off in an existing world, and what its blocks, state and
   settings become in the save
-- Stages of generation written by games and mods, in WebAssembly, for what
-  biomes as data cannot say. They run in the engine's generation jobs, apart
-  from the game's tick, on desktop and web. A mod also writes region maps of its
-  own, for its stages to read: rivers by its own rules, erosion, where villages
-  stand and the roads between them. Its planner settles how a stage gets and
-  returns a chunk, its time limit, how its output stays the same whatever the
-  order of the chunks, how it answers for distant terrain, the order of the
-  stages of several mods, and how a save names the version of a stage
-  (`GENERATOR_VERSION` covers only the engine's). *You see:* floating islands
-  made by a mod, and a road it laid between two villages
 - Building templates: a group of blocks built in the game, kept as a file, and
   placed by a stage or by the game, turned and with some blocks swapped for
   others, so that a few pieces make many buildings. Its planner settles the
