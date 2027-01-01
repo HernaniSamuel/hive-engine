@@ -96,7 +96,8 @@ Each is defined (in code, with docs) by the milestone listed.
    One that is data, a `PortableJob`, can run in a Web Worker (ADR 0043); a
    closure runs on the page's thread there. Workers are never required. Bytes
    that many jobs read are shared once, by number (`Jobs::share`), and a script
-   may answer a few of the program's imports in the workers (ADR 0056).
+   may answer a few of the program's imports in the workers (ADR 0056), as
+   `hive-module`'s does to run modules there.
 3. **Render graph** (`hive-render`, phase 3; a fixed pass list until then).
    Every visual feature is a pass that declares what it reads and writes. A
    feature can be turned off, replaced or measured on its own.
@@ -137,8 +138,9 @@ Each is defined (in code, with docs) by the milestone listed.
      `StageChunk` is all it reaches: the chunk's blocks and the land's ground.
      The request lists the stages, among the engine's or over `Land::Empty`, and
      a save tells terrains apart by their names, versions and values (ADR 0057).
-     A module's copies are other instances of it. After a reload, stages declared
-     the same make their terrain again, but for the edited chunks.
+     A module's copies are other instances of it, on the web inside the workers.
+     After a reload, stages declared the same make their terrain again, but for
+     the edited chunks.
 
    A game runs **linked** into the program or **hosted** as a WebAssembly
    module, from the same source (ADR 0035). `World` is a thin type over the
@@ -213,7 +215,7 @@ async. Code that differs per platform lives in `hive-platform`, `hive-jobs` or
 WebAssembly (ADR 0034), behind `cfg(target_arch = "wasm32")`, never scattered
 through systems. Outside them there are two exceptions: a launcher, whose
 `main.rs` picks the desktop's half or the page's (ADR 0037), and, for tests
-only, the example `play_module` of `sandbox-game`.
+only, the examples `play_module` of `sandbox-game` and `worker_cases` of `hive`.
 
 Code that a job runs in a Web Worker must not call the browser: no clock, no
 log, no `web-sys`. Only the imports that the pool's script answers may be called
@@ -306,7 +308,7 @@ Each file opens with `//!` docs: read those first, then its code.
 | the engine's side of `World` | `crates/hive/src/world.rs`, `convert.rs` |
 | terrain that streams, edits, orders | `crates/hive/src/streaming.rs` |
 | hosted games and their reload | `crates/hive/src/module_game.rs`, `program.rs`, `simulation/reload.rs` |
-| running WebAssembly | `crates/hive-module/src/native.rs`, `web.rs` |
+| running WebAssembly | `crates/hive-module/src/native.rs`, `web.rs`, `worker.rs` |
 
 **The window** (`crates/hive/src/client/`)
 

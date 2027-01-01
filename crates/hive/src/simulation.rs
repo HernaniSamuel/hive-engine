@@ -16,7 +16,7 @@ pub(crate) use self::reload::Reload;
 pub use self::reload::ReloadError;
 use crate::convert;
 use crate::program::Home;
-use crate::stages::StageCode;
+use crate::stages::{self, StageCode};
 use crate::{
     ActionDef, Frame, GameFault, OpenError, ParamDef, PresentInput, Program, SoundDef, SoundPlay,
     TextureDef, Tick, TickInput, TickRate, WorldState,
@@ -82,7 +82,7 @@ impl<P: Program> Simulation<P> {
     /// The error `init` returned; for a hosted game, the [`GameFault`] that
     /// kept it from starting.
     pub fn new(game: P, rate: TickRate) -> Result<Self, P::StartError> {
-        Self::with_jobs(game, rate, Jobs::new())
+        Self::with_jobs(game, rate, stages::game_jobs())
     }
 
     /// [`new`](Self::new) with the pool given, for a world whose jobs run only
@@ -154,7 +154,7 @@ impl<P: Program> Simulation<P> {
             .with_sounds(declared.sounds.len())
             .with_biomes(&declared.biomes, &declared.trees);
         if let Some(code) = stages {
-            world = world.with_stages(declared.stages, code);
+            world = world.with_stages(declared.stages, code, &jobs);
         }
         Self {
             game,

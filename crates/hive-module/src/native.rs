@@ -1,6 +1,7 @@
 //! [`Module`] and [`Instance`] over wasmtime (ADR 0034).
 
 use std::ops::{DerefMut, Range};
+use std::sync::Arc;
 
 use wasmtime::{Caller, Engine, Extern, ExternType, Linker, Memory, Store, TypedFunc};
 
@@ -9,7 +10,10 @@ use crate::{BUFFER, Imports, MEMORY, ModuleError, NAMESPACE, operate, range};
 /// A compiled module, which any number of [`Instance`]s can run. It can be
 /// compiled off the thread that runs it.
 #[derive(Clone, Debug)]
-pub struct Module(wasmtime::Module);
+pub struct Module {
+    wasm: Arc<[u8]>,
+    compiled: wasmtime::Module,
+}
 
 impl Module {
     /// Compiles the bytes of a module.
@@ -22,9 +26,24 @@ impl Module {
     /// [`ModuleError::Invalid`] if the bytes are not a module the runtime
     /// accepts.
     pub fn compile(wasm: &[u8]) -> Result<Self, ModuleError> {
-        wasmtime::Module::new(&Engine::default(), wasm)
-            .map(Self)
-            .map_err(|error| ModuleError::Invalid(format!("{error:#}")))
+        Self::for_worker(wasm.into())
+    }
+
+    /// As [`compile`](Self::compile). On the web, the module for a job that was
+    /// sent to a Web Worker; native has none, and only tests send jobs.
+    ///
+    /// # Errors
+    ///
+    /// As [`compile`](Self::compile).
+    pub fn for_worker(wasm: Arc<[u8]>) -> Result<Self, ModuleError> {
+        let compiled = wasmtime::Module::new(&Engine::default(), &wasm)
+            .map_err(|error| ModuleError::Invalid(format!("{error:#}")))?;
+        Ok(Self { wasm, compiled })
+    }
+
+    /// The bytes it was made from, to send to a worker.
+    pub fn wasm(&self) -> &Arc<[u8]> {
+        &self.wasm
     }
 }
 
@@ -59,7 +78,7 @@ impl<I: Imports> Instance<I> {
         names: &'static [&'static str],
         imports: I,
     ) -> Result<Self, ModuleError> {
-        for import in module.0.imports() {
+        for import in module.compiled.imports() {
             let offered = import.module() == NAMESPACE
                 && names.contains(&import.name())
                 && matches!(import.ty(), ExternType::Func(_));
@@ -70,7 +89,7 @@ impl<I: Imports> Instance<I> {
                 });
             }
         }
-        let engine = module.0.engine();
+        let engine = module.compiled.engine();
         let mut linker = Linker::new(engine);
         for (index, &name) in names.iter().enumerate() {
             linker
@@ -98,12 +117,13 @@ impl<I: Imports> Instance<I> {
             reply: Vec::new(),
         };
         let mut store = Store::new(engine, state);
-        let instance = linker
-            .instantiate(&mut store, &module.0)
-            .map_err(|error| match error.downcast::<ModuleError>() {
-                Ok(error) => error,
-                Err(error) => ModuleError::Link(format!("{error:#}")),
-            })?;
+        let instance =
+            linker
+                .instantiate(&mut store, &module.compiled)
+                .map_err(|error| match error.downcast::<ModuleError>() {
+                    Ok(error) => error,
+                    Err(error) => ModuleError::Link(format!("{error:#}")),
+                })?;
         let memory = instance
             .get_memory(&mut store, MEMORY)
             .ok_or_else(|| ModuleError::MissingExport(MEMORY.to_owned()))?;

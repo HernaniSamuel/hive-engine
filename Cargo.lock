@@ -1509,8 +1509,13 @@ dependencies = [
  "hive-render",
  "hive-world",
  "hive-worldgen",
+ "js-sys",
  "log",
  "png",
+ "wasm-bindgen",
+ "wasm-bindgen-cli-support",
+ "wasm-bindgen-futures",
+ "wat",
 ]
 
 [[package]]

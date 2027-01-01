@@ -24,6 +24,15 @@
 //! whose stages it declares too goes over to it ([`Terrain::moved_to`]). One
 //! whose stages it does not declare keeps the old source, the only one that has
 //! them (ADR 0057).
+//!
+//! On the web a job that makes a chunk runs in a Web Worker, in another copy of
+//! the program, if its stages are those of a module. The source shares the
+//! module and what its `hive_init` is given with the workers once
+//! ([`SharedCode`]), and a terrain's bytes name them by number
+//! ([`Terrain::encode`]). A worker makes of them a source of its own, one for
+//! all the terrains that name it ([`StageSource::sent`]), whose instances run
+//! inside the worker (`hive_module`). The stages of a linked game are values of
+//! this copy, so the jobs that run them stay on the page's thread.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -31,15 +40,24 @@ use std::mem;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
+use hive_api::wire::Wire;
 use hive_api::{
     ChunkGround, Ground, Place, StageChunk, StageDef, StageHost, StageId, StageReply, StageStart,
     StageUse, StageWorld, Stages, StreamError,
 };
+use hive_jobs::{Jobs, Shared, shared};
+use hive_module::WORKER_SCRIPT;
 use hive_world::{BlockId, ChunkBlocks};
 use hive_worldgen::{Generator, Land, LandView, Stage, StageContext, StageError, WorldGenDef};
 
 use crate::module_game::{HostedStages, StageInstance};
 use crate::{GameFault, convert};
+
+/// The pool of a game, whose Web Workers, on the web, can run the stages of a
+/// hosted one.
+pub(crate) fn game_jobs() -> Jobs {
+    Jobs::with_worker_script(WORKER_SCRIPT)
+}
 
 /// The code of a game's stages, which each thread that runs them copies.
 ///
@@ -82,6 +100,42 @@ pub(crate) struct StageSource {
     code: StageCode,
     /// The blocks of the world's registry: an id a stage writes is below it.
     blocks: usize,
+    /// What another copy of the program makes its own source from; `None` for a
+    /// linked game, and in that copy, which sends no jobs.
+    shared: Option<SharedCode>,
+}
+
+/// The code of a hosted game's stages as the jobs of a pool find it. The bytes
+/// are forgotten with the source, which each job holds until its result is taken.
+struct SharedCode {
+    /// The bytes of the module.
+    wasm: Shared,
+    /// The request of its `hive_init`.
+    init: Shared,
+}
+
+impl SharedCode {
+    fn new(stages: &HostedStages, jobs: &Jobs) -> Self {
+        let (wasm, init) = stages.bytes();
+        Self {
+            wasm: jobs.share(Arc::clone(wasm)),
+            init: jobs.share(Arc::clone(init)),
+        }
+    }
+}
+
+/// A source as the bytes of a job name it: its number, its blocks and the numbers
+/// of its [`SharedCode`], the module first.
+type SentSource = ((u64, u32), (u32, u32));
+
+/// A [`ListedStage`] in those bytes, its fields in their order.
+type SentStage = (StageId, (String, (u32, (Place, Vec<(String, f32)>))));
+
+thread_local! {
+    /// The sources made from the bytes of jobs on this thread. Weak: the
+    /// generator kept for the next job holds the one in use
+    /// (`streaming::decoded_generator`).
+    static SENT: RefCell<Vec<Weak<StageSource>>> = const { RefCell::new(Vec::new()) };
 }
 
 impl fmt::Debug for StageSource {
@@ -109,6 +163,29 @@ impl StageSource {
             StageCode::Hosted(module) => module.instance().map(CodeCopy::Hosted),
         }
     }
+
+    /// The source that a job's bytes name, in the copy of the program that the
+    /// job was sent to: one for all its jobs, so that they share its instances.
+    fn sent(((number, blocks), (wasm, init)): SentSource) -> Arc<Self> {
+        SENT.with_borrow_mut(|sent| {
+            sent.retain(|source| source.strong_count() > 0);
+            let held = sent.iter().filter_map(Weak::upgrade);
+            if let Some(source) = held.into_iter().find(|source| source.number == number) {
+                return source;
+            }
+            let bytes =
+                |number| shared(number).expect("the job's sender shares them until it ends");
+            let code = HostedStages::sent(bytes(wasm), bytes(init));
+            let source = Arc::new(Self {
+                number,
+                code: StageCode::Hosted(code),
+                blocks: blocks as usize,
+                shared: None,
+            });
+            sent.push(Arc::downgrade(&source));
+            source
+        })
+    }
 }
 
 /// The stages a world's game declared, and their code.
@@ -121,15 +198,25 @@ pub(crate) struct WorldStages {
 
 impl WorldStages {
     /// The stages `declared`, whose code is `code`, for a world whose registry
-    /// has `blocks` blocks.
-    pub(crate) fn new(declared: Vec<StageDef>, code: StageCode, blocks: usize) -> Self {
+    /// has `blocks` blocks and whose chunks jobs of `jobs` make.
+    pub(crate) fn new(
+        declared: Vec<StageDef>,
+        code: StageCode,
+        blocks: usize,
+        jobs: &Jobs,
+    ) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
+        let shared = match &code {
+            StageCode::Linked(_) => None,
+            StageCode::Hosted(stages) => Some(SharedCode::new(stages, jobs)),
+        };
         Self {
             declared,
             source: Arc::new(StageSource {
                 number: NEXT.fetch_add(1, Ordering::Relaxed),
                 code,
                 blocks,
+                shared,
             }),
         }
     }
@@ -360,17 +447,70 @@ impl Terrain {
         }
     }
 
-    /// Appends the land to `out`, for another copy of the program (ADR 0043).
-    /// The stages do not go along: a job that runs them is not sent, and the map
-    /// of the biomes, whose jobs are, asks for the ground alone.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
-        self.world.encode(out);
+    /// Whether a job that runs the stages can be sent to another copy of the
+    /// program: there are none, or they are a module's.
+    pub(crate) fn travels(&self) -> bool {
+        let code = self.source.as_ref().map(|source| &source.code);
+        !matches!(code, Some(StageCode::Linked(_)))
     }
 
-    /// The land that [`encode`](Self::encode) wrote at the start of `bytes`,
+    /// Appends the terrain to `out`, for another copy of the program (ADR 0043,
+    /// 0056). One that does not [travel](Self::travels) goes without its stages:
+    /// only the map of the biomes sends it, which asks for the ground alone.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
+        self.world.encode(out);
+        let mut sent = Vec::new();
+        if let Some(source) = &self.source
+            && let Some(SharedCode { wasm, init }) = &source.shared
+        {
+            // At most 65 536 blocks: an id has 16 bits.
+            let blocks = (source.number, source.blocks as u32);
+            let source: SentSource = (blocks, (wasm.number(), init.number()));
+            let stages: Vec<SentStage> = self
+                .stages
+                .iter()
+                .cloned()
+                .map(|stage| {
+                    let of_values = (stage.version, (stage.place, stage.values));
+                    (stage.id, (stage.name, of_values))
+                })
+                .collect();
+            (source, stages).encode(&mut sent);
+        }
+        // Some kilobytes at most: the limits of `Setup::stage`.
+        (sent.len() as u32).encode(out);
+        out.extend_from_slice(&sent);
+    }
+
+    /// The terrain that [`encode`](Self::encode) wrote at the start of `bytes`,
     /// which moves past it.
+    ///
+    /// # Panics
+    ///
+    /// May panic on other bytes, or if the pool of the job does not hold what its
+    /// source shared.
     pub(crate) fn decode(bytes: &mut &[u8]) -> Self {
-        WorldGenDef::decode(bytes).into()
+        const WRITTEN: &str = "bytes that `encode` wrote";
+        let world = WorldGenDef::decode(bytes);
+        let (&len, rest) = bytes.split_first_chunk().expect(WRITTEN);
+        let (sent, rest) = rest.split_at(u32::from_le_bytes(len) as usize);
+        *bytes = rest;
+        if sent.is_empty() {
+            return world.into();
+        }
+        let (source, stages): (SentSource, Vec<SentStage>) = Wire::decode(sent).expect(WRITTEN);
+        let listed = |(id, (name, (version, (place, values)))): SentStage| ListedStage {
+            id,
+            name,
+            version,
+            place,
+            values,
+        };
+        Self {
+            world,
+            stages: stages.into_iter().map(listed).collect(),
+            source: Some(StageSource::sent(source)),
+        }
     }
 }
 

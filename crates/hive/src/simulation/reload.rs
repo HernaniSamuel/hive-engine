@@ -165,7 +165,8 @@ impl Simulation<ModuleGame> {
             &reload.biomes,
             &reload.trees,
         );
-        self.world.set_stages(reload.stages, reload.stage_code);
+        self.world
+            .set_stages(reload.stages, reload.stage_code, &self.jobs);
         self.game = reload.game;
         self.actions = reload.actions;
         self.params = reload.params;

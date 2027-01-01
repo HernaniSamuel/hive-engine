@@ -8,6 +8,7 @@ use hive_jobs::Jobs;
 use hive_persistence::{Save, SaveError, SaveFile};
 
 use crate::simulation::Reload;
+use crate::stages;
 use crate::{
     Button, FixedClock, Frame, GameFault, InputCollector, Loudness, Module, ModuleGame, ParamId,
     PresentInput, Program, ReloadError, RestoreError, SetupError, Simulation, SoundPlay, Tick,
@@ -79,7 +80,7 @@ impl<P: Program> Runner<P> {
     /// The [`SetupError`] `init` returned; for a hosted game, the
     /// [`GameFault`] that kept it from starting.
     pub fn new(game: P, rate: TickRate) -> Result<Self, P::StartError> {
-        Self::with_jobs(game, rate, Jobs::new())
+        Self::with_jobs(game, rate, stages::game_jobs())
     }
 
     /// [`new`](Self::new) with `threads` worker threads for the background jobs,
@@ -119,7 +120,7 @@ impl<P: Program> Runner<P> {
         let has_state = files.iter().any(|(name, _)| name == WORLD_FILE);
         let save = Save::open(files).map_err(OpenError::Save)?;
         let params = save.state().1.to_vec();
-        let simulation = Simulation::open(game, rate, Jobs::new(), save, has_state)?;
+        let simulation = Simulation::open(game, rate, stages::game_jobs(), save, has_state)?;
         let mut runner = Self::around(simulation, rate);
         runner.collector.restore_params(&params);
         Ok(runner)

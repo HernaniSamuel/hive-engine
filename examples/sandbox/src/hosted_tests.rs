@@ -202,6 +202,7 @@ fn in_node(export: &str, release: bool) -> String {
         name: "play_module",
         export,
         release,
+        default_features: true,
         prelude: None,
         files: &[&module],
     };

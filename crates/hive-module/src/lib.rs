@@ -4,7 +4,8 @@
 //! It is layer 0, so it depends on no HIVE crate, and it knows nothing of games
 //! or worlds: what the bytes mean is the caller's (`hive`, with the encoding of
 //! `hive-api`). On native it runs wasmtime (ADR 0034); in a browser, where
-//! every build also hosts modules, the browser's own engine.
+//! every build also hosts modules, the browser's own engine, on the page and,
+//! over a script, in the Web Workers of `hive-jobs` (ADR 0056).
 //!
 //! It implements none of the contracts of `docs/ARCHITECTURE.md`: it carries
 //! the bytes under which `hive` hosts the Game API (contract 6).
@@ -15,6 +16,7 @@
 //! - [`Instance::new`]: one running copy of a module, with the [`Imports`] that
 //!   answer it.
 //! - [`Instance::call`] and [`Instance::number`]: its exports.
+//! - [`Module::for_worker`] and [`WORKER_SCRIPT`]: a module in a Web Worker.
 //!
 //! # The shape of the boundary
 //!
@@ -72,6 +74,8 @@
 mod native;
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(target_arch = "wasm32")]
+mod worker;
 
 use std::fmt;
 use std::ops::Range;
@@ -80,6 +84,14 @@ use std::ops::Range;
 pub use native::{Instance, Module};
 #[cfg(target_arch = "wasm32")]
 pub use web::{Instance, Module};
+#[cfg(target_arch = "wasm32")]
+pub use worker::WORKER_SCRIPT;
+
+/// What a pool of Web Workers must run in each of them for
+/// [`Module::for_worker`] to work there, for `Jobs::with_worker_script` of
+/// `hive-jobs`. Empty on native, which has none.
+#[cfg(not(target_arch = "wasm32"))]
+pub const WORKER_SCRIPT: &str = "";
 
 /// The module imports are taken from.
 const NAMESPACE: &str = "hive";

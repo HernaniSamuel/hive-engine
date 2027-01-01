@@ -1,7 +1,7 @@
 // The browser's `Worker` over Node's worker threads, for `tests/web.rs`: what
 // `web.rs` uses of it, so that the real `worker.js` runs in a real thread. It
 // also keeps count of what the example `job_cases` asks about, as the global
-// `hiveShim`.
+// `hiveShim`, which the example `worker_cases` of `hive` asks too.
 
 const { Worker: Thread } = require("node:worker_threads");
 const { resolveObjectURL } = require("node:buffer");
@@ -44,6 +44,7 @@ class ShimWorker {
         this.onmessage = null;
         this.onerror = null;
         this.thread = null;
+        this.ready = false;
         this.pending = [];
         live.add(this);
         if (mode === "fails") {
@@ -64,6 +65,7 @@ class ShimWorker {
                 answers += 1;
             }
             this.onmessage?.({ data });
+            this.ready ||= data === "ready";
         });
         this.thread.on("error", (error) => {
             console.error(`worker ${this.index}: ${error.stack}`);
@@ -125,6 +127,7 @@ globalThis.hiveShim = {
         }
     },
     live: () => live.size,
+    ready: () => [...live].filter((worker) => worker.ready).length,
     takeMessages() {
         const taken = messages;
         messages = [];

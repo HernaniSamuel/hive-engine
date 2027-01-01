@@ -18,6 +18,8 @@ pub(crate) struct Example<'a> {
     pub(crate) export: &'a str,
     /// Built with the release profile, for measuring.
     pub(crate) release: bool,
+    /// Built with the default features of `package`.
+    pub(crate) default_features: bool,
     /// A script Node runs first: what dresses Node as a browser.
     pub(crate) prelude: Option<&'a Path>,
     /// Files whose bytes the export takes, one `&[u8]` parameter each.
@@ -89,6 +91,7 @@ fn call(example: &Example<'_>, scratch: &Path) -> Output {
         .args(["build", "--target", "wasm32-unknown-unknown"])
         .args(["-p", example.package, "--example", name])
         .args(["--profile", profile])
+        .args((!example.default_features).then_some("--no-default-features"))
         .arg("--target-dir")
         .arg(&target)
         // So that the workspace's `.cargo/config` files apply.

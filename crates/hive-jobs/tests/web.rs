@@ -14,6 +14,7 @@ fn example(export: &'static str, shim: &'static Path) -> node_example::Example<'
         name: "job_cases",
         export,
         release: false,
+        default_features: true,
         prelude: Some(shim),
         files: &[],
     }

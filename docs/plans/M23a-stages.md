@@ -482,12 +482,59 @@ Dependencies: none external. `hive-worldgen` and `sandbox-game` gain `hive-noise
   - The pool's private `Shared` is now `Common`: the plan gives the name to the public type.
 
 ## 6. feat(module): run modules inside Web Workers
-- Status: todo
+- Status: done
 - Changes: `hive-module` (`worker.rs`, `worker_modules.js`, `web.rs`); `hive` (`GenerateChunk`, the
   map's bands, the pool's script); ARCHITECTURE.md.
 - Tests, in Node: the cases of `hive-module`'s web tests inside a worker; a stage run in a worker
   gives the chunks of native, with a count that shows it ran there; its panic pauses the game with
   its message; a reload during loading; the jobs' bytes round-trip.
+- Decisions:
+  - One `Module` and one `Instance` serve the page and a worker, told apart by how the module was made:
+    `Module::for_worker(bytes)` is for a job that was decoded, since step 5 found that only such a job
+    is sure to be in a worker. On native it is `compile`. In a worker the module is its bytes, compiled
+    for each instance: a worker makes one a source, and compiling took under 1 ms (step 5). Bytes that
+    are no module are then found as an instance is made.
+  - `Module` keeps its bytes, on native too, so that nothing above it needs to: some 1 MB more in the
+    page, and as much again in each worker.
+  - The three imports are `hive_module_new`, `hive_module_call` and `hive_module_drop`, names no other
+    import has, since step 5 matches an import by its name alone. The first two answer with a float: a
+    result from 0 on, or below it the code of an error, whose texts the script leaves in the program.
+  - Four exports for the script: `hive_module_ask` (the checks, and where the request goes),
+    `hive_module_answer` (the operation), `hive_module_reply` and `hive_module_leave`. Two halves, since
+    only JavaScript can copy between the two memories. `web.rs` uses the same two (`State::ask` and
+    `answer`), so the checks and the errors are one code. `Held` is the cell that an overflow cuts.
+  - The script gets the address of the instance's state, not a number: a table would stay borrowed when
+    a stack overflow goes through the program in the middle of a look-up. This is the crate's first
+    `unsafe` code on the web. The script marks when an import began and ended, never uses the address
+    after one that did not end, and says so, and then the state is made again as on the page.
+  - `StageSource` is shared as two `Shared`, the module and the request of `hive_init`, not one: as one,
+    the module would be copied after the request, and a worker would need a slice of it. The bytes of a
+    job name both numbers, and have the source's own number and its count of blocks.
+  - A worker finds its source by that number (`StageSource::sent`), held weakly, so that terrains of one
+    source share an instance, and the source goes with the last generator of it.
+  - `Terrain::encode` has the stages and the source, in the encodings of `hive-api`. The map's bands send
+    it too, so that they and the chunks share a generator in a worker. With a linked game, whose code
+    cannot travel, the bytes are the land alone, which is all a band reads.
+  - `set_stages` and `with_stages` of `WorldState` take the pool, to share with. `stages::game_jobs` is
+    the pool with the script, for `Simulation`, `Runner` and the screenshot.
+  - The tests in Node are the example `worker_cases` of `hive`, run by `tests/web_workers.rs`: also the
+    cases of `hive-module`, which may not use `hive-jobs`, a crate of its layer. The cases for the web
+    alone moved to `tests/cases/web.rs` of that crate, for both examples to include.
+  - What shows that the stages ran in the workers: the page makes no instance but the game's own, whose
+    stages never run, and the workers were sent at least as many jobs as there are chunks.
+  - The worlds made there are compared, as a hash of each block, with those of wasmtime. The reload is
+    between two small modules in the text format, which differ in the block their stage fills with, since
+    only tests inside the crate can change a running game's options. Two faults put in by hand (a source
+    found whatever its number, jobs with stages kept on the page) each failed the test.
+  - `node_example.rs` has a field for the default features, which `hive` is built without here, and
+    `worker_shim.js` says how many workers are ready, before which the page would run the jobs itself.
+    `criterion` and `cargo_metadata` are dev-dependencies of `hive` on native alone, as its example is
+    built for the web; it gains `wat` and the crates of `wasm-bindgen`, all in the workspace already.
+    The gate `clippy-wasm` names the example.
+  - By hand, in Brave (Chrome 159) without a window: every case of `worker_cases` over its real `Worker`
+    gave the same text, and the sandbox's page loaded the world of biomes with 4 workers.
+  - From the review of step 5: `with_worker_script` says that an import is matched by its name alone, and
+    what a broken script does.
 
 ## 7. feat(sandbox): floating islands
 - Status: todo

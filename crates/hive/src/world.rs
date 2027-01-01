@@ -127,9 +127,15 @@ impl WorldState {
     /// place of any before. What those made is made again with the new code, if
     /// it declares the same stages ([`Streaming::set_stages`]). After
     /// [`reload`](Self::reload), whose registry the blocks they write are of.
-    pub(crate) fn set_stages(&mut self, declared: Vec<StageDef>, code: Option<StageCode>) {
+    /// `jobs` is the pool the world was made with.
+    pub(crate) fn set_stages(
+        &mut self,
+        declared: Vec<StageDef>,
+        code: Option<StageCode>,
+        jobs: &Jobs,
+    ) {
         let blocks = self.inner.registry().len();
-        self.stages = code.map(|code| WorldStages::new(declared, code, blocks));
+        self.stages = code.map(|code| WorldStages::new(declared, code, blocks, jobs));
         self.streaming.set_stages(self.stages.as_ref());
     }
 
@@ -190,9 +196,14 @@ impl WorldState {
     }
 
     /// The same world for a game that declared the stages `declared`, whose code
-    /// is `code`; without this, none.
-    pub(crate) fn with_stages(mut self, declared: Vec<StageDef>, code: StageCode) -> Self {
-        self.set_stages(declared, Some(code));
+    /// is `code`; without this, none. `jobs` is the pool it was made with.
+    pub(crate) fn with_stages(
+        mut self,
+        declared: Vec<StageDef>,
+        code: StageCode,
+        jobs: &Jobs,
+    ) -> Self {
+        self.set_stages(declared, Some(code), jobs);
         self
     }
 

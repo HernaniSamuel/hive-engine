@@ -6,6 +6,8 @@
 //! each thread that makes chunks ([`HostedStages`], ADR 0056). What an import
 //! reaches depends on the instance: the game's has the world, during a tick
 //! alone, and one of the stages has the chunk, while a stage runs on it alone.
+//! On the web those of the stages are in the Web Workers, which get the module's
+//! bytes and the request of its `hive_init` (`stages`).
 
 use std::cell::RefCell;
 use std::fmt;
@@ -280,6 +282,22 @@ pub struct HostedStages {
 }
 
 impl HostedStages {
+    /// The stages of a game whose [`bytes`](Self::bytes) another copy of the
+    /// program shared with this one, which only decodes jobs: a Web Worker.
+    ///
+    /// # Panics
+    ///
+    /// On native, where only tests do so, if `wasm` is not a module.
+    pub(crate) fn sent(wasm: Arc<[u8]>, init: Arc<[u8]>) -> Self {
+        let module = Module::for_worker(wasm).expect("the module of a game that runs");
+        Self { module, init }
+    }
+
+    /// The bytes of the module and the request of its `hive_init`.
+    pub(crate) fn bytes(&self) -> (&Arc<[u8]>, &Arc<[u8]>) {
+        (self.module.wasm(), &self.init)
+    }
+
     /// Another instance, after its `hive_init`.
     ///
     /// # Errors

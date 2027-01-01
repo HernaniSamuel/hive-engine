@@ -360,8 +360,8 @@ pub(crate) struct TerrainInView<'a> {
 /// The job that generates one chunk, portable (ADR 0043). A saved edit is
 /// decoded by a closure instead, since that needs the names of the blocks.
 struct GenerateChunk {
-    /// Sent without its stages, so one that has any is not sent at all
-    /// ([`submit_chunk`]).
+    /// One that [travels](Terrain::travels), or the job is not sent
+    /// ([`submit_chunk`]). On the page it holds what its bytes name by number.
     def: Terrain,
     pos: ChunkPos,
     /// The generator of `def`. The jobs of one request share it; a decoded
@@ -525,9 +525,9 @@ fn submit_chunk(
             generated(true, Ok(edit.decode(&registry)))
         });
     } else {
-        // The code of the game's stages is a value or a module of this copy of
-        // the program: on the web such a job stays on the page's thread.
-        let travels = def.stages().is_empty();
+        // The stages of a linked game are values of this copy of the program: on
+        // the web such a job stays on the page's thread.
+        let travels = def.travels();
         let job = GenerateChunk {
             def,
             pos,
@@ -2922,6 +2922,7 @@ mod tests {
             declared,
             (Box::new(Idle) as Box<dyn crate::Stages>).into(),
             4,
+            &Jobs::inline(),
         )
     }
 

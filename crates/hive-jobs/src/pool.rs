@@ -81,7 +81,10 @@ impl Jobs {
     /// worker, in a function of its own, before the program is there. It calls
     /// `answerImports({ name(...) { ... } })` with functions by the name that a
     /// `#[wasm_bindgen] extern "C"` block gives them (`js_name`, if it has
-    /// one), and the worker answers those imports with them.
+    /// one), and the worker answers those imports with them. Only the name is
+    /// compared: a function also answers any other import of its name, whatever
+    /// its module, namespace or class, those of `js-sys` and `web-sys` among
+    /// them (`new`, `call`), so its name must be one that nothing else has.
     /// `program()` gives them the copy's exports, its `memory` among them,
     /// whose `buffer` is another object each time the memory grows. An import
     /// may call those exports, so the program must hold no borrow they need.
@@ -90,6 +93,10 @@ impl Jobs {
     /// worker has none of the code `wasm-bindgen` writes for other types.
     /// Bytes are an address and a length. A `u32` arrives signed: `>>> 0` makes
     /// it whole again. What a function throws ends the job as a panic does.
+    ///
+    /// A script with a syntax error, or that throws as it runs, loses every
+    /// worker, as one that cannot start is lost: the portable jobs then run on
+    /// the page's thread, and nothing else says so.
     ///
     /// The script is not on the page, where a portable job may run too (ADR
     /// 0043). A job made by [`PortableJob::decode`](crate::PortableJob::decode)

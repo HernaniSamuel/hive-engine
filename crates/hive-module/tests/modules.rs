@@ -39,6 +39,7 @@ fn the_cases_pass_in_node() {
         name: "wasm_cases",
         export: "run",
         release: false,
+        default_features: true,
         prelude: None,
         files: &[],
     };

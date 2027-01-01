@@ -42,6 +42,7 @@ use super::sky::{CloudDrift, SkySettings};
 use super::textures;
 use super::tuning::Tuning;
 use super::values::Values;
+use crate::stages;
 use crate::{Frame, GameFault, Program, Runner, SetupError, TickRate};
 use hive_jobs::Jobs;
 
@@ -564,7 +565,7 @@ fn start<P: Program>(
 ) -> Result<(Runner<P>, TextureArray), ScreenshotError> {
     let jobs = match spec.jobs_per_tick {
         Some(_) => Jobs::inline(),
-        None => Jobs::new(),
+        None => stages::game_jobs(),
     };
     let runner = Runner::with_jobs(game, spec.tick_rate, jobs)
         .map_err(|error| ScreenshotError::from(Into::<GameFault>::into(error)))?;

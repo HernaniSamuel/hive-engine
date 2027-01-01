@@ -1,9 +1,21 @@
 //! What `hive-module` does on every platform, as small modules written in the
 //! text format: what crosses the boundary both ways, and that whatever a module
 //! does wrong is an error, never a panic. `tests/modules.rs` runs them on
-//! wasmtime and `examples/wasm_cases.rs` in Node.
+//! wasmtime and `examples/wasm_cases.rs` in Node, on the page's thread; the
+//! example `worker_cases` of `hive` runs them in a Web Worker, where
+//! [`IN_WORKER`] has them make their modules as a job does there.
+
+use std::cell::Cell;
 
 use hive_module::{Imports, Instance, Module, ModuleError};
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod web;
+
+thread_local! {
+    /// Whether the cases run in a Web Worker.
+    pub(crate) static IN_WORKER: Cell<bool> = const { Cell::new(false) };
+}
 
 /// Calls `$then` with the name of every case of this file, so that neither
 /// platform can leave one out.
@@ -30,7 +42,7 @@ macro_rules! for_each_case {
 }
 
 /// [`for_each_case`] for the cases that hold on the web alone, which are in
-/// `examples/wasm_cases.rs`; here so that the native test knows their number.
+/// `web.rs`; here so that the native test knows their number.
 macro_rules! for_each_web_case {
     ($then:ident) => {
         $then! {
@@ -95,9 +107,18 @@ pub(crate) fn module(body: &str) -> Module {
     ))
 }
 
+/// The module of these bytes, where the cases run.
+fn module_of(wasm: &[u8]) -> Result<Module, ModuleError> {
+    if IN_WORKER.get() {
+        Module::for_worker(wasm.into())
+    } else {
+        Module::compile(wasm)
+    }
+}
+
 pub(crate) fn compile(text: &str) -> Module {
     let bytes = wat::parse_str(text).expect("the test's text is WebAssembly");
-    match Module::compile(&bytes) {
+    match module_of(&bytes) {
         Ok(module) => module,
         Err(error) => panic!("the test's module compiles: {error}"),
     }
@@ -383,10 +404,10 @@ pub(crate) fn bytes_that_are_not_webassembly_are_refused() {
         b"\0asm\x01\0",
         b"\0asm\x01\0\0\0\xFF\xFF\xFF",
     ] {
-        assert!(
-            matches!(Module::compile(bytes), Err(ModuleError::Invalid(_))),
-            "{bytes:?}"
-        );
+        // In a worker it is found as an instance is made.
+        let started = module_of(bytes)
+            .and_then(|module| Instance::new(&module, NAMES, Echo::default()).map(drop));
+        assert!(matches!(started, Err(ModuleError::Invalid(_))), "{bytes:?}");
     }
 }
 

@@ -1,11 +1,12 @@
-//! [`Module`] and [`Instance`] over the browser's `WebAssembly` (ADR 0034),
-//! through `js-sys`: no `unsafe` and no JavaScript file.
+//! [`Module`] and [`Instance`] over the browser's `WebAssembly` (ADR 0034): on
+//! the page through `js-sys`, with no `unsafe` and no JavaScript file, and in a
+//! Web Worker, which has no browser to call, through `worker.rs` (ADR 0056).
 //!
-//! An instance's [`Imports`] live in an `Rc<RefCell<_>>` shared with one
-//! closure per import, dropped with the instance. No borrow of it is held while
-//! the module runs. An import at fault records why and throws, and since a
-//! module can catch that exception, what was recorded, not what the module
-//! does next, is the result of the call.
+//! An instance's [`Imports`] live in an `Rc<RefCell<_>>` ([`Held`]) shared with
+//! what answers the module, on the page one closure per import, dropped with the
+//! instance. No borrow of it is held while the module runs. An import at fault
+//! records why and throws, and since a module can catch that exception, what was
+//! recorded, not what the module does next, is the result of the call.
 //!
 //! A module that recurses through an import can exhaust the JavaScript stack
 //! inside the engine's own frames. The exception goes through them without
@@ -14,7 +15,7 @@
 //! the [`Imports`] but leaves the module without them. Its operation may have
 //! stopped half way.
 
-use std::cell::{RefCell, RefMut};
+use std::cell::{OnceCell, RefCell, RefMut};
 use std::collections::BTreeMap;
 use std::ops::DerefMut;
 use std::rc::Rc;
@@ -24,6 +25,7 @@ use js_sys::{Function, Object, Reflect, Uint8Array, WebAssembly};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 
+use crate::worker::WorkerInstance;
 use crate::{BUFFER, Imports, MEMORY, ModuleError, NAMESPACE, operate, range};
 
 /// An import as JavaScript sees it: `(request, request_len, reply,
@@ -31,16 +33,22 @@ use crate::{BUFFER, Imports, MEMORY, ModuleError, NAMESPACE, operate, range};
 type Import = Closure<dyn FnMut(u32, u32, u32, u32) -> Result<u32, JsValue>>;
 
 /// What is said of a call stack exhausted inside an import.
-const OVERFLOW: &str = "the call stack overflowed in an import";
+pub(crate) const OVERFLOW: &str = "the call stack overflowed in an import";
 
 /// A compiled module, which any number of [`Instance`]s can run.
 ///
-/// It is a number of the table [`MODULES`], so that a job, which must be able
-/// to go to another thread, can hold one. The module itself belongs to the
-/// thread that compiled it, as every JavaScript value does, and a program has
-/// no other on the web. The last clone to go takes it out of the table.
+/// On the page it is a number of the table [`MODULES`], so that a job, which must
+/// be able to go to another thread, can hold one. The compiled module itself
+/// belongs to the thread that compiled it, as every JavaScript value does, and a
+/// program has no other on the web. The last clone to go takes it out of the
+/// table. In a Web Worker ([`for_worker`](Self::for_worker)) it is the bytes
+/// alone.
 #[derive(Clone, Debug)]
-pub struct Module(Arc<Entry>);
+pub struct Module {
+    wasm: Arc<[u8]>,
+    /// `None` in a worker.
+    compiled: Option<Arc<Entry>>,
+}
 
 /// What takes a module out of [`MODULES`] when it is dropped.
 #[derive(Debug)]
@@ -60,24 +68,15 @@ impl Drop for Entry {
 }
 
 impl Module {
-    /// Puts `module` in the table.
-    fn keep(module: WebAssembly::Module) -> Self {
-        MODULES.with_borrow_mut(|(modules, next)| {
-            let number = *next;
-            *next += 1;
-            modules.insert(number, module);
-            Self(Arc::new(Entry(number)))
-        })
+    /// The compiled module, another handle of the same value; `None` if this is
+    /// of a worker.
+    fn compiled(&self) -> Option<WebAssembly::Module> {
+        let entry = self.compiled.as_ref()?;
+        let module = MODULES.with_borrow(|(modules, _)| modules.get(&entry.0).cloned());
+        Some(module.expect("the program has one thread, and a module is in its table while held"))
     }
 
-    /// The module itself: another handle of the same value.
-    fn compiled(&self) -> WebAssembly::Module {
-        MODULES
-            .with_borrow(|(modules, _)| modules.get(&self.0.0).cloned())
-            .expect("the program has one thread, and a module is in its table while held")
-    }
-
-    /// Compiles the bytes of a module, on the calling thread. Chrome refuses
+    /// Compiles the bytes of a module, on the page's thread. Chrome refuses
     /// one above 8 MiB there (ADR 0037).
     ///
     /// Only the binary format is accepted.
@@ -86,17 +85,50 @@ impl Module {
     ///
     /// [`ModuleError::Invalid`] if the browser does not accept the bytes.
     pub fn compile(wasm: &[u8]) -> Result<Self, ModuleError> {
-        WebAssembly::Module::new(&Uint8Array::from(wasm).into())
-            .map(Self::keep)
-            .map_err(|error| ModuleError::Invalid(message(&error)))
+        let module = WebAssembly::Module::new(&Uint8Array::from(wasm).into())
+            .map_err(|error| ModuleError::Invalid(message(&error)))?;
+        let entry = MODULES.with_borrow_mut(|(modules, next)| {
+            let number = *next;
+            *next += 1;
+            modules.insert(number, module);
+            Entry(number)
+        });
+        Ok(Self {
+            wasm: wasm.into(),
+            compiled: Some(Arc::new(entry)),
+        })
+    }
+
+    /// The module of the bytes `wasm` for a job that was sent to a Web Worker:
+    /// only there, in a worker that runs [`WORKER_SCRIPT`](crate::WORKER_SCRIPT),
+    /// do its instances work. On native it is [`compile`](Self::compile).
+    ///
+    /// # Errors
+    ///
+    /// None on the web: bytes that are no module are [`ModuleError::Invalid`]
+    /// when an instance is made, which compiles them.
+    pub fn for_worker(wasm: Arc<[u8]>) -> Result<Self, ModuleError> {
+        Ok(Self {
+            wasm,
+            compiled: None,
+        })
+    }
+
+    /// The bytes it was made from, to send to a worker.
+    pub fn wasm(&self) -> &Arc<[u8]> {
+        &self.wasm
     }
 }
 
 /// What the imports of an instance reach.
-struct State<I> {
+///
+/// Whoever answers the module runs an import in two halves, [`ask`](Self::ask)
+/// and [`answer`](Self::answer), and copies the request and the reply between
+/// the two memories, which only JavaScript can.
+pub(crate) struct State<I> {
+    /// Those the instance was made with.
+    names: &'static [&'static str],
     imports: I,
-    /// `None` while the module is instantiated, when it cannot be asked for.
-    memory: Option<WebAssembly::Memory>,
     /// Why the first import at fault in the call under way failed.
     fault: Option<ModuleError>,
     /// The request and the reply of the import under way, kept so that a call
@@ -105,72 +137,126 @@ struct State<I> {
     reply: Vec<u8>,
 }
 
-/// One call of an import, as the module made it: each range is an address and a
-/// length.
-struct ImportCall {
-    index: usize,
-    name: &'static str,
-    request: (u32, u32),
-    reply: (u32, u32),
-}
-
 impl<I: Imports> State<I> {
-    /// Answers `call`, or throws: its own fault, or an earlier one of the same
-    /// call of the module, without running the operation.
-    fn import(&mut self, call: &ImportCall) -> Result<u32, JsValue> {
-        if self.fault.is_none() {
-            match self.answer(call) {
-                Ok(len) => return Ok(len),
-                Err(error) => self.fault = Some(error),
+    /// Checks the ranges, each an address and a length, of a call of the import
+    /// `index`, and gives where its request is to be copied. `size` is that of
+    /// the module's memory, `None` while the module is instantiated, when it
+    /// cannot be asked for.
+    ///
+    /// `None` if the module is at fault, now or earlier in the same call of it:
+    /// the import is then to throw, and its operation does not run.
+    pub(crate) fn ask(
+        &mut self,
+        index: usize,
+        size: Option<usize>,
+        request: (u32, u32),
+        reply: (u32, u32),
+    ) -> Option<&mut [u8]> {
+        if self.fault.is_some() {
+            return None;
+        }
+        let checked = size
+            .ok_or_else(|| {
+                ModuleError::Link(format!(
+                    "the import `{}` was called before the module finished starting",
+                    self.names[index]
+                ))
+            })
+            .and_then(|size| {
+                let request = range(size, request.0, request.1)?;
+                range(size, reply.0, reply.1)?;
+                Ok(request.len())
+            });
+        match checked {
+            Ok(len) => {
+                self.request.resize(len, 0);
+                Some(&mut self.request)
+            }
+            Err(error) => {
+                self.fault = Some(error);
+                None
             }
         }
-        let why = self.fault.as_ref().map(ToString::to_string);
-        Err(js_sys::Error::new(&why.unwrap_or_default()).into())
     }
 
-    /// Checks the module's ranges, runs the operation and writes its reply,
-    /// returning the reply's length.
-    fn answer(&mut self, call: &ImportCall) -> Result<u32, ModuleError> {
-        let Some(memory) = &self.memory else {
-            return Err(ModuleError::Link(format!(
-                "the import `{}` was called before the module finished starting",
-                call.name
-            )));
-        };
-        // A new view at each call: the buffer is detached when the memory grows.
-        let view = Uint8Array::new(&memory.buffer());
-        let size = view.length() as usize;
-        let request = range(size, call.request.0, call.request.1)?;
-        let out = range(size, call.reply.0, call.reply.1)?;
-        self.request.resize(request.len(), 0);
-        // Both ends are inside the view, whose length is a `u32`.
-        view.subarray(request.start as u32, request.end as u32)
-            .copy_to(&mut self.request);
-        operate(
+    /// Runs the operation of that import on the request, now there, and gives its
+    /// reply, which fits in the `capacity` bytes of room. `None` as
+    /// [`ask`](Self::ask).
+    pub(crate) fn answer(&mut self, index: usize, capacity: u32) -> Option<&[u8]> {
+        let run = operate(
             &mut self.imports,
-            call.index,
-            call.name,
+            index,
+            self.names[index],
             &self.request,
-            out.len(),
+            capacity as usize,
             &mut self.reply,
-        )?;
-        let len = self.reply.len();
-        view.subarray(out.start as u32, (out.start + len) as u32)
-            .copy_from(&self.reply);
-        // At most the capacity, a `u32`.
-        Ok(len as u32)
+        );
+        match run {
+            Ok(()) => Some(&self.reply),
+            Err(error) => {
+                self.fault = Some(error);
+                None
+            }
+        }
+    }
+}
+
+/// The [`State`] of an instance, of which what answers the module has handles.
+///
+/// The cell is there but while [`remake`](Self::remake) makes it again.
+pub(crate) struct Held<I>(Option<Rc<RefCell<State<I>>>>);
+
+impl<I: Imports> Held<I> {
+    fn new(names: &'static [&'static str], imports: I) -> Self {
+        Self(Some(Rc::new(RefCell::new(State {
+            names,
+            imports,
+            fault: None,
+            request: Vec::new(),
+            reply: Vec::new(),
+        }))))
+    }
+
+    fn cell(&self) -> &Rc<RefCell<State<I>>> {
+        self.0.as_ref().expect("the instance has its state")
+    }
+
+    /// Another handle.
+    pub(crate) fn handle(&self) -> Rc<RefCell<State<I>>> {
+        Rc::clone(self.cell())
+    }
+
+    /// Whether an exception went through the engine's frames while the state was
+    /// borrowed. Asked while nothing of the instance runs.
+    fn is_cut(&self) -> bool {
+        self.cell().try_borrow_mut().is_err()
+    }
+
+    /// Makes the cell again, without the borrow, once every other handle is gone.
+    pub(crate) fn remake(&mut self) {
+        self.0 = self
+            .0
+            .take()
+            .and_then(Rc::into_inner)
+            .map(|state| Rc::new(RefCell::new(state.into_inner())));
+    }
+
+    /// Why the first import at fault in the last call failed, if any did.
+    pub(crate) fn take_fault(&self) -> Option<ModuleError> {
+        self.cell().borrow_mut().fault.take()
     }
 }
 
 /// One running copy of a [`Module`], with its memory.
 pub struct Instance<I: 'static> {
-    /// `None` only while [`recover`](Self::recover) makes it again.
-    state: Option<Rc<RefCell<State<I>>>>,
-    exports: Object,
-    memory: WebAssembly::Memory,
-    buffer: Function,
-    /// What the module's imports call, each with a handle of the state.
-    closures: Vec<Import>,
+    held: Held<I>,
+    side: Side,
+}
+
+/// Where an instance runs.
+enum Side {
+    Page(PageInstance),
+    Worker(WorkerInstance),
 }
 
 impl<I: Imports> Instance<I> {
@@ -183,69 +269,19 @@ impl<I: Imports> Instance<I> {
     /// [`ModuleError::MissingImport`] for an import that is not offered,
     /// [`ModuleError::MissingExport`] without `memory` or `hive_buffer`, and
     /// [`ModuleError::Link`] if instantiating fails, as it does when the
-    /// module's start function calls an import.
+    /// module's start function calls an import. For a module of a worker also
+    /// [`ModuleError::Invalid`].
     pub fn new(
         module: &Module,
         names: &'static [&'static str],
         imports: I,
     ) -> Result<Self, ModuleError> {
-        let module = module.compiled();
-        check_imports(&module, names)?;
-        let state = Rc::new(RefCell::new(State {
-            imports,
-            memory: None,
-            fault: None,
-            request: Vec::new(),
-            reply: Vec::new(),
-        }));
-        let link = |error: JsValue| ModuleError::Link(message(&error));
-        let offered = Object::new();
-        let mut closures = Vec::with_capacity(names.len());
-        for (index, &name) in names.iter().enumerate() {
-            let state = Rc::clone(&state);
-            let closure: Import = Closure::new(move |request, request_len, reply, capacity| {
-                // Borrowed already only if an exception left an operation
-                // without running anything and the module caught it. V8 lets
-                // no module catch a stack overflow, which other engines may.
-                let Ok(mut state) = state.try_borrow_mut() else {
-                    return Err(js_sys::Error::new(OVERFLOW).into());
-                };
-                state.import(&ImportCall {
-                    index,
-                    name,
-                    request: (request, request_len),
-                    reply: (reply, capacity),
-                })
-            });
-            Reflect::set(&offered, &name.into(), closure.as_ref()).map_err(link)?;
-            closures.push(closure);
-        }
-        let namespaces = Object::new();
-        Reflect::set(&namespaces, &NAMESPACE.into(), &offered).map_err(link)?;
-        let instance = WebAssembly::Instance::new(&module, &namespaces);
-        // A start function that called an import faulted, even if it caught
-        // the exception. A borrow not given back is a stack overflow in it.
-        let fault = match state.try_borrow_mut() {
-            Ok(mut state) => state.fault.take(),
-            Err(_) => Some(ModuleError::Link(OVERFLOW.to_owned())),
+        let mut held = Held::new(names, imports);
+        let side = match module.compiled() {
+            Some(compiled) => Side::Page(PageInstance::new(&compiled, names, &held)?),
+            None => Side::Worker(WorkerInstance::new(&module.wasm, names, &mut held)?),
         };
-        if let Some(fault) = fault {
-            return Err(fault);
-        }
-        let exports = instance.map_err(link)?.exports();
-        let memory = Reflect::get(&exports, &MEMORY.into())
-            .ok()
-            .and_then(|value| value.dyn_into::<WebAssembly::Memory>().ok())
-            .ok_or_else(|| ModuleError::MissingExport(MEMORY.to_owned()))?;
-        let buffer = export(&exports, BUFFER, 1)?;
-        state.borrow_mut().memory = Some(memory.clone());
-        Ok(Self {
-            state: Some(state),
-            exports,
-            memory,
-            buffer,
-            closures,
-        })
+        Ok(Self { held, side })
     }
 
     /// Calls the export `export`, `(request_len) -> reply_len`, with `request`
@@ -264,16 +300,10 @@ impl<I: Imports> Instance<I> {
         reply: &mut Vec<u8>,
     ) -> Result<(), ModuleError> {
         reply.clear();
-        let function = self::export(&self.exports, export, 1)?;
-        let len = u32::try_from(request.len()).map_err(|_| ModuleError::OutOfBounds)?;
-        let (view, start, end) = self.buffer_view(len, len)?;
-        view.subarray(start, end).copy_from(request);
-        let reply_len = self.invoke(export, &function, Some(len))?;
-        // Asked again: the buffer may have moved while the module ran.
-        let (view, start, end) = self.buffer_view(0, reply_len)?;
-        reply.resize(reply_len as usize, 0);
-        view.subarray(start, end).copy_to(reply);
-        Ok(())
+        match &mut self.side {
+            Side::Page(page) => page.call(&mut self.held, export, request, reply),
+            Side::Worker(worker) => worker.call(&mut self.held, export, request, reply),
+        }
     }
 
     /// Calls the export `export`, `() -> u32`, such as the one that says which
@@ -283,41 +313,141 @@ impl<I: Imports> Instance<I> {
     ///
     /// As [`call`](Self::call).
     pub fn number(&mut self, export: &str) -> Result<u32, ModuleError> {
-        let function = self::export(&self.exports, export, 0)?;
-        self.invoke(export, &function, None)
+        match &mut self.side {
+            Side::Page(page) => page.number(&mut self.held, export),
+            Side::Worker(worker) => worker.number(&mut self.held, export),
+        }
     }
 
     /// What answers the imports.
     pub fn imports(&mut self) -> impl DerefMut<Target = I> + '_ {
-        RefMut::map(self.state().borrow_mut(), |state| &mut state.imports)
+        RefMut::map(self.held.cell().borrow_mut(), |state| &mut state.imports)
     }
+}
 
-    /// The state, which only [`recover`](Self::recover) takes out, to put it
-    /// back at once.
-    fn state(&self) -> &RefCell<State<I>> {
-        self.state.as_ref().expect("the instance has its state")
-    }
+/// An instance on the page's thread.
+struct PageInstance {
+    exports: Object,
+    memory: WebAssembly::Memory,
+    buffer: Function,
+    /// What the module's imports call, each with a handle of the state.
+    closures: Vec<Import>,
+}
 
-    /// If an exception went through the engine's frames while the state was
-    /// borrowed, makes its cell again, without the borrow, and says so.
-    fn recover(&mut self) -> bool {
-        if self.state().try_borrow_mut().is_ok() {
-            return false;
+/// Answers one call of the import `index` over `state`, its ranges as
+/// [`State::ask`] takes them, or throws. `memory` is there once the module has
+/// started.
+fn import<I: Imports>(
+    state: &mut State<I>,
+    memory: Option<&WebAssembly::Memory>,
+    index: usize,
+    request: (u32, u32),
+    reply: (u32, u32),
+) -> Result<u32, JsValue> {
+    // A new view at each call: the buffer is detached when the memory grows.
+    let view = memory.map(|memory| Uint8Array::new(&memory.buffer()));
+    let size = view.as_ref().map(|view| view.length() as usize);
+    if let (Some(asked), Some(view)) = (state.ask(index, size, request, reply), &view) {
+        // Both ends are inside the view, whose length is a `u32`.
+        view.subarray(request.0, request.0 + request.1)
+            .copy_to(asked);
+        if let Some(answer) = state.answer(index, reply.1) {
+            // At most the capacity, a `u32`.
+            let len = answer.len() as u32;
+            view.subarray(reply.0, reply.0 + len).copy_from(answer);
+            return Ok(len);
         }
-        // Their handles go with them, so that this one is the last.
-        self.closures.clear();
-        self.state = self
-            .state
-            .take()
-            .and_then(Rc::into_inner)
-            .map(|state| Rc::new(RefCell::new(state.into_inner())));
-        true
+    }
+    let why = state.fault.as_ref().map(ToString::to_string);
+    Err(js_sys::Error::new(&why.unwrap_or_default()).into())
+}
+
+impl PageInstance {
+    /// An instance of `module`, whose imports `names` are answered by `held`.
+    fn new<I: Imports>(
+        module: &WebAssembly::Module,
+        names: &[&str],
+        held: &Held<I>,
+    ) -> Result<Self, ModuleError> {
+        check_imports(module, names)?;
+        let link = |error: JsValue| ModuleError::Link(message(&error));
+        let known: Rc<OnceCell<WebAssembly::Memory>> = Rc::default();
+        let offered = Object::new();
+        let mut closures = Vec::with_capacity(names.len());
+        for (index, &name) in names.iter().enumerate() {
+            let state = held.handle();
+            let memory = Rc::clone(&known);
+            let closure: Import = Closure::new(move |request, request_len, reply, capacity| {
+                // Borrowed already only if an exception left an operation
+                // without running anything and the module caught it. V8 lets
+                // no module catch a stack overflow, which other engines may.
+                let Ok(mut state) = state.try_borrow_mut() else {
+                    return Err(js_sys::Error::new(OVERFLOW).into());
+                };
+                let (request, reply) = ((request, request_len), (reply, capacity));
+                import(&mut state, memory.get(), index, request, reply)
+            });
+            Reflect::set(&offered, &name.into(), closure.as_ref()).map_err(link)?;
+            closures.push(closure);
+        }
+        let namespaces = Object::new();
+        Reflect::set(&namespaces, &NAMESPACE.into(), &offered).map_err(link)?;
+        let instance = WebAssembly::Instance::new(module, &namespaces);
+        // A start function that called an import faulted, even if it caught
+        // the exception. A borrow not given back is a stack overflow in it.
+        if held.is_cut() {
+            return Err(ModuleError::Link(OVERFLOW.to_owned()));
+        }
+        if let Some(fault) = held.take_fault() {
+            return Err(fault);
+        }
+        let exports = instance.map_err(link)?.exports();
+        let memory = Reflect::get(&exports, &MEMORY.into())
+            .ok()
+            .and_then(|value| value.dyn_into::<WebAssembly::Memory>().ok())
+            .ok_or_else(|| ModuleError::MissingExport(MEMORY.to_owned()))?;
+        let buffer = export(&exports, BUFFER, 1)?;
+        // From here on the imports are answered.
+        let _ = known.set(memory.clone());
+        Ok(Self {
+            exports,
+            memory,
+            buffer,
+            closures,
+        })
+    }
+
+    /// [`Instance::call`].
+    fn call<I: Imports>(
+        &mut self,
+        held: &mut Held<I>,
+        export: &str,
+        request: &[u8],
+        reply: &mut Vec<u8>,
+    ) -> Result<(), ModuleError> {
+        let function = self::export(&self.exports, export, 1)?;
+        let len = u32::try_from(request.len()).map_err(|_| ModuleError::OutOfBounds)?;
+        let (view, start, end) = self.buffer_view(held, len, len)?;
+        view.subarray(start, end).copy_from(request);
+        let reply_len = self.invoke(held, export, &function, Some(len))?;
+        // Asked again: the buffer may have moved while the module ran.
+        let (view, start, end) = self.buffer_view(held, 0, reply_len)?;
+        reply.resize(reply_len as usize, 0);
+        view.subarray(start, end).copy_to(reply);
+        Ok(())
+    }
+
+    /// [`Instance::number`].
+    fn number<I: Imports>(&mut self, held: &mut Held<I>, export: &str) -> Result<u32, ModuleError> {
+        let function = self::export(&self.exports, export, 0)?;
+        self.invoke(held, export, &function, None)
     }
 
     /// Runs the export `name`, which is `function`, and gives the number it
     /// returned.
-    fn invoke(
+    fn invoke<I: Imports>(
         &mut self,
+        held: &mut Held<I>,
         name: &str,
         function: &Function,
         argument: Option<u32>,
@@ -326,10 +456,14 @@ impl<I: Imports> Instance<I> {
             Some(argument) => function.call1(&JsValue::UNDEFINED, &argument.into()),
             None => function.call0(&JsValue::UNDEFINED),
         };
-        let overflowed = self.recover();
+        let overflowed = held.is_cut();
+        if overflowed {
+            // Their handles go with them, so that the instance's is the last.
+            self.closures.clear();
+            held.remake();
+        }
         // Before what the module did: it may have caught the exception.
-        let fault = self.state().borrow_mut().fault.take();
-        if let Some(fault) = fault {
+        if let Some(fault) = held.take_fault() {
             return Err(fault);
         }
         if overflowed {
@@ -345,9 +479,14 @@ impl<I: Imports> Instance<I> {
 
     /// The module's memory as it is now, and where `len` bytes of its buffer
     /// are in it, after asking it to hold at least `ask`.
-    fn buffer_view(&mut self, ask: u32, len: u32) -> Result<(Uint8Array, u32, u32), ModuleError> {
+    fn buffer_view<I: Imports>(
+        &mut self,
+        held: &mut Held<I>,
+        ask: u32,
+        len: u32,
+    ) -> Result<(Uint8Array, u32, u32), ModuleError> {
         let buffer = self.buffer.clone();
-        let address = self.invoke(BUFFER, &buffer, Some(ask))?;
+        let address = self.invoke(held, BUFFER, &buffer, Some(ask))?;
         let view = Uint8Array::new(&self.memory.buffer());
         let range = range(view.length() as usize, address, len)?;
         // Both ends are inside the view, whose length is a `u32`.

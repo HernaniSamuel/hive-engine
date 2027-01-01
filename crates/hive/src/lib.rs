@@ -76,8 +76,9 @@
 //!   gives the code as a [`Stages`] by [`Game::stages`]. Each thread that makes
 //!   chunks has a copy of it, which is given one [`StageChunk`] at a time and may
 //!   ask for the [`Ground`] of any column ([`ChunkGround`] for 32×32 of them):
-//!   the copy of a hosted game is another instance of its module. Every block
-//!   it writes is checked. A stage that fails pauses the game with its name
+//!   the copy of a hosted game is another instance of its module. On the web
+//!   those run in the pool's Web Workers, and the stages of a linked game on the
+//!   page's thread. Every block a stage writes is checked. A stage that fails pauses the game with its name
 //!   ([`GameFault::Stage`]), also while a world first loads. The listed stages
 //!   are part of the terrain: its edits are its own. After a reload that
 //!   declares them the same, the new code makes every chunk again but the edited

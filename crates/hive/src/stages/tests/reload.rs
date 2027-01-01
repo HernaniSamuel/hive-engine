@@ -37,7 +37,7 @@ fn floor(value: f32) -> crate::WorldGenDef {
 fn swap(world: &mut WorldState, stages: Vec<StageDef>, code: Code) {
     let (biomes, trees) = biomes();
     world.reload(registry(), 0, &biomes, &trees);
-    world.set_stages(stages, Some(code.into()));
+    world.set_stages(stages, Some(code.into()), &Jobs::inline());
 }
 
 /// What a tick does around a game that asks for nothing.
@@ -440,7 +440,7 @@ fn a_copy_goes_with_the_next_chunk_after_its_source() {
         } else {
             floor(1.0)
         };
-        world.set_stages(stages, code);
+        world.set_stages(stages, code, &jobs);
         // The request holds it until it changes.
         assert_eq!(Arc::strong_count(&held), 3);
         world.stream(&listed, &AREA).expect("valid");
