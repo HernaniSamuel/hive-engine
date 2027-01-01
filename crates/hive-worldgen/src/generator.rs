@@ -88,6 +88,13 @@ impl WorldGenDef {
         Self { land, ..self }
     }
 
+    /// The seed a generator of this definition gives the stage called `name`
+    /// ([`StageContext::stage_seed`](crate::StageContext::stage_seed)), for
+    /// whoever must know it before the first chunk.
+    pub fn stage_seed(&self, name: &str) -> u64 {
+        named_seed(self.seed, name)
+    }
+
     /// Appends the definition to `out` as bytes, to send to another copy of
     /// the program (ADR 0043). The blocks are bare numbers
     /// ([`BlockId::to_bits`]), so the bytes are no format: never store them.
@@ -571,6 +578,11 @@ mod tests {
             panic!("three runs: {seen:?}");
         };
         assert_eq!(first.stage_seed, named_seed(1, "test:a"));
+        let def = WorldGenDef {
+            seed: 1,
+            land: Land::Empty,
+        };
+        assert_eq!(first.stage_seed, def.stage_seed("test:a"));
         assert_eq!(first.stage_seed, moved.stage_seed);
         assert_ne!(first.chunk_seed, moved.chunk_seed);
         assert_ne!(first.stage_seed, other_world.stage_seed);

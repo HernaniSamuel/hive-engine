@@ -1,8 +1,13 @@
 //! The engine's answer to a module's imports (ADR 0033): a request's bytes are
-//! decoded, the operation of [`Host`] runs and its result is encoded.
+//! decoded, the operation of [`Host`] runs and its result is encoded. The same
+//! for [`StageHost`], while a stage of generation runs (ADR 0056).
 
+use crate::stage::CHUNK_BYTES;
 use crate::wire::{Wire, WireError};
-use crate::{BoxMove, Fill, Host, Ray, Setting, SoundPlay, StreamArea, WorldGenDef, WorldPos};
+use crate::{
+    BoxMove, ChunkGround, Fill, Host, Ray, Setting, SoundPlay, StageHost, StreamArea, WorldGenDef,
+    WorldPos,
+};
 
 /// The operations of [`Host`], one per import of a module.
 ///
@@ -75,8 +80,8 @@ impl Op {
             Self::Block => 2,
             // A result whose error is a tag and a setting.
             Self::SetSettings => 3,
-            // An `f32`, or a result whose error is a tag and a block or sound
-            // id.
+            // An `f32`, or a result whose error is a tag and, at most, a block
+            // or sound id.
             Self::Setting | Self::Stream | Self::PlaySound | Self::Fill => 4,
             // A position, four flags and how the box started.
             Self::MoveBox => 17,
@@ -89,7 +94,46 @@ impl Op {
     }
 }
 
-/// The one import that is no [`Op`]: a module's panic hook sends the panic's
+/// The operations of [`StageHost`], one per import of a module beside those of
+/// [`Op`].
+///
+/// The engine answers them only during `hive_stage`, and those of [`Op`] never
+/// there: a stage has no world (ADR 0056).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StageOp {
+    /// [`StageHost::blocks`].
+    Blocks,
+    /// [`StageHost::ground`].
+    Ground,
+    /// [`StageHost::chunk_ground`].
+    ChunkGround,
+}
+
+impl StageOp {
+    /// Every operation, each at the position of its number.
+    pub const ALL: [Self; 3] = [Self::Blocks, Self::Ground, Self::ChunkGround];
+
+    /// The name of the import, in the module `hive`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Blocks => "stage_blocks",
+            Self::Ground => "stage_ground",
+            Self::ChunkGround => "stage_chunk_ground",
+        }
+    }
+
+    /// The most bytes [`dispatch_stage`] replies with, as [`Op::max_reply`].
+    pub const fn max_reply(self) -> usize {
+        match self {
+            Self::Blocks => CHUNK_BYTES,
+            // An option of a ground: its height, biome, water and surface.
+            Self::Ground => 1 + 8 + 3 + 9 + 2,
+            Self::ChunkGround => 1 + ChunkGround::BYTES,
+        }
+    }
+}
+
+/// The one import that is no [`Op`] and no [`StageOp`]: a module's panic hook sends the panic's
 /// message and place through it, as UTF-8 bytes with no count, before the trap
 /// that ends the call (ADR 0033). It has no reply.
 pub const PANIC_IMPORT: &str = "panic";
@@ -124,6 +168,37 @@ pub fn dispatch(
         Op::Setting => host.setting(Setting::decode(request)?).encode(reply),
         Op::SetSettings => host.set_settings(&Vec::decode(request)?).encode(reply),
         Op::Fill => host.fill(&Fill::decode(request)?).encode(reply),
+    }
+    Ok(())
+}
+
+/// [`dispatch`] for the operations of a stage: runs `op` on `host` with the
+/// arguments in `request`, and writes the result into `reply`, in place of what
+/// it held.
+///
+/// # Errors
+///
+/// As [`dispatch`].
+pub fn dispatch_stage(
+    op: StageOp,
+    request: &[u8],
+    host: &dyn StageHost,
+    reply: &mut Vec<u8>,
+) -> Result<(), WireError> {
+    reply.clear();
+    match op {
+        StageOp::Blocks => {
+            <()>::decode(request)?;
+            host.blocks(reply);
+        }
+        StageOp::Ground => {
+            let (x, z) = <(i64, i64)>::decode(request)?;
+            host.ground(x, z).encode(reply);
+        }
+        StageOp::ChunkGround => {
+            let (cx, cz) = <(i64, i64)>::decode(request)?;
+            host.chunk_ground(cx, cz).encode(reply);
+        }
     }
     Ok(())
 }

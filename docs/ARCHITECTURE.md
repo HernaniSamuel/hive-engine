@@ -119,9 +119,9 @@ Each is defined (in code, with docs) by the milestone listed.
    `Game::save` and takes it back in `Game::restore`.
 
    - **`init` declares** content by name: actions, parameters, textures,
-     blocks, sounds, biomes and trees (ADRs 0007, 0012, 0016, 0027, 0049,
-     0052). `Setup` checks what is declared; `hive` builds the engine's own
-     tables from it, which only a reload replaces.
+     blocks, sounds, biomes, trees and stages of generation (ADRs 0007, 0012,
+     0016, 0027, 0049, 0052, 0055). `Setup` checks what is declared; `hive`
+     builds the engine's own tables from it, which only a reload replaces.
    - **`tick` changes** the simulation, and is the only place that does. It
      edits blocks, orders whole regions (`World::fill`, completed later where
      the terrain is not loaded, ADR 0045), asks for terrain around a centre
@@ -130,18 +130,24 @@ Each is defined (in code, with docs) by the milestone listed.
      plays sounds, and asks for the engine's values (`Setting`, ADR 0038),
      which hold for one tick.
    - **`present` describes** the frame to draw, as plain data, from `&self`.
+   - **`Stages` write terrain**: code of the game's that runs in the jobs which
+     make chunks, apart from the tick, in a copy for each thread (ADR 0056). A
+     `StageChunk` is all it reaches: the chunk's blocks and the land's ground.
+     The request lists the stages, among the engine's or over `Land::Empty`, and
+     a save tells terrains apart by their names, versions and values (ADR 0057).
+     Only linked games run them so far: a module that declares one is refused.
 
    A game runs **linked** into the program or **hosted** as a WebAssembly
    module, from the same source (ADR 0035). `World` is a thin type over the
    trait `Host`: `hive` implements it with `WorldState`, and in a module it is
-   the imports, whose bytes `hive_api::wire` defines (ADR 0033). A change to
-   those bytes raises `wire::ABI`, and modules built before it are refused; a
-   new import, or a new `Setting` at the end of the list, does not. A module
-   that fails pauses the game and never the engine. `Runner::reload` swaps a
-   module between two ticks and keeps the world, ids following names (ADR 0036). On
-   desktop the launcher builds the module and sends it to the window
-   (`run_module`); a page fetches it and follows its build file (`run_served`,
-   ADR 0037).
+   the imports, whose bytes `hive_api::wire` defines (ADR 0033); so is
+   `StageChunk` over `StageHost`. A change to those bytes raises `wire::ABI`,
+   and modules built before it are refused; a new import, or a new `Setting` at
+   the end of the list, does not. A module or a stage that fails pauses the game
+   and never the engine. `Runner::reload` swaps a module between two ticks and
+   keeps the world, ids following names (ADR 0036). On desktop the launcher
+   builds the module and sends it to the window (`run_module`); a page fetches it
+   and follows its build file (`run_served`, ADR 0037).
 
 ### Swappable implementations
 
@@ -290,6 +296,7 @@ Each file opens with `//!` docs: read those first, then its code.
 | To find | Start at |
 |---|---|
 | what a game implements, declares and asks for | `crates/hive-api/src/game.rs`, `setup.rs`, `world.rs` |
+| stages of generation that a game writes | `crates/hive-api/src/stage.rs`, `crates/hive/src/stages.rs` |
 | the bytes between the engine and a module | `crates/hive-api/src/wire.rs`, `dispatch.rs`, `guest.rs` |
 | the loop without a window | `crates/hive/src/runner.rs`, `simulation.rs` |
 | the engine's side of `World` | `crates/hive/src/world.rs`, `convert.rs` |

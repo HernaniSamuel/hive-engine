@@ -298,7 +298,7 @@ Dependencies: none external. `hive-worldgen` and `sandbox-game` gain `hive-noise
     `#[inline]` on the field's functions did not change the sea's 3 %, and was left out.
 
 ## 3. feat(api): let a linked game write stages of generation
-- Status: todo
+- Status: done
 - Changes: `hive-api` (`stage.rs`, `setup.rs`, `terrain.rs`, `game.rs`, the wire, `dispatch.rs`,
   `guest.rs`, `module!`, ABI 5); `hive-world` (`from_ids`, `write_ids`); `hive` (`stages.rs`,
   `convert.rs`, `streaming.rs`, `simulation.rs`, the record, the fault); ARCHITECTURE.md, contract
@@ -309,6 +309,56 @@ Dependencies: none external. `hive-worldgen` and `sandbox-game` gain `hive-noise
   chunks; edits come back when a stage, its version or a value changes and changes back; the record
   without stages is that of `Base`; an unknown id pauses the game, `finish_loading` returns and no
   owed order is lost.
+- Decisions:
+  - Only what a linked game needs is here. A linked game has no reload, so the floor, *current*, the
+    swap of sources and the errors of older ones wait for step 4. `StageSource` has the linked form
+    alone and no number: it is known by the address of its `Arc`. Steps 4 and 6 need the number.
+  - `StageId` is a `u8` (32 stages) and `BiomeId` a `u16` (256 biomes, and 65 535 is none on the wire).
+  - `StageChunk::get` takes `&mut self`, since the first one may fetch the blocks. A `set` of the block
+    that is already there, and a `fill` with what the chunk is made of, change nothing, so the reply
+    stays "untouched" and the engine does no work for it.
+  - `ChunkGround` is made by `ChunkGround::new` from a closure, public so that a game can test a stage
+    over ground of its own. It holds the 12 bytes a column has on the wire; heights beyond an `i32`
+    are brought to the nearest, which no ground of the engine's reaches.
+  - `StageHost::blocks` replaces what the buffer held. `StageReply` is public, as the reply the host
+    gets, and prints no blocks. A linked stage gives it too, so what it wrote is checked as a
+    module's will be.
+  - `SetupError` has `TooManyStages`, `TooManyValues` and `InvalidValue`, the last two with the name of
+    the stage, and `NoStages`. `Game::stages` is asked only of a game that declared a stage: in
+    `Run::stage_code`, which a hosted game answers with none, or, in a module, in `hive_init`, which
+    keeps the code for `hive_stages` and `hive_stage`.
+  - `World::stream` checks the land, then the stages, then the radius; the first that is wrong is the
+    error.
+  - `WorldGenDef::stage_seed` is new in `hive-worldgen`, not listed above: `StageStart::seed` must be
+    known before the first chunk, and `hive` may not use `hive-noise` (gate `headless`).
+  - `ChunkBlocks::from_ids` takes how many blocks are known and gives the first id that is not one, in
+    one pass over the bytes. The source keeps the length of the registry it was made with.
+  - A copy is started for each generator, not for each `StageWorld` that differs: two definitions with
+    another land have the same one, and a copy may keep what it asked of the ground. It is out of the
+    thread's list while it runs, so one that fails or panics is gone without more code.
+  - `Terrain` holds the listed stages in an `Arc`, since each job has a terrain, and its `encode` sends
+    the land alone: jobs with stages do not travel, and the map's bands read only the ground. A
+    terrain that lists no stage has no source, so it is equal to that of a game that declares none.
+  - The map of the biomes is worked out again when the land changes, not when a stage does.
+  - `GenerateChunk` gives a `Result` with an encoding, though no job that travels can fail yet: the
+    type is that of step 6. A chunk that failed counts neither in `chunks_generated` nor in the time
+    of the jobs.
+  - After the first error nothing is submitted, results in flight are still taken, and the failed chunk
+    is not loaded, so it is still wanted. What it was owed is in the running game only: a paused game
+    saves nothing, as with any fault.
+  - A tick before which an error is found does not run and is not counted, so `Runner::frame` counts by
+    `Runner::tick`.
+  - The engine offers the three `StageOp` imports already, since every module built with `module!`
+    asks for them, and refuses them with "a chunk can only be reached while a stage runs". A module
+    that declares a stage is refused with `GameFault::Stage`, which says why with the stage's name.
+  - `client/app.rs`, not listed above, logs the fault of a linked game once: the panel has a line for
+    a hosted one alone, and the window would stop with nothing to say why.
+  - `WorldGenDef` is no longer `Copy`, so the callers that build one, in `hive` and in the sandbox, got
+    `stages: Vec::new()` and two test helpers of the sandbox borrow.
+  - The tests use a `Stages` that runs a closure and logs what it is started for (`stages/tests.rs`).
+    The world of 8 threads is made by 8 threads that share a generator, where a test can count the
+    copies, and once more by the pool. The tests of the record are in `streaming.rs`, beside those of
+    the land, with the one of `Land::Empty` that step 2 left.
 
 ## 4. feat(hive): run the stages of hosted games
 - Status: todo

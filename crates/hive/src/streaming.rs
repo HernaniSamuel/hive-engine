@@ -15,6 +15,10 @@
 //! requested, goes straight into the `Save`. No chunk loaded with a terrain is
 //! owed an order in it.
 //!
+//! A stage of the game's may fail on a chunk (ADR 0056): nothing of it is
+//! stored, what it is owed stays owed, and nothing more is submitted, while the
+//! simulation pauses the game for it ([`Streaming::stage_error`]).
+//!
 //! Nothing here reads a clock. *What* a chunk holds depends only on the
 //! request and on the edits; *when* it arrives depends on the machine, since it
 //! arrives when its job is done.
@@ -25,16 +29,17 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hive_api::{MAX_STREAM_RADIUS, StreamArea, StreamError};
+use hive_api::{MAX_STREAM_RADIUS, Place, StreamArea, StreamError};
 use hive_jobs::{Finished, JobGroup, Jobs, PortableJob};
 use hive_persistence::{Save, Setting, TerrainId, TerrainRecord};
 use hive_world::{BlockId, BlockRegistry, Chunk, ChunkBlocks, ChunkPos, Fill};
 use hive_worldgen::{
     BiomeLayout, Crown, CrownShape, GENERATOR_VERSION, Generator, HighGround, Land, Sea,
-    TerrainDef, Tree, Trees, WorldGenDef,
+    StageError, TerrainDef, Tree, Trees,
 };
 
 use crate::convert;
+use crate::stages::{ListedStage, Terrain};
 
 // The cases whose chunks are pinned (ADR 0019): a generation job sent as bytes
 // must give them too.
@@ -181,7 +186,7 @@ pub(crate) struct ChunkStatus {
 /// The request in force and where the walk over its chunks is.
 struct Request {
     /// Clamped, so that a repeated request compares equal.
-    def: WorldGenDef,
+    def: Terrain,
     /// The number of `def`: it grows when it changes.
     revision: u64,
     /// The terrain of `def`, under which its edits are saved.
@@ -297,7 +302,7 @@ struct Loaded {
 /// The orders a chunk that is not loaded is owed in one terrain, and what
 /// its job needs, kept here since the request may change.
 struct Owed {
-    def: WorldGenDef,
+    def: Terrain,
     revision: u64,
     generator: Arc<Generator>,
     /// Oldest first. An order is shared by all the chunks it is owed to.
@@ -309,7 +314,7 @@ struct Owed {
 #[cfg_attr(not(feature = "client"), allow(dead_code))]
 pub(crate) struct TerrainInView<'a> {
     /// The definition of the request, clamped.
-    pub(crate) def: &'a WorldGenDef,
+    pub(crate) def: &'a Terrain,
     /// Its generator.
     pub(crate) generator: &'a Arc<Generator>,
     /// The chunk the request is centred on.
@@ -321,7 +326,9 @@ pub(crate) struct TerrainInView<'a> {
 /// The job that generates one chunk, portable (ADR 0043). A saved edit is
 /// decoded by a closure instead, since that needs the names of the blocks.
 struct GenerateChunk {
-    def: WorldGenDef,
+    /// Sent without its stages, so one that has any is not sent at all
+    /// ([`submit_chunk`]).
+    def: Terrain,
     pos: ChunkPos,
     /// The generator of `def`. The jobs of one request share it; a decoded
     /// job shares the one of the job decoded before it, if that had the same
@@ -331,7 +338,7 @@ struct GenerateChunk {
 
 thread_local! {
     /// The definition of the job decoded last, and its generator.
-    static LAST_DECODED: RefCell<Option<(WorldGenDef, Arc<Generator>)>> =
+    static LAST_DECODED: RefCell<Option<(Terrain, Arc<Generator>)>> =
         const { RefCell::new(None) };
 }
 
@@ -347,26 +354,29 @@ thread_local! {
 /// ([`Generator::new`]), so the chunks of a column would compute its noise
 /// again each. A worker holds one such generator, so two definitions whose
 /// jobs alternate (an edit owed to an old terrain) only lose the reuse.
-pub(crate) fn decoded_generator(def: &WorldGenDef) -> Arc<Generator> {
+pub(crate) fn decoded_generator(def: &Terrain) -> Arc<Generator> {
     LAST_DECODED.with_borrow_mut(|last| match last {
         Some((last_def, generator)) if last_def == def => Arc::clone(generator),
         _ => {
-            let generator = Arc::new(Generator::new(def));
+            let generator = Arc::new(def.generator());
             *last = Some((def.clone(), Arc::clone(&generator)));
             generator
         }
     })
 }
 
-impl PortableJob for GenerateChunk {
-    type Output = ChunkBlocks;
+/// The first byte of the output of a [`GenerateChunk`]: the blocks follow, or
+/// why there are none.
+const MADE: u8 = 0;
+const FAILED: u8 = 1;
 
-    fn run(&self) -> ChunkBlocks {
+impl PortableJob for GenerateChunk {
+    type Output = Result<ChunkBlocks, StageError>;
+
+    fn run(&self) -> Self::Output {
         let mut blocks = ChunkBlocks::new();
-        self.generator
-            .generate(self.pos, &mut blocks)
-            .expect("the engine's stages never fail");
-        blocks
+        self.generator.generate(self.pos, &mut blocks)?;
+        Ok(blocks)
     }
 
     fn encode(&self, out: &mut Vec<u8>) {
@@ -377,7 +387,7 @@ impl PortableJob for GenerateChunk {
     }
 
     fn decode(mut bytes: &[u8]) -> Self {
-        let def = WorldGenDef::decode(&mut bytes);
+        let def = Terrain::decode(&mut bytes);
         let [x, y, z] = std::array::from_fn(|_| {
             let (&coordinate, rest) = bytes
                 .split_first_chunk()
@@ -393,23 +403,56 @@ impl PortableJob for GenerateChunk {
         }
     }
 
-    fn encode_output(blocks: &ChunkBlocks, out: &mut Vec<u8>) {
-        blocks.encode(out);
+    fn encode_output(made: &Self::Output, out: &mut Vec<u8>) {
+        match made {
+            Ok(blocks) => {
+                out.push(MADE);
+                blocks.encode(out);
+            }
+            Err(StageError { stage, why }) => {
+                out.push(FAILED);
+                // A name has no zero byte, so the first one ends it.
+                out.extend_from_slice(stage.as_bytes());
+                out.push(0);
+                out.extend_from_slice(why.as_bytes());
+            }
+        }
     }
 
-    fn decode_output(mut bytes: &[u8]) -> ChunkBlocks {
-        ChunkBlocks::decode(&mut bytes)
+    fn decode_output(bytes: &[u8]) -> Self::Output {
+        const WRITTEN: &str = "bytes that `encode_output` wrote";
+        let (&tag, mut rest) = bytes.split_first().expect(WRITTEN);
+        if tag == MADE {
+            return Ok(ChunkBlocks::decode(&mut rest));
+        }
+        let text = std::str::from_utf8(rest).expect(WRITTEN);
+        let (stage, why) = text.split_once('\0').expect(WRITTEN);
+        Err(StageError {
+            stage: stage.to_owned(),
+            why: why.to_owned(),
+        })
     }
 }
 
-/// What a job makes: the blocks of one chunk.
+/// The blocks of one chunk, as a job made them.
+struct Made {
+    pos: ChunkPos,
+    revision: u64,
+    terrain: TerrainId,
+    /// As [`Generated::edited`].
+    edited: bool,
+    blocks: ChunkBlocks,
+}
+
+/// What a job gives: the blocks of one chunk, or why there are none.
 struct Generated {
     pos: ChunkPos,
     revision: u64,
     terrain: TerrainId,
     /// Whether `blocks` is a saved edit, decoded, rather than the generator's.
     edited: bool,
-    blocks: ChunkBlocks,
+    /// Or why a stage of the game's could not make them.
+    blocks: Result<ChunkBlocks, StageError>,
 }
 
 /// Submits the job that makes the chunk at `pos` of `terrain`: decoding its
@@ -422,7 +465,7 @@ fn submit_chunk(
     pos: ChunkPos,
     terrain: TerrainId,
     revision: u64,
-    def: WorldGenDef,
+    def: Terrain,
     generator: &Arc<Generator>,
 ) {
     // What the job's blocks become, whichever job makes them.
@@ -436,14 +479,21 @@ fn submit_chunk(
     // Not stale by the time it arrives: see `Streaming::store`.
     if let Some(edit) = save.chunk(terrain, pos) {
         let registry = Arc::clone(registry);
-        group.submit(move || generated(true, edit.decode(&registry)));
+        group.submit(move || generated(true, Ok(edit.decode(&registry))));
     } else {
+        // The code of a linked game's stages is a value of this copy of the
+        // program: on the web such a job stays on the page's thread.
+        let travels = def.stages().is_empty();
         let job = GenerateChunk {
             def,
             pos,
             generator: Arc::clone(generator),
         };
-        group.submit_portable(job, move |blocks| generated(false, blocks));
+        if travels {
+            group.submit_portable(job, move |blocks| generated(false, blocks));
+        } else {
+            group.submit(move || generated(false, job.run()));
+        }
     }
 }
 
@@ -452,13 +502,14 @@ fn submit_chunk(
 /// format: `terrain.*` for the hills, and `biomes.*` with a `biome.<name>.*`
 /// group each for a world of biomes, and, only where there are trees,
 /// `biomes.trees` with a `tree.<name>.*` group each, and, only where there is a
-/// sea, the `biomes.sea.*` group. A biome's and a tree's name has no `.`, so no
-/// two settings can be one.
+/// sea, the `biomes.sea.*` group. [`Land::Empty`] has none. A `stage.<name>.*`
+/// group follows for each stage of the game's (ADR 0057). The name of a biome, a
+/// tree, a stage or a value has no `.`, so no two settings can be one.
 ///
-/// Each group is at most 88 settings for a tree and 14 for a biome, so 256 of
-/// each, the three of the layout and the nine of the sea are 26 124, below the
-/// 65 535 that a record holds.
-pub(crate) fn terrain_record(def: &WorldGenDef, registry: &BlockRegistry) -> TerrainRecord {
+/// Each group is at most 88 settings for a tree, 14 for a biome and 19 for a
+/// stage, so 256 of each of the first two, 32 stages, the three of the layout
+/// and the nine of the sea are 26 732, below the 65 535 that a record holds.
+pub(crate) fn terrain_record(def: &Terrain, registry: &BlockRegistry) -> TerrainRecord {
     // The save compares bits, and the game's `-0.0` is the same terrain as its
     // `0.0`: adding `0.0` turns the first into the second.
     let number = |value: f32| Setting::F32(value + 0.0);
@@ -502,7 +553,7 @@ pub(crate) fn terrain_record(def: &WorldGenDef, registry: &BlockRegistry) -> Ter
         );
     };
     let mut settings = Vec::new();
-    match &def.land {
+    match &def.world.land {
         Land::Hills(terrain) => land("terrain.", terrain, &mut settings),
         Land::Biomes {
             layout,
@@ -545,10 +596,33 @@ pub(crate) fn terrain_record(def: &WorldGenDef, registry: &BlockRegistry) -> Ter
         // No settings at all, which no other land has.
         Land::Empty => {}
     }
+    stage_settings(def.stages(), &mut settings);
     TerrainRecord {
         generator: GENERATOR_VERSION,
-        seed: def.seed,
+        seed: def.world.seed,
         settings,
+    }
+}
+
+/// The settings of each of `stages` in a [`terrain_record`], under
+/// `stage.<name>.`. The id is left out: it depends on the order of declaration.
+fn stage_settings(stages: &[ListedStage], settings: &mut Vec<(String, Setting)>) {
+    // At most 32.
+    for (order, stage) in (0..).zip(stages) {
+        let mut push = |setting: &str, value| {
+            settings.push((format!("stage.{}.{setting}", stage.name), value));
+        };
+        push("version", Setting::U32(stage.version));
+        push("order", Setting::U32(order));
+        let place = match stage.place {
+            Place::BeforeTrees => 0,
+            Place::AfterTrees => 1,
+        };
+        push("place", Setting::U32(place));
+        for (name, value) in &stage.values {
+            // A clamped terrain has no `-0.0`.
+            push(&format!("value.{name}"), Setting::F32(*value));
+        }
     }
 }
 
@@ -714,6 +788,9 @@ pub(crate) struct Streaming {
     streamed: ChangeLog,
     /// The chunks the game wrote to, one entry a chunk for a batch.
     written: ChangeLog,
+    /// The first error of a stage of the game's. While there is one, nothing is
+    /// submitted.
+    stage_error: Option<StageError>,
     /// The chunks generated or decoded since the world was made, stored or
     /// not.
     chunks: u64,
@@ -738,6 +815,7 @@ impl Streaming {
             collected: None,
             streamed: ChangeLog::new(STREAMED_LOG_LENGTH),
             written: ChangeLog::new(WRITTEN_LOG_LENGTH),
+            stage_error: None,
             chunks: 0,
             job_time: Duration::ZERO,
         }
@@ -748,6 +826,13 @@ impl Streaming {
     /// the results of the jobs in flight still fit.
     pub(crate) fn set_registry(&mut self, registry: Arc<BlockRegistry>) {
         self.registry = registry;
+    }
+
+    /// Why a stage of the game's could not make a chunk: the first error of any,
+    /// after which no job is submitted, so that the game is paused before the
+    /// next. That chunk is still wanted, or owed its orders.
+    pub(crate) fn stage_error(&self) -> Option<&StageError> {
+        self.stage_error.as_ref()
     }
 
     /// Makes `def` over `area` the request. It only records it: the work is
@@ -763,10 +848,10 @@ impl Streaming {
         &mut self,
         world: &mut hive_world::World,
         save: &mut Save,
-        def: &WorldGenDef,
+        def: Terrain,
         area: &StreamArea,
     ) -> Result<(), StreamError> {
-        let def = def.clone().clamped();
+        let def = def.clamped();
         if area.radius > MAX_STREAM_RADIUS {
             return Err(StreamError::RadiusTooLarge);
         }
@@ -780,7 +865,7 @@ impl Streaming {
             self.unsaved.clear();
             self.request = Some(Request {
                 terrain: save.terrain(terrain_record(&def, world.registry())),
-                generator: Arc::new(Generator::new(&def)),
+                generator: Arc::new(def.generator()),
                 def,
                 revision: 1,
                 center,
@@ -795,13 +880,13 @@ impl Streaming {
             return Ok(());
         };
         if request.def != def {
-            request.def = def.clone();
             request.revision += 1;
             request.terrain = save.terrain(terrain_record(&def, world.registry()));
             // The orders still owed to the old terrain keep its generator
             // alive: it starts over with only the columns they need.
             request.generator.forget_columns();
-            request.generator = Arc::new(Generator::new(&def));
+            request.generator = Arc::new(def.generator());
+            request.def = def;
             request.cursor = 0;
         }
         if request.center != center || request.radius != area.radius {
@@ -1021,9 +1106,10 @@ impl Streaming {
     }
 
     /// Submits and takes until no chunk is wanted, owed or being generated,
-    /// waiting for the jobs, and unloads all that is too far, with no share.
+    /// waiting for the jobs, and unloads all that is too far, with no share. A
+    /// stage that fails ends it.
     pub(crate) fn finish(&mut self, world: &mut hive_world::World, save: &mut Save) {
-        loop {
+        while self.stage_error.is_none() {
             self.collect();
             self.unload(world, save, usize::MAX);
             self.submit(save);
@@ -1036,9 +1122,10 @@ impl Streaming {
 
     /// Submits and takes until no chunk is owed an order, waiting for the
     /// jobs, with no share of a tick. Other results that come first are taken
-    /// as in any tick; nothing else is submitted or unloaded.
+    /// as in any tick; nothing else is submitted or unloaded. A stage that fails
+    /// ends it, with what is still owed.
     pub(crate) fn finish_orders(&mut self, world: &mut hive_world::World, save: &mut Save) {
-        while !self.owed.is_empty() {
+        while self.stage_error.is_none() && !self.owed.is_empty() {
             self.submit_owed(save);
             let finished = self
                 .group
@@ -1091,21 +1178,34 @@ impl Streaming {
         save: &mut Save,
         finished: Finished<Generated>,
     ) -> usize {
-        let generated = finished.value;
-        let pos = generated.pos;
-        self.job_time += finished.time;
-        self.chunks += 1;
+        let Generated {
+            pos,
+            revision,
+            terrain,
+            edited,
+            blocks,
+        } = finished.value;
         let submitted = self.generating.remove(&pos);
         debug_assert!(submitted, "one job a chunk");
         self.owed_generating.remove(&pos);
-        let cost = if let Some(owed) = self.owed.remove(&(generated.terrain, pos)) {
-            self.complete(world, save, generated, &owed.orders);
-            OWED_COST
-        } else {
-            let stored = self.store(world, save, &generated);
-            // Air is no chunk of the world, and a chunk of one block is stored
-            // as that: neither costs a tick anything to speak of.
-            usize::from(stored && world.chunk(pos).is_some_and(|c| c.uniform().is_none()))
+        let cost = match blocks {
+            Ok(blocks) => {
+                self.job_time += finished.time;
+                self.chunks += 1;
+                let made = Made {
+                    pos,
+                    revision,
+                    terrain,
+                    edited,
+                    blocks,
+                };
+                self.take(world, save, made)
+            }
+            // Nothing of it is stored, and its orders stay owed.
+            Err(error) => {
+                self.stage_error.get_or_insert(error);
+                0
+            }
         };
         // Still wanted (made for an old definition): the walk may have passed
         // it, so it starts over.
@@ -1115,6 +1215,20 @@ impl Streaming {
             request.cursor = 0;
         }
         cost
+    }
+
+    /// Takes the blocks of one chunk, with the orders it was owed, and says what
+    /// that counts, as [`accept`](Self::accept).
+    fn take(&mut self, world: &mut hive_world::World, save: &mut Save, made: Made) -> usize {
+        let pos = made.pos;
+        if let Some(owed) = self.owed.remove(&(made.terrain, pos)) {
+            self.complete(world, save, made, &owed.orders);
+            return OWED_COST;
+        }
+        let stored = self.store(world, save, &made);
+        // Air is no chunk of the world, and a chunk of one block is stored as
+        // that: neither costs a tick anything to speak of.
+        usize::from(stored && world.chunk(pos).is_some_and(|c| c.uniform().is_none()))
     }
 
     /// Writes `orders` into a result its chunk was owed them for. One they
@@ -1128,7 +1242,7 @@ impl Streaming {
         &mut self,
         world: &mut hive_world::World,
         save: &mut Save,
-        mut generated: Generated,
+        mut generated: Made,
         orders: &[Arc<Fill>],
     ) {
         let pos = generated.pos;
@@ -1162,12 +1276,7 @@ impl Streaming {
     /// Puts a generated chunk into `world`, if it is wanted and is of the
     /// request's terrain or newer than what is there, and says whether it did.
     /// What it replaces is saved first.
-    fn store(
-        &mut self,
-        world: &mut hive_world::World,
-        save: &mut Save,
-        generated: &Generated,
-    ) -> bool {
+    fn store(&mut self, world: &mut hive_world::World, save: &mut Save, generated: &Made) -> bool {
         let pos = generated.pos;
         let Some(request) = &self.request else {
             return false;
@@ -1281,8 +1390,11 @@ impl Streaming {
     /// Submits jobs for owed chunks that have none, in the order of their
     /// terrains and positions, up to [`MAX_OWED_GENERATING`] of them in
     /// flight and [`MAX_GENERATING`] in all. One whose position has a job, of
-    /// whichever terrain, waits for it.
+    /// whichever terrain, waits for it. None once a stage has failed.
     fn submit_owed(&mut self, save: &Save) {
+        if self.stage_error.is_some() {
+            return;
+        }
         for (&(terrain, pos), owed) in &self.owed {
             if self.owed_generating.len() >= MAX_OWED_GENERATING
                 || self.generating.len() >= MAX_GENERATING
@@ -1311,7 +1423,7 @@ impl Streaming {
     /// [`MAX_GENERATING`] in flight.
     fn submit(&mut self, save: &Save) {
         self.submit_owed(save);
-        while self.generating.len() < MAX_GENERATING {
+        while self.stage_error.is_none() && self.generating.len() < MAX_GENERATING {
             let Some(request) = &mut self.request else {
                 return;
             };
@@ -1370,9 +1482,11 @@ mod tests {
 
     use super::*;
     use crate::convert::{api_block, api_pos};
+    use crate::stages::WorldStages;
     use crate::{
-        BlockId, EditError, Frame, Game, PresentInput, Runner, Setup, SetupError, TerrainDef,
-        TickInput, TickRate, World, WorldGenDef, WorldPos, WorldState,
+        BlockId, EditError, Frame, Game, PresentInput, Runner, Setup, SetupError, StageDef,
+        StageId, StageUse, TerrainDef, TickInput, TickRate, World, WorldGenDef, WorldPos,
+        WorldState,
     };
     use crate::{Fill, Over, Shape};
 
@@ -1382,6 +1496,18 @@ mod tests {
             panic!("hills");
         };
         terrain
+    }
+
+    /// The engine's definition of the land of `def`.
+    fn engine_def(registry: &BlockRegistry, def: &WorldGenDef) -> hive_worldgen::WorldGenDef {
+        convert::engine_world_gen(registry, None, None, def)
+            .expect("declared")
+            .world
+    }
+
+    /// What a save calls the terrain of the land `def` alone.
+    fn terrain_record(def: &hive_worldgen::WorldGenDef, registry: &BlockRegistry) -> TerrainRecord {
+        super::terrain_record(&def.clone().into(), registry)
     }
 
     const SIZE: i64 = CHUNK_SIZE as i64;
@@ -1462,6 +1588,7 @@ mod tests {
                 soil: rock,
                 rock,
             }),
+            stages: Vec::new(),
         }
     }
 
@@ -2035,6 +2162,7 @@ mod tests {
                 soil: dirt,
                 rock: stone,
             }),
+            stages: Vec::new(),
         };
         let number = |name: &str, value| (name.to_owned(), Setting::F32(value));
         let whole = |name: &str, value| (name.to_owned(), Setting::U32(value));
@@ -2054,10 +2182,7 @@ mod tests {
                 number("terrain.wavelength", 160.0),
             ],
         };
-        let record_of = |def: &WorldGenDef| {
-            let def = convert::engine_world_gen(&registry, None, def).expect("declared");
-            terrain_record(&def, &registry)
-        };
+        let record_of = |def: &WorldGenDef| terrain_record(&engine_def(&registry, def), &registry);
         let record = record_of(&def);
         assert_eq!(record, expected);
         // Minus zero is written as zero.
@@ -2072,7 +2197,7 @@ mod tests {
 
     /// The engine's ids of the Game API's.
     fn engine_ids(registry: &BlockRegistry, ids: [BlockId; 3]) -> [hive_world::BlockId; 3] {
-        let def = convert::engine_world_gen(registry, None, &hills(ids)).expect("declared");
+        let def = engine_def(registry, &hills(ids));
         let Land::Hills(land) = def.land else {
             panic!("hills");
         };
@@ -2495,6 +2620,20 @@ mod tests {
         }
     }
 
+    /// As many stages as a game may declare, with as many values, all with names
+    /// as long as they may be.
+    fn most_stages() -> (Vec<StageDef>, Vec<StageUse>) {
+        let declared = |i| StageDef {
+            name: format!("test:{}{i:03}", "n".repeat(120)),
+            version: u32::MAX,
+            values: (0..16)
+                .map(|v| format!("{}{v:02}", "v".repeat(62)))
+                .collect(),
+        };
+        let uses = (0..32).map(|i| used(i, Place::BeforeTrees, &[1.0; 16]));
+        ((0..32).map(declared).collect(), uses.collect())
+    }
+
     #[test]
     fn the_largest_record_is_written_and_read_back() {
         let (registry, ids) = {
@@ -2578,8 +2717,12 @@ mod tests {
                 biomes,
             },
         };
-        let record = terrain_record(&def, &registry);
-        assert_eq!(record.settings.len(), 26_124);
+        let (stages, uses) = most_stages();
+        let def = Terrain::new(def, Some(&code_of(stages)), &uses)
+            .expect("declared")
+            .clamped();
+        let record = super::terrain_record(&def, &registry);
+        assert_eq!(record.settings.len(), 26_124 + 608);
         let mut save = Save::new();
         let id = save.terrain(record.clone());
         // A terrain is written with an edit of it.
@@ -2596,14 +2739,237 @@ mod tests {
         assert_eq!(back.terrain(record), id);
     }
 
+    /// Stages declared as `declared`, whose code does nothing.
+    fn code_of(declared: Vec<StageDef>) -> WorldStages {
+        struct Idle;
+
+        impl crate::Stages for Idle {
+            fn copy(&self) -> Box<dyn crate::Stages> {
+                Box::new(Self)
+            }
+
+            fn start(&mut self, _: &crate::StageWorld) {}
+
+            fn run(&mut self, _: StageId, _: &mut crate::StageChunk<'_>) {}
+        }
+
+        WorldStages::new(declared, Box::new(Idle), 4)
+    }
+
+    fn stage(name: &str, version: u32, values: &[&str]) -> StageDef {
+        StageDef {
+            name: name.to_owned(),
+            version,
+            values: values.iter().map(|&value| value.to_owned()).collect(),
+        }
+    }
+
+    fn used(stage: u8, place: Place, values: &[f32]) -> StageUse {
+        StageUse {
+            stage: StageId::new(stage),
+            place,
+            values: values.to_vec(),
+        }
+    }
+
+    /// The record of the land `world` with `uses` of the stages `declared`.
+    fn record_with(
+        world: &hive_worldgen::WorldGenDef,
+        declared: &[StageDef],
+        uses: &[StageUse],
+        registry: &BlockRegistry,
+    ) -> TerrainRecord {
+        let terrain = Terrain::new(world.clone(), Some(&code_of(declared.to_vec())), uses)
+            .expect("declared")
+            .clamped();
+        let mut record = super::terrain_record(&terrain, registry);
+        // As the save compares them: by name.
+        record.settings.sort_by(|(a, _), (b, _)| a.cmp(b));
+        record
+    }
+
+    #[test]
+    fn the_record_of_stages_adds_the_settings_of_each() {
+        let (registry, ids) = blocks();
+        let ids = engine_ids(&registry, ids);
+        let land = with_trees(ids, 1.0, two_trees(ids));
+        let declared = [
+            stage("test:b", 3, &["size", "amount"]),
+            stage("test:a", 1, &[]),
+        ];
+        let uses = [
+            used(0, Place::AfterTrees, &[2.5, -0.0]),
+            used(1, Place::BeforeTrees, &[]),
+        ];
+        let with = record_with(&land, &declared, &uses, &registry);
+        let alone = terrain_record(&land, &registry);
+        assert_eq!(
+            (with.seed, with.generator),
+            (alone.seed, alone.generator),
+            "a stage is no part of the generator"
+        );
+        let added: Vec<(String, Setting)> = with
+            .settings
+            .iter()
+            .filter(|setting| !alone.settings.contains(setting))
+            .cloned()
+            .collect();
+        assert_eq!(with.settings.len(), alone.settings.len() + added.len());
+        let number = |name: &str, value| (name.to_owned(), Setting::F32(value));
+        let whole = |name: &str, value| (name.to_owned(), Setting::U32(value));
+        assert_eq!(
+            added,
+            [
+                // Runs first, though listed after the other.
+                whole("stage.test:a.order", 0),
+                whole("stage.test:a.place", 0),
+                whole("stage.test:a.version", 1),
+                whole("stage.test:b.order", 1),
+                whole("stage.test:b.place", 1),
+                number("stage.test:b.value.amount", 0.0),
+                number("stage.test:b.value.size", 2.5),
+                whole("stage.test:b.version", 3),
+            ]
+        );
+        let Setting::F32(zero) = added[5].1 else {
+            panic!("a number");
+        };
+        assert_eq!(zero.to_bits(), 0, "minus zero is written as zero");
+    }
+
+    #[test]
+    fn a_world_without_stages_is_the_same_whatever_the_game_declares() {
+        let (registry, ids) = blocks();
+        let stages = code_of(vec![stage("test:a", 1, &["size"])]);
+        let def = hills(ids);
+        let of = |stages| {
+            convert::engine_world_gen(&registry, None, stages, &def)
+                .expect("declared")
+                .clamped()
+        };
+        let (without, with) = (of(None), of(Some(&stages)));
+        assert_eq!(without, with);
+        assert_eq!(
+            super::terrain_record(&with, &registry),
+            terrain_record(&engine_def(&registry, &def), &registry)
+        );
+    }
+
+    #[test]
+    fn the_record_of_stages_changes_with_what_changes_the_blocks_alone() {
+        let (registry, ids) = blocks();
+        let ids = engine_ids(&registry, ids);
+        let land = with_trees(ids, 1.0, two_trees(ids));
+        let (before, after) = (Place::BeforeTrees, Place::AfterTrees);
+        let declared = [stage("test:a", 1, &["size"]), stage("test:b", 1, &["size"])];
+        let uses = [used(0, after, &[1.0]), used(1, after, &[1.0])];
+        let base = record_with(&land, &declared, &uses, &registry);
+
+        let differs: [(&str, [StageDef; 2], &[StageUse]); 7] = [
+            (
+                "the name",
+                [stage("test:c", 1, &["size"]), declared[1].clone()],
+                &uses,
+            ),
+            (
+                "the version",
+                [stage("test:a", 2, &["size"]), declared[1].clone()],
+                &uses,
+            ),
+            (
+                "the name of a value",
+                [stage("test:a", 1, &["amount"]), declared[1].clone()],
+                &uses,
+            ),
+            (
+                "a value",
+                declared.clone(),
+                &[used(0, after, &[1.5]), used(1, after, &[1.0])],
+            ),
+            (
+                "the place",
+                declared.clone(),
+                &[used(0, before, &[1.0]), used(1, after, &[1.0])],
+            ),
+            (
+                "the order",
+                declared.clone(),
+                &[used(1, after, &[1.0]), used(0, after, &[1.0])],
+            ),
+            ("the list", declared.clone(), &uses[..1]),
+        ];
+        for (what, declared, uses) in &differs {
+            assert_ne!(
+                record_with(&land, declared, uses, &registry),
+                base,
+                "{what}"
+            );
+        }
+
+        // The order of declaration, and so the ids.
+        let [a, b] = declared.clone();
+        let swapped = [used(1, after, &[1.0]), used(0, after, &[1.0])];
+        assert_eq!(record_with(&land, &[b, a], &swapped, &registry), base);
+        // Where the stages of different places stand in the list.
+        let mixed = [used(0, after, &[1.0]), used(1, before, &[1.0])];
+        let sorted = [used(1, before, &[1.0]), used(0, after, &[1.0])];
+        assert_eq!(
+            record_with(&land, &declared, &mixed, &registry),
+            record_with(&land, &declared, &sorted, &registry)
+        );
+        // The place where there are no trees.
+        let treeless = two_biomes(ids);
+        let placed = [used(0, before, &[1.0]), used(1, before, &[1.0])];
+        assert_eq!(
+            record_with(&treeless, &declared, &placed, &registry),
+            record_with(&treeless, &declared, &uses, &registry)
+        );
+    }
+
+    #[test]
+    fn an_empty_land_has_a_record_without_settings_that_comes_back() {
+        let mut f = Fixture::new();
+        let [grass, _, stone] = f.ids;
+        let empty = WorldGenDef {
+            seed: 1,
+            land: crate::Land::Empty,
+            stages: Vec::new(),
+        };
+        let registry = f.world.inner().registry().clone();
+        assert_eq!(
+            terrain_record(&engine_def(&registry, &empty), &registry),
+            TerrainRecord {
+                generator: GENERATOR_VERSION,
+                seed: 1,
+                settings: Vec::new(),
+            }
+        );
+        // Its edits are apart from those of hills of the same seed, and in the
+        // save.
+        let edit = block_of(0, 0, 0);
+        let area = around(0, 0, 0, 1);
+        let load = |f: &mut Fixture, def: &WorldGenDef| {
+            f.tick(|world| world.stream(def, &area)).expect("valid");
+            f.world.finish_loading();
+        };
+        load(&mut f, &empty);
+        assert_eq!(f.world.block(edit), BlockId::AIR);
+        f.world.set_block(edit, grass).unwrap();
+        load(&mut f, &solid(stone));
+        assert_eq!(f.world.block(edit), stone);
+        let mut again = reopened(&mut f);
+        load(&mut again, &empty);
+        assert_eq!(again.world.block(edit), grass);
+        assert_eq!(again.world.block(block_of(1, 0, 0)), BlockId::AIR);
+    }
+
     #[test]
     fn edits_of_another_generator_are_reported_for_their_terrain_only() {
         let mut f = Fixture::new();
         let [_, dirt, stone] = f.ids;
         let mut save = Save::new();
         let registry = f.world.inner().registry().clone();
-        let def = convert::engine_world_gen(&registry, None, &solid(stone)).unwrap();
-        let record = terrain_record(&def, &registry);
+        let record = terrain_record(&engine_def(&registry, &solid(stone)), &registry);
         let old = save.terrain(TerrainRecord {
             generator: GENERATOR_VERSION + 1,
             ..record
@@ -2711,6 +3077,7 @@ mod tests {
                 trees: 1.0,
                 sea: None,
             }),
+            stages: Vec::new(),
         };
         assert_eq!(
             f.world.stream(&biomes, &around(5, 5, 5, 1)),
@@ -2750,6 +3117,7 @@ mod tests {
                 trees: 1.0,
                 sea,
             }),
+            stages: Vec::new(),
         };
         (f, def)
     }
@@ -3026,7 +3394,7 @@ mod tests {
             if round % 7 != 0 {
                 continue;
             }
-            let last = *asked.last().expect("one request at least");
+            let last = asked.last().expect("one request at least").clone();
             loop {
                 f.jobs.run_pending(Duration::MAX);
                 tick_and_take(&mut f, std::slice::from_ref(&last));
@@ -3346,6 +3714,7 @@ mod tests {
                 soil: dirt,
                 rock: stone,
             }),
+            stages: Vec::new(),
         };
         let area = StreamArea {
             center: WorldPos::new(0, 64, 200),
@@ -3546,22 +3915,24 @@ mod tests {
     fn a_generation_job_from_its_bytes_gives_what_running_it_gives() {
         for case in CASES {
             let (def, pos, ..) = case.request();
+            let def = Terrain::from(def);
             let job = GenerateChunk {
+                generator: Arc::new(def.generator()),
                 def: def.clone(),
                 pos,
-                generator: Arc::new(Generator::new(&def)),
             };
             let mut bytes = Vec::new();
             job.encode(&mut bytes);
             let sent = GenerateChunk::decode(&bytes);
             assert_eq!((&sent.def, sent.pos), (&def, pos), "{}", case.name);
 
-            let blocks = sent.run();
-            assert_eq!(hash(&blocks), case.expected, "{}", case.name);
+            let made = sent.run();
             bytes.clear();
-            GenerateChunk::encode_output(&blocks, &mut bytes);
-            let back = GenerateChunk::decode_output(&bytes);
-            assert!(back == job.run(), "{}", case.name);
+            GenerateChunk::encode_output(&made, &mut bytes);
+            let blocks = made.expect("the engine's stages never fail");
+            assert_eq!(hash(&blocks), case.expected, "{}", case.name);
+            let back = GenerateChunk::decode_output(&bytes).expect("as it was made");
+            assert!(Ok(&back) == job.run().as_ref(), "{}", case.name);
             let (in_place, ..) = case.generate();
             assert!(back == in_place, "{}", case.name);
             // A chunk of one block stays stored as one.
@@ -3570,17 +3941,27 @@ mod tests {
     }
 
     #[test]
+    fn the_error_of_a_job_survives_its_bytes() {
+        let failed = Err(StageError {
+            stage: "test:islands".to_owned(),
+            why: "é\0 and more".to_owned(),
+        });
+        let mut bytes = Vec::new();
+        GenerateChunk::encode_output(&failed, &mut bytes);
+        assert_eq!(GenerateChunk::decode_output(&bytes), failed);
+    }
+
+    #[test]
     fn decoded_jobs_of_one_definition_share_a_generator() {
         let fixture = Fixture::new();
         let registry = fixture.world.inner().registry().clone();
-        let first =
-            convert::engine_world_gen(&registry, None, &hills(fixture.ids)).expect("declared");
+        let first = engine_def(&registry, &hills(fixture.ids));
         let mut second = first.clone();
         second.seed += 1;
         let pos = chunk(0, 0, 0);
         let decode = |def: &hive_worldgen::WorldGenDef| {
             let job = GenerateChunk {
-                def: def.clone(),
+                def: def.clone().into(),
                 pos,
                 generator: Arc::new(Generator::new(def)),
             };
@@ -3603,7 +3984,8 @@ mod tests {
         // Only the last definition is kept.
         assert!(!Arc::ptr_eq(&jobs[0].generator, &jobs[3].generator));
         for job in &jobs {
-            assert!(job.run() == generated(&job.def), "{:?}", job.def);
+            let blocks = job.run().expect("the engine's stages never fail");
+            assert!(blocks == generated(&job.def.world), "{:?}", job.def);
         }
     }
 

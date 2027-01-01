@@ -9,13 +9,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hive_api::{
-    BiomeDef, BiomeLayout, BlockDef, BlockId, BlockTextures, BoxMove, Color, Crown, CrownShape,
-    Fill, FillError, HighGround, KnownNames, Land, MAX_FILL_RADIUS, MoveStart, Moved, Over, Ray,
-    RayHit, SeaDef, SetupError, Shape, StreamError, TerrainDef, TextureDef, TreeDef, WorldGenDef,
-    WorldPos,
+    BiomeDef, BiomeId, BiomeLayout, BlockDef, BlockId, BlockTextures, BoxMove, ChunkPos, Color,
+    Crown, CrownShape, Fill, FillError, Ground, HighGround, KnownNames, Land, MAX_FILL_RADIUS,
+    MoveStart, Moved, Over, Ray, RayHit, SeaDef, SetupError, Shape, StreamError, TerrainDef,
+    TextureDef, TreeDef, WorldGenDef, WorldPos,
 };
 use hive_persistence::SaveError;
 use hive_world::{BlockProperties, BlockRegistry, RegistryBuilder, RegistryError};
+
+use crate::stages::{Terrain, WorldStages};
 
 /// The engine's position of the same block.
 pub(crate) fn engine_pos(pos: WorldPos) -> hive_world::WorldPos {
@@ -25,6 +27,28 @@ pub(crate) fn engine_pos(pos: WorldPos) -> hive_world::WorldPos {
 /// The API's position of the same block.
 pub(crate) fn api_pos(pos: hive_world::WorldPos) -> WorldPos {
     WorldPos::new(pos.x, pos.y, pos.z)
+}
+
+/// The API's position of the same chunk.
+pub(crate) fn api_chunk(pos: hive_world::ChunkPos) -> ChunkPos {
+    ChunkPos::new(pos.x(), pos.y(), pos.z()).expect("both have the same limits")
+}
+
+/// The API's ground of the same block column.
+pub(crate) fn api_ground(ground: hive_worldgen::Ground) -> Ground {
+    let hive_worldgen::Ground {
+        height,
+        biome,
+        water,
+        surface,
+    } = ground;
+    Ground {
+        height,
+        // At most 256 biomes, in the order of their names on both sides.
+        biome: biome.map(|index| BiomeId::new(index as u16)),
+        water,
+        surface: api_block(surface),
+    }
 }
 
 /// The API's id of the same block.
@@ -270,21 +294,22 @@ pub(crate) fn equal_climates(biomes: &hive_worldgen::Biomes) -> Vec<(&str, &str)
         .collect()
 }
 
-/// The engine's definition of the terrain of `def`, for a world whose game
-/// declared `biomes`.
+/// The engine's terrain of `def`, for a world whose game declared `biomes` and
+/// `stages`.
 ///
 /// # Errors
 ///
 /// [`StreamError::UnknownBlock`] with the first block that `registry` does not
 /// have, of the hills (surface, soil, rock) or of the sea (water, floor,
-/// beach, whatever its share; air is in every registry), and
+/// beach, whatever its share; air is in every registry),
 /// [`StreamError::NoBiomes`] for a land of biomes without any, before the
-/// sea's blocks are looked at.
+/// sea's blocks are looked at, and after the land that of [`Terrain::new`].
 pub(crate) fn engine_world_gen(
     registry: &BlockRegistry,
     biomes: Option<&WorldBiomes>,
+    stages: Option<&WorldStages>,
     def: &WorldGenDef,
-) -> Result<hive_worldgen::WorldGenDef, StreamError> {
+) -> Result<Terrain, StreamError> {
     let land = match def.land {
         Land::Hills(terrain) => hive_worldgen::Land::Hills(
             engine_terrain(registry, &terrain).map_err(StreamError::UnknownBlock)?,
@@ -312,11 +337,13 @@ pub(crate) fn engine_world_gen(
                 trees: world.trees.clone(),
             }
         }
+        Land::Empty => hive_worldgen::Land::Empty,
     };
-    Ok(hive_worldgen::WorldGenDef {
+    let world = hive_worldgen::WorldGenDef {
         seed: def.seed,
         land,
-    })
+    };
+    Terrain::new(world, stages, &def.stages)
 }
 
 /// The engine's sea, or the first of its blocks that `registry` does not have.
@@ -559,8 +586,8 @@ mod tests {
                 "{at:?}"
             );
         }
-        assert_eq!(hive_api::ChunkPos::MIN, hive_world::ChunkPos::MIN);
-        assert_eq!(hive_api::ChunkPos::MAX, hive_world::ChunkPos::MAX);
+        assert_eq!(ChunkPos::MIN, hive_world::ChunkPos::MIN);
+        assert_eq!(ChunkPos::MAX, hive_world::ChunkPos::MAX);
     }
 
     #[test]
@@ -855,9 +882,10 @@ mod tests {
                 trees: 2.0,
                 sea: None,
             }),
+            stages: Vec::new(),
         };
-        let def = engine_world_gen(&registry, Some(&world), &def).unwrap();
-        let hive_worldgen::Land::Biomes { layout, trees, .. } = def.land else {
+        let terrain = engine_world_gen(&registry, Some(&world), None, &def).unwrap();
+        let hive_worldgen::Land::Biomes { layout, trees, .. } = terrain.world.land else {
             panic!("the biomes");
         };
         assert_eq!(layout.trees.to_bits(), 2.0_f32.to_bits());

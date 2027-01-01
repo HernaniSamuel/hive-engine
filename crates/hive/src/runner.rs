@@ -60,9 +60,10 @@ impl From<SetupError> for OpenError {
 /// and which buttons moved. A dedicated server and the tests drive it the same
 /// way the window does (ADR 0004).
 ///
-/// A hosted game that fails is paused ([`fault`](Self::fault), ADR 0036): no
-/// tick runs, [`present`](Self::present) keeps the last picture and
-/// [`save`](Self::save) gives no files.
+/// A game that fails, a hosted one or one whose stage of generation does, is
+/// paused ([`fault`](Self::fault), ADR 0036, 0056): no tick runs,
+/// [`present`](Self::present) keeps the last picture and [`save`](Self::save)
+/// gives no files.
 #[derive(Debug)]
 pub struct Runner<P: Program> {
     simulation: Simulation<P>,
@@ -203,22 +204,22 @@ impl<P: Program> Runner<P> {
     /// events in the collector for the next frame.
     ///
     /// A paused game ([`fault`](Self::fault)) runs none and its clock stands;
-    /// a tick that fails is counted and is the last.
+    /// a tick that fails is counted and is the last. One before which a stage of
+    /// generation is found to have failed does not run, and is not counted.
     pub fn frame(&mut self, elapsed: Duration) -> u32 {
         if self.fault().is_some() {
             return 0;
         }
-        let owed = self.clock.advance(elapsed);
-        let mut run = 0;
-        while run < owed && self.fault().is_none() {
+        let first = self.tick();
+        for _ in 0..self.clock.advance(elapsed) {
             self.step();
-            run += 1;
         }
-        run
+        // At most the ticks owed.
+        (self.tick().0 - first.0) as u32
     }
 
-    /// Why the game is paused: what a hosted game failed with (ADR 0036).
-    /// `None` while it runs, and always for a linked game.
+    /// Why the game is paused: what a hosted game failed with (ADR 0036), or a
+    /// stage of generation of any game (ADR 0056). `None` while it runs.
     pub fn fault(&self) -> Option<&GameFault> {
         self.simulation.fault()
     }
@@ -260,7 +261,9 @@ impl<P: Program> Runner<P> {
     /// Loads everything the world's stream still wants
     /// ([`World::stream`](crate::World::stream)), without running a tick: submits, waits for the
     /// jobs and takes their results until none is left. For tests and
-    /// screenshots; a world that does not stream has nothing to wait for.
+    /// screenshots; a world that does not stream has nothing to wait for. A
+    /// stage of generation that fails ends it, and pauses the game
+    /// ([`fault`](Self::fault)).
     pub fn finish_loading(&mut self) {
         self.simulation.finish_loading();
     }
@@ -269,7 +272,8 @@ impl<P: Program> Runner<P> {
     /// to chunks that are not loaded, without running a tick: submits their
     /// jobs, waits for them and takes their results until none is owed (ADR
     /// 0045). Other results that come first are taken too; nothing else is
-    /// loaded or unloaded.
+    /// loaded or unloaded. A stage of generation that fails ends it with orders
+    /// still owed, and pauses the game ([`fault`](Self::fault)).
     ///
     /// Owed orders are not saved, so call it before the last
     /// [`save`](Self::save): the window does when it closes, is hidden or

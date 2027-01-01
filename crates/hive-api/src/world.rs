@@ -9,8 +9,8 @@
 use std::fmt;
 
 use crate::{
-    BlockId, BoxMove, Moved, PlayError, Ray, RayHit, Setting, SettingError, SoundPlay, WorldGenDef,
-    WorldPos,
+    BlockId, BoxMove, Moved, PlayError, Ray, RayHit, Setting, SettingError, SoundPlay, StageId,
+    WorldGenDef, WorldPos,
 };
 
 /// Why [`World::set_block`] or [`World::set_blocks`] refused a write.
@@ -144,6 +144,10 @@ pub enum StreamError {
     /// The land is [`Land::Biomes`](crate::Land::Biomes) and the game declared
     /// no biome.
     NoBiomes,
+    /// This one of the definition's stages is not one the game declared, is
+    /// listed twice, or has another number of values than its declaration or
+    /// one that is not finite.
+    Stage(StageId),
 }
 
 impl fmt::Display for StreamError {
@@ -154,6 +158,11 @@ impl fmt::Display for StreamError {
             }
             Self::RadiusTooLarge => write!(f, "the radius is above {MAX_STREAM_RADIUS} chunks"),
             Self::NoBiomes => write!(f, "the game declared no biome"),
+            Self::Stage(id) => write!(
+                f,
+                "stage {} is not declared, is listed twice or has wrong values",
+                id.index()
+            ),
         }
     }
 }
@@ -261,8 +270,8 @@ impl<'a> World<'a> {
     /// settings that are out of range.
     ///
     /// The chunks the game wrote to are kept when they unload and put back when
-    /// they return, and each terrain (seed and settings, after clamping) has
-    /// its own (ADR 0031). A different definition regenerates everything: the
+    /// they return, and each terrain (seed, settings after clamping, and the
+    /// stages listed) has its own (ADR 0031, 0057). A different definition regenerates everything: the
     /// old terrain stays until its replacement arrives, a write to it meanwhile
     /// is kept with it, and the new one shows its own edits, none if it was
     /// never written. Asking for the first one again brings its edits back. The
@@ -273,7 +282,8 @@ impl<'a> World<'a> {
     /// [`StreamError::UnknownBlock`] if a block of `def` is not one this game
     /// declared (those of a sea too, whatever its share; air is accepted
     /// there), [`StreamError::NoBiomes`] if `def` asks for biomes and the
-    /// game declared none, and [`StreamError::RadiusTooLarge`] if the radius of
+    /// game declared none, [`StreamError::Stage`] with the first of its stages
+    /// that cannot run, and [`StreamError::RadiusTooLarge`] if the radius of
     /// `area` is above 16. The previous request stays in force.
     pub fn stream(&mut self, def: &WorldGenDef, area: &StreamArea) -> Result<(), StreamError> {
         self.host.stream(def, area)

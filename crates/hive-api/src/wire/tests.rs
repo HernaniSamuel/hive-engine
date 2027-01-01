@@ -56,8 +56,8 @@ const POS: [&[u8]; 3] = [
 ];
 
 #[test]
-fn the_abi_is_the_fourth() {
-    assert_eq!(ABI, 4);
+fn the_abi_is_the_fifth() {
+    assert_eq!(ABI, 5);
 }
 
 #[test]
@@ -289,6 +289,11 @@ fn the_declarations() {
         }],
         biomes: vec![biome(None)],
         trees: vec![tree(None)],
+        stages: vec![StageDef {
+            name: "z:z".to_owned(),
+            version: 3,
+            values: vec!["v".to_owned()],
+        }],
     };
     check(
         &declared,
@@ -321,6 +326,11 @@ fn the_declarations() {
             &TREE_BEFORE_CROWN.concat(),
             &[0],
             &TREE_AFTER_CROWN.concat(),
+            &[1, 0, 0, 0, 3, 0, 0, 0],
+            b"z:z",
+            &[3, 0, 0, 0],
+            &[1, 0, 0, 0, 1, 0, 0, 0],
+            b"v",
         ],
     );
 }
@@ -449,9 +459,11 @@ fn the_land_of_biomes() {
             trees: 1.0,
             sea,
         }),
+        stages: Vec::new(),
     };
     let head: &[&[u8]] = &[&[1, 0, 0, 0, 0, 0, 0, 0], &[1], &TWO, &HALF, &ONE];
-    check(&def(None), &[&head.concat(), &[0]]);
+    let no_stages: &[u8] = &ZERO;
+    check(&def(None), &[&head.concat(), &[0], no_stages]);
     let sea = SeaDef {
         level: 2.0,
         share: 0.5,
@@ -474,9 +486,154 @@ fn the_land_of_biomes() {
             &ONE,
             &HALF,
             &[3, 4, 0, 5, 0, 0, 0],
+            no_stages,
         ],
     );
-    assert_eq!(Land::decode(&[2]), Err(WireError::BadTag));
+    assert_eq!(Land::decode(&[3]), Err(WireError::BadTag));
+}
+
+#[test]
+fn the_stages_of_a_world_and_what_their_code_is_told() {
+    let def = WorldGenDef {
+        seed: 1,
+        land: Land::Empty,
+        stages: vec![
+            StageUse {
+                stage: StageId::new(3),
+                place: Place::AfterTrees,
+                values: vec![0.5, 2.0],
+            },
+            StageUse {
+                stage: StageId::new(0),
+                place: Place::BeforeTrees,
+                values: Vec::new(),
+            },
+        ],
+    };
+    let seed: &[u8] = &[1, 0, 0, 0, 0, 0, 0, 0];
+    check(
+        &def,
+        &[
+            seed,
+            &[2],
+            &[2, 0, 0, 0],
+            &[3, 1],
+            &[2, 0, 0, 0],
+            &HALF,
+            &TWO,
+            &[0, 0],
+            &ZERO,
+        ],
+    );
+    assert_eq!(Place::decode(&[2]), Err(WireError::BadTag));
+    check(
+        &StageWorld {
+            seed: 1,
+            biomes: vec!["b:b".to_owned()],
+            stages: vec![StageStart {
+                stage: StageId::new(3),
+                seed: 2,
+                values: vec![0.5],
+            }],
+        },
+        &[
+            seed,
+            &[1, 0, 0, 0, 3, 0, 0, 0],
+            b"b:b",
+            &[1, 0, 0, 0],
+            &[3],
+            &[2, 0, 0, 0, 0, 0, 0, 0],
+            &[1, 0, 0, 0],
+            &HALF,
+        ],
+    );
+}
+
+#[test]
+fn what_a_stage_is_asked_and_told_of_the_ground() {
+    let chunk = ChunkPos::new(1, -1, 2).unwrap();
+    let place: [&[u8]; 3] = [
+        &[1, 0, 0, 0, 0, 0, 0, 0],
+        &[0xFF; 8],
+        &[2, 0, 0, 0, 0, 0, 0, 0],
+    ];
+    check(&chunk, &place);
+    // The request of `hive_stage`, with a chunk of one block.
+    check(
+        &(
+            StageId::new(4),
+            (chunk, (0x0102_u64, Some(BlockId::new(7)))),
+        ),
+        &[
+            &[4],
+            place[0],
+            place[1],
+            place[2],
+            &[2, 1, 0, 0, 0, 0, 0, 0],
+            &[1, 7, 0],
+        ],
+    );
+    let past = [(ChunkPos::MAX + 1).to_le_bytes(), [0; 8], [0; 8]].concat();
+    assert_eq!(ChunkPos::decode(&past), Err(WireError::BadValue));
+
+    let ground = Ground {
+        height: -2,
+        biome: Some(BiomeId::new(5)),
+        water: Some(1),
+        surface: BlockId::new(9),
+    };
+    let below: &[u8] = &[0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+    check(
+        &ground,
+        &[below, &[1, 5, 0], &[1, 1, 0, 0, 0, 0, 0, 0, 0], &[9, 0]],
+    );
+    let dry = Ground {
+        biome: None,
+        water: None,
+        ..ground
+    };
+    check(&dry, &[below, &[0], &[0], &[9, 0]]);
+
+    // The columns go x fastest, then z: the second is at (1, 0).
+    let columns = ChunkGround::new(|x, z| match (x, z) {
+        (0, 0) => ground,
+        (1, 0) => dry,
+        _ => Ground {
+            height: i64::from(z),
+            ..dry
+        },
+    });
+    let bytes = encoded(&columns);
+    assert_eq!(bytes.len(), 12 * 1024);
+    let low = [0xFE, 0xFF, 0xFF, 0xFF];
+    assert_eq!(
+        bytes[..12],
+        [&low[..], &[1, 0, 0, 0], &[5, 0], &[9, 0]].concat()
+    );
+    let none = [&[0, 0, 0, 0x80][..], &[0xFF, 0xFF], &[9, 0]].concat();
+    assert_eq!(bytes[12..24], [&low[..], &none].concat());
+    assert_eq!(bytes[12 * 32..][..12], [&[1, 0, 0, 0][..], &none].concat());
+    assert_eq!(ChunkGround::decode(&bytes), Ok(columns));
+    assert_eq!(ChunkGround::decode(&bytes[1..]), Err(WireError::Truncated));
+}
+
+#[test]
+fn what_a_stage_made_of_its_chunk() {
+    check(&StageReply::Untouched, &[&[0]]);
+    check(&StageReply::Filled(BlockId::new(0x0201)), &[&[1, 1, 2]]);
+    assert_eq!(StageReply::decode(&[3]), Err(WireError::BadTag));
+
+    let blocks: Vec<u8> = (0..65_536_u32).map(|n| (n % 251) as u8).collect();
+    let reply = StageReply::Blocks(blocks.clone());
+    let bytes = encoded(&reply);
+    assert_eq!((bytes[0], &bytes[1..]), (2, &blocks[..]));
+    assert_eq!(StageReply::decode(&bytes), Ok(reply));
+    assert_eq!(
+        StageReply::decode(&bytes[..65_536]),
+        Err(WireError::Truncated)
+    );
+    let longer = [&bytes[..], &[0]].concat();
+    assert_eq!(StageReply::decode(&longer), Err(WireError::TrailingBytes));
 }
 
 #[test]
@@ -566,6 +723,7 @@ fn what_the_operations_take_and_give() {
                     soil: BlockId::new(2),
                     rock: BlockId::new(3),
                 }),
+                stages: Vec::new(),
             },
             StreamArea {
                 center: pos(),
@@ -581,6 +739,8 @@ fn what_the_operations_take_and_give() {
             &[3],
             &ONE,
             &[4, 1, 0, 2, 0, 3, 0],
+            // No stage.
+            &ZERO,
             POS[0],
             POS[1],
             POS[2],
@@ -609,6 +769,7 @@ fn the_errors() {
     check(&StreamError::UnknownBlock(id), &[&[0, 9, 0]]);
     check(&StreamError::RadiusTooLarge, &[&[1]]);
     check(&StreamError::NoBiomes, &[&[2]]);
+    check(&StreamError::Stage(StageId::new(9)), &[&[3, 9]]);
     check(&PlayError::UnknownSound(SoundId::new(9)), &[&[0, 9, 0]]);
     check(&PlayError::NotFinite, &[&[1]]);
     check(&RestoreError("no".to_owned()), &[&[2, 0, 0, 0], b"no"]);
@@ -623,6 +784,8 @@ fn the_errors() {
         (SetupError::UnknownTexture(name()), 10),
         (SetupError::UnknownBlock(name()), 12),
         (SetupError::TreeTooLarge(name()), 14),
+        (SetupError::TooManyValues(name()), 16),
+        (SetupError::InvalidValue(name()), 17),
     ] {
         check(&error, &[&[tag], named[0], named[1]]);
     }
@@ -635,6 +798,8 @@ fn the_errors() {
         (SetupError::TooManySounds, 9),
         (SetupError::TooManyBiomes, 11),
         (SetupError::TooManyTrees, 13),
+        (SetupError::TooManyStages, 15),
+        (SetupError::NoStages, 18),
     ] {
         check(&error, &[&[tag]]);
     }
@@ -700,9 +865,9 @@ fn bytes_that_are_no_value_are_refused_by_what_is_wrong() {
     assert_eq!(Button::decode(&[66]), Err(WireError::BadTag));
     assert_eq!(MoveStart::decode(&[4]), Err(WireError::BadTag));
     assert_eq!(EditError::decode(&[2]), Err(WireError::BadTag));
-    assert_eq!(StreamError::decode(&[3]), Err(WireError::BadTag));
+    assert_eq!(StreamError::decode(&[4]), Err(WireError::BadTag));
     assert_eq!(PlayError::decode(&[2]), Err(WireError::BadTag));
-    assert_eq!(SetupError::decode(&[15]), Err(WireError::BadTag));
+    assert_eq!(SetupError::decode(&[19]), Err(WireError::BadTag));
     assert_eq!(String::decode(&[1, 0, 0, 0, 0xFF]), Err(WireError::NotUtf8));
     assert_eq!(TickRate::decode(&[0, 0, 0, 0]), Err(WireError::BadValue));
     assert_eq!(TickRate::decode(&[241, 0, 0, 0]), Err(WireError::BadValue));

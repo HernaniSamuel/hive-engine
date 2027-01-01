@@ -316,6 +316,41 @@ impl ChunkBlocks {
         Self { storage }
     }
 
+    /// The blocks of a stage of a game's (ADR 0056): `bytes` is every id as two
+    /// little-endian bytes, in the order of [`blocks`](Self::blocks), as
+    /// [`write_ids`](Self::write_ids) gives them. They stay an array, also if
+    /// all are equal.
+    ///
+    /// Unlike [`decode`](Self::decode), the ids may be any number a game made
+    /// up.
+    ///
+    /// # Errors
+    ///
+    /// The first id that a registry of `known` blocks did not give.
+    ///
+    /// # Panics
+    ///
+    /// If there are not 65 536 bytes.
+    pub fn from_ids(mut bytes: &[u8], known: usize) -> Result<Self, BlockId> {
+        assert_eq!(bytes.len(), 2 * VOLUME, "an id for each block of a chunk");
+        let storage = Storage::Flat(decode_ids(&mut bytes, VOLUME).collect());
+        let blocks = Self { storage };
+        match blocks.first_id_from(known) {
+            Some(id) => Err(id),
+            None => Ok(blocks),
+        }
+    }
+
+    /// Writes every id into `out`, in place of what it held: what
+    /// [`from_ids`](Self::from_ids) reads, 65 536 bytes.
+    pub fn write_ids(&self, out: &mut Vec<u8>) {
+        out.clear();
+        match &self.storage {
+            Storage::Uniform(id) => encode_ids(VOLUME, std::iter::repeat(*id), out),
+            Storage::Flat(ids) => encode_ids(VOLUME, ids.iter().copied(), out),
+        }
+    }
+
     /// Whether [`write_rows`](Self::write_rows), given the same, would change
     /// a block. It reads only, so that a chunk someone else holds is not copied
     /// for nothing.
@@ -935,6 +970,37 @@ mod tests {
             assert_eq!(back.uniform(), Some(id(2)), "{face:?}");
         }
         assert_eq!(decoded(|out| chunk.encode(out)).uniform(), Some(id(2)));
+    }
+
+    #[test]
+    fn ids_go_out_and_come_back_as_numbers() {
+        let stone = id(2);
+        let mut blocks = ChunkBlocks::new();
+        blocks.fill(stone);
+        let mut bytes = vec![9; 3];
+        blocks.write_ids(&mut bytes);
+        assert_eq!(bytes, [2, 0].repeat(32_768));
+        // An array, though all are equal.
+        let back = ChunkBlocks::from_ids(&bytes, 3).expect("known");
+        assert!(back == blocks && back.uniform().is_none());
+
+        // In storage order: x, then z, then y.
+        blocks.set(LocalPos::new(1, 2, 3).unwrap(), BlockId::from_bits(0x0102));
+        blocks.write_ids(&mut bytes);
+        let at = 2 * (1 + 32 * 3 + 1024 * 2);
+        assert_eq!(bytes[at..at + 2], [2, 1]);
+        assert!(ChunkBlocks::from_ids(&bytes, 0x0103) == Ok(blocks));
+        assert_eq!(
+            ChunkBlocks::from_ids(&bytes, 0x0102),
+            Err(BlockId::from_bits(0x0102))
+        );
+        assert_eq!(ChunkBlocks::from_ids(&bytes, 1), Err(stone));
+    }
+
+    #[test]
+    #[should_panic(expected = "an id for each block of a chunk")]
+    fn ids_for_part_of_a_chunk_are_refused() {
+        let _ = ChunkBlocks::from_ids(&vec![0; 65_534], 1);
     }
 
     #[test]

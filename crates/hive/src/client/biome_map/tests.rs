@@ -87,6 +87,7 @@ fn def(seed: u64) -> WorldGenDef {
             trees: 1.0,
             sea: None,
         }),
+        stages: Vec::new(),
     }
 }
 
@@ -203,10 +204,10 @@ impl Fixture {
 
     /// The generator of the world of `seed`.
     fn generator(&self, seed: u64) -> Generator {
-        let land =
-            crate::convert::engine_world_gen(&self.registry, self.world.biomes(), &self.def(seed))
-                .expect("biomes declared");
-        Generator::new(&land)
+        let def = self.def(seed);
+        crate::convert::engine_world_gen(&self.registry, self.world.biomes(), None, &def)
+            .expect("biomes declared")
+            .generator()
     }
 
     /// What `picture` of the world of `seed` around the block `center`, a

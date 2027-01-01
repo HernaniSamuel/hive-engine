@@ -6,29 +6,36 @@ use std::cell::RefCell;
 use std::fmt;
 
 use hive_api::wire::{ABI, Wire};
-use hive_api::{Declarations, KnownNames, Op, PANIC_IMPORT, dispatch};
+use hive_api::{Declarations, KnownNames, Op, PANIC_IMPORT, StageOp, dispatch};
 use hive_module::{Imports, Instance, Module, ModuleError};
 
 use crate::program::{Home, Run};
 use crate::{
-    Frame, OpenError, Options, PresentInput, RestoreError, Setup, SetupError, TickInput, TickRate,
-    WorldState,
+    Frame, OpenError, Options, PresentInput, RestoreError, Setup, SetupError, Stages, TickInput,
+    TickRate, WorldState,
 };
 
 /// The imports the engine offers a module: the operations of the API, each at
-/// the position of its number, and the message of a panic after them.
+/// the position of its number, those of a stage in their order, and the message
+/// of a panic after them.
 const IMPORTS: &[&str] = &{
-    let mut names = [PANIC_IMPORT; Op::ALL.len() + 1];
+    let mut names = [PANIC_IMPORT; Op::ALL.len() + StageOp::ALL.len() + 1];
     let mut index = 0;
     while index < Op::ALL.len() {
         names[index] = Op::ALL[index].name();
         index += 1;
     }
+    let mut stage = 0;
+    while stage < StageOp::ALL.len() {
+        names[index + stage] = StageOp::ALL[stage].name();
+        stage += 1;
+    }
     names
 };
 
-/// Why a hosted game cannot go on: the module is at fault (ADR 0033, 0036), or,
-/// as it starts, what it declares is refused.
+/// Why a game cannot go on: the module of a hosted one is at fault (ADR 0033,
+/// 0036), a stage of generation of either failed (ADR 0056), or, as a hosted one
+/// starts, what it declares is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GameFault {
     /// The module was built for this other number of the ABI.
@@ -42,6 +49,15 @@ pub enum GameFault {
     Reply(String),
     /// A declaration of its `init` was refused, as a linked game's is.
     Setup(SetupError),
+    /// One of its stages of generation could not make a chunk, as by writing a
+    /// block the game did not declare. Until stages run in modules (M23a), also
+    /// a module that declares one, as it starts.
+    Stage {
+        /// The name of the stage.
+        stage: String,
+        /// What went wrong.
+        why: String,
+    },
 }
 
 impl fmt::Display for GameFault {
@@ -55,6 +71,7 @@ impl fmt::Display for GameFault {
             Self::Panic(message) => f.write_str(message),
             Self::Reply(why) => write!(f, "the module's reply does not decode: {why}"),
             Self::Setup(error) => error.fmt(f),
+            Self::Stage { stage, why } => write!(f, "the stage {stage:?} failed: {why}"),
         }
     }
 }
@@ -87,11 +104,16 @@ struct Answers {
 
 impl Imports for Answers {
     fn max_reply(&self, import: usize) -> usize {
-        // The panic message has no reply.
+        // The panic message has no reply, and the operations of a stage are
+        // refused before they write one.
         Op::ALL.get(import).map_or(0, |op| op.max_reply())
     }
 
     fn call(&mut self, import: usize, request: &[u8], reply: &mut Vec<u8>) -> Result<(), String> {
+        // No stage runs in a module yet, so nothing answers these.
+        if (Op::ALL.len()..Op::ALL.len() + StageOp::ALL.len()).contains(&import) {
+            return Err("a chunk can only be reached while a stage runs".to_owned());
+        }
         let Some(&op) = Op::ALL.get(import) else {
             // Lossy: the module is failing already, and the message is all
             // there is to say why.
@@ -230,6 +252,9 @@ fn redeclare(
     for tree in &declared.trees {
         setup.tree(tree.clone())?;
     }
+    for stage in &declared.stages {
+        setup.stage(stage.clone())?;
+    }
     Ok(setup.into_declarations())
 }
 
@@ -251,7 +276,21 @@ impl Run for ModuleGame {
         known.encode(&mut running.request);
         running.call("hive_init")?;
         let declared: Result<Declarations, SetupError> = running.answer()?;
-        Ok(redeclare(&declared?, rate, known)?)
+        let declared = redeclare(&declared?, rate, known)?;
+        // Until stages run in modules, one that declares any does not start,
+        // instead of showing a world without them.
+        if let Some(stage) = declared.stages.first() {
+            return Err(GameFault::Stage {
+                stage: stage.name.clone(),
+                why: "the stages of a game built as a module do not run yet".to_owned(),
+            });
+        }
+        Ok(declared)
+    }
+
+    fn stage_code(&self, _: &Declarations) -> Result<Option<Box<dyn Stages>>, GameFault> {
+        // `start` refused a module that declares one.
+        Ok(None)
     }
 
     fn give_state(&mut self, saved: &[u8]) -> Result<Result<(), RestoreError>, GameFault> {

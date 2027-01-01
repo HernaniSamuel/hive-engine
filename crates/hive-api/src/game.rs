@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use crate::{Frame, PresentInput, Setup, SetupError, TickInput, World};
+use crate::{Frame, PresentInput, Setup, SetupError, Stages, TickInput, World};
 
 /// Why a game could not take back the state it saved
 /// ([`Game::restore`]), in its own words. A save then does not open and stays
@@ -32,11 +32,11 @@ pub trait Game: 'static {
     /// Called once, before the first tick: declares the game's actions
     /// ([`Setup::action`]), parameters ([`Setup::param`]), textures
     /// ([`Setup::texture`]), blocks ([`Setup::block`]), sounds
-    /// ([`Setup::sound`]), biomes ([`Setup::biome`]) and trees
-    /// ([`Setup::tree`]) and keeps the
-    /// [`ActionId`](crate::ActionId)s, [`ParamId`](crate::ParamId)s,
-    /// [`TextureId`](crate::TextureId)s, [`BlockId`](crate::BlockId)s and
-    /// [`SoundId`](crate::SoundId)s.
+    /// ([`Setup::sound`]), biomes ([`Setup::biome`]), trees
+    /// ([`Setup::tree`]) and stages of generation ([`Setup::stage`]) and keeps
+    /// the [`ActionId`](crate::ActionId)s, [`ParamId`](crate::ParamId)s,
+    /// [`TextureId`](crate::TextureId)s, [`BlockId`](crate::BlockId)s,
+    /// [`SoundId`](crate::SoundId)s and [`StageId`](crate::StageId)s.
     ///
     /// # Errors
     ///
@@ -44,6 +44,16 @@ pub trait Game: 'static {
     /// from starting, or, on a reload of a hosted game, refuses the reload: the
     /// old game goes on (ADR 0036).
     fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError>;
+
+    /// The code of the stages [`init`](Self::init) declared
+    /// ([`Setup::stage`]), which the engine copies for each thread that makes
+    /// chunks (ADR 0056). Asked for once, after `init`, of a game that declared
+    /// one: it may hold what `init` learned, such as block ids, and never the
+    /// state of the game. By default there is none, and a game that declared a
+    /// stage does not start ([`SetupError::NoStages`]).
+    fn stages(&self) -> Option<Box<dyn Stages>> {
+        None
+    }
 
     /// Advances the simulation by one tick, given that tick's input and the
     /// world, which the engine owns (ADR 0013).

@@ -821,6 +821,7 @@ mod tests {
                     trees: 1.0,
                     sea: None,
                 }),
+                stages: Vec::new(),
             };
             let area = hive_api::StreamArea {
                 center: WorldPos::new(-180, 100, 80),
@@ -954,6 +955,7 @@ mod tests {
                     trees: 1.0,
                     sea: None,
                 }),
+                stages: Vec::new(),
             };
             let area = hive_api::StreamArea {
                 center: WorldPos::new(-180, 100, 80),

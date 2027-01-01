@@ -75,6 +75,7 @@ impl Game for Keeper {
                     soil: rock,
                     rock,
                 }),
+                stages: Vec::new(),
             };
             let area = StreamArea {
                 center: WorldPos::new(x * i64::from(CHUNK_SIZE), 0, 0),

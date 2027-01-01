@@ -1,17 +1,24 @@
 //! What a game says of the terrain it wants generated (ADR 0018, 0025).
 
-use crate::{BlockId, SeaDef};
+use crate::{BlockId, SeaDef, StageUse};
 
-/// The seed of a world and what its land is made of.
+/// The seed of a world, what its land is made of and which of the game's stages
+/// write on it.
 ///
 /// Two definitions that differ only in settings brought to the same value by
 /// their ranges generate the same world.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WorldGenDef {
     /// The world's seed: every stage's seeds come from it.
     pub seed: u64,
     /// What the land is made of.
     pub land: Land,
+    /// The stages of the game's that run ([`Setup::stage`](crate::Setup::stage)),
+    /// each at most once: those before the trees and then those after them, each
+    /// in the order listed. Which ones, their versions, order, places and
+    /// values are part of the terrain: a change of any shows another one, with
+    /// its own edits (ADR 0057). One not listed does not exist for the world.
+    pub stages: Vec<StageUse>,
 }
 
 /// What the land of a world is made of (ADR 0049), which picks the engine's
@@ -25,6 +32,9 @@ pub enum Land {
     /// that declared none gets
     /// [`StreamError::NoBiomes`](crate::StreamError::NoBiomes).
     Biomes(BiomeLayout),
+    /// Nothing, for a world made by the game's stages alone (ADR 0055): air, and
+    /// no ground to ask for.
+    Empty,
 }
 
 /// The scale of the climate's zones, of the blend between biomes and of the

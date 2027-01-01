@@ -27,7 +27,7 @@
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use hive_assets::{SoundClip, TextureArray};
@@ -351,6 +351,9 @@ pub(super) struct App<P: Program> {
     copying: Option<String>,
     /// The modules of a hosted game; `None` for a linked one.
     hosting: Option<Hosting<P>>,
+    /// For the log of the fault of a linked game, which never ends: it has no
+    /// other module.
+    fault_log: Once,
 }
 
 impl<P: Program> App<P> {
@@ -415,6 +418,7 @@ impl<P: Program> App<P> {
             clipboard: Clipboard::default(),
             copying: None,
             hosting: None,
+            fault_log: Once::new(),
         }
     }
 
@@ -865,6 +869,10 @@ impl<P: Program> App<P> {
         // After the ticks, the save and `present`, any of which may fail.
         if let Some(hosting) = &mut self.hosting {
             hosting.modules.observe(self.runner.fault());
+        } else if let Some(fault) = self.runner.fault() {
+            // The panel has a line for a hosted game alone.
+            self.fault_log
+                .call_once(|| log::error!("the game is paused: {fault}"));
         }
         self.audio.frame(
             now,

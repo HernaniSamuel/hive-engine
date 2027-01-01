@@ -1038,6 +1038,7 @@ mod tests {
                     soil: stone,
                     rock: stone,
                 }),
+                stages: Vec::new(),
             };
             let area = StreamArea {
                 center: WorldPos::new(0, 0, 0),

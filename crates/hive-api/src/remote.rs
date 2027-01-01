@@ -1,21 +1,24 @@
-//! [`Host`] as the module's side has it: each operation encodes its arguments,
-//! sends them and decodes the reply that [`dispatch`](crate::dispatch) wrote
-//! (ADR 0033).
+//! [`Host`] and [`StageHost`] as the module's side has them: each operation
+//! encodes its arguments, sends them and decodes the reply that
+//! [`dispatch`](crate::dispatch) or [`dispatch_stage`](crate::dispatch_stage)
+//! wrote (ADR 0033, 0056).
 //!
 //! What carries the bytes is a function: the imports in a module (`guest`), and
-//! [`dispatch`](crate::dispatch) itself in the tests, which join the two sides
-//! with no WebAssembly. It is built for those two alone.
+//! those two themselves in the tests, which join the two sides with no
+//! WebAssembly. It is built for those two alone.
 
 use std::cell::RefCell;
 
 use crate::wire::{Wire, encode_slice};
 use crate::{
-    BlockId, BoxMove, EditError, Fill, FillError, Host, Moved, Op, PlayError, Ray, RayHit, Setting,
-    SettingError, SoundPlay, StreamArea, StreamError, WorldGenDef, WorldPos,
+    BlockId, BoxMove, ChunkGround, EditError, Fill, FillError, Ground, Host, Moved, Op, PlayError,
+    Ray, RayHit, Setting, SettingError, SoundPlay, StageHost, StageOp, StreamArea, StreamError,
+    WorldGenDef, WorldPos,
 };
 
-/// The engine at the other end of `send`, which takes an operation and its
-/// request and writes the reply.
+/// The engine at the other end of `send`, which takes an operation, an [`Op`] or
+/// a [`StageOp`], and its request and writes the reply, in place of what it is
+/// given.
 pub(crate) struct Remote<F>(RefCell<Link<F>>);
 
 /// The function and the buffers it is called with, kept for their allocations.
@@ -25,7 +28,7 @@ struct Link<F> {
     reply: Vec<u8>,
 }
 
-impl<F: FnMut(Op, &[u8], &mut Vec<u8>)> Remote<F> {
+impl<F> Remote<F> {
     pub(crate) fn new(send: F) -> Self {
         Self(RefCell::new(Link {
             send,
@@ -40,7 +43,10 @@ impl<F: FnMut(Op, &[u8], &mut Vec<u8>)> Remote<F> {
     ///
     /// If the reply does not decode: the engine wrote it, so the two sides
     /// disagree, and a panic is a fault of the module.
-    fn call<T: Wire>(&self, op: Op, encode: impl FnOnce(&mut Vec<u8>)) -> T {
+    fn call<O, T: Wire>(&self, op: O, encode: impl FnOnce(&mut Vec<u8>)) -> T
+    where
+        F: FnMut(O, &[u8], &mut Vec<u8>),
+    {
         // A call never makes another, so the link is free.
         let link = &mut *self.0.borrow_mut();
         link.request.clear();
@@ -92,6 +98,21 @@ impl<F: FnMut(Op, &[u8], &mut Vec<u8>)> Host for Remote<F> {
 
     fn set_settings(&mut self, values: &[(Setting, f32)]) -> Result<(), SettingError> {
         self.call(Op::SetSettings, |out| encode_slice(values, out))
+    }
+}
+
+impl<F: FnMut(StageOp, &[u8], &mut Vec<u8>)> StageHost for Remote<F> {
+    fn blocks(&self, out: &mut Vec<u8>) {
+        // The reply is the blocks, with nothing to decode.
+        (self.0.borrow_mut().send)(StageOp::Blocks, &[], out);
+    }
+
+    fn ground(&self, x: i64, z: i64) -> Option<Ground> {
+        self.call(StageOp::Ground, |out| (x, z).encode(out))
+    }
+
+    fn chunk_ground(&self, cx: i64, cz: i64) -> Option<ChunkGround> {
+        self.call(StageOp::ChunkGround, |out| (cx, cz).encode(out))
     }
 }
 

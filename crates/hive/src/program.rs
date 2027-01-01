@@ -8,8 +8,8 @@ use std::ops::{Deref, DerefMut};
 use hive_api::{Declarations, KnownNames};
 
 use crate::{
-    Frame, Game, GameFault, OpenError, PresentInput, RestoreError, Setup, SetupError, TickInput,
-    TickRate, World, WorldState,
+    Frame, Game, GameFault, OpenError, PresentInput, RestoreError, Setup, SetupError, Stages,
+    TickInput, TickRate, World, WorldState,
 };
 
 /// A game a [`Runner`](crate::Runner) can run: every [`Game`], linked into the
@@ -39,6 +39,13 @@ pub trait Run: 'static {
         rate: TickRate,
         known: &KnownNames,
     ) -> Result<Declarations, Self::StartError>;
+
+    /// [`Game::stages`], after [`start`](Self::start) gave `declared`: the code
+    /// of the stages it declared, or `None` if it declared none.
+    fn stage_code(
+        &self,
+        declared: &Declarations,
+    ) -> Result<Option<Box<dyn Stages>>, Self::StartError>;
 
     /// [`Game::restore`], as the game starts.
     fn give_state(&mut self, saved: &[u8]) -> Result<Result<(), RestoreError>, Self::StartError>;
@@ -74,6 +81,13 @@ impl<G: Game> Run for G {
         let mut setup = Setup::with_known(rate, known);
         self.init(&mut setup)?;
         Ok(setup.into_declarations())
+    }
+
+    fn stage_code(&self, declared: &Declarations) -> Result<Option<Box<dyn Stages>>, SetupError> {
+        if declared.stages.is_empty() {
+            return Ok(None);
+        }
+        self.stages().map(Some).ok_or(SetupError::NoStages)
     }
 
     fn give_state(&mut self, saved: &[u8]) -> Result<Result<(), RestoreError>, SetupError> {

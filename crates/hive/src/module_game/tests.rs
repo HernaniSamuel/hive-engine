@@ -10,7 +10,7 @@ use std::time::Duration;
 use hive_api::wire::{ABI, Wire};
 use hive_api::{
     BiomeDef, BlockDef, BlockTextures, Climate, Color, Crown, CrownShape, Declarations, Growth,
-    HighGround, TerrainDef, TextureId, TreeDef,
+    HighGround, StageDef, TerrainDef, TextureId, TreeDef,
 };
 use hive_jobs::Jobs;
 
@@ -944,6 +944,55 @@ fn an_edit_of_the_water_survives_a_save() {
     load(&mut runner);
     assert_eq!(runner.fault(), None);
     assert_eq!(runner.world().block(water), BlockId::AIR);
+}
+
+/// Until stages run in modules (M23a, step 4).
+#[test]
+fn a_module_that_declares_a_stage_does_not_start() {
+    let stage = |name: &str| StageDef {
+        name: name.to_owned(),
+        version: 1,
+        values: Vec::new(),
+    };
+    let start = |stages| {
+        let mut declared = Vec::new();
+        let declarations = Declarations {
+            stages,
+            ..Declarations::default()
+        };
+        Ok::<_, SetupError>(declarations).encode(&mut declared);
+        let module = Text {
+            declared,
+            ..Text::default()
+        };
+        module.start().expect_err("refused")
+    };
+    let fault = start(vec![stage("test:islands")]);
+    assert!(
+        matches!(&fault, GameFault::Stage { stage, .. } if stage == "test:islands"),
+        "{fault:?}"
+    );
+    // A list a setup refuses is refused before that.
+    assert_eq!(
+        start(vec![stage("test:a"), stage("test:a")]),
+        GameFault::Setup(SetupError::DuplicateName("test:a".to_owned()))
+    );
+}
+
+#[test]
+fn a_chunk_cannot_be_reached_in_a_tick() {
+    let module = Text {
+        imports: r#"(import "hive" "stage_blocks"
+            (func $blocks (param i32 i32 i32 i32) (result i32)))"#,
+        tick: "(call $blocks (i32.const 0) (i32.const 0) (i32.const 64) (i32.const 0))",
+        ..Text::default()
+    };
+    let fault = module.tick_fault();
+    let GameFault::Module(ModuleError::Import { import, message }) = fault else {
+        panic!("an import's refusal: {fault:?}");
+    };
+    assert_eq!(import, "stage_blocks");
+    assert!(message.contains("while a stage runs"), "{message}");
 }
 
 #[test]

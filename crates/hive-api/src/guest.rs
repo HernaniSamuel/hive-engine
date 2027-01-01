@@ -1,6 +1,7 @@
 //! The module's side of the boundary (ADR 0033), built for `wasm32` alone:
 //! what the exports of [`module!`](crate::module) call into, and the imports
-//! that carry [`Host`](crate::Host) to the engine. Only that macro uses it.
+//! that carry [`Host`](crate::Host) and [`StageHost`](crate::StageHost) to the
+//! engine. Only that macro uses it.
 //!
 //! The requests and replies of the exports share one buffer, which the engine
 //! fills and reads between calls. The calls of the imports have buffers of
@@ -13,7 +14,8 @@ use std::ptr;
 use crate::remote::Remote;
 use crate::wire::Wire;
 use crate::{
-    Frame, Game, KnownNames, Op, Options, PresentInput, Setup, TickInput, TickRate, World,
+    BlockId, ChunkPos, Frame, Game, KnownNames, Op, Options, PresentInput, Setup, SetupError,
+    StageChunk, StageId, StageOp, StageWorld, Stages, TickInput, TickRate, World,
 };
 
 /// The engine's imports, under the module `hive`. Each takes the request and
@@ -32,13 +34,26 @@ mod imports {
         pub(super) fn set_settings(req: *const u8, len: usize, reply: *mut u8, cap: usize)
         -> usize;
         pub(super) fn fill(req: *const u8, len: usize, reply: *mut u8, cap: usize) -> usize;
+        pub(super) fn stage_blocks(req: *const u8, len: usize, reply: *mut u8, cap: usize)
+        -> usize;
+        pub(super) fn stage_ground(req: *const u8, len: usize, reply: *mut u8, cap: usize)
+        -> usize;
+        pub(super) fn stage_chunk_ground(
+            req: *const u8,
+            len: usize,
+            reply: *mut u8,
+            cap: usize,
+        ) -> usize;
         pub(super) fn panic(req: *const u8, len: usize, reply: *mut u8, cap: usize) -> usize;
     }
 }
 
-/// How [`Remote`] sends: the import of `op`, with room for its largest reply.
+/// An import: the request and its length, the room for the reply and its size.
+type Import = unsafe extern "C" fn(*const u8, usize, *mut u8, usize) -> usize;
+
+/// How [`Remote`] sends an operation of the world: the import of `op`.
 fn send(op: Op, request: &[u8], reply: &mut Vec<u8>) {
-    let import = match op {
+    let import: Import = match op {
         Op::Block => imports::block,
         Op::SetBlocks => imports::set_blocks,
         Op::IsLoaded => imports::is_loaded,
@@ -50,8 +65,24 @@ fn send(op: Op, request: &[u8], reply: &mut Vec<u8>) {
         Op::SetSettings => imports::set_settings,
         Op::Fill => imports::fill,
     };
+    ask(import, op.max_reply(), request, reply);
+}
+
+/// [`send`] for an operation of a stage.
+fn send_stage(op: StageOp, request: &[u8], reply: &mut Vec<u8>) {
+    let import: Import = match op {
+        StageOp::Blocks => imports::stage_blocks,
+        StageOp::Ground => imports::stage_ground,
+        StageOp::ChunkGround => imports::stage_chunk_ground,
+    };
+    ask(import, op.max_reply(), request, reply);
+}
+
+/// Calls `import`, one of [`imports`], with `request`, and leaves its reply, of
+/// at most `room` bytes, in `reply`.
+fn ask(import: Import, room: usize, request: &[u8], reply: &mut Vec<u8>) {
     reply.clear();
-    reply.resize(op.max_reply(), 0);
+    reply.resize(room, 0);
     // SAFETY: both pointers are of live buffers of the lengths given, and the
     // engine reads the request and writes at most `capacity` bytes of reply,
     // holding neither after it returns.
@@ -67,6 +98,7 @@ fn send(op: Op, request: &[u8], reply: &mut Vec<u8>) {
 }
 
 type Engine = Remote<fn(Op, &[u8], &mut Vec<u8>)>;
+type StageEngine = Remote<fn(StageOp, &[u8], &mut Vec<u8>)>;
 
 thread_local! {
     /// The request of an export, and then its reply.
@@ -74,6 +106,9 @@ thread_local! {
     /// The game, from `hive_init` on.
     static GAME: RefCell<Option<Box<dyn Game>>> = const { RefCell::new(None) };
     static ENGINE: RefCell<Engine> = RefCell::new(Remote::new(send));
+    /// The code of the game's stages, from `hive_init` on, if it declared any.
+    static STAGES: RefCell<Option<Box<dyn Stages>>> = const { RefCell::new(None) };
+    static STAGE_ENGINE: StageEngine = Remote::new(send_stage);
 }
 
 /// Sends the engine the message and place of a panic, before the trap.
@@ -129,7 +164,8 @@ pub fn buffer(len: u32) -> u32 {
 
 /// `hive_init`: makes the game from the options and runs its `init` at the tick
 /// rate, with the names the world already knows (ADR 0036), all in the request;
-/// the reply is what it declared, or its error.
+/// the reply is what it declared, or its error. Of a game that declared a stage,
+/// the code of its stages is kept for `hive_stage`.
 ///
 /// # Panics
 ///
@@ -139,8 +175,53 @@ pub fn init(create: fn(&Options) -> Box<dyn Game>, len: u32) -> u32 {
     let (options, (rate, known)): (Options, (TickRate, KnownNames)) = request(len);
     let mut game = create(&options);
     let mut setup = Setup::with_known(rate, &known);
-    let result = game.init(&mut setup).map(|()| setup.into_declarations());
+    let result = game.init(&mut setup).and_then(|()| {
+        let declared = setup.into_declarations();
+        if !declared.stages.is_empty() {
+            STAGES.set(Some(game.stages().ok_or(SetupError::NoStages)?));
+        }
+        Ok(declared)
+    });
     GAME.set(Some(game));
+    reply(&result)
+}
+
+/// Runs `f` on the code of the game's stages.
+///
+/// # Panics
+///
+/// Before `hive_init`, or if the game declared no stage.
+fn with_stages<R>(f: impl FnOnce(&mut dyn Stages) -> R) -> R {
+    STAGES.with_borrow_mut(|stages| f(stages.as_deref_mut().expect("the game declared a stage")))
+}
+
+/// `hive_stages`: tells the code of the stages the world in the request, before
+/// the chunks of it.
+///
+/// # Panics
+///
+/// As [`with_stages`], if the request does not decode, or if the game panics.
+pub fn stages(len: u32) -> u32 {
+    let world: StageWorld = request(len);
+    with_stages(|stages| stages.start(&world));
+    reply(&())
+}
+
+/// `hive_stage`: runs the stage in the request on the chunk in it, given with the
+/// stage's seed there and the one block it is made of, if it is; the reply is
+/// what the stage made of it.
+///
+/// # Panics
+///
+/// As [`stages`].
+pub fn stage(len: u32) -> u32 {
+    let (id, (position, (seed, uniform))): (StageId, (ChunkPos, (u64, Option<BlockId>))) =
+        request(len);
+    let result = STAGE_ENGINE.with(|engine| {
+        let mut chunk = StageChunk::new(engine, position, seed, uniform);
+        with_stages(|stages| stages.run(id, &mut chunk));
+        chunk.into_reply()
+    });
     reply(&result)
 }
 

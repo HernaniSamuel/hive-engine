@@ -410,6 +410,7 @@ impl TerrainWorld {
             // rounded values are exact.
             seed: self.seed.value.round() as u64,
             land,
+            stages: Vec::new(),
         }
     }
 }
@@ -465,7 +466,7 @@ pub(crate) mod tests {
         terrain_of(r).def(r.simulation().game().blocks.unwrap())
     }
 
-    fn hills_of(def: WorldGenDef) -> TerrainDef {
+    fn hills_of(def: &WorldGenDef) -> TerrainDef {
         let Land::Hills(terrain) = def.land else {
             panic!("the hills");
         };
@@ -530,7 +531,7 @@ pub(crate) mod tests {
     fn octaves_and_radius(r: &Runner<Sandbox>) -> (u8, u32) {
         let terrain = terrain_of(r);
         let area = terrain.area(START.position);
-        (hills_of(def_of(r)).octaves, area.radius)
+        (hills_of(&def_of(r)).octaves, area.radius)
     }
 
     #[test]
@@ -564,7 +565,7 @@ pub(crate) mod tests {
         Runner::new(Sandbox::new(WorldKind::Biomes), TickRate::DEFAULT).unwrap()
     }
 
-    fn layout_of(def: WorldGenDef) -> BiomeLayout {
+    fn layout_of(def: &WorldGenDef) -> BiomeLayout {
         let Land::Biomes(layout) = def.land else {
             panic!("the biomes");
         };
@@ -604,7 +605,7 @@ pub(crate) mod tests {
         r.finish_loading();
         let before = def_of(&r);
         assert_eq!(before.seed, 7);
-        let layout = layout_of(before);
+        let layout = layout_of(&before);
         assert_eq!(
             (layout.size, layout.blend, layout.trees),
             (1024.0, 0.12, 1.0)
@@ -630,7 +631,7 @@ pub(crate) mod tests {
         r.step();
         r.finish_loading();
         let after = def_of(&r);
-        let layout = layout_of(after);
+        let layout = layout_of(&after);
         assert_eq!((after.seed, layout.size, layout.blend), (8, 2048.0, 0.3));
         assert_eq!(layout.trees.to_bits(), 1.5_f32.to_bits());
         assert_eq!(
@@ -677,6 +678,7 @@ pub(crate) mod tests {
                     trees: 1.0,
                     sea: None,
                 }),
+                stages: Vec::new()
             }
         );
     }
@@ -950,7 +952,7 @@ pub(crate) mod tests {
             (
                 "sandbox:seed",
                 8.0,
-                (|d: WorldGenDef| d.seed as f32) as fn(WorldGenDef) -> f32,
+                (|d: &WorldGenDef| d.seed as f32) as fn(&WorldGenDef) -> f32,
             ),
             ("sandbox:amplitude", 20.0, |d| hills_of(d).amplitude),
             ("sandbox:wavelength", 64.0, |d| hills_of(d).wavelength),
@@ -961,7 +963,7 @@ pub(crate) mod tests {
             load(&mut r);
             r.input_param(id_of(&r, name), value);
             load(&mut r);
-            assert_eq!(read(def_of(&r)).to_bits(), value.to_bits(), "{name}");
+            assert_eq!(read(&def_of(&r)).to_bits(), value.to_bits(), "{name}");
             assert_ne!(centre_heights(&r), base, "{name} changes the terrain");
         }
     }
@@ -978,7 +980,11 @@ pub(crate) mod tests {
         r.step();
         let def = def_of(&r);
         assert_eq!(
-            (def.seed, hills_of(def).amplitude, hills_of(def).wavelength),
+            (
+                def.seed,
+                hills_of(&def).amplitude,
+                hills_of(&def).wavelength
+            ),
             (7, 400.0, 1024.0)
         );
         assert_eq!(camera_of(&r, 1.0, Vec2::ZERO).position, MOUNTAINS.position);

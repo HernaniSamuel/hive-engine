@@ -10,6 +10,11 @@
 //!   `[u8; 2]` is its two bytes, with no count.
 //! - [`TextureDef::path`] is left out and comes back as `None`: a module could
 //!   otherwise have the engine read any file.
+//! - A [`ChunkGround`] is its 1024 columns with no count, x fastest, then z: the
+//!   height and the water, `i32` each, the biome and the surface, `u16` each,
+//!   with `i32::MIN` for no water and `u16::MAX` for no biome.
+//! - The blocks of a [`StageReply`] are the 65 536 bytes of a chunk
+//!   ([`StageHost::blocks`](crate::StageHost::blocks)), with no count.
 //! - A [`ParamChanges`] is its mask and then only the values the mask names.
 //!
 //! The bytes are those of [`ABI`]: a change to them needs another number.
@@ -23,14 +28,16 @@ use std::fmt;
 
 use glam::{Quat, Vec2, Vec3};
 
+use crate::stage::CHUNK_BYTES;
 use crate::{
-    ActionDef, ActionSet, BiomeDef, BiomeLayout, BlockDef, BlockId, BlockTextures, BoxMove, Button,
-    Camera, Climate, Color, Crown, CrownShape, Cube, Declarations, EditError, Fill, FillError,
-    Frame, Growth, HighGround, KnownNames, Land, Look, Loudness, MAX_PARAMS, MoveStart, Moved,
-    Options, Over, ParamChanges, ParamDef, ParamId, PlayError, PresentInput, Ray, RayHit,
-    RestoreError, SeaDef, Setting, SettingError, SetupError, Shape, SoundDef, SoundId, SoundPlay,
-    StreamArea, StreamError, Target, TerrainDef, TextureDef, TextureId, Tick, TickInput, TickRate,
-    TreeDef, WorldGenDef, WorldPos,
+    ActionDef, ActionSet, BiomeDef, BiomeId, BiomeLayout, BlockDef, BlockId, BlockTextures,
+    BoxMove, Button, Camera, ChunkGround, ChunkPos, Climate, Color, Crown, CrownShape, Cube,
+    Declarations, EditError, Fill, FillError, Frame, Ground, Growth, HighGround, KnownNames, Land,
+    Look, Loudness, MAX_PARAMS, MoveStart, Moved, Options, Over, ParamChanges, ParamDef, ParamId,
+    Place, PlayError, PresentInput, Ray, RayHit, RestoreError, SeaDef, Setting, SettingError,
+    SetupError, Shape, SoundDef, SoundId, SoundPlay, StageDef, StageId, StageReply, StageStart,
+    StageUse, StageWorld, StreamArea, StreamError, Target, TerrainDef, TextureDef, TextureId, Tick,
+    TickInput, TickRate, TreeDef, WorldGenDef, WorldPos,
 };
 
 /// The number of the module's ABI (ADR 0033): the engine refuses a module with
@@ -38,7 +45,7 @@ use crate::{
 ///
 /// Adding an import leaves it alone. Any other change, to these bytes above
 /// all, raises it.
-pub const ABI: u32 = 4;
+pub const ABI: u32 = 5;
 
 /// The most items a list reserves room for before reading them, so that a
 /// count a module made up reserves little. A longer list grows as it is read.
@@ -339,7 +346,8 @@ struct_wire!(Declarations {
     blocks,
     sounds,
     biomes,
-    trees
+    trees,
+    stages
 });
 struct_wire!(Ray {
     origin,
@@ -364,7 +372,33 @@ struct_wire!(Moved {
     on_ground,
     start
 });
-struct_wire!(WorldGenDef { seed, land });
+struct_wire!(WorldGenDef { seed, land, stages });
+struct_wire!(StageDef {
+    name,
+    version,
+    values
+});
+struct_wire!(StageUse {
+    stage,
+    place,
+    values
+});
+struct_wire!(StageWorld {
+    seed,
+    biomes,
+    stages
+});
+struct_wire!(StageStart {
+    stage,
+    seed,
+    values
+});
+struct_wire!(Ground {
+    height,
+    biome,
+    water,
+    surface
+});
 struct_wire!(BiomeLayout {
     size,
     blend,
@@ -440,6 +474,7 @@ impl Wire for Land {
                 1_u8.encode(out);
                 layout.encode(out);
             }
+            Self::Empty => 2_u8.encode(out),
         }
     }
 
@@ -447,6 +482,99 @@ impl Wire for Land {
         match input.value::<u8>()? {
             0 => Ok(Self::Hills(input.value()?)),
             1 => Ok(Self::Biomes(input.value()?)),
+            2 => Ok(Self::Empty),
+            _ => Err(WireError::BadTag),
+        }
+    }
+}
+
+impl Wire for Place {
+    fn encode(&self, out: &mut Vec<u8>) {
+        let tag: u8 = match self {
+            Self::BeforeTrees => 0,
+            Self::AfterTrees => 1,
+        };
+        tag.encode(out);
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        match input.value::<u8>()? {
+            0 => Ok(Self::BeforeTrees),
+            1 => Ok(Self::AfterTrees),
+            _ => Err(WireError::BadTag),
+        }
+    }
+}
+
+impl Wire for StageId {
+    fn encode(&self, out: &mut Vec<u8>) {
+        // Made from a `u8`, so it fits.
+        (self.index() as u8).encode(out);
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        input.value().map(Self::new)
+    }
+}
+
+impl Wire for BiomeId {
+    fn encode(&self, out: &mut Vec<u8>) {
+        // Made from a `u16`, so it fits.
+        (self.index() as u16).encode(out);
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        input.value().map(Self::new)
+    }
+}
+
+impl Wire for ChunkPos {
+    fn encode(&self, out: &mut Vec<u8>) {
+        for coordinate in [self.x(), self.y(), self.z()] {
+            coordinate.encode(out);
+        }
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        Self::new(input.value()?, input.value()?, input.value()?).ok_or(WireError::BadValue)
+    }
+}
+
+impl Wire for ChunkGround {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.write(out);
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        input.take(Self::BYTES).map(Self::from_bytes)
+    }
+}
+
+impl Wire for StageReply {
+    /// # Panics
+    ///
+    /// If the blocks are not the bytes of a chunk, which
+    /// [`StageChunk::into_reply`](crate::StageChunk::into_reply) always gives.
+    fn encode(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Untouched => 0_u8.encode(out),
+            Self::Filled(id) => {
+                1_u8.encode(out);
+                id.encode(out);
+            }
+            Self::Blocks(bytes) => {
+                assert_eq!(bytes.len(), CHUNK_BYTES, "the blocks of a chunk");
+                2_u8.encode(out);
+                out.extend_from_slice(bytes);
+            }
+        }
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        match input.value::<u8>()? {
+            0 => Ok(Self::Untouched),
+            1 => Ok(Self::Filled(input.value()?)),
+            2 => Ok(Self::Blocks(input.take(CHUNK_BYTES)?.to_vec())),
             _ => Err(WireError::BadTag),
         }
     }
@@ -954,6 +1082,10 @@ impl Wire for StreamError {
             }
             Self::RadiusTooLarge => 1_u8.encode(out),
             Self::NoBiomes => 2_u8.encode(out),
+            Self::Stage(id) => {
+                3_u8.encode(out);
+                id.encode(out);
+            }
         }
     }
 
@@ -962,6 +1094,7 @@ impl Wire for StreamError {
             0 => Ok(Self::UnknownBlock(input.value()?)),
             1 => Ok(Self::RadiusTooLarge),
             2 => Ok(Self::NoBiomes),
+            3 => Ok(Self::Stage(input.value()?)),
             _ => Err(WireError::BadTag),
         }
     }
@@ -1023,6 +1156,10 @@ impl Wire for SetupError {
             Self::UnknownBlock(name) => (12, Some(name)),
             Self::TooManyTrees => (13, None),
             Self::TreeTooLarge(name) => (14, Some(name)),
+            Self::TooManyStages => (15, None),
+            Self::TooManyValues(name) => (16, Some(name)),
+            Self::InvalidValue(name) => (17, Some(name)),
+            Self::NoStages => (18, None),
         };
         tag.encode(out);
         if let Some(name) = name {
@@ -1050,6 +1187,10 @@ impl Wire for SetupError {
             12 => Self::UnknownBlock(input.value()?),
             13 => Self::TooManyTrees,
             14 => Self::TreeTooLarge(input.value()?),
+            15 => Self::TooManyStages,
+            16 => Self::TooManyValues(input.value()?),
+            17 => Self::InvalidValue(input.value()?),
+            18 => Self::NoStages,
             _ => return Err(WireError::BadTag),
         })
     }

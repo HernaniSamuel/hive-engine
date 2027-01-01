@@ -395,7 +395,14 @@ impl Game for Fixture {
                 center: WorldPos::new(0, 0, 0),
                 radius: 1,
             };
-            let asked = world.stream(&WorldGenDef { seed: 1, land }, &area);
+            let asked = world.stream(
+                &WorldGenDef {
+                    seed: 1,
+                    land,
+                    stages: Vec::new(),
+                },
+                &area,
+            );
             self.refused += u64::from(asked.is_err());
         }
         if self.options.get("bad_ids").is_some() {

@@ -802,6 +802,7 @@ mod tests {
                     trees: 1.0,
                     sea: None,
                 }),
+                stages: Vec::new(),
             };
             let area = crate::StreamArea {
                 center: crate::WorldPos::new(0, 0, 0),
@@ -860,6 +861,7 @@ mod tests {
                     soil: stone,
                     rock: stone,
                 }),
+                stages: Vec::new(),
             };
             let area = crate::StreamArea {
                 center: crate::WorldPos::new(0, 0, 0),
