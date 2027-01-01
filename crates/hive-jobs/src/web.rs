@@ -1,5 +1,5 @@
 //! The web's workers (ADR 0043): Web Workers that each run a second instance
-//! of this program, the jobs sent to them and not yet answered, and the four
+//! of this program, the jobs sent to them and not yet answered, and the five
 //! exports that `worker.js`, their script, calls.
 //!
 //! The first portable job starts the workers. Each gets the compiled module and
@@ -9,6 +9,13 @@
 //! the answer is one buffer with the outputs, in the order sent. The page keeps
 //! every job it sent until its answer comes, so that it can run it itself
 //! ([`Web::take_oldest_sent`]).
+//!
+//! The bytes of `Jobs::share` have a message of their own. Before the workers
+//! are sent jobs, each ready one is brought up to the pool's list of them
+//! ([`Member::share`]): it is sent those it has not, and told to forget those
+//! whose last `Shared` is gone. Messages arrive in the order sent, so a job
+//! finds all that was shared before it, and one sent before its bytes were
+//! forgotten still finds them.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -27,6 +34,7 @@ use web_time::Instant;
 use crate::group::{Finished, Outcome};
 use crate::pool::{Pool, Queue, lock, worker_count};
 use crate::portable::PortableJob;
+use crate::share::{self, Entry, Shared};
 
 /// The workers' script, started from a `Blob`, as the microphone's is (ADR
 /// 0029), so that there is no second file to serve.
@@ -131,6 +139,39 @@ struct Crew {
     message_time: Duration,
     /// The script's `blob:` address, kept while the workers may load it.
     url: Option<String>,
+    /// What the pool's owner adds to the workers' script.
+    script: &'static str,
+    /// The bytes shared with the workers' jobs; the dead ones are forgotten.
+    shares: Vec<Weak<Entry>>,
+}
+
+impl Crew {
+    /// Drops the worker at `index`; the jobs it has not answered return to the
+    /// queue.
+    fn dismiss(&mut self, index: usize, queue: &Mutex<Queue>) {
+        let mut member = self.members.remove(index);
+        lock(queue).put_back(member.sent.drain(..).filter_map(|sent| sent.job));
+    }
+
+    /// Brings every ready worker up to the bytes shared now, dropping one that
+    /// cannot be sent them.
+    fn share(&mut self, queue: &Mutex<Queue>) {
+        self.shares.retain(|entry| entry.strong_count() > 0);
+        let live: Vec<u32> = self
+            .shares
+            .iter()
+            .filter_map(Weak::upgrade)
+            .map(|entry| entry.number())
+            .collect();
+        let mut index = 0;
+        while let Some(member) = self.members.get_mut(index) {
+            if member.ready && member.share(&live).is_err() {
+                self.dismiss(index, queue);
+            } else {
+                index += 1;
+            }
+        }
+    }
 }
 
 impl Drop for Crew {
@@ -149,6 +190,8 @@ struct Member {
     ready: bool,
     /// The jobs sent and not answered, in the order sent.
     sent: VecDeque<Sent>,
+    /// The numbers of the shared bytes it was sent and not told to forget.
+    shares: Vec<u32>,
     // Kept alive as long as the worker may call them.
     _on_message: Closure<dyn FnMut(MessageEvent)>,
     _on_error: Closure<dyn FnMut(ErrorEvent)>,
@@ -200,6 +243,7 @@ impl Member {
             worker,
             ready: false,
             sent: VecDeque::new(),
+            shares: Vec::new(),
             _on_message: on_message,
             _on_error: on_error,
         };
@@ -207,6 +251,40 @@ impl Member {
             .worker
             .post_message(&object(&[("module", &wasm_bindgen::module())]))?;
         Ok(member)
+    }
+
+    /// Tells the worker to forget the shared bytes that are not in `live`, and
+    /// sends it those of `live` that it has not.
+    ///
+    /// # Errors
+    ///
+    /// What the browser threw, refusing a message; the worker then cannot be
+    /// told what it has.
+    fn share(&mut self, live: &[u32]) -> Result<(), JsValue> {
+        let (kept, forgotten): (Vec<u32>, Vec<u32>) = mem::take(&mut self.shares)
+            .into_iter()
+            .partition(|number| live.contains(number));
+        self.shares = kept;
+        for number in forgotten {
+            self.worker.post_message(&object(&[
+                ("share", &number.into()),
+                ("bytes", &JsValue::NULL),
+            ]))?;
+        }
+        for &number in live {
+            if self.shares.contains(&number) {
+                continue;
+            }
+            // A live number is in this program's table.
+            let Some(bytes) = share::shared(number) else {
+                continue;
+            };
+            let bytes = Uint8Array::from(&*bytes);
+            self.worker
+                .post_message(&object(&[("share", &number.into()), ("bytes", &bytes)]))?;
+            self.shares.push(number);
+        }
+        Ok(())
     }
 
     /// Sends `jobs` as one message and keeps them until answered.
@@ -281,16 +359,19 @@ fn processors() -> usize {
     .map_or(1, |processors| processors as usize)
 }
 
-/// The script's `blob:` address.
-fn script_url() -> Result<String, JsValue> {
+/// The `blob:` address of the workers' script, with what the pool's owner adds
+/// to it in a function of its own, so that the two share no names but those
+/// `worker.js` offers.
+fn script_url(added: &str) -> Result<String, JsValue> {
     let kind = BlobPropertyBag::new();
     kind.set_type("text/javascript");
-    let blob = Blob::new_with_str_sequence_and_options(&Array::of1(&SCRIPT.into()), &kind)?;
+    let script = format!("{SCRIPT}\n(() => {{\n{added}\n}})();\n");
+    let blob = Blob::new_with_str_sequence_and_options(&Array::of1(&script.into()), &kind)?;
     Url::create_object_url_with_blob(&blob)
 }
 
 impl Web {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(script: &'static str) -> Self {
         Self {
             crew: RefCell::new(Crew {
                 started: false,
@@ -299,6 +380,8 @@ impl Web {
                 next_number: 0,
                 message_time: Duration::ZERO,
                 url: None,
+                script,
+                shares: Vec::new(),
             }),
         }
     }
@@ -311,7 +394,7 @@ impl Web {
         if mem::replace(&mut crew.started, true) {
             return;
         }
-        let Ok(url) = script_url() else {
+        let Ok(url) = script_url(crew.script) else {
             return;
         };
         let pool = Arc::downgrade(pool);
@@ -335,6 +418,12 @@ impl Web {
         self.crew.borrow_mut().on = on;
     }
 
+    /// Has the workers sent the bytes of `shared` before the next jobs.
+    pub(crate) fn share(&self, shared: &Shared) {
+        let entry = Arc::downgrade(shared.entry());
+        self.crew.borrow_mut().shares.push(entry);
+    }
+
     pub(crate) fn take_message_time(&self) -> Duration {
         mem::take(&mut self.crew.borrow_mut().message_time)
     }
@@ -353,9 +442,12 @@ impl Web {
 
     /// Sends queued portable jobs while a ready worker has room: to the one
     /// with the fewest unanswered, as many as bring it to [`MESSAGE_JOBS`] but
-    /// no more than its share of the queue, so that few jobs spread out.
+    /// no more than its share of the queue, so that few jobs spread out. The
+    /// shared bytes go first, also to workers that are off, which forget as the
+    /// others do.
     pub(crate) fn send(&self, queue: &Mutex<Queue>) {
         let crew = &mut *self.crew.borrow_mut();
+        crew.share(queue);
         if !crew.on {
             return;
         }
@@ -381,8 +473,9 @@ impl Web {
                 return;
             }
             if let Err(jobs) = member.post(&mut crew.next_number, jobs) {
+                // These first: the older ones it had then go in front of them.
                 lock(queue).put_back(jobs);
-                crew.members.remove(index);
+                crew.dismiss(index, queue);
             }
         }
     }
@@ -418,9 +511,9 @@ fn receive(pool: &Pool, id: usize, data: &JsValue) {
         let panicked = failure.and_then(|message| {
             // The panic stopped its instance: the job after the answered ones
             // is the one that panicked, and the rest have not run.
-            let mut member = crew.members.remove(index);
-            let job = member.sent.pop_front().and_then(|sent| sent.job);
-            lock(pool.queue()).put_back(member.sent.drain(..).filter_map(|sent| sent.job));
+            let job = crew.members[index].sent.pop_front();
+            crew.dismiss(index, pool.queue());
+            let job = job.and_then(|sent| sent.job);
             job.map(|job| (job, message))
         });
         (answered, panicked)
@@ -453,8 +546,7 @@ fn lose(pool: &Pool, id: usize) {
     let Some(index) = crew.members.iter().position(|member| member.id == id) else {
         return;
     };
-    let mut member = crew.members.remove(index);
-    lock(pool.queue()).put_back(member.sent.drain(..).filter_map(|sent| sent.job));
+    crew.dismiss(index, pool.queue());
 }
 
 // The exports `worker.js` calls, in a worker's instance of the program.
@@ -508,6 +600,20 @@ unsafe extern "C" fn hive_job_run(function: usize, len: usize) {
     run(&input[..len], &mut output);
     INPUT.set(input);
     OUTPUT.set(output);
+}
+
+/// Keeps the `len` bytes written at [`hive_job_input`] as the shared bytes
+/// `number`, or, if not `keep`, forgets those.
+#[unsafe(no_mangle)]
+extern "C" fn hive_job_share(number: u32, len: usize, keep: bool) {
+    if keep {
+        // Taken: the buffer of the jobs does not stay as large as these.
+        let mut bytes = INPUT.take();
+        bytes.truncate(len);
+        share::insert(number, bytes.into());
+    } else {
+        share::remove(number);
+    }
 }
 
 /// The start of the last output or panic message.

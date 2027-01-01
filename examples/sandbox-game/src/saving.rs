@@ -821,6 +821,7 @@ mod tests {
                     trees: 1.0,
                     sea: None,
                 }),
+                stages: Vec::new(),
             };
             let area = hive_api::StreamArea {
                 center: WorldPos::new(-180, 100, 80),
@@ -899,15 +900,31 @@ mod tests {
         assert_eq!(r.world().block(BUILT), BlockId::AIR);
     }
 
-    /// The world of biomes as M21 had it, before the sea: its thirteen blocks,
-    /// its biomes and trees, which are those of today, and its sliders, with
-    /// none of the sea. It asks for that world around the same player as
-    /// [`BeforeTrees`], builds its brick and saves the state M21 did.
-    struct BeforeSea {
+    /// The world of biomes as M21 had it, before the sea, or as M22a did, before
+    /// the islands: its blocks, its biomes and trees, which are those of today,
+    /// and its sliders. It asks for that world around the same player as
+    /// [`BeforeTrees`], builds its brick and saves the state those did.
+    struct BeforeIslands {
+        /// Whether it is M22a's, with the blocks of the water and the sliders of
+        /// the sea at their defaults.
+        sea: bool,
         brick: BlockId,
+        water: BlockId,
+        sand: BlockId,
     }
 
-    impl Game for BeforeSea {
+    impl BeforeIslands {
+        fn new(sea: bool) -> Self {
+            Self {
+                sea,
+                brick: BlockId::AIR,
+                water: BlockId::AIR,
+                sand: BlockId::AIR,
+            }
+        }
+    }
+
+    impl Game for BeforeIslands {
         fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
             let mut block = |name: &str| {
                 setup.block(&hive_api::BlockDef {
@@ -932,15 +949,24 @@ mod tests {
                 needles: block("needles")?,
                 cactus: block("cactus")?,
                 // M21 had no water, and neither its biomes nor its trees ask.
-                water: BlockId::AIR,
+                water: if self.sea {
+                    block("water")?
+                } else {
+                    BlockId::AIR
+                },
             };
-            self.brick = blocks.brick;
+            (self.brick, self.water, self.sand) = (blocks.brick, blocks.water, blocks.sand);
             biomes::declare(setup, blocks)?;
             trees::declare(setup, blocks)?;
             setup.param("sandbox:seed", 0.0..=999.0, 7.0)?;
             setup.param("sandbox:biome_size", 256.0..=8192.0, 1024.0)?;
             setup.param("sandbox:biome_blend", 0.01..=0.5, 0.12)?;
             setup.param("sandbox:trees", 0.0..=2.0, 1.0)?;
+            if self.sea {
+                setup.param("sandbox:sea", 0.0..=0.95, 0.4)?;
+                setup.param("sandbox:sea_level", 0.0..=128.0, 62.0)?;
+                setup.param("sandbox:sea_size", 512.0..=8192.0, 3000.0)?;
+            }
             setup.param("sandbox:view_distance", 4.0..=16.0, 4.0)?;
             Ok(())
         }
@@ -952,8 +978,19 @@ mod tests {
                     size: 1024.0,
                     blend: 0.12,
                     trees: 1.0,
-                    sea: None,
+                    sea: self.sea.then_some(hive_api::SeaDef {
+                        level: 62.0,
+                        share: 0.4,
+                        size: 3000.0,
+                        coast: 160.0,
+                        depth: 30.0,
+                        beach_height: 2,
+                        water: self.water,
+                        floor: self.sand,
+                        beach: self.sand,
+                    }),
                 }),
+                stages: Vec::new(),
             };
             let area = hive_api::StreamArea {
                 center: WorldPos::new(-180, 100, 80),
@@ -972,19 +1009,11 @@ mod tests {
         }
     }
 
-    /// A save made before the sea opens: under the sea's default the ground is
-    /// another, so what was built is not there, and at `sandbox:sea` 0 the world
-    /// of M21 is back with its brick.
-    #[test]
-    fn a_save_from_before_the_sea_has_its_brick_at_sea_zero() {
+    /// The save of [`BeforeIslands`] with its brick built, and the sandbox
+    /// opened over it, after a tick, all loaded.
+    fn opened_over_older(sea: bool) -> Runner<Sandbox> {
         let rate = TickRate::new(HZ).unwrap();
-        let mut older = Runner::new(
-            BeforeSea {
-                brick: BlockId::AIR,
-            },
-            rate,
-        )
-        .unwrap();
+        let mut older = Runner::new(BeforeIslands::new(sea), rate).unwrap();
         older.step();
         older.finish_loading();
         older.step();
@@ -1000,16 +1029,46 @@ mod tests {
         let mut r = open(Sandbox::in_window(WorldKind::Biomes), HZ, &files);
         r.step();
         r.finish_loading();
-        let brick = r.simulation().game().blocks.unwrap().brick;
         assert_eq!(
             r.simulation().game().position,
             Vec3::new(-180.0, 100.0, 80.0)
         );
+        r
+    }
+
+    /// A save made before the sea opens: under the sea's default the ground is
+    /// another, so what was built is not there, and with `sandbox:sea` and
+    /// `sandbox:islands` at 0 the world of M21 is back with its brick.
+    #[test]
+    fn a_save_from_before_the_sea_has_its_brick_at_sea_zero() {
+        let mut r = opened_over_older(false);
+        let brick = r.simulation().game().blocks.unwrap().brick;
         assert_ne!(r.world().block(BUILT), brick);
         r.input_param(id_of(&r, "sandbox:sea"), 0.0);
+        r.input_param(id_of(&r, "sandbox:islands"), 0.0);
         r.step();
         r.finish_loading();
         assert_eq!(r.world().block(BUILT), brick);
+    }
+
+    /// A save of M22a opens with the islands, which are another terrain, so what
+    /// was built is not there; with `sandbox:islands` at 0 the world of M22a is
+    /// back with its brick, which goes and comes again with the slider.
+    #[test]
+    fn a_save_of_m22a_has_its_brick_at_islands_zero() {
+        let mut r = opened_over_older(true);
+        let brick = r.simulation().game().blocks.unwrap().brick;
+        assert_eq!(
+            r.param_value(id_of(&r, "sandbox:islands")).to_bits(),
+            1.0_f32.to_bits()
+        );
+        assert_ne!(r.world().block(BUILT), brick);
+        for (amount, there) in [(0.0, true), (0.5, false), (0.0, true)] {
+            r.input_param(id_of(&r, "sandbox:islands"), amount);
+            r.step();
+            r.finish_loading();
+            assert_eq!(r.world().block(BUILT) == brick, there, "at {amount}");
+        }
     }
 
     /// The sandbox's `world` opened over a save whose game state is `state`.

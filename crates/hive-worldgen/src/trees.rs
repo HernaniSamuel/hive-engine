@@ -10,16 +10,20 @@
 //! The work is done by chunk column, in two steps that are kept for the
 //! chunks around: the *candidates* of a column, the places a tree is tried,
 //! and its *trees*, the candidates that no stronger one near beats.
+//!
+//! The ground they stand on is asked of the [`StageContext`], as a game's
+//! stage would (ADR 0055): of the biomes this module knows only the names.
 
 use std::sync::Arc;
 
+use hive_noise::{mix, named_seed};
 use hive_world::{BlockId, CHUNK_SIZE, ChunkBlocks, ChunkPos, LocalPos};
 
-use crate::biomes::{BiomeField, Biomes, ground_bounds, kept};
-use crate::columns::{Column, Columns, Store};
+use crate::biomes::Biomes;
+use crate::columns::Store;
 use crate::generator::take;
-use crate::seed::{self, mix};
-use crate::stage::{Stage, StageContext};
+use crate::land::{Bounds, ChunkGround, Ground};
+use crate::stage::{Stage, StageContext, StageError};
 use crate::terrain::clamp;
 
 /// The most trees of a world (ADR 0052).
@@ -192,18 +196,10 @@ impl Tree {
                 _ => merged.push((biome, density)),
             }
         }
-        merged.retain(|(biome, density)| *density > 0.0 && index_of(biomes, biome).is_some());
+        merged.retain(|(biome, density)| *density > 0.0 && biomes.index_of(biome).is_some());
         self.grows = merged;
         self
     }
-}
-
-/// The index of the biome called `name` in `biomes`, which are sorted by name.
-fn index_of(biomes: &Biomes, name: &str) -> Option<usize> {
-    biomes
-        .as_slice()
-        .binary_search_by(|biome| biome.name.as_str().cmp(name))
-        .ok()
 }
 
 /// The trees of a world, sorted by name, so that the order they were given in
@@ -450,16 +446,10 @@ pub(crate) struct TreeStage {
     trees: Trees,
     /// One per tree, in the same order.
     kinds: Vec<Kind>,
-    /// The noise of the biomes stage, whose ground the trees stand on.
-    field: Arc<BiomeField>,
-    /// The heights and biomes of the chunk columns, shared with the biomes
-    /// stage.
-    columns: Arc<Columns>,
     stores: Arc<TreeStores>,
-    /// No ground is higher than `highest`, and no tree block lies above it by
-    /// more than `tallest`, nor at or below `lowest`.
-    lowest: i64,
-    highest: i64,
+    /// Of the ground the trees stand on.
+    bounds: Bounds,
+    /// No tree block lies above the ground by more than this.
     tallest: i64,
     /// The offsets, in cells, of the cells that may hold a candidate nearer
     /// than the largest spacing, nearest first.
@@ -471,23 +461,22 @@ impl TreeStage {
     pub(crate) const NAME: &'static str = "hive:trees";
 
     /// `trees` must not be empty, and `factor` is a clamped
-    /// [`BiomeLayout::trees`](crate::BiomeLayout::trees) above 0. `field` and
-    /// `columns` are those of the biomes stage.
+    /// [`BiomeLayout::trees`](crate::BiomeLayout::trees) above 0. `biomes` and
+    /// `bounds` are those of the land.
     pub(crate) fn new(
         trees: Trees,
         factor: f32,
-        field: Arc<BiomeField>,
-        columns: Arc<Columns>,
+        biomes: &Biomes,
+        bounds: Bounds,
         stores: Arc<TreeStores>,
     ) -> Self {
-        let biomes = field.biomes();
         let kinds: Vec<Kind> = trees
             .as_slice()
             .iter()
             .map(|tree| {
                 let mut chance = vec![0.0; biomes.as_slice().len()];
                 for (name, density) in &tree.grows {
-                    if let Some(index) = index_of(biomes, name) {
+                    if let Some(index) = biomes.index_of(name) {
                         // The 64 cells of a chunk's ground.
                         chance[index] =
                             f64::from(*density) * f64::from(factor) / (CELLS * CELLS) as f64;
@@ -497,7 +486,6 @@ impl TreeStage {
                 Kind { chance, most }
             })
             .collect();
-        let (lowest, highest) = ground_bounds(biomes, field.sea());
         let mut tallest = 0;
         let mut spacing = 1;
         for tree in trees.as_slice() {
@@ -517,46 +505,32 @@ impl TreeStage {
         Self {
             trees,
             kinds,
-            field,
-            columns,
             stores,
-            lowest,
-            highest,
+            bounds,
             tallest,
             around,
         }
     }
 
-    /// The candidates of the chunk column `key`, in the world in which this
-    /// stage has the seed `stage_seed`.
-    fn candidates(&self, stage_seed: u64, key: [i64; 2]) -> Arc<Vec<Candidate>> {
+    /// The candidates of the chunk column `key`, with the seed and the ground
+    /// that `context` gives this stage.
+    fn candidates(&self, context: &StageContext<'_>, key: [i64; 2]) -> Arc<Vec<Candidate>> {
         self.stores.candidates.get_or_make(key, || {
             let [cx, cz] = key;
             // Within the world, as `key` is.
             let (origin_x, origin_z) = (cx * 32, cz * 32);
-            // The heights if they are kept: a column at the edge of the search
-            // is not kept here, so that it pushes out no heights that the
-            // view needs.
-            let stored = self.columns.get(key);
-            let mut worked_out = [None; (CHUNK_SIZE * CHUNK_SIZE) as usize];
-            let mut ground = |x: u8, z: u8| -> (i32, u8, bool) {
-                if let Some(column) = &stored {
-                    return (column.height(x, z), column.biome(x, z), column.beach(x, z));
-                }
-                let slot = &mut worked_out[usize::from(z) * 32 + usize::from(x)];
-                *slot.get_or_insert_with(|| {
-                    kept(
-                        self.field
-                            .at(origin_x + i64::from(x), origin_z + i64::from(z)),
-                    )
-                })
+            // The world has the column and the land is of biomes, or there is
+            // nothing to grow on. Its ground is not kept, unless it is the
+            // chunk's own.
+            let Some(ground) = context.chunk_ground(cx, cz) else {
+                return Vec::new();
             };
             let mut found = Vec::new();
             for (index, (tree, kind)) in self.trees.as_slice().iter().zip(&self.kinds).enumerate() {
                 if kind.most <= 0.0 {
                     continue;
                 }
-                let tree_seed = seed::stage_seed(stage_seed, &tree.name);
+                let tree_seed = named_seed(context.stage_seed(), &tree.name);
                 let [low, high] = tree.height;
                 let heights = u64::from(high - low) + 1;
                 for cell in 0..CELLS * CELLS {
@@ -572,15 +546,21 @@ impl TreeStage {
                     // Both below 32.
                     let x = (cell_x * CELL) as u8 + (second & 3) as u8;
                     let z = (cell_z * CELL) as u8 + ((second >> 2) & 3) as u8;
-                    let (height, biome, beach) = ground(x, z);
-                    if draw >= kind.chance[usize::from(biome)] {
+                    let Ground {
+                        height,
+                        biome,
+                        surface,
+                        ..
+                    } = ground.at(x, z);
+                    if biome.is_none_or(|biome| draw >= kind.chance[biome]) {
                         continue;
                     }
-                    // No tree starts under water, whatever it stands on.
-                    if self.field.sea_over(i64::from(height)).is_some() {
+                    // No tree starts under the sea, whatever it stands on, nor
+                    // on the dry bed of one whose water is air, of which
+                    // `Ground::water` says nothing.
+                    if self.bounds.sea_level.is_some_and(|level| height < level) {
                         continue;
                     }
-                    let (surface, _) = self.field.top(usize::from(biome), i64::from(height), beach);
                     if surface == BlockId::AIR
                         || !(tree.on.is_empty() || tree.on.contains(&surface))
                     {
@@ -590,7 +570,8 @@ impl TreeStage {
                         strength: mix(second),
                         x: origin_x + i64::from(x),
                         z: origin_z + i64::from(z),
-                        ground: height,
+                        // Within 65 536 + 4096 of zero, once clamped.
+                        ground: i32::try_from(height).expect("a clamped height"),
                         // Below `heights`, at most 64.
                         height: low + ((second >> 8) % heights) as u8,
                         // At most 256 trees.
@@ -605,9 +586,9 @@ impl TreeStage {
 
     /// The trees of the chunk column `key`: its candidates that no stronger one
     /// of any kind, of it or of the columns around, is too near to.
-    fn trees_of(&self, stage_seed: u64, key: [i64; 2]) -> Arc<Vec<Candidate>> {
+    fn trees_of(&self, context: &StageContext<'_>, key: [i64; 2]) -> Arc<Vec<Candidate>> {
         self.stores.trees.get_or_make(key, || {
-            let own = self.candidates(stage_seed, key);
+            let own = self.candidates(context, key);
             if own.is_empty() {
                 return Vec::new();
             }
@@ -619,7 +600,7 @@ impl TreeStage {
             };
             let mut grid: Vec<Vec<Candidate>> = vec![Vec::new(); (GRID * GRID) as usize];
             for near in neighbours(key) {
-                for c in self.candidates(stage_seed, near).iter() {
+                for c in self.candidates(context, near).iter() {
                     let [x, z] = cell(c);
                     grid[(z * GRID + x) as usize].push(*c);
                 }
@@ -678,7 +659,7 @@ fn neighbours(key: [i64; 2]) -> impl Iterator<Item = [i64; 2]> {
 struct Writer<'a> {
     blocks: &'a mut ChunkBlocks,
     bottom: i64,
-    column: &'a Column,
+    ground: &'a ChunkGround,
 }
 
 impl Writer<'_> {
@@ -693,7 +674,7 @@ impl Writer<'_> {
         if i64::from(x) >= side || i64::from(z) >= side || !(0..side).contains(&local_y) {
             return;
         }
-        if y <= i64::from(self.column.height(x, z)) {
+        if y <= self.ground.height(x, z) {
             return;
         }
         // Below the chunk's side, checked above.
@@ -711,29 +692,30 @@ impl Stage for TreeStage {
         Self::NAME
     }
 
-    fn run(&self, context: &StageContext, blocks: &mut ChunkBlocks) {
+    fn run(&self, context: &StageContext<'_>, blocks: &mut ChunkBlocks) -> Result<(), StageError> {
         let position = context.position();
         let origin = position.origin();
         let bottom = origin.y;
         // Not `bottom + 32 - 1`, which overflows in the last chunk of the world.
         let top = bottom + i64::from(CHUNK_SIZE - 1);
         // Above every tree there can be, or with nothing above the ground.
-        if bottom > self.highest + self.tallest || top <= self.lowest {
-            return;
+        if bottom > self.bounds.highest + self.tallest || top <= self.bounds.lowest {
+            return Ok(());
         }
         let key = [position.x(), position.z()];
-        let column = self
-            .columns
-            .get_or_make(key, || self.field.column(origin.x, origin.z));
-        if top <= i64::from(column.low()) {
-            return;
+        // Trees grow only on a land of biomes, which has an answer.
+        let Some(ground) = context.chunk_ground(key[0], key[1]) else {
+            return Ok(());
+        };
+        if top <= ground.lowest() {
+            return Ok(());
         }
 
         let last = i64::from(CHUNK_SIZE - 1);
         // The trees that reach into the chunk, with the local column of each.
         let mut near: Vec<(Candidate, i64, i64)> = Vec::new();
         for around in neighbours(key) {
-            for tree in self.trees_of(context.stage_seed(), around).iter() {
+            for tree in self.trees_of(context, around).iter() {
                 // Within a chunk of this one, so no overflow.
                 let (x, z) = (tree.x - origin.x, tree.z - origin.z);
                 let kind = &self.trees.as_slice()[usize::from(tree.tree)];
@@ -757,7 +739,7 @@ impl Stage for TreeStage {
         let mut writer = Writer {
             blocks,
             bottom,
-            column: &column,
+            ground: &ground,
         };
         for &(tree, x, z) in &near {
             let trunk = self.trees.as_slice()[usize::from(tree.tree)].trunk;
@@ -783,6 +765,7 @@ impl Stage for TreeStage {
                 }
             }
         }
+        Ok(())
     }
 }
 

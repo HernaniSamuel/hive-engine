@@ -15,9 +15,9 @@ Windows, lavapipe on Linux); without one the tests fail by design.
 
 `cargo test` and the quality gate also need [Node](https://nodejs.org) 18 or
 later on `PATH`: tests run what hosts game modules in a browser, the
-`worldgen-wasm` gate runs the world generator compiled to WebAssembly and
-compares its chunks with native's, and `mesh-wasm` runs the meshers there on a
-chunk sent as bytes, as a Web Worker gets it.
+`worldgen-wasm` gate runs the noise and then the world generator compiled to
+WebAssembly and compares their values and chunks with native's, and `mesh-wasm`
+runs the meshers there on a chunk sent as bytes, as a Web Worker gets it.
 
 On Linux, building needs the ALSA headers and `pkg-config`, for the sound
 output (`sudo apt install libasound2-dev pkg-config` on Debian and Ubuntu).
@@ -50,7 +50,11 @@ walk on it. Its sliders are the seed, the size of the climate's zones
 at 0 there is none, and the world is the one from before the sea, with what you
 built in it), the height of the water (`sandbox:sea_level`, 0 to 128), how large
 the seas and continents are (`sandbox:sea_size`, 512 to 8192 blocks) and the view
-distance. Low land away from the sea is a lake.
+distance. Low land away from the sea is a lake. Islands float over the land and
+the sea, with the ground of the biome below on top: grass over the plains, white
+frost over the tundra. The game's own code makes them, and `sandbox:islands` (0
+to 1) makes them larger and more; at 0 there are none, and the world is the one
+from before them, with what you built in it.
 `--world rooms` opens two closed rooms of the same size, one of brick and one of
 dirt, joined by a corridor: you start walking in the brick one. The
 debug panel's `chunk borders` toggle shows or hides the chunks' edges, and
@@ -260,12 +264,13 @@ On desktop the game's own code runs as a WebAssembly module, which `cargo run`
 builds before it opens the window. Save a file of `examples/sandbox-game/`
 (`src/`, `assets/` or `Cargo.toml`) while the game is open, and in a few seconds
 the open game has it, with the world, where you stand and the sliders as they
-were: try the speed `FAST_FACTOR` in `src/lib.rs` (E while flying), or the
-texture a block declares. The panel's `game` group says what happened. Code that
-does not compile leaves the old game running, with the compiler's error in red
-(all of it in the terminal); code that panics pauses the game, and nothing is
-saved until a fixed one arrives. The terminal tells how long each took. The
-first build needs the `wasm32-unknown-unknown` target, which
+were: try the speed `FAST_FACTOR` in `src/lib.rs` (E while flying), the
+texture a block declares, or, with `--world biomes`, a number of the islands in
+`src/islands.rs`: they change, and what you built stays. The panel's `game`
+group says what happened. Code that does not compile leaves the old game
+running, with the compiler's error in red (all of it in the terminal); code that
+panics pauses the game, and nothing is saved until a fixed one arrives. The
+terminal tells how long each took. The first build needs the `wasm32-unknown-unknown` target, which
 `rust-toolchain.toml` installs.
 
 A save is a directory: `%APPDATA%\HIVE\saves\sandbox\<name>` on Windows,

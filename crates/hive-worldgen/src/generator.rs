@@ -3,15 +3,16 @@
 
 use std::sync::Arc;
 
+use hive_noise::named_seed;
 use hive_world::{BlockId, ChunkBlocks, ChunkPos, is_valid_name};
 
 use crate::biomes::{BiomeField, BiomeLayout, BiomeStage, Biomes};
+#[cfg(test)]
 use crate::columns::Columns;
-use crate::noise::Fractal;
+use crate::land::{Ground, Survey};
 use crate::sea::Sea;
-use crate::seed;
-use crate::stage::{Stage, StageContext};
-use crate::terrain::{Terrain, TerrainDef};
+use crate::stage::{Stage, StageContext, StageError};
+use crate::terrain::{Hills, Terrain, TerrainDef};
 use crate::trees::{TreeStage, TreeStores, Trees};
 
 /// What a game says about the world to generate: the seed and the land, as
@@ -41,11 +42,15 @@ pub enum Land {
         /// `biomes`, whose names they grow in.
         trees: Trees,
     },
+    /// Nothing, and no stage of the engine's: air, but for what a game's own
+    /// stages write ([`Generator::with_game_stages`]). It has no ground.
+    Empty,
 }
 
 /// The bytes that say which [`Land`] follows.
 const HILLS: u8 = 0;
 const BIOMES: u8 = 1;
+const EMPTY: u8 = 2;
 
 impl WorldGenDef {
     /// This definition with every setting brought into its range, a NaN
@@ -78,8 +83,16 @@ impl WorldGenDef {
                     trees,
                 }
             }
+            Land::Empty => Land::Empty,
         };
         Self { land, ..self }
+    }
+
+    /// The seed a generator of this definition gives the stage called `name`
+    /// ([`StageContext::stage_seed`](crate::StageContext::stage_seed)), for
+    /// whoever must know it before the first chunk.
+    pub fn stage_seed(&self, name: &str) -> u64 {
+        named_seed(self.seed, name)
     }
 
     /// Appends the definition to `out` as bytes, to send to another copy of
@@ -117,6 +130,7 @@ impl WorldGenDef {
                 biomes.encode(out);
                 trees.encode(out);
             }
+            Land::Empty => out.push(EMPTY),
         }
     }
 
@@ -149,6 +163,7 @@ impl WorldGenDef {
                     trees,
                 }
             }
+            [EMPTY] => Land::Empty,
             [other] => panic!("bytes that `encode` wrote: land {other}"),
         };
         Self { seed, land }
@@ -164,37 +179,24 @@ pub(crate) fn take<const N: usize>(bytes: &mut &[u8]) -> [u8; N] {
     head
 }
 
-/// The ground of one block column: what [`Generator::ground`] answers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Ground {
-    /// The height of the surface block.
-    pub height: i64,
-    /// The index of the column's biome in [`Biomes::as_slice`]; `None` in the
-    /// hills.
-    pub biome: Option<usize>,
-    /// The height of the top block of the water over the column, where the
-    /// sea's level is above the surface; `None` elsewhere, and where the sea's
-    /// water is air.
-    pub water: Option<i64>,
-}
-
-/// What answers [`Generator::ground`], with its noise built once.
-enum Survey {
-    Hills(Terrain, Fractal),
-    Biomes(Arc<BiomeField>),
-}
-
 /// Generates chunks by running an ordered list of [`Stage`]s over each one.
 pub struct Generator {
-    /// Each stage with its seed, in running order.
-    stages: Vec<(u64, Box<dyn Stage>)>,
-    /// What the engine's stage keeps of the columns it has worked out; empty,
-    /// and unused, in a generator of other stages.
-    columns: Arc<Columns>,
+    /// In running order.
+    stages: Vec<Placed>,
+    /// The ground of the land, with what is kept of it; `None` with
+    /// [`Land::Empty`].
+    land: Option<Arc<Survey>>,
     /// What the tree stage keeps; empty, and unused, without one.
     trees: Arc<TreeStores>,
-    /// `None` in a generator of other stages.
-    survey: Option<Survey>,
+}
+
+/// A stage in a generator's list.
+struct Placed {
+    /// Read from the stage once, so that the name checked is the name its seed
+    /// comes from and its errors say.
+    name: String,
+    seed: u64,
+    stage: Box<dyn Stage>,
 }
 
 impl Generator {
@@ -207,56 +209,110 @@ impl Generator {
     /// columns each, at most 262 144 of each (about 8 MB, the oldest leaving
     /// first), for the chunks near them. None of it changes a block.
     pub fn new(def: &WorldGenDef) -> Self {
-        Self::with_tree_stores(def, TreeStores::default())
+        Self::with_game_stages(def, Vec::new(), Vec::new())
     }
 
-    /// As [`new`](Self::new), keeping the trees in `stores`.
-    fn with_tree_stores(def: &WorldGenDef, stores: TreeStores) -> Self {
+    /// As [`new`](Self::new), with stages of the game's among the engine's
+    /// (ADR 0055): those that lay the land, then `before_trees`, the trees and
+    /// `after_trees`, each list in its order. Where there are no trees, or no
+    /// land ([`Land::Empty`]), the two lists still run, one after the other.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a stage's name is not `namespace:name` ([`is_valid_name`]) or
+    /// if two stages have the same name, the engine's included: both are
+    /// mistakes in the code that lists them, not input.
+    pub fn with_game_stages(
+        def: &WorldGenDef,
+        before_trees: Vec<Box<dyn Stage>>,
+        after_trees: Vec<Box<dyn Stage>>,
+    ) -> Self {
+        Self::build(def, before_trees, after_trees, TreeStores::default())
+    }
+
+    /// A generator that runs `stages` in the order given, in the world of seed
+    /// `seed`, over [`Land::Empty`].
+    ///
+    /// # Panics
+    ///
+    /// As [`with_game_stages`](Self::with_game_stages).
+    pub fn with_stages(seed: u64, stages: Vec<Box<dyn Stage>>) -> Self {
+        let land = Land::Empty;
+        Self::with_game_stages(&WorldGenDef { seed, land }, stages, Vec::new())
+    }
+
+    /// As [`with_game_stages`](Self::with_game_stages), keeping the trees in
+    /// `stores`.
+    fn build(
+        def: &WorldGenDef,
+        before_trees: Vec<Box<dyn Stage>>,
+        after_trees: Vec<Box<dyn Stage>>,
+        stores: TreeStores,
+    ) -> Self {
         let WorldGenDef { seed, land } = def.clone().clamped();
         let stores = Arc::new(stores);
+        let mut survey = None;
+        let mut land_stage: Option<Box<dyn Stage>> = None;
+        let mut tree_stage: Option<Box<dyn Stage>> = None;
+        // One noise for the stage that lays the land and for whoever asks
+        // about it, seeded as that stage is.
         match land {
             Land::Hills(terrain) => {
-                let stage = Terrain::new(terrain);
-                let columns = stage.columns();
-                let mut generator = Self::with_stages(seed, vec![Box::new(stage)]);
-                // The seed the stage is given, so that the two agree.
-                let terrain = Terrain::new(terrain);
-                let noise = terrain.noise(generator.stages[0].0);
-                generator.columns = columns;
-                generator.survey = Some(Survey::Hills(terrain, noise));
-                generator
+                let hills = Arc::new(Hills::new(named_seed(seed, Terrain::NAME), terrain));
+                let ground = survey.insert(Survey::of_hills(Arc::clone(&hills)));
+                land_stage = Some(Box::new(Terrain::new(hills, Arc::clone(ground))));
             }
             Land::Biomes {
                 layout,
                 biomes,
                 trees,
             } => {
-                // One noise for the stages and `ground`, seeded as the biomes
-                // stage is.
                 let field = Arc::new(BiomeField::new(
-                    seed::stage_seed(seed, BiomeStage::NAME),
+                    named_seed(seed, BiomeStage::NAME),
                     layout,
                     &biomes,
                 ));
-                let stage = BiomeStage::new(Arc::clone(&field));
-                let columns = stage.columns();
-                let mut stages: Vec<Box<dyn Stage>> = vec![Box::new(stage)];
+                let ground = survey.insert(Survey::of_biomes(Arc::clone(&field)));
+                land_stage = Some(Box::new(BiomeStage::new(field, Arc::clone(ground))));
                 // Empty when the factor is 0.
                 if !trees.is_empty() {
-                    stages.push(Box::new(TreeStage::new(
+                    tree_stage = Some(Box::new(TreeStage::new(
                         trees,
                         layout.trees,
-                        Arc::clone(&field),
-                        Arc::clone(&columns),
+                        &biomes,
+                        ground.bounds(),
                         Arc::clone(&stores),
                     )));
                 }
-                let mut generator = Self::with_stages(seed, stages);
-                generator.columns = columns;
-                generator.trees = stores;
-                generator.survey = Some(Survey::Biomes(field));
-                generator
             }
+            Land::Empty => {}
+        }
+        let mut stages: Vec<Placed> = Vec::new();
+        let order = land_stage
+            .into_iter()
+            .chain(before_trees)
+            .chain(tree_stage)
+            .chain(after_trees);
+        for stage in order {
+            let name = stage.name().to_owned();
+            assert!(
+                is_valid_name(&name),
+                "stage name {name:?} is not `namespace:name`"
+            );
+            assert!(
+                stages.iter().all(|placed| placed.name != name),
+                "stage name {name:?} is used twice"
+            );
+            stages.push(Placed {
+                seed: named_seed(seed, &name),
+                name,
+                stage,
+            });
+        }
+        Self {
+            stages,
+            land: survey,
+            trees: stores,
         }
     }
 
@@ -265,7 +321,8 @@ impl Generator {
     /// fill them.
     #[cfg(test)]
     pub(crate) fn with_tree_limits(def: &WorldGenDef, columns: usize, candidates: usize) -> Self {
-        Self::with_tree_stores(def, TreeStores::new(columns, candidates))
+        let stores = TreeStores::new(columns, candidates);
+        Self::build(def, Vec::new(), Vec::new(), stores)
     }
 
     /// The store of the trees, for tests to look into.
@@ -274,64 +331,12 @@ impl Generator {
         &self.trees
     }
 
-    /// The ground of the block column `(x, z)`, the same as the chunks have,
-    /// worked out for that column alone: the kept columns are neither read nor
-    /// filled. `None` in a generator made by
-    /// [`with_stages`](Self::with_stages), which knows nothing of its stages'
-    /// ground.
+    /// The ground of the block column `(x, z)`, the same as the chunks have
+    /// and [`StageContext::ground`] gives, worked out for that column alone:
+    /// the kept columns are neither read nor filled. `None` with
+    /// [`Land::Empty`].
     pub fn ground(&self, x: i64, z: i64) -> Option<Ground> {
-        self.survey.as_ref().map(|survey| match survey {
-            Survey::Hills(terrain, noise) => Ground {
-                height: terrain.height(noise, x, z),
-                biome: None,
-                water: None,
-            },
-            Survey::Biomes(field) => {
-                let spot = field.at(x, z);
-                Ground {
-                    height: spot.height,
-                    biome: Some(spot.biome),
-                    water: field
-                        .sea_over(spot.height)
-                        .filter(|sea| sea.water != BlockId::AIR)
-                        .map(Sea::level_block),
-                }
-            }
-        })
-    }
-
-    /// A generator that runs `stages` in the order given, in the world of seed
-    /// `seed`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if a stage's name is not `namespace:name`
-    /// ([`is_valid_name`]) or if two stages have the same name: both are
-    /// mistakes in the code that lists them, not input.
-    pub fn with_stages(seed: u64, stages: Vec<Box<dyn Stage>>) -> Self {
-        // Read once, so the name checked is the name the seed comes from.
-        let names: Vec<String> = stages.iter().map(|s| s.name().to_owned()).collect();
-        for (i, name) in names.iter().enumerate() {
-            assert!(
-                is_valid_name(name),
-                "stage name {name:?} is not `namespace:name`"
-            );
-            assert!(
-                !names[..i].contains(name),
-                "stage name {name:?} is used twice"
-            );
-        }
-        let stages = stages
-            .into_iter()
-            .zip(&names)
-            .map(|(stage, name)| (seed::stage_seed(seed, name), stage))
-            .collect();
-        Self {
-            stages,
-            columns: Arc::default(),
-            trees: Arc::default(),
-            survey: None,
-        }
+        self.land.as_ref().map(|land| land.at(x, z))
     }
 
     /// Throws away everything kept of chunk columns, their heights and
@@ -339,31 +344,41 @@ impl Generator {
     /// generator that stays alive with few chunks left to make. What it
     /// generates does not change.
     pub fn forget_columns(&self) {
-        self.columns.clear();
+        if let Some(land) = &self.land {
+            land.columns().clear();
+        }
         self.trees.clear();
     }
 
     /// The number of chunk columns whose heights are kept now, at most 1024.
     pub fn kept_columns(&self) -> usize {
-        self.columns.len()
+        self.land.as_ref().map_or(0, |land| land.columns().len())
     }
 
     /// The store of them, for tests to look into.
     #[cfg(test)]
     pub(crate) fn columns(&self) -> &Columns {
-        &self.columns
+        self.land.as_ref().expect("a land").columns()
     }
 
     /// Generates the chunk at `pos` into `out`: clears it to air, then runs the
     /// stages in order. What `out` held before does not matter, so one can be
     /// reused from chunk to chunk. A chunk that comes out as a single block is
     /// left compact ([`ChunkBlocks::compact`]).
-    pub fn generate(&self, pos: ChunkPos, out: &mut ChunkBlocks) {
+    ///
+    /// # Errors
+    ///
+    /// The error of the first stage that fails, after which no other runs;
+    /// `out` then holds a chunk half made, not to be used. The engine's stages
+    /// never fail.
+    pub fn generate(&self, pos: ChunkPos, out: &mut ChunkBlocks) -> Result<(), StageError> {
         out.fill(BlockId::AIR);
-        for (stage_seed, stage) in &self.stages {
-            stage.run(&StageContext::new(pos, *stage_seed), out);
+        for Placed { name, seed, stage } in &self.stages {
+            let context = StageContext::new(pos, name, *seed, self.land.as_ref());
+            stage.run(&context, out)?;
         }
         out.compact();
+        Ok(())
     }
 }
 
@@ -374,6 +389,7 @@ mod tests {
     use hive_world::{BlockProperties, LocalPos, RegistryBuilder};
 
     use super::*;
+    use crate::stage::Scripted;
 
     /// What a stage saw: its name, position, two seeds and the block it found
     /// at the probed position.
@@ -400,7 +416,11 @@ mod tests {
             self.name
         }
 
-        fn run(&self, context: &StageContext, blocks: &mut ChunkBlocks) {
+        fn run(
+            &self,
+            context: &StageContext<'_>,
+            blocks: &mut ChunkBlocks,
+        ) -> Result<(), StageError> {
             self.log.lock().unwrap().push(Seen {
                 name: self.name,
                 position: context.position(),
@@ -409,6 +429,7 @@ mod tests {
                 found: blocks.get(probed()),
             });
             blocks.set(probed(), self.writes);
+            Ok(())
         }
     }
 
@@ -483,7 +504,9 @@ mod tests {
         let mut out = ChunkBlocks::new();
         out.fill(dirt);
 
-        generator.generate(pos(4, -5, 6), &mut out);
+        generator
+            .generate(pos(4, -5, 6), &mut out)
+            .expect("no stage fails");
 
         let seen = log.lock().unwrap();
         let order: Vec<_> = seen.iter().map(|s| (s.name, s.found)).collect();
@@ -502,11 +525,12 @@ mod tests {
             "test:paint"
         }
 
-        fn run(&self, _: &StageContext, blocks: &mut ChunkBlocks) {
+        fn run(&self, _: &StageContext<'_>, blocks: &mut ChunkBlocks) -> Result<(), StageError> {
             let all: Vec<LocalPos> = blocks.blocks().map(|(local, _)| local).collect();
             for local in all {
                 blocks.set(local, self.0);
             }
+            Ok(())
         }
     }
 
@@ -514,7 +538,9 @@ mod tests {
     fn a_chunk_written_block_by_block_into_one_block_comes_out_compact() {
         let [stone, _] = two_blocks();
         let mut out = ChunkBlocks::new();
-        Generator::with_stages(1, vec![Box::new(Paint(stone))]).generate(pos(0, 0, 0), &mut out);
+        Generator::with_stages(1, vec![Box::new(Paint(stone))])
+            .generate(pos(0, 0, 0), &mut out)
+            .expect("no stage fails");
         assert!(format!("{out:?}").contains("compact: true"), "{out:?}");
         assert!(out.blocks().all(|(_, id)| id == stone));
     }
@@ -525,7 +551,9 @@ mod tests {
         let seeds_of_b = |names: &[&'static str]| {
             let log = Log::default();
             let stages = names.iter().map(|n| probe(n, stone, &log)).collect();
-            Generator::with_stages(9, stages).generate(pos(1, 2, 3), &mut ChunkBlocks::new());
+            Generator::with_stages(9, stages)
+                .generate(pos(1, 2, 3), &mut ChunkBlocks::new())
+                .expect("no stage fails");
             let seen = log.lock().unwrap();
             let b = seen.iter().find(|s| s.name == "test:b").expect("b ran");
             (b.stage_seed, b.chunk_seed)
@@ -542,17 +570,147 @@ mod tests {
         let log = Log::default();
         for (world, chunk) in [(1, pos(0, 0, 0)), (1, pos(1, 0, 0)), (2, pos(0, 0, 0))] {
             Generator::with_stages(world, vec![probe("test:a", stone, &log)])
-                .generate(chunk, &mut ChunkBlocks::new());
+                .generate(chunk, &mut ChunkBlocks::new())
+                .expect("no stage fails");
         }
         let seen = log.lock().unwrap();
         let [first, moved, other_world] = &seen[..] else {
             panic!("three runs: {seen:?}");
         };
-        assert_eq!(first.stage_seed, seed::stage_seed(1, "test:a"));
+        assert_eq!(first.stage_seed, named_seed(1, "test:a"));
+        let def = WorldGenDef {
+            seed: 1,
+            land: Land::Empty,
+        };
+        assert_eq!(first.stage_seed, def.stage_seed("test:a"));
         assert_eq!(first.stage_seed, moved.stage_seed);
         assert_ne!(first.chunk_seed, moved.chunk_seed);
         assert_ne!(first.stage_seed, other_world.stage_seed);
         assert_ne!(first.chunk_seed, other_world.chunk_seed);
+    }
+
+    #[test]
+    fn an_empty_land_is_air_without_ground_and_survives_its_bytes() {
+        let def = WorldGenDef {
+            seed: 0x0123_4567_89ab_cdef,
+            land: Land::Empty,
+        };
+        let mut bytes = Vec::new();
+        def.encode(&mut bytes);
+        bytes.push(0xBB);
+        let mut rest = bytes.as_slice();
+        assert_eq!(WorldGenDef::decode(&mut rest), def);
+        assert_eq!(rest, [0xBB]);
+        assert_eq!(def.clone().clamped(), def);
+
+        let generator = Generator::new(&def);
+        assert_eq!(generator.ground(0, 0), None);
+        let [stone, _] = two_blocks();
+        let mut out = ChunkBlocks::new();
+        for y in [ChunkPos::MIN, -1, 0, ChunkPos::MAX] {
+            out.set(probed(), stone);
+            generator
+                .generate(pos(0, y, 0), &mut out)
+                .expect("no stage fails");
+            assert!(out.blocks().all(|(_, id)| id == BlockId::AIR));
+            assert!(format!("{out:?}").contains("compact: true"), "{out:?}");
+        }
+        generator.forget_columns();
+        assert_eq!(generator.kept_columns(), 0);
+    }
+
+    #[test]
+    fn a_stage_over_an_empty_land_has_no_ground_and_writes_alone() {
+        let [stone, dirt] = two_blocks();
+        let def = WorldGenDef {
+            seed: 1,
+            land: Land::Empty,
+        };
+        let writes = move |context: &StageContext<'_>, blocks: &mut ChunkBlocks| {
+            assert_eq!(context.ground(0, 0), None);
+            assert!(context.chunk_ground(0, 0).is_none());
+            blocks.set(probed(), stone);
+            Ok(())
+        };
+        let log = Log::default();
+        // With no trees between them, the lists still run one after the other.
+        let generator = Generator::with_game_stages(
+            &def,
+            vec![Box::new(Scripted("test:a", writes))],
+            vec![probe("test:b", dirt, &log)],
+        );
+        let mut out = ChunkBlocks::new();
+        generator
+            .generate(pos(0, 0, 0), &mut out)
+            .expect("no stage fails");
+        assert_eq!(log.lock().unwrap()[0].found, stone);
+        let written: Vec<_> = out.blocks().filter(|&(_, id)| id != BlockId::AIR).collect();
+        assert_eq!(written, [(probed(), dirt)]);
+    }
+
+    #[test]
+    fn an_error_stops_the_chunk_and_names_its_stage() {
+        let [stone, _] = two_blocks();
+        let log = Log::default();
+        // Fails in one chunk only.
+        let fails = |context: &StageContext<'_>, _: &mut ChunkBlocks| {
+            if context.position() == pos(1, 0, 0) {
+                return Err(context.error("out of islands"));
+            }
+            Ok(())
+        };
+        let generator = Generator::with_stages(
+            1,
+            vec![
+                probe("test:before", stone, &log),
+                Box::new(Scripted("test:fails", fails)),
+                probe("test:after", stone, &log),
+            ],
+        );
+        let ran = || -> Vec<&str> { log.lock().unwrap().drain(..).map(|s| s.name).collect() };
+        let mut out = ChunkBlocks::new();
+        let error = generator
+            .generate(pos(1, 0, 0), &mut out)
+            .expect_err("the stage fails there");
+        assert_eq!(
+            error,
+            StageError {
+                stage: "test:fails".to_owned(),
+                why: "out of islands".to_owned(),
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "the stage \"test:fails\" failed: out of islands"
+        );
+        assert_eq!(ran(), ["test:before"]);
+        // The next chunk starts clean.
+        generator
+            .generate(pos(2, 0, 0), &mut out)
+            .expect("no stage fails");
+        assert_eq!(ran(), ["test:before", "test:after"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "\"hive:terrain\" is used twice")]
+    fn a_game_s_stage_with_the_name_of_an_engine_s_panics() {
+        let [surface, soil] = two_blocks();
+        let def = WorldGenDef {
+            seed: 1,
+            land: Land::Hills(TerrainDef {
+                base_height: 0.0,
+                amplitude: 1.0,
+                wavelength: 64.0,
+                octaves: 1,
+                roughness: 0.5,
+                soil_depth: 1,
+                surface,
+                soil,
+                rock: soil,
+            }),
+        };
+        let stage = probe("hive:terrain", soil, &Log::default());
+        Generator::with_game_stages(&def, vec![stage], Vec::new());
     }
 
     #[test]

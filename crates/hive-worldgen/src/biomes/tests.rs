@@ -125,7 +125,7 @@ fn small() -> BiomeLayout {
 }
 
 fn field(seed: u64, layout: BiomeLayout, biomes: &Biomes) -> BiomeField {
-    BiomeField::new(seed::stage_seed(seed, "hive:biomes"), layout, biomes)
+    BiomeField::new(named_seed(seed, "hive:biomes"), layout, biomes)
 }
 
 fn pos(x: i64, y: i64, z: i64) -> ChunkPos {
@@ -134,7 +134,7 @@ fn pos(x: i64, y: i64, z: i64) -> ChunkPos {
 
 fn generate(generator: &Generator, at: ChunkPos) -> ChunkBlocks {
     let mut out = ChunkBlocks::new();
-    generator.generate(at, &mut out);
+    generator.generate(at, &mut out).expect("no stage fails");
     out
 }
 
@@ -237,7 +237,7 @@ fn one_biome_alone_gives_the_height_of_its_own_noise() {
         [grass, dirt],
     );
     let noise = Fractal::new(
-        seed::stage_seed(seed::stage_seed(SEED, "hive:biomes"), "test:plains"),
+        named_seed(named_seed(SEED, "hive:biomes"), "test:plains"),
         97.0,
         5,
         f64::from(0.6_f32),
@@ -399,6 +399,7 @@ fn ground_agrees_with_the_generated_chunks() {
                 .filter(|high| ground.height as f64 >= f64::from(high.from))
                 .map_or(biome.land.surface, |high| high.surface);
             assert_eq!(top, (ground.height, surface), "{world_x} {world_z}");
+            assert_eq!(ground.surface, surface);
         }
     }
     assert!(found.len() > 1, "{found:?}");

@@ -30,9 +30,10 @@ A crate is created by the milestone that first needs it, not before.
 | 0 Foundation | `hive-diagnostics` | metric names, the stopwatch, per-frame statistics, settings types | skeleton |
 | 0 Foundation | `hive-jobs` | background work on threads (native), in Web Workers and time slices (web) | skeleton |
 | 0 Foundation | `hive-module` | compiling and running WebAssembly modules that exchange bytes with the engine, with wasmtime on native and the browser's own engine on the web | skeleton |
+| 0 Foundation | `hive-noise` | noise and seeds that give the same bits everywhere; a library for games | skeleton |
 | 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | skeleton |
 | 1 Data | `hive-assets` | decoding textures, their mip levels and texture arrays, and sounds; block models later | skeleton |
-| 2 Systems | `hive-worldgen` | terrain, biomes and their sea, structures | skeleton |
+| 2 Systems | `hive-worldgen` | terrain, biomes and their sea, structures: the ordered stages that make a chunk, which ask for the land's ground through one door (ADR 0055) | skeleton |
 | 2 Systems | `hive-mesh` | chunk → GPU-ready geometry | optimized |
 | 2 Systems | `hive-lighting` | CPU light propagation (block light, skylight) | planned (phase 3) |
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | skeleton |
@@ -60,9 +61,11 @@ rewritten without `hive-physics` noticing.
 
 A game is two packages (ADR 0035): the game, in layer 5, which uses only
 `hive-api` (its tests may use `hive`), and a launcher, the program that opens
-the window, in layer 6, which may use `hive`, `hive-api` and games. `hive-api`
-depends on no other HIVE crate and is a dependency only of `hive`, which hosts
-it, of games and of launchers.
+the window, in layer 6, which may use `hive`, `hive-api` and games. A game may
+also use the *libraries for games*, which it compiles into itself and which need
+no engine at run time: today `hive-noise` alone (ADR 0058). `hive-api` depends on
+no other HIVE crate and is a dependency only of `hive`, which hosts it, of games
+and of launchers.
 
 The test `crates/hive/tests/layers.rs` checks the rule on every workspace
 member, for every dependency kind, dev-dependencies included. It also fails
@@ -91,7 +94,10 @@ Each is defined (in code, with docs) by the milestone listed.
    Each system submits through a `JobGroup<T>` of its own. A job is pure and
    short, about 1 ms at most, with no priority and no cancelling (ADR 0020).
    One that is data, a `PortableJob`, can run in a Web Worker (ADR 0043); a
-   closure runs on the page's thread there. Workers are never required.
+   closure runs on the page's thread there. Workers are never required. Bytes
+   that many jobs read are shared once, by number (`Jobs::share`), and a script
+   may answer a few of the program's imports in the workers (ADR 0056), as
+   `hive-module`'s does to run modules there.
 3. **Render graph** (`hive-render`, phase 3; a fixed pass list until then).
    Every visual feature is a pass that declares what it reads and writes. A
    feature can be turned off, replaced or measured on its own.
@@ -116,9 +122,9 @@ Each is defined (in code, with docs) by the milestone listed.
    `Game::save` and takes it back in `Game::restore`.
 
    - **`init` declares** content by name: actions, parameters, textures,
-     blocks, sounds, biomes and trees (ADRs 0007, 0012, 0016, 0027, 0049,
-     0052). `Setup` checks what is declared; `hive` builds the engine's own
-     tables from it, which only a reload replaces.
+     blocks, sounds, biomes, trees and stages of generation (ADRs 0007, 0012,
+     0016, 0027, 0049, 0052, 0055). `Setup` checks what is declared; `hive`
+     builds the engine's own tables from it, which only a reload replaces.
    - **`tick` changes** the simulation, and is the only place that does. It
      edits blocks, orders whole regions (`World::fill`, completed later where
      the terrain is not loaded, ADR 0045), asks for terrain around a centre
@@ -127,18 +133,26 @@ Each is defined (in code, with docs) by the milestone listed.
      plays sounds, and asks for the engine's values (`Setting`, ADR 0038),
      which hold for one tick.
    - **`present` describes** the frame to draw, as plain data, from `&self`.
+   - **`Stages` write terrain**: code of the game's that runs in the jobs which
+     make chunks, apart from the tick, in a copy for each thread (ADR 0056). A
+     `StageChunk` is all it reaches: the chunk's blocks and the land's ground.
+     The request lists the stages, among the engine's or over `Land::Empty`, and
+     a save tells terrains apart by their names, versions and values (ADR 0057).
+     A module's copies are other instances of it, on the web inside the workers.
+     After a reload, stages declared the same make their terrain again, but for
+     the edited chunks.
 
    A game runs **linked** into the program or **hosted** as a WebAssembly
    module, from the same source (ADR 0035). `World` is a thin type over the
    trait `Host`: `hive` implements it with `WorldState`, and in a module it is
-   the imports, whose bytes `hive_api::wire` defines (ADR 0033). A change to
-   those bytes raises `wire::ABI`, and modules built before it are refused; a
-   new import, or a new `Setting` at the end of the list, does not. A module
-   that fails pauses the game and never the engine. `Runner::reload` swaps a
-   module between two ticks and keeps the world, ids following names (ADR 0036). On
-   desktop the launcher builds the module and sends it to the window
-   (`run_module`); a page fetches it and follows its build file (`run_served`,
-   ADR 0037).
+   the imports, whose bytes `hive_api::wire` defines (ADR 0033); so is
+   `StageChunk` over `StageHost`. A change to those bytes raises `wire::ABI`,
+   and modules built before it are refused; a new import, or a new `Setting` at
+   the end of the list, does not. A module or a stage that fails pauses the game
+   and never the engine. `Runner::reload` swaps a module between two ticks and
+   keeps the world, ids following names (ADR 0036). On desktop the launcher
+   builds the module and sends it to the window (`run_module`); a page fetches it
+   and follows its build file (`run_served`, ADR 0037).
 
 ### Swappable implementations
 
@@ -201,10 +215,11 @@ async. Code that differs per platform lives in `hive-platform`, `hive-jobs` or
 WebAssembly (ADR 0034), behind `cfg(target_arch = "wasm32")`, never scattered
 through systems. Outside them there are two exceptions: a launcher, whose
 `main.rs` picks the desktop's half or the page's (ADR 0037), and, for tests
-only, the example `play_module` of `sandbox-game`.
+only, the examples `play_module` of `sandbox-game` and `worker_cases` of `hive`.
 
 Code that a job runs in a Web Worker must not call the browser: no clock, no
-log, no `web-sys` (contract 2).
+log, no `web-sys`. Only the imports that the pool's script answers may be called
+there (contract 2).
 
 ### Determinism and names
 
@@ -287,12 +302,13 @@ Each file opens with `//!` docs: read those first, then its code.
 | To find | Start at |
 |---|---|
 | what a game implements, declares and asks for | `crates/hive-api/src/game.rs`, `setup.rs`, `world.rs` |
+| stages of generation that a game writes | `crates/hive-api/src/stage.rs`, `crates/hive/src/stages.rs` |
 | the bytes between the engine and a module | `crates/hive-api/src/wire.rs`, `dispatch.rs`, `guest.rs` |
 | the loop without a window | `crates/hive/src/runner.rs`, `simulation.rs` |
 | the engine's side of `World` | `crates/hive/src/world.rs`, `convert.rs` |
 | terrain that streams, edits, orders | `crates/hive/src/streaming.rs` |
 | hosted games and their reload | `crates/hive/src/module_game.rs`, `program.rs`, `simulation/reload.rs` |
-| running WebAssembly | `crates/hive-module/src/native.rs`, `web.rs` |
+| running WebAssembly | `crates/hive-module/src/native.rs`, `web.rs`, `worker.rs` |
 
 **The window** (`crates/hive/src/client/`)
 
@@ -313,10 +329,12 @@ Each file opens with `//!` docs: read those first, then its code.
 | To find | Start at |
 |---|---|
 | blocks, chunks, versions | `crates/hive-world/src/world.rs`, `chunk.rs`, `fill.rs` |
-| background work and web workers | `crates/hive-jobs/src/pool.rs`, `group.rs`, `web.rs` |
+| background work and web workers | `crates/hive-jobs/src/pool.rs`, `group.rs`, `share.rs`, `web.rs` |
 | metrics and settings | `crates/hive-diagnostics/src/metrics.rs`, `settings.rs` |
 | meshers and their shared tests | `crates/hive-mesh/src/lib.rs`, `crates/hive-mesh/tests/meshers.rs` |
-| terrain, biomes, sea, trees | `crates/hive-worldgen/src/generator.rs`, `terrain.rs`, `biomes.rs`, `sea.rs`, `trees.rs` |
+| stages of generation and the ground they ask for | `crates/hive-worldgen/src/generator.rs`, `stage.rs`, `land.rs` |
+| terrain, biomes, sea, trees | `crates/hive-worldgen/src/terrain.rs`, `biomes.rs`, `sea.rs`, `trees.rs` |
+| noise and seeds, which games may use | `crates/hive-noise/src/noise.rs`, `seed.rs` |
 | rays and boxes | `crates/hive-physics/src/raycast.rs`, `boxes.rs` |
 | the renderer and its passes | `crates/hive-render/src/renderer.rs`, `frame.rs`, `mesh.rs`, `cube.rs`, `sky.rs` |
 | shaders and their reload | `crates/hive-render/src/shaders.rs` |
@@ -326,6 +344,6 @@ Each file opens with `//!` docs: read those first, then its code.
 | the platform: storage, sound devices, file watching | `crates/hive-platform/src/storage.rs`, `audio.rs`, `microphone.rs`, `watch.rs` |
 
 **The sandbox**: the game, and the model for the next ones, is
-`examples/sandbox-game/src/lib.rs`; its launcher, with the command line and the
-screenshot scenes, is `examples/sandbox/src/main.rs`, with `desktop.rs`,
-`page.rs` and `rebuild.rs`.
+`examples/sandbox-game/src/lib.rs` (a stage of generation of its own:
+`islands.rs`); its launcher, with the command line and the screenshot scenes, is
+`examples/sandbox/src/main.rs`, with `desktop.rs`, `page.rs` and `rebuild.rs`.

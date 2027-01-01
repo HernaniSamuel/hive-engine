@@ -625,6 +625,7 @@ mod tests {
                 soil: block,
                 rock: block,
             }),
+            stages: Vec::new(),
         }
     }
 
@@ -735,7 +736,7 @@ mod tests {
         let old = save.terrain(TerrainRecord {
             generator: GENERATOR_VERSION + 1,
             ..terrain_record(
-                &crate::convert::engine_world_gen(registry, None, &solid(1, stone)).unwrap(),
+                &crate::convert::engine_world_gen(registry, None, None, &solid(1, stone)).unwrap(),
                 registry,
             )
         });

@@ -17,10 +17,15 @@
 //! | `color` | the red channel of every biome's color; default 1 |
 //! | `tree` | the height of the trunk of the tree `fixture:tree`, of the blocks `fixture:wood` and `fixture:leaves`, dense in every biome of `biomes`; default none |
 //! | `chop` | `x:y:z` of blocks, with `;`: each tick also writes air at each |
-//! | `land` | `biomes`: `terrain` streams the declared biomes instead of hills |
+//! | `land` | `biomes`: `terrain` streams the declared biomes instead of hills; `load`: those of [`load`], which are declared with their blocks, after the others |
+//! | `view` | `x:y:z:r`: the chunk in the middle of what `terrain` streams, and how far it reaches, in chunks; default `0:0:0:1` |
+//! | `ball` | a number: declares the stage `fixture:ball` ([`ball`]) with this version, and `terrain` lists it after the trees; default none |
+//! | `ball_radius` | its value, at most 40, the default; `NaN` has the engine refuse the request, which counts |
+//! | `ball_block` | the name of the block of the balls, or else the first; default the first; `unknown` is one the game did not declare |
+//! | `ball_fails` | `x:y:z`: the chunk the stage panics on; default none |
 //! | `sea` | a number: the share of the sea the land of biomes has, at level 2, of the blocks `fixture:water`, `fixture:floor` and `fixture:beach`; default no sea |
 //! | `sea_unknown` | `water`, `floor` or `beach`: that block of the sea is one the game did not declare |
-//! | `panic` | `create`, `init`, `tick`, `present`, `save` or `restore` |
+//! | `panic` | `create`, `init`, `tick`, `present`, `save`, `restore` or `stages`, which is the start of its stages |
 //! | `at` | the number of ticks run before `tick`, `present` and `save` panic |
 //! | `refuse` | `init` or `restore`: an error of the game's, not a fault |
 //! | `bad_ids` | any: each tick also gives the engine ids it did not declare |
@@ -37,13 +42,19 @@
 //! cube, at (ticks, ticks with the action down, ids refused) and of the size of
 //! the parameter.
 
+#[path = "module_fixture/ball.rs"]
+pub(crate) mod ball;
+#[path = "module_fixture/load.rs"]
+mod load;
+
+use ball::Ball;
 use hive_api::math::Vec3;
 use hive_api::{
-    ActionId, BiomeDef, BiomeLayout, BlockDef, BlockId, BlockTextures, BoxMove, Button, Climate,
-    Color, Crown, CrownShape, Cube, Fill, Frame, Game, Growth, Land, Options, Over, ParamId,
-    PresentInput, Ray, RestoreError, SeaDef, Setting, Setup, SetupError, Shape, SoundDef, SoundId,
-    SoundPlay, StreamArea, TerrainDef, TextureDef, TickInput, TreeDef, World, WorldGenDef,
-    WorldPos,
+    ActionId, BiomeDef, BiomeLayout, BlockDef, BlockId, BlockTextures, BoxMove, Button, CHUNK_SIZE,
+    ChunkPos, Climate, Color, Crown, CrownShape, Cube, Fill, Frame, Game, Growth, Land, Options,
+    Over, ParamId, Place, PresentInput, Ray, RestoreError, SeaDef, Setting, Setup, SetupError,
+    Shape, SoundDef, SoundId, SoundPlay, StageId, StageUse, Stages, StreamArea, TerrainDef,
+    TextureDef, TickInput, TreeDef, World, WorldGenDef, WorldPos,
 };
 
 /// The fixture game.
@@ -55,6 +66,9 @@ pub struct Fixture {
     sound: Option<SoundId>,
     speed_param: Option<ParamId>,
     speed: f32,
+    /// The land of [`load`], if the option `land` asks for it.
+    load: Option<Land>,
+    ball: Option<StageId>,
     calls: u32,
     /// The ticks run.
     ticks: u64,
@@ -77,6 +91,8 @@ pub fn create(options: &Options) -> Fixture {
         sound: None,
         speed_param: None,
         speed: 0.0,
+        load: None,
+        ball: None,
         calls: options
             .get("calls")
             .and_then(|text| text.parse().ok())
@@ -125,6 +141,36 @@ impl Fixture {
             .and_then(|index| self.blocks.get(index))
             .or(self.blocks.first())
             .copied()
+    }
+
+    /// The numbers, with `:` between them, of the option `name`.
+    fn numbers<const N: usize>(&self, name: &str) -> Option<[i64; N]> {
+        let numbers = self.options.get(name)?.split(':');
+        let numbers: Result<Vec<i64>, _> = numbers.map(str::parse).collect();
+        numbers.ok()?.try_into().ok()
+    }
+
+    /// The stages the terrain lists: the balls, if they are declared.
+    fn listed(&self) -> Vec<StageUse> {
+        let radius = self.options.get("ball_radius").map(str::parse);
+        self.ball
+            .iter()
+            .map(|&stage| StageUse {
+                stage,
+                place: Place::AfterTrees,
+                values: vec![radius.clone().and_then(Result::ok).unwrap_or(40.0)],
+            })
+            .collect()
+    }
+
+    /// The chunks the terrain is streamed around.
+    fn area(&self) -> StreamArea {
+        let [x, y, z, radius] = self.numbers("view").unwrap_or([0, 0, 0, 1]);
+        let side = i64::from(CHUNK_SIZE);
+        StreamArea {
+            center: WorldPos::new(x * side, y * side, z * side),
+            radius: radius as u32,
+        }
     }
 
     /// Flat ground at `height`, all of `block`.
@@ -352,6 +398,12 @@ impl Game for Fixture {
         }
         self.declare_biomes(setup)?;
         self.declare_tree(setup)?;
+        if self.options.get("land") == Some("load") {
+            self.load = Some(load::declare(setup)?);
+        }
+        if let Some(version) = self.options.get("ball").and_then(|text| text.parse().ok()) {
+            self.ball = Some(setup.stage(ball::declaration(version))?);
+        }
         let names = self.options.get("sounds").unwrap_or("fixture:step");
         for entry in names.split(',').filter(|entry| !entry.is_empty()) {
             let (name, file) = asset(entry);
@@ -381,7 +433,9 @@ impl Game for Fixture {
         if let Some(name) = self.options.get("terrain")
             && let Some(stone) = self.named(name)
         {
-            let land = if self.options.get("land") == Some("biomes") {
+            let land = if let Some(land) = self.load {
+                land
+            } else if self.options.get("land") == Some("biomes") {
                 Land::Biomes(BiomeLayout {
                     size: 64.0,
                     blend: 0.01,
@@ -391,11 +445,14 @@ impl Game for Fixture {
             } else {
                 Land::Hills(Self::flat(stone, -4.0))
             };
-            let area = StreamArea {
-                center: WorldPos::new(0, 0, 0),
-                radius: 1,
-            };
-            let asked = world.stream(&WorldGenDef { seed: 1, land }, &area);
+            let asked = world.stream(
+                &WorldGenDef {
+                    seed: if self.load.is_some() { load::SEED } else { 1 },
+                    land,
+                    stages: self.listed(),
+                },
+                &self.area(),
+            );
             self.refused += u64::from(asked.is_err());
         }
         if self.options.get("bad_ids").is_some() {
@@ -443,6 +500,23 @@ impl Game for Fixture {
             size: self.speed,
             color: frame.clear_color,
         });
+    }
+
+    fn stages(&self) -> Option<Box<dyn Stages>> {
+        let block = match self.options.get("ball_block").unwrap_or_default() {
+            "unknown" => BlockId::new(999),
+            name => self.named(name).unwrap_or(BlockId::AIR),
+        };
+        self.ball.map(|_| {
+            Box::new(Ball {
+                block,
+                fails: self
+                    .numbers("ball_fails")
+                    .and_then(|[x, y, z]| ChunkPos::new(x, y, z)),
+                fails_to_start: self.options.get("panic") == Some("stages"),
+                world: None,
+            }) as Box<dyn Stages>
+        })
     }
 
     fn save(&self, out: &mut Vec<u8>) {

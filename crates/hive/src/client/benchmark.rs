@@ -34,7 +34,7 @@ use super::drawing::ChunkSettings;
 use super::jobs::JobSettings;
 use super::panel::{CHUNKS_WAITING, FRAME, FRAME_WORK, JOBS_IN_FLIGHT, JOBS_MESSAGES};
 use super::{ChunkDrawing, Config, Mode, RunError, Values, fatal, start};
-use crate::{Game, Tick, TickRate};
+use crate::{Game, GameFault, Tick, TickRate};
 
 /// How many of the slowest frames a report lists.
 const SLOWEST: usize = 5;
@@ -593,6 +593,20 @@ impl BenchmarkRun {
         Ok(false)
     }
 
+    /// Takes what the game failed with, if it has, before each
+    /// [`frame`](Self::frame) after its ticks: a paused game runs no tick, so
+    /// the run would never end.
+    ///
+    /// # Errors
+    ///
+    /// [`RunError::Fault`] with `fault`, unless the run is over.
+    pub(super) fn game_ran(&self, fault: Option<&GameFault>) -> Result<(), RunError> {
+        match fault {
+            Some(fault) if !self.finished => Err(RunError::Fault(fault.clone())),
+            _ => Ok(()),
+        }
+    }
+
     /// Takes the jobs in flight and the chunks waiting of the last frame
     /// closed, which started `since` the first one, to find when the world had
     /// loaded.
@@ -679,6 +693,8 @@ pub(super) fn config(benchmark: &Benchmark) -> Config {
 /// - [`RunError::Unsupported`] on the web;
 /// - [`RunError::WindowSize`] if the window does not have `size` when the
 ///   skipped ticks end, as on a smaller screen;
+/// - [`RunError::Fault`] if the game fails ([`Runner::fault`](crate::Runner::fault)),
+///   as when a stage of generation does;
 /// - [`RunError::Interrupted`] if the window is closed before the end, or
 ///   hidden or resized after the skipped ticks.
 pub fn benchmark<G: Game>(game: G, benchmark: &Benchmark) -> Result<BenchmarkReport, RunError> {
@@ -906,6 +922,38 @@ mod tests {
         }
         let next = Tick(gauges.len() as u64 + 1);
         run.frame(now, next, SIZE, &metrics).unwrap();
+    }
+
+    #[test]
+    fn a_game_whose_stage_fails_ends_the_run_with_its_fault() {
+        use crate::Runner;
+        use crate::module_game::tests::{fixture, options};
+        // A stage of a linked game: one of a module gives the same fault.
+        let started = |block| {
+            let options = options(&[
+                ("terrain", "1"),
+                ("view", "0:7:0:4"),
+                ("ball", "1"),
+                ("ball_block", block),
+            ]);
+            let game = fixture::create(&options);
+            let mut runner = Runner::new(game, TickRate::DEFAULT).unwrap();
+            runner.step();
+            runner.finish_loading();
+            runner
+        };
+        let mut run = BenchmarkRun::new(&spec(0, 2));
+        assert!(run.game_ran(started("fixture:stone").fault()).is_ok());
+        let broken = started("unknown");
+        let Err(RunError::Fault(fault)) = run.game_ran(broken.fault()) else {
+            panic!("the run goes on");
+        };
+        assert!(matches!(&fault, GameFault::Stage { stage, .. } if stage == "fixture:ball"));
+
+        // What was measured stays, whatever the game does while the window closes.
+        load(&mut run, &[None, None]);
+        assert!(run.report().is_some());
+        assert!(run.game_ran(broken.fault()).is_ok());
     }
 
     #[test]

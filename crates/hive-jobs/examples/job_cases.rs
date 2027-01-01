@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use hive_jobs::{JobGroup, Jobs, PortableJob};
+use hive_jobs::{JobGroup, Jobs, PortableJob, Shared, shared};
 use js_sys::{Array, Function, Promise, Reflect};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -29,6 +29,23 @@ extern "C" {
     fn print_error(line: &str);
     #[wasm_bindgen(js_name = setTimeout)]
     fn set_timeout(callback: &JsValue, milliseconds: u32);
+}
+
+// Only workers have these: the first from `SCRIPT`, the second from nothing.
+#[wasm_bindgen]
+extern "C" {
+    fn case_sum(address: *const u8, length: usize) -> u32;
+    #[wasm_bindgen(js_name = toString)]
+    fn not_given(number: u32) -> u32;
+}
+
+/// The script of the pools whose jobs call `case_sum`.
+const SCRIPT: &str = include_str!("../tests/worker_script.js");
+
+/// What `case_sum`'s function calls in the program that called it.
+#[unsafe(no_mangle)]
+extern "C" fn case_twice(number: u32) -> u32 {
+    2 * number
 }
 
 /// How long a case waits for the workers before it fails: far above what a
@@ -109,6 +126,82 @@ impl PortableJob for Pattern {
     }
 }
 
+/// The shared bytes of a number, or `None` if they are not there.
+struct Read {
+    number: u32,
+    /// What keeps them while the page holds the job, if the job does.
+    _kept: Option<Shared>,
+}
+
+impl Read {
+    /// A job whose bytes the case keeps, or forgets.
+    fn of(number: u32) -> Self {
+        Self {
+            number,
+            _kept: None,
+        }
+    }
+}
+
+impl PortableJob for Read {
+    type Output = Option<Vec<u8>>;
+
+    fn run(&self) -> Option<Vec<u8>> {
+        shared(self.number).map(|bytes| bytes.to_vec())
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.number.to_le_bytes());
+    }
+
+    fn decode(bytes: &[u8]) -> Self {
+        Self::of(u32::from_le_bytes(bytes.try_into().expect("4 bytes")))
+    }
+
+    fn encode_output(output: &Option<Vec<u8>>, out: &mut Vec<u8>) {
+        if let Some(bytes) = output {
+            out.push(1);
+            out.extend_from_slice(bytes);
+        }
+    }
+
+    fn decode_output(bytes: &[u8]) -> Option<Vec<u8>> {
+        bytes.split_first().map(|(_, bytes)| bytes.to_vec())
+    }
+}
+
+/// A job that calls an import, which only a worker answers: `case_sum` of its
+/// bytes, or `not_given` with none.
+struct Import(Vec<u8>);
+
+impl PortableJob for Import {
+    type Output = u32;
+
+    fn run(&self) -> u32 {
+        if self.0.is_empty() {
+            not_given(7)
+        } else {
+            case_sum(self.0.as_ptr(), self.0.len())
+        }
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.0);
+    }
+
+    fn decode(bytes: &[u8]) -> Self {
+        Self(bytes.to_vec())
+    }
+
+    fn encode_output(output: &u32, out: &mut Vec<u8>) {
+        out.extend_from_slice(&output.to_le_bytes());
+    }
+
+    fn decode_output(bytes: &[u8]) -> u32 {
+        u32::from_le_bytes(bytes.try_into().expect("4 bytes"))
+    }
+}
+
 /// A job that panics wherever it runs.
 struct Faulty;
 
@@ -175,6 +268,16 @@ pub fn run() -> Promise {
         print("a lost worker gives its jobs back");
         a_refused_message_leaves_its_jobs_queued_in_order().await;
         print("a refused message leaves its jobs queued in order");
+        each_worker_is_sent_shared_bytes_once().await;
+        print("each worker is sent shared bytes once");
+        shared_bytes_are_forgotten_with_their_last_handle().await;
+        print("shared bytes are forgotten with their last handle");
+        a_lost_workers_jobs_find_shared_bytes_elsewhere().await;
+        print("a lost worker's jobs find shared bytes elsewhere");
+        a_worker_that_cannot_take_shared_bytes_is_dropped().await;
+        print("a worker that cannot take shared bytes is dropped");
+        an_import_the_script_gives_answers().await;
+        print("an import the script gives answers");
         workers_turned_off_are_sent_no_more().await;
         print("workers turned off are sent no more");
         assert_eq!(live_workers(), 0, "every pool was dropped");
@@ -256,6 +359,38 @@ pub fn traps() -> Promise {
 
         trap.try_next();
         unreachable!("taking the result of the trapped job must panic");
+    })
+}
+
+/// Ends in a panic: that of a job that called an import the script does not
+/// give, after one whose import it does.
+///
+/// # Panics
+///
+/// Always, in a later turn of the event loop.
+#[wasm_bindgen]
+pub fn calls_an_import_not_given() -> Promise {
+    report_panics();
+    promise(async {
+        let jobs = ready(Jobs::with_worker_script(SCRIPT), 3).await;
+        let mut given = jobs.group();
+        let mut other = jobs.group();
+        given.submit_portable(Import(vec![1]), |sum| sum);
+        other.submit_portable(Import(Vec::new()), |number| number);
+        jobs.run_pending(Duration::ZERO);
+        assert_eq!(take_messages(), [(0, 2)]);
+
+        let mut result = None;
+        until("the import given", || {
+            result = given.try_next().map(|done| done.value);
+            result.is_some()
+        })
+        .await;
+        assert_eq!(result, Some(1002));
+        print("the import given came back");
+
+        other.try_next();
+        unreachable!("taking the result of the job that called it must panic");
     })
 }
 
@@ -485,6 +620,187 @@ async fn a_refused_message_leaves_its_jobs_queued_in_order() {
     }
     assert_eq!(group.in_flight(), 0);
     set_mode("threads");
+
+    // What a worker had before the message it refuses returns too.
+    let jobs = pool(3).await;
+    let mut group = jobs.group();
+    submit_squares(&mut group, 4);
+    jobs.run_pending(Duration::ZERO);
+    assert_eq!(take_messages(), [(0, 4)]);
+    set_mode("refuses");
+    for from in 4..8 {
+        group.submit_portable(Squares { from, count: 4 }, |output| output);
+    }
+    jobs.run_pending(Duration::MAX);
+    assert_eq!((jobs.threads(), live_workers()), (0, 0));
+    for from in 0..8 {
+        let done = group.try_next().map(|done| done.value);
+        assert_eq!(done, Some(Squares { from, count: 4 }.run()));
+    }
+    set_mode("threads");
+}
+
+async fn each_worker_is_sent_shared_bytes_once() {
+    set_processors(4);
+    let jobs = Jobs::new();
+    // Several times the memory the program starts with.
+    let early: Vec<u8> = (0..8 << 20).map(|i| (i % 249) as u8).collect();
+    let before = jobs.share(early.clone());
+    let mut group = jobs.group();
+    group.submit_portable(Read::of(before.number()), |bytes| bytes);
+    until("the workers", || jobs.threads() == 2).await;
+    // None is a share forgotten, and these are as empty as a share can be.
+    let after = jobs.share([]);
+    for _ in 0..4 {
+        for shared in [&before, &after] {
+            group.submit_portable(Read::of(shared.number()), |bytes| bytes);
+        }
+    }
+    take_messages();
+    jobs.run_pending(Duration::ZERO);
+    let sent: usize = take_messages().iter().map(|&(_, count)| count).sum();
+    assert_eq!(sent, 9, "no job ran here");
+    let all = |worker| {
+        [
+            (worker, before.number(), early.len() as i32),
+            (worker, after.number(), 0),
+        ]
+    };
+    assert_eq!(take_shares(), [all(0), all(1)].concat());
+    let results = take_all(&jobs, &mut group).await;
+    let empty = results.iter().filter(|&bytes| *bytes == Some(Vec::new()));
+    assert_eq!(empty.count(), 4);
+    let full = results
+        .iter()
+        .filter(|&bytes| *bytes == Some(early.clone()));
+    assert_eq!(full.count(), 5);
+
+    // Another message of jobs, and only what is new: no byte again.
+    let late = jobs.share([7]);
+    group.submit_portable(Read::of(late.number()), |bytes| bytes);
+    group.submit_portable(Read::of(before.number()), |bytes| bytes);
+    jobs.run_pending(Duration::ZERO);
+    assert_eq!(
+        take_shares(),
+        [(0, late.number(), 1), (1, late.number(), 1)]
+    );
+    let results = take_all(&jobs, &mut group).await;
+    assert!(results.contains(&Some(vec![7])) && results.contains(&Some(early)));
+}
+
+async fn shared_bytes_are_forgotten_with_their_last_handle() {
+    let jobs = pool(3).await;
+    let mut group = jobs.group();
+    let (first, second) = (jobs.share([1]), jobs.share([2]));
+    let (one, two) = (first.number(), second.number());
+    // The first is kept by nothing but a job, which is still in the queue.
+    group.submit_portable(
+        Read {
+            number: one,
+            _kept: Some(first),
+        },
+        |bytes| bytes,
+    );
+    let clone = second.clone();
+    drop(second);
+    jobs.run_pending(Duration::ZERO);
+    assert_eq!(take_shares(), [(0, one, 1), (0, two, 1)]);
+    assert_eq!(take_all(&jobs, &mut group).await, [Some(vec![1])]);
+
+    // The answer dropped the job. The second has a clone left.
+    for number in [one, two] {
+        group.submit_portable(Read::of(number), |bytes| bytes);
+    }
+    take_messages();
+    jobs.run_pending(Duration::ZERO);
+    assert_eq!(take_messages(), [(0, 2)], "in the worker");
+    assert_eq!(take_shares(), [(0, one, -1)]);
+    assert_eq!(take_all(&jobs, &mut group).await, [None, Some(vec![2])]);
+
+    // With no job to send, and with the workers off.
+    jobs.set_workers(false);
+    drop(clone);
+    jobs.run_pending(Duration::ZERO);
+    assert_eq!(take_shares(), [(0, two, -1)]);
+    assert_eq!((shared(one), shared(two)), (None, None), "here too");
+}
+
+async fn a_lost_workers_jobs_find_shared_bytes_elsewhere() {
+    let jobs = pool(4).await;
+    let mut group = jobs.group();
+    let bytes = jobs.share([5, 6]);
+    let submit = |group: &mut JobGroup<_>| {
+        for _ in 0..6 {
+            group.submit_portable(Read::of(bytes.number()), |bytes| bytes);
+        }
+    };
+    submit(&mut group);
+    jobs.run_pending(Duration::ZERO);
+    assert_eq!(take_messages(), [(0, 3), (1, 2), (1, 1)]);
+    // The jobs of the first go to the second.
+    fail_worker(0);
+    assert_eq!(jobs.threads(), 1);
+    jobs.run_pending(Duration::ZERO);
+    assert_eq!(take_messages(), [(1, 3)]);
+    assert_eq!(
+        take_all(&jobs, &mut group).await,
+        vec![Some(vec![5, 6]); 6],
+        "in the other worker"
+    );
+
+    // And those of the second here.
+    submit(&mut group);
+    jobs.run_pending(Duration::ZERO);
+    assert_eq!(take_messages(), [(1, 6)]);
+    fail_worker(1);
+    assert_eq!(live_workers(), 0);
+    jobs.run_pending(Duration::MAX);
+    assert_eq!(take_messages(), []);
+    assert_eq!(
+        take_all(&jobs, &mut group).await,
+        vec![Some(vec![5, 6]); 6],
+        "here"
+    );
+    take_shares();
+}
+
+async fn a_worker_that_cannot_take_shared_bytes_is_dropped() {
+    for mode in ["refuses shares", "spoils shares"] {
+        let jobs = pool(3).await;
+        let mut group = jobs.group();
+        submit_squares(&mut group, 2);
+        jobs.run_pending(Duration::ZERO);
+        assert_eq!(take_messages(), [(0, 2)], "{mode}");
+
+        set_mode(mode);
+        let bytes = jobs.share([3]);
+        let mut reads = jobs.group();
+        reads.submit_portable(Read::of(bytes.number()), |bytes| bytes);
+        jobs.run_pending(Duration::ZERO);
+        until(mode, || live_workers() == 0).await;
+        assert_eq!(jobs.threads(), 0, "{mode}");
+        set_mode("threads");
+        // What the worker had not answered runs here, and no job ran without
+        // its bytes.
+        assert_eq!(take_all(&jobs, &mut reads).await, [Some(vec![3])], "{mode}");
+        take_squares(&jobs, &mut group, 2).await;
+        take_messages();
+        take_shares();
+    }
+}
+
+async fn an_import_the_script_gives_answers() {
+    let jobs = ready(Jobs::with_worker_script(SCRIPT), 4).await;
+    let mut group = jobs.group();
+    for n in 1..=10 {
+        group.submit_portable(Import(vec![n, 200]), |sum| sum);
+    }
+    jobs.run_pending(Duration::ZERO);
+    let mut sums = take_all(&jobs, &mut group).await;
+    sums.sort_unstable();
+    let expected: Vec<u32> = (1..=10).map(|n| 1000 + 2 * (n + 200)).collect();
+    assert_eq!(sums, expected);
+    take_messages();
 }
 
 async fn workers_turned_off_are_sent_no_more() {
@@ -519,8 +835,12 @@ async fn workers_turned_off_are_sent_no_more() {
 /// A pool whose workers are all ready, on a machine of `processors`: its first
 /// job has run.
 async fn pool(processors: u32) -> Jobs {
+    ready(Jobs::new(), processors).await
+}
+
+/// [`pool`] of `jobs`, which had no job yet.
+async fn ready(jobs: Jobs, processors: u32) -> Jobs {
     set_processors(processors);
-    let jobs = Jobs::new();
     let mut group = jobs.group();
     group.submit_portable(Squares { from: 0, count: 0 }, |output| output);
     let workers = (processors.saturating_sub(2).clamp(1, 4)) as usize;
@@ -552,6 +872,18 @@ async fn take_squares(jobs: &Jobs, group: &mut JobGroup<Vec<u32>>, count: u32) {
         .map(|from| Squares { from, count: 4 }.run())
         .collect();
     assert_eq!(results, expected);
+}
+
+/// Takes the results of every job of `group`, in the order they came.
+async fn take_all<T: Send + 'static>(jobs: &Jobs, group: &mut JobGroup<T>) -> Vec<T> {
+    let mut results = Vec::new();
+    until("the results", || {
+        jobs.run_pending(Duration::ZERO);
+        results.extend(std::iter::from_fn(|| group.try_next()).map(|done| done.value));
+        group.in_flight() == 0
+    })
+    .await;
+    results
 }
 
 /// Waits, giving the thread to the event loop, until `done` says so.
@@ -630,6 +962,20 @@ fn take_messages() -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// The messages of shared bytes posted since the last call: the worker, the
+/// number, and how many bytes, or -1 to forget them.
+fn take_shares() -> Vec<(usize, u32, i32)> {
+    let shares: Array = shim("takeShares", &JsValue::NULL).unchecked_into();
+    shares
+        .iter()
+        .map(|share| {
+            let share: Array = share.unchecked_into();
+            let number = |i| share.get(i).as_f64().expect("a number");
+            (number(0) as usize, number(1) as u32, number(2) as i32)
+        })
+        .collect()
+}
+
 /// The answers to job messages received since the last call.
 fn answers() -> u32 {
     shim("answers", &JsValue::NULL).as_f64().expect("a number") as u32
@@ -638,4 +984,9 @@ fn answers() -> u32 {
 /// Gives every live worker's `Worker` an error event.
 fn fail_workers() {
     shim("fail", &JsValue::NULL);
+}
+
+/// Gives one live worker's `Worker` an error event.
+fn fail_worker(index: u32) {
+    shim("failOne", &index.into());
 }

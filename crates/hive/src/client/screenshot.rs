@@ -42,6 +42,7 @@ use super::sky::{CloudDrift, SkySettings};
 use super::textures;
 use super::tuning::Tuning;
 use super::values::Values;
+use crate::stages;
 use crate::{Frame, GameFault, Program, Runner, SetupError, TickRate};
 use hive_jobs::Jobs;
 
@@ -178,9 +179,10 @@ impl Image {
 pub enum ScreenshotError {
     /// The game's `init` was refused ([`SetupError`]).
     Setup(SetupError),
-    /// A hosted game's module failed, as it started or in a tick or `present`:
-    /// there is no picture of a game that is not running.
-    Module(GameFault),
+    /// The game failed: a hosted one's module, as it started or in a tick or
+    /// `present`, or a stage of generation of either. There is no picture of a
+    /// game that is not running.
+    Fault(GameFault),
     /// A texture the game declared cannot be used: not a PNG that can be a
     /// texture, or of another size than the others.
     Texture {
@@ -210,7 +212,7 @@ impl fmt::Display for ScreenshotError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Setup(e) => write!(f, "the game could not start: {e}"),
-            Self::Module(fault) => write!(f, "the game's module failed: {fault}"),
+            Self::Fault(fault) => write!(f, "the game failed: {fault}"),
             Self::Texture { name, error } => {
                 write!(f, "the texture {name:?} cannot be used: {error}")
             }
@@ -229,7 +231,7 @@ impl Error for ScreenshotError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Setup(e) => Some(e),
-            Self::Module(fault) => Some(fault),
+            Self::Fault(fault) => Some(fault),
             Self::Texture { error, .. } => Some(error),
             Self::Render(e) => Some(e),
             Self::Size { .. } | Self::Unsupported | Self::Value(_) => None,
@@ -241,7 +243,7 @@ impl From<GameFault> for ScreenshotError {
     fn from(fault: GameFault) -> Self {
         match fault {
             GameFault::Setup(error) => Self::Setup(error),
-            fault => Self::Module(fault),
+            fault => Self::Fault(fault),
         }
     }
 }
@@ -283,8 +285,8 @@ impl From<RenderError> for ScreenshotError {
 /// [`ScreenshotError::Unsupported`] on the web, before anything is
 /// rendered; [`ScreenshotError::Setup`] if the game's `init` fails;
 /// [`ScreenshotError::Texture`] if a texture it declared cannot be used;
-/// [`ScreenshotError::Module`] if a hosted game's module fails, then or while
-/// it runs;
+/// [`ScreenshotError::Fault`] if a hosted game's module fails, then or while
+/// it runs, or a stage of generation does ([`Runner::fault`]);
 /// [`ScreenshotError::Value`] if one of [`Screenshot::values`] cannot be set,
 /// before the GPU is asked for anything, or, for a drawing the world does not
 /// offer, after the first tick;
@@ -563,7 +565,7 @@ fn start<P: Program>(
 ) -> Result<(Runner<P>, TextureArray), ScreenshotError> {
     let jobs = match spec.jobs_per_tick {
         Some(_) => Jobs::inline(),
-        None => Jobs::new(),
+        None => stages::game_jobs(),
     };
     let runner = Runner::with_jobs(game, spec.tick_rate, jobs)
         .map_err(|error| ScreenshotError::from(Into::<GameFault>::into(error)))?;
@@ -802,6 +804,7 @@ mod tests {
                     trees: 1.0,
                     sea: None,
                 }),
+                stages: Vec::new(),
             };
             let area = crate::StreamArea {
                 center: crate::WorldPos::new(0, 0, 0),
@@ -860,6 +863,7 @@ mod tests {
                     soil: stone,
                     rock: stone,
                 }),
+                stages: Vec::new(),
             };
             let area = crate::StreamArea {
                 center: crate::WorldPos::new(0, 0, 0),
@@ -1884,9 +1888,37 @@ mod tests {
             let game = crate::ModuleGame::new(module(), options).unwrap();
             let error = shoot(game, &spec(2, 30)).expect_err(entry);
             assert!(
-                matches!(error, ScreenshotError::Module(GameFault::Panic(_))),
+                matches!(error, ScreenshotError::Fault(GameFault::Panic(_))),
                 "{entry}: {error:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_screenshot_of_a_stage_that_fails_is_an_error_linked_and_hosted() {
+        // The world is loaded whole for the picture, which must still end.
+        let options = || {
+            hosted_options(&[
+                ("terrain", "1"),
+                ("view", "0:7:0:4"),
+                ("ball", "1"),
+                ("ball_block", "unknown"),
+            ])
+        };
+        let hosted = crate::ModuleGame::new(module(), options()).unwrap();
+        for result in [
+            shoot(hosted, &spec(2, 30)),
+            shoot(fixture::create(&options()), &spec(2, 30)),
+        ] {
+            let error = result.expect_err("the stage fails");
+            let said = error.to_string();
+            assert!(
+                matches!(&error, ScreenshotError::Fault(GameFault::Stage { stage, .. })
+                    if stage == "fixture:ball"),
+                "{said}"
+            );
+            // A linked game has no module to blame.
+            assert!(said.starts_with("the game failed: the stage"), "{said}");
         }
     }
 

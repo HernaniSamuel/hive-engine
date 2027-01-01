@@ -69,6 +69,20 @@
 //!   scales them all. They grow only in a land of biomes, and are part of the
 //!   terrain: changing them shows another one, with its own edits. A biome no
 //!   module declared is a warning in the log.
+//! - **Stages of generation** (ADR 0055, 0056, 0057): a game declares each with
+//!   [`Setup::stage`] and a [`StageDef`] (name, version and the names of its
+//!   values), lists the ones it wants, each a [`StageUse`] with its [`Place`], in
+//!   [`WorldGenDef::stages`], over the engine's land or over [`Land::Empty`], and
+//!   gives the code as a [`Stages`] by [`Game::stages`]. Each thread that makes
+//!   chunks has a copy of it, which is given one [`StageChunk`] at a time and may
+//!   ask for the [`Ground`] of any column ([`ChunkGround`] for 32×32 of them):
+//!   the copy of a hosted game is another instance of its module. On the web
+//!   those run in the pool's Web Workers, and the stages of a linked game on the
+//!   page's thread. Every block a stage writes is checked. A stage that fails pauses the game with its name
+//!   ([`GameFault::Stage`]), also while a world first loads. The listed stages
+//!   are part of the terrain: its edits are its own. After a reload that
+//!   declares them the same, the new code makes every chunk again but the edited
+//!   ones; a new version is another terrain.
 //! - **Terrain** (ADR 0025): in a tick a game asks with [`World::stream`] for
 //!   the terrain around the centre of a [`StreamArea`], described by a
 //!   [`WorldGenDef`] (a seed and a [`Land`]: the hills of a [`TerrainDef`],
@@ -209,6 +223,7 @@ mod runner;
 mod settings;
 mod simulation;
 mod sound;
+mod stages;
 mod streaming;
 mod world;
 
@@ -222,14 +237,15 @@ pub use client::{
 pub use clock::FixedClock;
 pub use collector::InputCollector;
 pub use hive_api::{
-    ActionDef, ActionId, ActionSet, BiomeDef, BiomeLayout, BlockDef, BlockId, BlockTextures,
-    BoxMove, Button, CHUNK_SIZE, Camera, ChunkPos, Climate, Color, Crown, CrownShape, Cube,
-    EditError, Fill, FillError, Frame, Game, Growth, HighGround, Host, Land, LocalPos, Look,
-    Loudness, MoveStart, Moved, Options, Over, ParamChanges, ParamDef, ParamId, PlayError,
-    PresentInput, Ray, RayHit, RestoreError, SeaDef, Setting, SettingError, Setup, SetupError,
-    Shape, SoundDef, SoundId, SoundPlay, StreamArea, StreamError, Target, TerrainDef, TextureDef,
-    TextureId, Tick, TickInput, TickRate, TreeDef, World, WorldGenDef, WorldPos, math, sound,
-    texture,
+    ActionDef, ActionId, ActionSet, BiomeDef, BiomeId, BiomeLayout, BlockDef, BlockId,
+    BlockTextures, BoxMove, Button, CHUNK_SIZE, Camera, ChunkGround, ChunkPos, Climate, Color,
+    Crown, CrownShape, Cube, EditError, Fill, FillError, Frame, Game, Ground, Growth, HighGround,
+    Host, Land, LocalPos, Look, Loudness, MoveStart, Moved, Options, Over, ParamChanges, ParamDef,
+    ParamId, Place, PlayError, PresentInput, Ray, RayHit, RestoreError, SeaDef, Setting,
+    SettingError, Setup, SetupError, Shape, SoundDef, SoundId, SoundPlay, StageChunk, StageDef,
+    StageId, StageStart, StageUse, StageWorld, Stages, StreamArea, StreamError, Target, TerrainDef,
+    TextureDef, TextureId, Tick, TickInput, TickRate, TreeDef, World, WorldGenDef, WorldPos, math,
+    sound, texture,
 };
 #[cfg(feature = "client")]
 pub use hive_assets::{SoundError, TextureError};

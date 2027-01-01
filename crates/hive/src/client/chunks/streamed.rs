@@ -742,6 +742,7 @@ pub(super) mod tests {
                 soil: rock,
                 rock,
             }),
+            stages: Vec::new(),
         }
     }
 

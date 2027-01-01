@@ -509,6 +509,9 @@ impl DebugPanel {
         let output = self.ctx.run_ui(input, |ui| {
             action = action.or(panel::show(ui.ctx(), &mut self.state, &mut data));
         });
+        // It holds the generator, and with it the module whose stages run in it:
+        // with the panel hidden, one that a reload replaces would stay.
+        self.state.biomes.set_source(None, runner.jobs());
         // What a hand changed is what differs from the states read before.
         let save: Option<&mut dyn Settings> = match &mut data.save {
             Some(save) => Some(&mut *save.settings),
@@ -554,6 +557,7 @@ fn changed<'a>(before: &'a [f32], after: &'a [f32]) -> impl Iterator<Item = (usi
 #[cfg(test)]
 mod tests {
     use super::super::drawing::WorldKind;
+    use std::sync::Arc;
     use std::time::Duration;
 
     use hive_jobs::Jobs;
@@ -648,6 +652,34 @@ mod tests {
             }
         }
         panic!("egui never stopped asking to run again");
+    }
+
+    #[test]
+    fn the_map_of_the_biomes_keeps_no_generator_between_runs_of_the_panel() {
+        use crate::module_game::tests::{fixture, options};
+        let game = fixture::create(&options(&[
+            ("terrain", "fixture:stone"),
+            ("land", "biomes"),
+            ("biomes", "fixture:low=-4,fixture:high=8"),
+        ]));
+        let mut runner = Runner::with_jobs(game, TickRate::DEFAULT, Jobs::inline()).unwrap();
+        runner.step();
+        runner.finish_loading();
+        let held = |runner: &Runner<fixture::Fixture>| {
+            let view = runner.world().terrain_in_view().expect("requested");
+            Arc::strong_count(view.generator)
+        };
+        let before = held(&runner);
+
+        let mut panel = DebugPanel::new(TickRate::DEFAULT);
+        run_at(&mut panel, &mut runner, Instant::now(), vec![]);
+        // The map was there to draw: its bands are on their way, each with the
+        // generator.
+        assert!(held(&runner) > before);
+        while runner.jobs().run_one() {}
+        // With the panel hidden from here on, nothing of it would hold the
+        // module of a game that a reload replaces.
+        assert_eq!(held(&runner), before);
     }
 
     #[test]
@@ -1038,6 +1070,7 @@ mod tests {
                     soil: stone,
                     rock: stone,
                 }),
+                stages: Vec::new(),
             };
             let area = StreamArea {
                 center: WorldPos::new(0, 0, 0),

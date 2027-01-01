@@ -51,11 +51,32 @@ log = { workspace = true, optional = true }
 png = { workspace = true, optional = true }
 
 [dev-dependencies]
-cargo_metadata.workspace = true
-criterion.workspace = true
 # The tests of hosting write the modules that break its rules in the text format.
 hive-module = { path = "../hive-module", features = ["wat"] }
+# Those that run in Web Workers too, which take bytes.
+wat.workspace = true
+
+# `tests/web_workers.rs` runs the example `worker_cases` in Node.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+cargo_metadata.workspace = true
+criterion.workspace = true
+wasm-bindgen-cli-support.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+
+# The engine and its games' modules in Web Workers: built for `wasm32` and run in
+# Node by `tests/web_workers.rs`.
+[[example]]
+name = "worker_cases"
+crate-type = ["cdylib"]
 
 [[bench]]
 name = "module"
+harness = false
+
+[[bench]]
+name = "stages"
 harness = false

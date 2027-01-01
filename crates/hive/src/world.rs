@@ -11,17 +11,18 @@ use std::time::Duration;
 use glam::Vec3;
 use hive_api::{
     BiomeDef, BlockId, BoxMove, EditError, Fill, FillError, Host, MoveStart, Moved, PlayError, Ray,
-    RayHit, Setting, SettingError, SoundPlay, StreamArea, StreamError, TreeDef, WorldGenDef,
-    WorldPos,
+    RayHit, Setting, SettingError, SoundPlay, StageDef, StreamArea, StreamError, TreeDef,
+    WorldGenDef, WorldPos,
 };
 use hive_jobs::Jobs;
 use hive_persistence::{Save, SaveFile, TerrainId};
 use hive_world::{BlockRegistry, ChunkPos, WorldError};
-use hive_worldgen::GENERATOR_VERSION;
+use hive_worldgen::{GENERATOR_VERSION, StageError};
 
 use crate::convert::{self, WorldBiomes};
 use crate::settings::SettingRequests;
 use crate::sound::SoundRequests;
+use crate::stages::{StageCode, WorldStages};
 use crate::streaming::{ChangeLog, ChunkStatus, Slice, Streaming, TerrainInView};
 
 /// A box [`World::move_box`] moved in the latest tick, for the debug view of
@@ -71,6 +72,9 @@ pub struct WorldState {
     /// The biomes the game declared, if any, and its trees, which a request
     /// for a land of biomes takes (ADR 0049, 0052).
     biomes: Option<WorldBiomes>,
+    /// The stages of generation the game declared, if any, which a request
+    /// lists (ADR 0056).
+    stages: Option<WorldStages>,
 }
 
 impl WorldState {
@@ -90,6 +94,7 @@ impl WorldState {
             batch: Vec::new(),
             registry_number: 0,
             biomes: None,
+            stages: None,
         }
     }
 
@@ -97,7 +102,8 @@ impl WorldState {
     /// current one under the same ids, for a game that declares `sounds`
     /// sounds, `biomes` and `trees` (ADR 0036, 0049, 0052). Chunks, edits and
     /// the stream stay, and the next request with biomes or trees that changed
-    /// regenerates; the sounds asked for and not taken are dropped.
+    /// regenerates; the sounds asked for and not taken are dropped. The game's
+    /// stages are then to be replaced too ([`set_stages`](Self::set_stages)).
     ///
     /// # Panics
     ///
@@ -115,6 +121,22 @@ impl WorldState {
         self.sounds = SoundRequests::new(sounds);
         self.registry_number += 1;
         self.set_biomes(biomes, trees);
+    }
+
+    /// Takes the stages `declared` and their `code`, none without it, in the
+    /// place of any before. What those made is made again with the new code, if
+    /// it declares the same stages ([`Streaming::set_stages`]). After
+    /// [`reload`](Self::reload), whose registry the blocks they write are of.
+    /// `jobs` is the pool the world was made with.
+    pub(crate) fn set_stages(
+        &mut self,
+        declared: Vec<StageDef>,
+        code: Option<StageCode>,
+        jobs: &Jobs,
+    ) {
+        let blocks = self.inner.registry().len();
+        self.stages = code.map(|code| WorldStages::new(declared, code, blocks, jobs));
+        self.streaming.set_stages(self.stages.as_ref());
     }
 
     /// Takes the biomes `declared` and the `trees`, warning of two biomes of
@@ -170,6 +192,18 @@ impl WorldState {
     /// blocks.
     pub(crate) fn with_biomes(mut self, declared: &[BiomeDef], trees: &[TreeDef]) -> Self {
         self.set_biomes(declared, trees);
+        self
+    }
+
+    /// The same world for a game that declared the stages `declared`, whose code
+    /// is `code`; without this, none. `jobs` is the pool it was made with.
+    pub(crate) fn with_stages(
+        mut self,
+        declared: Vec<StageDef>,
+        code: StageCode,
+        jobs: &Jobs,
+    ) -> Self {
+        self.set_stages(declared, Some(code), jobs);
         self
     }
 
@@ -296,6 +330,12 @@ impl WorldState {
         self.streaming.update(&mut self.inner, &mut self.save);
     }
 
+    /// Why a stage of the game's could not make a chunk, after which nothing
+    /// more is generated; see [`Streaming::stage_error`].
+    pub(crate) fn stage_error(&self) -> Option<&StageError> {
+        self.streaming.stage_error()
+    }
+
     /// Waits until nothing is left to load, and unloads all that is too far.
     pub(crate) fn finish_loading(&mut self) {
         self.streaming.finish(&mut self.inner, &mut self.save);
@@ -413,9 +453,14 @@ impl WorldState {
         def: &WorldGenDef,
         area: &StreamArea,
     ) -> Result<(), StreamError> {
-        let def = convert::engine_world_gen(self.inner.registry(), self.biomes.as_ref(), def)?;
+        let terrain = convert::engine_world_gen(
+            self.inner.registry(),
+            self.biomes.as_ref(),
+            self.stages.as_ref(),
+            def,
+        )?;
         self.streaming
-            .request(&mut self.inner, &mut self.save, &def, area)
+            .request(&mut self.inner, &mut self.save, terrain, area)
     }
 
     /// Whether the chunk of `pos` is loaded, as
@@ -628,6 +673,7 @@ mod tests {
                 soil: stone,
                 rock: stone,
             }),
+            stages: Vec::new(),
         }
     }
 

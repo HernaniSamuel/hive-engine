@@ -4,14 +4,14 @@
 
 use std::sync::Arc;
 
+use hive_noise::{Fractal, named_seed};
 use hive_world::{BlockId, CHUNK_SIZE, ChunkBlocks, LocalPos};
 
-use crate::columns::{Column, Columns};
+use crate::columns::Column;
 use crate::generator::take;
-use crate::noise::Fractal;
+use crate::land::Survey;
 use crate::sea::{Sea, SeaField};
-use crate::seed;
-use crate::stage::{Stage, StageContext};
+use crate::stage::{Stage, StageContext, StageError};
 use crate::terrain::{TerrainDef, clamp};
 
 /// The most biomes of a world (ADR 0049): a column keeps its biome in a byte.
@@ -147,6 +147,13 @@ impl Biomes {
         &self.0
     }
 
+    /// The index of the biome called `name`.
+    pub(crate) fn index_of(&self, name: &str) -> Option<usize> {
+        self.0
+            .binary_search_by(|biome| biome.name.as_str().cmp(name))
+            .ok()
+    }
+
     /// Appends the biomes to `out`, as [`WorldGenDef::encode`] does.
     ///
     /// [`WorldGenDef::encode`]: crate::WorldGenDef::encode
@@ -251,7 +258,7 @@ impl BiomeField {
     pub(crate) fn new(stage_seed: u64, layout: BiomeLayout, biomes: &Biomes) -> Self {
         let climate = |name| {
             Fractal::new(
-                seed::stage_seed(stage_seed, name),
+                named_seed(stage_seed, name),
                 f64::from(layout.size),
                 CLIMATE_OCTAVES,
                 CLIMATE_ROUGHNESS,
@@ -267,7 +274,7 @@ impl BiomeField {
                 .map(|biome| {
                     let land = biome.land;
                     Fractal::new(
-                        seed::stage_seed(stage_seed, &biome.name),
+                        named_seed(stage_seed, &biome.name),
                         f64::from(land.wavelength),
                         land.octaves,
                         f64::from(land.roughness),
@@ -455,8 +462,7 @@ impl Underground {
 
 /// The biomes stage.
 pub(crate) struct BiomeStage {
-    /// The world's noise of this stage, seeded with its stage seed, shared
-    /// with the generator and the tree stage.
+    /// The world's noise of this stage, seeded with its stage seed.
     field: Arc<BiomeField>,
     /// No ground is lower than this, and no ground or water higher than
     /// `highest` ([`ground_bounds`]).
@@ -464,16 +470,16 @@ pub(crate) struct BiomeStage {
     highest: i64,
     /// Under every biome.
     underground: Underground,
-    /// The columns worked out so far, shared with the generator, which can
-    /// throw them away, and with the tree stage.
-    columns: Arc<Columns>,
+    /// The ground of `field`, which keeps the columns worked out so far.
+    survey: Arc<Survey>,
 }
 
 impl BiomeStage {
     /// The stage's name, which its seed comes from.
     pub(crate) const NAME: &'static str = "hive:biomes";
 
-    pub(crate) fn new(field: Arc<BiomeField>) -> Self {
+    /// `survey` is that of `field`.
+    pub(crate) fn new(field: Arc<BiomeField>, survey: Arc<Survey>) -> Self {
         let (lowest, highest) = ground_bounds(field.biomes(), field.sea());
         let underground =
             Underground::of(field.biomes().as_slice().iter().map(|biome| &biome.land));
@@ -482,13 +488,8 @@ impl BiomeStage {
             lowest,
             highest,
             underground,
-            columns: Arc::default(),
+            survey,
         }
-    }
-
-    /// The store of the columns this stage keeps.
-    pub(crate) fn columns(&self) -> Arc<Columns> {
-        Arc::clone(&self.columns)
     }
 
     /// Under the biomes that `column` has.
@@ -516,26 +517,23 @@ impl Stage for BiomeStage {
         Self::NAME
     }
 
-    fn run(&self, context: &StageContext, blocks: &mut ChunkBlocks) {
+    fn run(&self, context: &StageContext<'_>, blocks: &mut ChunkBlocks) -> Result<(), StageError> {
         let position = context.position();
-        let origin = position.origin();
-        let bottom = origin.y;
+        let bottom = position.origin().y;
         // Not `bottom + 32 - 1`, which overflows in the last chunk of the world.
         let top = bottom + i64::from(CHUNK_SIZE - 1);
         // A chunk wholly above or below every column needs no noise.
         if bottom > self.highest {
-            return;
+            return Ok(());
         }
         let Underground { depth, rock } = self.underground;
         if top < self.lowest - depth
             && let Some(rock) = rock
         {
             blocks.fill(rock);
-            return;
+            return Ok(());
         }
-        let column = self.columns.get_or_make([position.x(), position.z()], || {
-            self.field.column(origin.x, origin.z)
-        });
+        let column = self.survey.column([position.x(), position.z()]);
         // The same two shortcuts, with the bounds of this column's heights and
         // the biomes it has.
         if bottom > i64::from(column.high()) {
@@ -544,10 +542,10 @@ impl Stage for BiomeStage {
                 Some(sea) if bottom <= sea.level_block() => {
                     if top <= sea.level_block() {
                         blocks.fill(sea.water);
-                        return;
+                        return Ok(());
                     }
                 }
-                _ => return,
+                _ => return Ok(()),
             }
         }
         if top < i64::from(column.low()) {
@@ -556,7 +554,7 @@ impl Stage for BiomeStage {
                 && let Some(rock) = rock
             {
                 blocks.fill(rock);
-                return;
+                return Ok(());
             }
         }
         let biomes = self.field.biomes().as_slice();
@@ -590,6 +588,7 @@ impl Stage for BiomeStage {
                 }
             }
         }
+        Ok(())
     }
 }
 

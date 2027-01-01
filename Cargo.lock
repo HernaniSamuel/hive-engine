@@ -1509,8 +1509,13 @@ dependencies = [
  "hive-render",
  "hive-world",
  "hive-worldgen",
+ "js-sys",
  "log",
  "png",
+ "wasm-bindgen",
+ "wasm-bindgen-cli-support",
+ "wasm-bindgen-futures",
+ "wat",
 ]
 
 [[package]]
@@ -1576,6 +1581,10 @@ dependencies = [
  "wasmtime",
  "wat",
 ]
+
+[[package]]
+name = "hive-noise"
+version = "0.1.0"
 
 [[package]]
 name = "hive-persistence"
@@ -1644,6 +1653,7 @@ name = "hive-worldgen"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "hive-noise",
  "hive-world",
 ]
 
@@ -3003,6 +3013,7 @@ version = "0.1.0"
 dependencies = [
  "hive",
  "hive-api",
+ "hive-noise",
  "wasm-bindgen",
 ]
 

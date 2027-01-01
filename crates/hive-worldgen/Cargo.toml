@@ -15,6 +15,7 @@ bench = false
 workspace = true
 
 [dependencies]
+hive-noise = { path = "../hive-noise" }
 hive-world = { path = "../hive-world" }
 
 [dev-dependencies]

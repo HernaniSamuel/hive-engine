@@ -16,6 +16,7 @@ pub(crate) use self::reload::Reload;
 pub use self::reload::ReloadError;
 use crate::convert;
 use crate::program::Home;
+use crate::stages::{self, StageCode};
 use crate::{
     ActionDef, Frame, GameFault, OpenError, ParamDef, PresentInput, Program, SoundDef, SoundPlay,
     TextureDef, Tick, TickInput, TickRate, WorldState,
@@ -28,7 +29,7 @@ use crate::{
 /// It knows nothing about time: whoever owns the loop decides when to call
 /// [`step`](Self::step) and with which input.
 ///
-/// A hosted game that fails ([`fault`](Self::fault)) is not called again.
+/// A game that fails ([`fault`](Self::fault)) is not called again.
 pub struct Simulation<P: Program> {
     game: P,
     tick: Tick,
@@ -72,15 +73,16 @@ impl<P: Program + fmt::Debug> fmt::Debug for Simulation<P> {
 impl<P: Program> Simulation<P> {
     /// Runs [`Game::init`](crate::Game::init) with a [`Setup`](crate::Setup)
     /// for `rate`, keeps the actions, parameters, textures and sounds it
-    /// declared, and makes the empty [`WorldState`] of the blocks and biomes it
-    /// declared (ADR 0013, 0049). A hosted game's state is taken too (ADR 0036).
+    /// declared, and makes the empty [`WorldState`] of the blocks, biomes and
+    /// stages it declared (ADR 0013, 0049, 0056). A hosted game's state is taken
+    /// too (ADR 0036).
     ///
     /// # Errors
     ///
     /// The error `init` returned; for a hosted game, the [`GameFault`] that
     /// kept it from starting.
     pub fn new(game: P, rate: TickRate) -> Result<Self, P::StartError> {
-        Self::with_jobs(game, rate, Jobs::new())
+        Self::with_jobs(game, rate, stages::game_jobs())
     }
 
     /// [`new`](Self::new) with the pool given, for a world whose jobs run only
@@ -92,8 +94,9 @@ impl<P: Program> Simulation<P> {
     ) -> Result<Self, P::StartError> {
         let known = KnownNames::default();
         let declared = game.start(rate, &known)?;
+        let stages = game.stage_code(&declared)?;
         let blocks = convert::registry(&known, &declared.textures, &declared.blocks)?;
-        let mut simulation = Self::declared(game, rate, declared, blocks, jobs);
+        let mut simulation = Self::declared(game, rate, declared, stages, blocks, jobs);
         simulation.game.start_state(&mut simulation.state)?;
         Ok(simulation)
     }
@@ -115,10 +118,13 @@ impl<P: Program> Simulation<P> {
     ) -> Result<Self, OpenError> {
         let known = KnownNames::default();
         let declared = game.start(rate, &known).map_err(Into::<OpenError>::into)?;
+        let stages = game
+            .stage_code(&declared)
+            .map_err(Into::<OpenError>::into)?;
         let mut blocks = convert::registry(&known, &declared.textures, &declared.blocks)
             .map_err(OpenError::Setup)?;
         convert::add_saved_blocks(&mut blocks, save.block_names()).map_err(OpenError::Save)?;
-        let mut simulation = Self::declared(game, rate, declared, blocks, jobs);
+        let mut simulation = Self::declared(game, rate, declared, stages, blocks, jobs);
         if has_state {
             simulation
                 .game
@@ -135,17 +141,21 @@ impl<P: Program> Simulation<P> {
     }
 
     /// The simulation of a game whose `init` declared `declared`, with the
-    /// registry of its blocks.
+    /// registry of its blocks and the code of its stages, if it declared any.
     fn declared(
         game: P,
         rate: TickRate,
         declared: Declarations,
+        stages: Option<StageCode>,
         blocks: RegistryBuilder,
         jobs: Jobs,
     ) -> Self {
-        let world = WorldState::new(blocks.build(), &jobs)
+        let mut world = WorldState::new(blocks.build(), &jobs)
             .with_sounds(declared.sounds.len())
             .with_biomes(&declared.biomes, &declared.trees);
+        if let Some(code) = stages {
+            world = world.with_stages(declared.stages, code, &jobs);
+        }
         Self {
             game,
             tick: Tick(0),
@@ -193,6 +203,9 @@ impl<P: Program> Simulation<P> {
     /// collector, nothing here decides what it carries. `input.tick` is not
     /// checked: the caller numbers its inputs with [`tick`](Self::tick).
     ///
+    /// A stage of the game's may have failed on one of those chunks (ADR 0056):
+    /// the game is then paused before its tick, which does not run or count.
+    ///
     /// A hosted game may fail in this tick: it counts, the world keeps what it
     /// had written, and this does nothing from then on
     /// ([`fault`](Self::fault)). Every second of ticks, a hosted game's state
@@ -202,6 +215,10 @@ impl<P: Program> Simulation<P> {
             return;
         }
         self.world.receive_chunks();
+        self.pause_if_a_stage_failed();
+        if self.fault().is_some() {
+            return;
+        }
         self.world.clear_moves();
         self.world.reset_settings();
         let result = self.game.run_tick(input, &mut self.world);
@@ -239,8 +256,19 @@ impl<P: Program> Simulation<P> {
         let _ = self.fault.set(fault);
     }
 
-    /// Why the game is paused: what a hosted game failed with. `None` while it
-    /// runs, and always for a linked game.
+    /// Pauses the game if one of its stages failed on a chunk taken since the
+    /// last call. Called right after results are taken, whoever takes them.
+    fn pause_if_a_stage_failed(&self) {
+        if let Some(error) = self.world.stage_error() {
+            self.pause(GameFault::Stage {
+                stage: error.stage.clone(),
+                why: error.why.clone(),
+            });
+        }
+    }
+
+    /// Why the game is paused: what a hosted game failed with, or a stage of
+    /// generation of any game. `None` while it runs.
     pub fn fault(&self) -> Option<&GameFault> {
         self.fault.get()
     }
@@ -263,15 +291,18 @@ impl<P: Program> Simulation<P> {
         self.jobs.run_pending(budget);
     }
 
-    /// Loads everything the stream still wants, waiting for the jobs.
+    /// Loads everything the stream still wants, waiting for the jobs, unless a
+    /// stage fails: the game is then paused.
     pub(crate) fn finish_loading(&mut self) {
         self.world.finish_loading();
+        self.pause_if_a_stage_failed();
     }
 
     /// Completes the orders of chunks that are not loaded, waiting for the
-    /// jobs.
+    /// jobs, unless a stage fails: the game is then paused.
     pub(crate) fn finish_orders(&mut self) {
         self.world.finish_orders();
+        self.pause_if_a_stage_failed();
     }
 
     /// Asks the game how it looks between its last two ticks; see

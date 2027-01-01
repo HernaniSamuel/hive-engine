@@ -3,14 +3,16 @@
 //! and say how far it reaches, and where its camera starts. The engine does the
 //! generating (ADR 0025); the game only says what and where, on every tick. The
 //! biomes themselves are declared by `biomes.rs`; their sea (ADR 0054), whose
-//! blocks are water and sand, is part of what is asked for here.
+//! blocks are water and sand, is part of what is asked for here, and so are the
+//! islands over them, a stage of the game's own (`islands.rs`).
 
 use hive_api::math::Vec3;
 use hive_api::{
-    BiomeLayout, Land, ParamId, SeaDef, Setup, SetupError, StreamArea, TerrainDef, TickInput,
-    World, WorldGenDef, WorldPos,
+    BiomeLayout, Land, ParamId, Place, SeaDef, Setup, SetupError, StageId, StageUse, Stages,
+    StreamArea, TerrainDef, TickInput, World, WorldGenDef, WorldPos,
 };
 
+use super::islands::{self, Islands};
 use super::{Blocks, Start};
 
 /// The height the noise swings around, in blocks: with the default 56 blocks of
@@ -55,6 +57,10 @@ const SEA_SIZE: (f32, f32, f32) = (512.0, 8192.0, 3000.0);
 const SEA_COAST: f32 = 160.0;
 const SEA_DEPTH: f32 = 30.0;
 const BEACH_HEIGHT: u8 = 2;
+
+/// Range and default of `sandbox:islands`, how large and how many the floating
+/// islands are (the M23a plan's values): 0 is none, the world of M22a.
+const ISLANDS: (f32, f32, f32) = (0.0, 1.0, 1.0);
 
 /// Range and default of `sandbox:view_distance`, in chunks, set by the M7 plan:
 /// 12 chunks are 384 m. An integer behind a slider of `f32`, rounded.
@@ -101,6 +107,15 @@ pub(super) const BIOMES_LANDING: Start = Start {
 pub(super) const COAST: Start = Start {
     position: Vec3::new(545.0, 84.0, 390.0),
     target: Vec3::new(560.0, 62.0, 331.6),
+    speed: 25.0,
+};
+
+/// The view of the scene `islands`, a little below the tops of two islands, one
+/// of grass and one of stone, with the sea and three biomes under them, with
+/// the default sliders (chosen by looking at pictures).
+pub(super) const AMONG_ISLANDS: Start = Start {
+    position: Vec3::new(760.0, 232.0, 420.0),
+    target: Vec3::new(608.0, 183.0, 300.0),
     speed: 25.0,
 };
 
@@ -185,6 +200,10 @@ enum Shape {
         sea: Slider,
         sea_level: Slider,
         sea_size: Slider,
+        islands: Slider,
+        /// The stage that makes the islands, declared with the sliders; `None`
+        /// before it.
+        stage: Option<StageId>,
     },
 }
 
@@ -221,6 +240,8 @@ impl TerrainWorld {
             sea: Slider::new(SEA),
             sea_level: Slider::new(SEA_LEVEL),
             sea_size: Slider::new(SEA_SIZE),
+            islands: Slider::new(ISLANDS),
+            stage: None,
         })
     }
 
@@ -266,12 +287,12 @@ impl TerrainWorld {
         }
     }
 
-    /// Declares the world's sliders: `sandbox:seed`, those of its land, and
-    /// `sandbox:view_distance`.
+    /// Declares the world's sliders, `sandbox:seed`, those of its land, and
+    /// `sandbox:view_distance`, and the stage of the islands.
     ///
     /// # Errors
     ///
-    /// Those of [`Setup::param`].
+    /// Those of [`Setup::param`] and [`Setup::stage`].
     pub(super) fn declare(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
         self.seed.declare(setup, "sandbox:seed", SEED)?;
         match &mut self.shape {
@@ -293,6 +314,8 @@ impl TerrainWorld {
                 sea,
                 sea_level,
                 sea_size,
+                islands,
+                stage,
             } => {
                 size.declare(setup, "sandbox:biome_size", BIOME_SIZE)?;
                 blend.declare(setup, "sandbox:biome_blend", BIOME_BLEND)?;
@@ -300,10 +323,21 @@ impl TerrainWorld {
                 sea.declare(setup, "sandbox:sea", SEA)?;
                 sea_level.declare(setup, "sandbox:sea_level", SEA_LEVEL)?;
                 sea_size.declare(setup, "sandbox:sea_size", SEA_SIZE)?;
+                islands.declare(setup, "sandbox:islands", ISLANDS)?;
+                *stage = Some(setup.stage(islands::declaration())?);
             }
         }
         self.view_distance
             .declare(setup, "sandbox:view_distance", VIEW_DISTANCE)
+    }
+
+    /// The code of the stage it declared, over `blocks`; `None` for the hills,
+    /// which have none.
+    pub(super) fn stages(&self, blocks: Blocks) -> Option<Box<dyn Stages>> {
+        match self.shape {
+            Shape::Hills { .. } => None,
+            Shape::Biomes { .. } => Some(Box::new(Islands::new(blocks))),
+        }
     }
 
     /// Takes the sliders that changed and asks for the world they describe
@@ -338,13 +372,15 @@ impl TerrainWorld {
                 sea,
                 sea_level,
                 sea_size,
+                islands,
+                stage: _,
             } => {
-                for slider in [size, blend, trees, sea, sea_level, sea_size] {
+                for slider in [size, blend, trees, sea, sea_level, sea_size, islands] {
                     slider.read(input);
                 }
             }
         }
-        // The blocks and the biomes are declared and the slider stops at 16,
+        // The blocks, the biomes and the stage are declared and the slider stops at 16,
         // the largest radius the engine takes, so none of the refusals can
         // happen.
         let asked = world.stream(&self.def(blocks), &self.area(camera));
@@ -386,6 +422,7 @@ impl TerrainWorld {
                 sea,
                 sea_level,
                 sea_size,
+                ..
             } => Land::Biomes(BiomeLayout {
                 size: size.value,
                 blend: blend.value,
@@ -410,7 +447,27 @@ impl TerrainWorld {
             // rounded values are exact.
             seed: self.seed.value.round() as u64,
             land,
+            stages: self.islands().into_iter().collect(),
         }
+    }
+
+    /// The islands the slider asks for: none at 0, as with the sea, so that the
+    /// world is the one of before them, with what was built there.
+    fn islands(&self) -> Option<StageUse> {
+        let Shape::Biomes {
+            islands,
+            stage: Some(stage),
+            ..
+        } = self.shape
+        else {
+            return None;
+        };
+        (islands.value > 0.0).then(|| StageUse {
+            stage,
+            // So that a pine on a mountain that reaches an island stays whole.
+            place: Place::AfterTrees,
+            values: vec![islands.value],
+        })
     }
 }
 
@@ -465,7 +522,7 @@ pub(crate) mod tests {
         terrain_of(r).def(r.simulation().game().blocks.unwrap())
     }
 
-    fn hills_of(def: WorldGenDef) -> TerrainDef {
+    fn hills_of(def: &WorldGenDef) -> TerrainDef {
         let Land::Hills(terrain) = def.land else {
             panic!("the hills");
         };
@@ -488,7 +545,9 @@ pub(crate) mod tests {
                 sea,
                 sea_level,
                 sea_size,
-            } => vec![size, blend, trees, sea, sea_level, sea_size],
+                islands,
+                stage: _,
+            } => vec![size, blend, trees, sea, sea_level, sea_size, islands],
         };
         [world.seed]
             .into_iter()
@@ -530,7 +589,7 @@ pub(crate) mod tests {
     fn octaves_and_radius(r: &Runner<Sandbox>) -> (u8, u32) {
         let terrain = terrain_of(r);
         let area = terrain.area(START.position);
-        (hills_of(def_of(r)).octaves, area.radius)
+        (hills_of(&def_of(r)).octaves, area.radius)
     }
 
     #[test]
@@ -564,7 +623,7 @@ pub(crate) mod tests {
         Runner::new(Sandbox::new(WorldKind::Biomes), TickRate::DEFAULT).unwrap()
     }
 
-    fn layout_of(def: WorldGenDef) -> BiomeLayout {
+    fn layout_of(def: &WorldGenDef) -> BiomeLayout {
         let Land::Biomes(layout) = def.land else {
             panic!("the biomes");
         };
@@ -575,7 +634,7 @@ pub(crate) mod tests {
     fn the_biomes_world_declares_its_parameters_after_the_others() {
         let r = biomes_runner();
         let params = r.simulation().params();
-        assert_eq!(params.len(), 17);
+        assert_eq!(params.len(), 18);
         for (def, (name, min, max, default)) in params.iter().skip(7).zip([
             ("sandbox:seed", 0.0, 999.0, 7.0),
             ("sandbox:biome_size", 256.0, 8192.0, 1024.0),
@@ -584,6 +643,7 @@ pub(crate) mod tests {
             ("sandbox:sea", 0.0, 0.95, 0.4),
             ("sandbox:sea_level", 0.0, 128.0, 62.0),
             ("sandbox:sea_size", 512.0, 8192.0, 3000.0),
+            ("sandbox:islands", 0.0, 1.0, 1.0),
             ("sandbox:view_distance", 4.0, 16.0, 12.0),
             ("sandbox:shout", 1.0, 100.0, 20.0),
             ("sandbox:blast", 2.0, 128.0, 16.0),
@@ -604,7 +664,7 @@ pub(crate) mod tests {
         r.finish_loading();
         let before = def_of(&r);
         assert_eq!(before.seed, 7);
-        let layout = layout_of(before);
+        let layout = layout_of(&before);
         assert_eq!(
             (layout.size, layout.blend, layout.trees),
             (1024.0, 0.12, 1.0)
@@ -630,7 +690,7 @@ pub(crate) mod tests {
         r.step();
         r.finish_loading();
         let after = def_of(&r);
-        let layout = layout_of(after);
+        let layout = layout_of(&after);
         assert_eq!((after.seed, layout.size, layout.blend), (8, 2048.0, 0.3));
         assert_eq!(layout.trees.to_bits(), 1.5_f32.to_bits());
         assert_eq!(
@@ -661,11 +721,66 @@ pub(crate) mod tests {
         }
     }
 
-    /// With `sandbox:sea` at 0 the definition is the one of M21, with no sea.
+    /// With `sandbox:islands` at 0 the definition is the one of M22a, with no
+    /// stage; above it, the one stage has the slider's value.
+    #[test]
+    fn the_islands_at_zero_give_the_definition_of_m22a() {
+        let mut r = biomes_runner();
+        let stages_at = |r: &mut Runner<Sandbox>, value| {
+            r.input_param(id_of(r, "sandbox:islands"), value);
+            r.step();
+            def_of(r).stages
+        };
+        for value in [1.0, 0.25] {
+            assert_eq!(
+                stages_at(&mut r, value),
+                [StageUse {
+                    stage: StageId::new(0),
+                    place: Place::AfterTrees,
+                    values: vec![value],
+                }]
+            );
+        }
+        stages_at(&mut r, 0.0);
+        assert_eq!(
+            def_of(&r),
+            WorldGenDef {
+                seed: 7,
+                land: Land::Biomes(BiomeLayout {
+                    size: 1024.0,
+                    blend: 0.12,
+                    trees: 1.0,
+                    sea: Some(default_sea(r.simulation().game())),
+                }),
+                stages: Vec::new()
+            }
+        );
+    }
+
+    /// The stage is declared in the world that has its slider, and its code is
+    /// given there alone.
+    #[test]
+    fn only_the_biomes_declare_the_stage_of_the_islands() {
+        for world in WorldKind::ALL {
+            let mut setup = Setup::new(TickRate::DEFAULT);
+            let mut game = Sandbox::new(world);
+            hive::Game::init(&mut game, &mut setup).unwrap();
+            let wanted: &[_] = match world {
+                WorldKind::Biomes => &[islands::declaration()],
+                _ => &[],
+            };
+            assert_eq!(setup.into_declarations().stages, wanted, "{world:?}");
+            assert_eq!(hive::Game::stages(&game).is_some(), !wanted.is_empty());
+        }
+    }
+
+    /// With `sandbox:sea` and `sandbox:islands` at 0 the definition is the one
+    /// of M21, with no sea and no stage.
     #[test]
     fn the_sea_at_zero_gives_the_definition_of_m21() {
         let mut r = biomes_runner();
         r.input_param(id_of(&r, "sandbox:sea"), 0.0);
+        r.input_param(id_of(&r, "sandbox:islands"), 0.0);
         r.step();
         assert_eq!(
             def_of(&r),
@@ -677,6 +792,7 @@ pub(crate) mod tests {
                     trees: 1.0,
                     sea: None,
                 }),
+                stages: Vec::new()
             }
         );
     }
@@ -950,7 +1066,7 @@ pub(crate) mod tests {
             (
                 "sandbox:seed",
                 8.0,
-                (|d: WorldGenDef| d.seed as f32) as fn(WorldGenDef) -> f32,
+                (|d: &WorldGenDef| d.seed as f32) as fn(&WorldGenDef) -> f32,
             ),
             ("sandbox:amplitude", 20.0, |d| hills_of(d).amplitude),
             ("sandbox:wavelength", 64.0, |d| hills_of(d).wavelength),
@@ -961,7 +1077,7 @@ pub(crate) mod tests {
             load(&mut r);
             r.input_param(id_of(&r, name), value);
             load(&mut r);
-            assert_eq!(read(def_of(&r)).to_bits(), value.to_bits(), "{name}");
+            assert_eq!(read(&def_of(&r)).to_bits(), value.to_bits(), "{name}");
             assert_ne!(centre_heights(&r), base, "{name} changes the terrain");
         }
     }
@@ -978,7 +1094,11 @@ pub(crate) mod tests {
         r.step();
         let def = def_of(&r);
         assert_eq!(
-            (def.seed, hills_of(def).amplitude, hills_of(def).wavelength),
+            (
+                def.seed,
+                hills_of(&def).amplitude,
+                hills_of(&def).wavelength
+            ),
             (7, 400.0, 1024.0)
         );
         assert_eq!(camera_of(&r, 1.0, Vec2::ZERO).position, MOUNTAINS.position);

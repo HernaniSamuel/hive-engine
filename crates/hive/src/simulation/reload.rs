@@ -6,12 +6,13 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use hive_api::{BiomeDef, KnownNames, TreeDef};
+use hive_api::{BiomeDef, KnownNames, StageDef, TreeDef};
 use hive_world::RegistryBuilder;
 
 use super::Simulation;
 use crate::convert;
 use crate::program::Run;
+use crate::stages::StageCode;
 use crate::{
     ActionDef, GameFault, Module, ModuleGame, ParamDef, RestoreError, SoundDef, TextureDef,
 };
@@ -62,6 +63,9 @@ pub(crate) struct Reload {
     /// The new module's biomes and trees, which the world keeps.
     biomes: Vec<BiomeDef>,
     trees: Vec<TreeDef>,
+    /// Its stages of generation, and their code if it declared any.
+    stages: Vec<StageDef>,
+    stage_code: Option<StageCode>,
     /// The new module's own state, to continue from if it fails.
     state: Vec<u8>,
 }
@@ -120,6 +124,7 @@ impl Simulation<ModuleGame> {
             textures: self.textures.iter().map(|t| t.name.clone()).collect(),
         };
         let declared = game.start(self.rate, &known)?;
+        let stage_code = game.stage_code(&declared)?;
         let blocks = convert::registry(&known, &declared.textures, &declared.blocks)
             .map_err(GameFault::Setup)?;
         game.give_state(&self.state)?.map_err(ReloadError::Game)?;
@@ -141,11 +146,18 @@ impl Simulation<ModuleGame> {
             sounds: declared.sounds,
             biomes: declared.biomes,
             trees: declared.trees,
+            stages: declared.stages,
+            stage_code,
             state,
         })
     }
 
     /// Puts `reload` in the place of the game. It cannot fail.
+    ///
+    /// What the old module's stages made is made again by the new one's, from
+    /// here on, whatever the new module asks for in its first tick, if it
+    /// declares the same stages (ADR 0057). One that had failed no longer pauses
+    /// the game.
     pub(crate) fn commit_reload(&mut self, reload: Reload) {
         self.world.reload(
             reload.blocks.build(),
@@ -153,6 +165,8 @@ impl Simulation<ModuleGame> {
             &reload.biomes,
             &reload.trees,
         );
+        self.world
+            .set_stages(reload.stages, reload.stage_code, &self.jobs);
         self.game = reload.game;
         self.actions = reload.actions;
         self.params = reload.params;

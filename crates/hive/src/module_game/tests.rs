@@ -18,6 +18,7 @@ use super::*;
 use crate::{BlockId, Button, Program, Runner, Setting, Tick, WorldPos};
 
 mod reload;
+mod stages;
 
 #[path = "../../tests/support/fixture.rs"]
 mod build;
@@ -341,6 +342,8 @@ struct Text {
     tick: &'static str,
     /// The bytes at 8192, for the request of an import.
     request: Vec<u8>,
+    /// More functions.
+    more: &'static str,
 }
 
 impl Default for Text {
@@ -355,6 +358,7 @@ impl Default for Text {
             present: "(i32.const 0)",
             tick: "(i32.const 0)",
             request: Vec::new(),
+            more: "",
         }
     }
 }
@@ -377,6 +381,7 @@ impl Text {
             init,
             tick,
             present,
+            more,
             ..
         } = self;
         let len = self.declared.len();
@@ -396,7 +401,8 @@ impl Text {
                     (i32.const {len}))
                 (func (export "hive_tick") (param i32) (result i32) {tick})
                 (func (export "hive_present") (param i32) (result i32) {present})
-                (func (export "hive_save") (param i32) (result i32) (i32.const 0)))"#
+                (func (export "hive_save") (param i32) (result i32) (i32.const 0))
+                {more})"#
         );
         Module::compile(text.as_bytes()).expect("the text compiles")
     }

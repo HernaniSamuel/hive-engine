@@ -4,7 +4,8 @@ use hive_world::{BlockProperties, CHUNK_SIZE, ChunkBlocks, ChunkPos, RegistryBui
 
 use super::*;
 use crate::biomes::{Biome, BiomeField, BiomeLayout, Biomes};
-use crate::generator::{Generator, Ground, Land, WorldGenDef};
+use crate::generator::{Generator, Land, WorldGenDef};
+use crate::land::Ground;
 use crate::terrain::TerrainDef;
 use crate::trees::{Crown, CrownShape, Tree, Trees};
 
@@ -152,13 +153,13 @@ fn field(def: &WorldGenDef) -> BiomeField {
     let Land::Biomes { layout, biomes, .. } = def.clone().clamped().land else {
         panic!("biomes");
     };
-    BiomeField::new(seed::stage_seed(def.seed, "hive:biomes"), layout, &biomes)
+    BiomeField::new(named_seed(def.seed, "hive:biomes"), layout, &biomes)
 }
 
 /// `c` and `w` of the sea's rules, worked out here from the plan's words.
 fn c_and_w(def: Sea, world_seed: u64, x: i64, z: i64) -> (f64, f64) {
     let noise = Fractal::new(
-        seed::stage_seed(seed::stage_seed(world_seed, "hive:biomes"), "sea"),
+        named_seed(named_seed(world_seed, "hive:biomes"), "sea"),
         f64::from(def.size),
         5,
         0.5,
@@ -174,7 +175,7 @@ fn pos(x: i64, y: i64, z: i64) -> ChunkPos {
 
 fn generate(generator: &Generator, at: ChunkPos) -> ChunkBlocks {
     let mut out = ChunkBlocks::new();
-    generator.generate(at, &mut out);
+    generator.generate(at, &mut out).expect("no stage fails");
     out
 }
 
@@ -191,6 +192,7 @@ fn block_by_block(def: &WorldGenDef, at: ChunkPos) -> ChunkBlocks {
             height,
             biome,
             water,
+            surface,
         } = generator.ground(block.x, block.z).expect("biomes");
         let land = biomes.as_slice()[biome.expect("biomes")].land;
         let mut top = (land.surface, land.soil);
@@ -203,6 +205,7 @@ fn block_by_block(def: &WorldGenDef, at: ChunkPos) -> ChunkBlocks {
                 top = (sea.beach, sea.beach);
             }
         }
+        assert_eq!(surface, top.0, "{block:?}");
         let below = height.saturating_sub(block.y);
         let id = match below {
             ..0 => match water {
@@ -348,7 +351,7 @@ fn the_height_never_jumps_at_the_shore_or_the_coasts_inner_edge() {
     let w = c_and_w(clamped, SEED, 0, 0).1;
     // Which side of 0 and of w the column's c is on.
     let side = |x: f64, z: f64| {
-        let c = SeaField::new(seed::stage_seed(SEED, "hive:biomes"), clamped).sample(x, z);
+        let c = SeaField::new(named_seed(SEED, "hive:biomes"), clamped).sample(x, z);
         (c < 0.0, c < w)
     };
     let mut crossed = BTreeSet::new();
@@ -430,7 +433,7 @@ fn the_share_of_the_sea_is_about_that_asked() {
     for share in [0.1, 0.4, 0.8] {
         for seed in 0..3 {
             let field = SeaField::new(
-                seed::stage_seed(seed, "hive:biomes"),
+                named_seed(seed, "hive:biomes"),
                 Sea {
                     share,
                     size: 256.0,
@@ -569,6 +572,36 @@ fn no_tree_starts_under_water_and_a_beach_refuses_by_its_block() {
             assert!(on_beach > 0, "{on:?}");
         }
     }
+}
+
+#[test]
+fn no_tree_stands_on_the_bed_of_a_sea_whose_water_is_air() {
+    let ids = ids();
+    let (mut def, mut chunks) = forest(Vec::new());
+    let Land::Biomes { layout, .. } = &mut def.land else {
+        panic!("biomes");
+    };
+    layout.sea = Some(Sea {
+        water: BlockId::AIR,
+        ..sea()
+    });
+    // Twice as wide as the forest's, for some of it to be open sea.
+    chunks.extend((-10..10).flat_map(|x| (-10..10).map(move |z| pos(x, 1, z))));
+    let generator = Generator::new(&def);
+    let (mut wood, mut bed) = (0, 0);
+    for &at in &chunks {
+        for (local, id) in generate(&generator, at).blocks() {
+            let block = at.block(local);
+            bed += usize::from(id == ids.floor);
+            if id == ids.wood {
+                let ground = generator.ground(block.x, block.z).expect("biomes");
+                assert_eq!(ground.water, None);
+                assert!(ground.height >= 66, "{block:?}");
+                wood += 1;
+            }
+        }
+    }
+    assert!(wood > 0 && bed > 0, "{wood} {bed}");
 }
 
 #[test]

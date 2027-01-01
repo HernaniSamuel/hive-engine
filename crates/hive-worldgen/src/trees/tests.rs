@@ -1,10 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 
 use hive_world::{BlockProperties, RegistryBuilder, WorldPos};
 
 use super::*;
-use crate::biomes::{Biome, BiomeLayout, HighGround, Spot};
+use crate::biomes::{Biome, BiomeField, BiomeLayout, HighGround, Spot};
 use crate::generator::{Generator, Land, WorldGenDef};
+use crate::land::Survey;
+use crate::stage::Scripted;
 use crate::terrain::TerrainDef;
 
 const SEED: u64 = 7;
@@ -227,16 +230,36 @@ fn parts(def: &WorldGenDef) -> (BiomeLayout, Biomes, Trees) {
     (*layout, biomes.clone(), trees.clone())
 }
 
-/// The tree stage of `def` with stores of its own, and its seed.
-fn stage(def: &WorldGenDef) -> (TreeStage, u64) {
+/// What the tree stage of a definition is given: its seed and its ground.
+struct Given {
+    seed: u64,
+    survey: Arc<Survey>,
+}
+
+impl Given {
+    /// As for the chunk (0, 0, 0): the chunk changes no candidate.
+    fn context(&self) -> StageContext<'_> {
+        StageContext::new(pos(0, 0, 0), TreeStage::NAME, self.seed, Some(&self.survey))
+    }
+}
+
+/// The tree stage of `def` with stores of its own, and what it is given.
+fn stage(def: &WorldGenDef) -> (TreeStage, Given) {
     let (layout, biomes, trees) = parts(def);
-    let field = Arc::new(BiomeField::new(
-        seed::stage_seed(def.seed, "hive:biomes"),
+    let survey = Survey::of_biomes(Arc::new(BiomeField::new(
+        named_seed(def.seed, "hive:biomes"),
         layout,
         &biomes,
-    ));
-    let stage = TreeStage::new(trees, layout.trees, field, Arc::default(), Arc::default());
-    (stage, seed::stage_seed(def.seed, "hive:trees"))
+    )));
+    let stage = TreeStage::new(
+        trees,
+        layout.trees,
+        &biomes,
+        survey.bounds(),
+        Arc::default(),
+    );
+    let seed = named_seed(def.seed, "hive:trees");
+    (stage, Given { seed, survey })
 }
 
 fn pos(x: i64, y: i64, z: i64) -> ChunkPos {
@@ -245,7 +268,7 @@ fn pos(x: i64, y: i64, z: i64) -> ChunkPos {
 
 fn generate(generator: &Generator, at: ChunkPos) -> ChunkBlocks {
     let mut out = ChunkBlocks::new();
-    generator.generate(at, &mut out);
+    generator.generate(at, &mut out).expect("no stage fails");
     out
 }
 
@@ -281,23 +304,23 @@ fn block_at(chunks: &BTreeMap<ChunkPos, ChunkBlocks>, at: WorldPos) -> Option<Bl
 /// Every candidate of a box of chunk columns, by the stage's own search.
 fn candidates_in(
     stage: &TreeStage,
-    seed: u64,
+    given: &Given,
     xs: std::ops::Range<i64>,
     zs: std::ops::Range<i64>,
 ) -> Vec<Candidate> {
     xs.flat_map(|x| zs.clone().map(move |z| [x, z]))
-        .flat_map(|key| stage.candidates(seed, key).to_vec())
+        .flat_map(|key| stage.candidates(&given.context(), key).to_vec())
         .collect()
 }
 
 fn trees_in(
     stage: &TreeStage,
-    seed: u64,
+    given: &Given,
     xs: std::ops::Range<i64>,
     zs: std::ops::Range<i64>,
 ) -> Vec<Candidate> {
     xs.flat_map(|x| zs.clone().map(move |z| [x, z]))
-        .flat_map(|key| stage.trees_of(seed, key).to_vec())
+        .flat_map(|key| stage.trees_of(&given.context(), key).to_vec())
         .collect()
 }
 
@@ -319,12 +342,12 @@ struct Tried {
 /// that reach it and all that may beat them.
 fn tried_around(def: &WorldGenDef, field: &BiomeField, at: ChunkPos) -> Vec<Tried> {
     let (layout, biomes, trees) = parts(def);
-    let stage_seed = seed::stage_seed(def.seed, "hive:trees");
+    let stage_seed = named_seed(def.seed, "hive:trees");
     let origin = at.origin();
     let inside = |v: i64| (ChunkPos::MIN..=ChunkPos::MAX).contains(&v);
     let mut tried = Vec::new();
     for (index, tree) in trees.as_slice().iter().enumerate() {
-        let tree_seed = seed::stage_seed(stage_seed, &tree.name);
+        let tree_seed = named_seed(stage_seed, &tree.name);
         for column_x in at.x() - 2..=at.x() + 2 {
             for column_z in at.z() - 2..=at.z() + 2 {
                 if !inside(column_x) || !inside(column_z) {
@@ -395,7 +418,7 @@ fn covers_as_planned(crown: Crown, trunk: i64, dx: i64, up: i64, dz: i64) -> boo
 /// the stage's cells, stores or shortcuts.
 fn block_by_block(def: &WorldGenDef, at: ChunkPos) -> ChunkBlocks {
     let (layout, biomes, trees) = parts(def);
-    let field = BiomeField::new(seed::stage_seed(def.seed, "hive:biomes"), layout, &biomes);
+    let field = BiomeField::new(named_seed(def.seed, "hive:biomes"), layout, &biomes);
     let land = Generator::new(&definition_of(
         def.seed,
         layout,
@@ -530,14 +553,14 @@ fn the_chunks_are_those_written_block_by_block() {
 
 #[test]
 fn no_two_trees_are_nearer_than_their_spacing() {
-    let (stage, seed) = stage(&definition());
+    let (stage, given) = stage(&definition());
     let spacing = |c: &Candidate| i64::from(stage.trees.as_slice()[usize::from(c.tree)].spacing);
     let near = |a: &Candidate, b: &Candidate| {
         let reach = spacing(a).max(spacing(b));
         (a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z) < reach * reach
     };
-    let candidates = candidates_in(&stage, seed, -5..6, -5..6);
-    let trees = trees_in(&stage, seed, -4..5, -4..5);
+    let candidates = candidates_in(&stage, &given, -5..6, -5..6);
+    let trees = trees_in(&stage, &given, -4..5, -4..5);
     assert!(trees.len() > 100, "{}", trees.len());
     for (i, a) in trees.iter().enumerate() {
         for b in &trees[..i] {
@@ -546,7 +569,7 @@ fn no_two_trees_are_nearer_than_their_spacing() {
     }
     let kept: BTreeSet<_> = trees.iter().map(Candidate::rank).collect();
     let mut gave_way = 0;
-    for c in candidates_in(&stage, seed, -4..5, -4..5) {
+    for c in candidates_in(&stage, &given, -4..5, -4..5) {
         if kept.contains(&c.rank()) {
             continue;
         }
@@ -564,12 +587,12 @@ fn no_two_trees_are_nearer_than_their_spacing() {
 #[test]
 fn trees_stand_only_on_their_surfaces_and_in_their_biomes() {
     let def = definition();
-    let (stage, seed) = stage(&def);
+    let (stage, given) = stage(&def);
     let (_, biomes, _) = parts(&def);
     let generator = Generator::new(&def);
     let chunks = generate_all(&generator, &box_of(-3..3, 1..9, -3..3));
     let mut found = BTreeSet::new();
-    for tree in trees_in(&stage, seed, -3..3, -3..3) {
+    for tree in trees_in(&stage, &given, -3..3, -3..3) {
         let kind = &stage.trees.as_slice()[usize::from(tree.tree)];
         let ground = generator.ground(tree.x, tree.z).expect("biomes");
         assert_eq!(ground.height, i64::from(tree.ground));
@@ -606,8 +629,8 @@ fn more_density_and_a_higher_factor_grow_more_trees() {
             trees: factor,
             ..LAYOUT
         };
-        let (stage, seed) = stage(&definition_of(SEED, layout, table(), list));
-        trees_in(&stage, seed, -4..4, -4..4).len()
+        let (stage, given) = stage(&definition_of(SEED, layout, table(), list));
+        trees_in(&stage, &given, -4..4, -4..4).len()
     };
     let by_density = [count(1.0, 1.0), count(4.0, 1.0), count(16.0, 1.0)];
     assert!(by_density.is_sorted_by(|a, b| a < b), "{by_density:?}");
@@ -671,13 +694,13 @@ fn a_crown_below_its_trunk_s_base_over_a_cliff_is_whole() {
         &[("test:cliffs", 2.0)],
     );
     let def = definition_of(SEED, LAYOUT, vec![cliffs], vec![pine]);
-    let (stage, seed) = stage(&def);
+    let (stage, given) = stage(&def);
     let generator = Generator::new(&def);
     let chunks = generate_all(&generator, &box_of(-3..3, -2..5, -3..3));
     let crown = stage.trees.as_slice()[0].crown.expect("a crown");
     let mut below = 0;
     // Trees whose whole reach is inside the chunks generated.
-    for tree in trees_in(&stage, seed, -2..2, -2..2) {
+    for tree in trees_in(&stage, &given, -2..2, -2..2) {
         let trunk = i64::from(tree.height);
         for up in crown.layers(trunk).0..=0 {
             for dx in -8..=8 {
@@ -717,9 +740,9 @@ fn a_new_kind_of_tree_changes_nothing_beyond_its_reach_and_spacing() {
         &[("test:forest", 1.0)],
     ));
     let new = definition_of(SEED, LAYOUT, table(), list);
-    let (old_stage, seed) = stage(&old);
+    let (old_stage, given) = stage(&old);
     let (new_stage, _) = stage(&new);
-    let new_places: Vec<[i64; 2]> = candidates_in(&new_stage, seed, -5..5, -5..5)
+    let new_places: Vec<[i64; 2]> = candidates_in(&new_stage, &given, -5..5, -5..5)
         .into_iter()
         .filter(|c| name_of(&new_stage, c) == "test:a")
         .map(|c| [c.x, c.z])
@@ -733,7 +756,7 @@ fn a_new_kind_of_tree_changes_nothing_beyond_its_reach_and_spacing() {
             .expect("some")
     };
     let named = |stage: &TreeStage| -> BTreeSet<(i64, i64, String)> {
-        trees_in(stage, seed, -4..4, -4..4)
+        trees_in(stage, &given, -4..4, -4..4)
             .iter()
             .filter(|c| name_of(stage, c) != "test:a")
             .map(|c| (c.x, c.z, name_of(stage, c).to_owned()))
@@ -1046,11 +1069,68 @@ fn no_tree_stands_on_a_surface_of_air() {
     hollow.land.soil_depth = 0;
     let anywhere = tree("test:a", wood, [3, 3], None, 1, &[], &[("test:a", 64.0)]);
     let def = definition_of(SEED, LAYOUT, vec![hollow], vec![anywhere]);
-    let (stage, seed) = stage(&def);
-    assert!(candidates_in(&stage, seed, -2..2, -2..2).is_empty());
+    let (stage, given) = stage(&def);
+    assert!(candidates_in(&stage, &given, -2..2, -2..2).is_empty());
     let generator = Generator::new(&def);
     for at in box_of(0..2, 0..3, 0..2) {
         let chunk = generate(&generator, at);
         assert!(chunk.blocks().all(|(_, id)| id != wood));
     }
+}
+
+#[test]
+fn stages_before_and_after_the_trees_see_what_they_should() {
+    let [_, _, _, sand, _, _, wood, leaves, needles, cactus] = blocks();
+    let of_trees = [wood, leaves, needles, cactus];
+    let def = definition();
+    let chunks = view();
+    let (layout, biomes, _) = parts(&def);
+    let biomes = biomes.as_slice().to_vec();
+    let land = generate_all(
+        &Generator::new(&definition_of(SEED, layout, biomes, Vec::new())),
+        &chunks,
+    );
+    let plain = generate_all(&Generator::new(&def), &chunks);
+
+    // Each logs what it finds. The first fills a layer of the air with sand.
+    let seen = Arc::new(Mutex::new([BTreeMap::new(), BTreeMap::new()]));
+    let in_layer = |local: LocalPos| local.y() == 9;
+    let logs = |which: usize, writes: bool| {
+        let seen = Arc::clone(&seen);
+        move |context: &StageContext<'_>, blocks: &mut ChunkBlocks| {
+            let mut found = blocks.clone();
+            found.compact();
+            seen.lock().unwrap()[which].insert(context.position(), found.clone());
+            for (local, id) in found.blocks() {
+                if writes && id == BlockId::AIR && in_layer(local) {
+                    blocks.set(local, sand);
+                }
+            }
+            Ok(())
+        }
+    };
+    let generator = Generator::with_game_stages(
+        &def,
+        vec![Box::new(Scripted("test:before", logs(0, true)))],
+        vec![Box::new(Scripted("test:after", logs(1, false)))],
+    );
+    let made = generate_all(&generator, &chunks);
+    let [before, after] = &*seen.lock().unwrap();
+    assert!(*before == land, "before the trees there is the land alone");
+    assert!(*after == made, "after them, all there is");
+
+    // The trees stand where they did, and give way to what was there.
+    let mut replaced = 0;
+    for &at in &chunks {
+        for (local, id) in made[&at].blocks() {
+            let (land, plain) = (land[&at].get(local), plain[&at].get(local));
+            if in_layer(local) && land == BlockId::AIR {
+                assert_eq!(id, sand, "{at:?} {local:?}");
+                replaced += usize::from(of_trees.contains(&plain));
+            } else {
+                assert_eq!(id, plain, "{at:?} {local:?}");
+            }
+        }
+    }
+    assert!(replaced > 0);
 }

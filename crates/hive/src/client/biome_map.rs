@@ -32,6 +32,7 @@ use hive_world::CHUNK_SIZE;
 use hive_worldgen::{Generator, Ground, Land, WorldGenDef};
 
 use super::map::legend;
+use crate::stages::Terrain;
 use crate::streaming::decoded_generator;
 
 /// The samples along each side of the square on the screen: at 32 blocks each,
@@ -102,7 +103,7 @@ const MARK_RADIUS: f32 = 3.0;
 
 /// What a map is made from: what the world streams now.
 pub(super) struct Source {
-    def: WorldGenDef,
+    def: Terrain,
     generator: Arc<Generator>,
     /// In the order of the biomes of `def`.
     colors: Vec<Color32>,
@@ -125,7 +126,7 @@ impl Source {
     /// not of biomes.
     pub(super) fn of(world: &crate::WorldState) -> Option<Self> {
         let view = world.terrain_in_view()?;
-        let Land::Biomes { layout, biomes, .. } = &view.def.land else {
+        let Land::Biomes { layout, biomes, .. } = &view.def.world.land else {
             return None;
         };
         let registry = world.inner().registry();
@@ -185,7 +186,7 @@ struct Sample {
 
 /// The job that works out [`ROWS`] rows of a picture, from row `first`.
 struct Band {
-    def: WorldGenDef,
+    def: Terrain,
     /// The generator of `def`.
     generator: Arc<Generator>,
     /// The block of the sample at column 0, row 0: x then z.
@@ -273,7 +274,7 @@ impl PortableJob for Band {
             *bytes = rest;
             head
         }
-        let def = WorldGenDef::decode(&mut bytes);
+        let def = Terrain::decode(&mut bytes);
         let origin = [(); 2].map(|()| i64::from_le_bytes(take(&mut bytes)));
         let step = u32::from_le_bytes(take(&mut bytes));
         let first = u32::from_le_bytes(take(&mut bytes));
@@ -310,6 +311,8 @@ impl PortableJob for Band {
 /// What a picture was asked for with, besides where its middle is.
 #[derive(Debug, PartialEq)]
 struct Key {
+    /// The land alone, which is all the map shows: a stage of the game's that
+    /// changes does not have it made again.
     def: WorldGenDef,
     colors: Vec<Color32>,
     water: Option<Color32>,
@@ -474,7 +477,7 @@ impl BiomeMap {
             return;
         };
         let key = Key {
-            def: source.def.clone(),
+            def: source.def.world.clone(),
             colors: source.colors.clone(),
             water: source.water.as_ref().map(|water| water.color),
             step: self.step,
@@ -553,7 +556,7 @@ impl BiomeMap {
             MARK,
             Stroke::new(1.0, Color32::BLACK),
         );
-        if let Land::Biomes { biomes, .. } = &source.def.land {
+        if let Land::Biomes { biomes, .. } = &source.def.world.land {
             for (biome, &color) in biomes.as_slice().iter().zip(&source.colors) {
                 legend(ui, &biome.name, |painter, square| {
                     painter.rect_filled(square, 0.0, color);

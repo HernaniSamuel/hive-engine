@@ -1,5 +1,5 @@
 //! A game played through the bytes and [`dispatch`] against the same game
-//! linked to its host.
+//! linked to its host, and the same of a stage and [`dispatch_stage`].
 
 use std::collections::BTreeMap;
 
@@ -8,12 +8,13 @@ use glam::{Vec2, Vec3};
 use super::Remote;
 use crate::wire::Wire;
 use crate::{
-    ActionId, BiomeDef, BiomeLayout, BlockDef, BlockId, BlockTextures, BoxMove, Button, Climate,
-    Color, Cube, Declarations, EditError, Fill, FillError, Frame, Game, Host, KnownNames, Land,
-    Look, MoveStart, Moved, Op, Options, Over, ParamId, PlayError, PresentInput, Ray, RayHit,
-    RestoreError, Setting, SettingError, Setup, SetupError, Shape, SoundDef, SoundId, SoundPlay,
-    StreamArea, StreamError, Target, TerrainDef, TextureDef, Tick, TickInput, TickRate, World,
-    WorldGenDef, WorldPos, dispatch,
+    ActionId, BiomeDef, BiomeLayout, BlockDef, BlockId, BlockTextures, BoxMove, Button,
+    ChunkGround, ChunkPos, Climate, Color, Cube, Declarations, EditError, Fill, FillError, Frame,
+    Game, Ground, Host, KnownNames, Land, LocalPos, Look, MoveStart, Moved, Op, Options, Over,
+    ParamId, PlayError, PresentInput, Ray, RayHit, RestoreError, Setting, SettingError, Setup,
+    SetupError, Shape, SoundDef, SoundId, SoundPlay, StageChunk, StageHost, StageOp, StreamArea,
+    StreamError, Target, TerrainDef, TextureDef, Tick, TickInput, TickRate, World, WorldGenDef,
+    WorldPos, dispatch, dispatch_stage,
 };
 
 /// An engine of a few rules: ground below 0, chunks loaded within 64 blocks of
@@ -147,7 +148,7 @@ impl Host for Toy {
                 }
             }
             Land::Biomes(_) if self.declared_biomes == 0 => return Err(StreamError::NoBiomes),
-            Land::Biomes(_) => {}
+            Land::Biomes(_) | Land::Empty => {}
         }
         if area.radius > 16 {
             return Err(StreamError::RadiusTooLarge);
@@ -260,6 +261,7 @@ impl Walker {
         let def = WorldGenDef {
             seed,
             land: Land::Hills(terrain),
+            stages: Vec::new(),
         };
         let area = StreamArea {
             center: feet,
@@ -272,7 +274,7 @@ impl Walker {
                 rock: BlockId::new(500),
                 ..terrain
             }),
-            ..def
+            ..def.clone()
         };
         self.answer(world.stream(&unknown, &area));
         let biomes = WorldGenDef {
@@ -645,4 +647,112 @@ fn the_largest_reply_of_each_operation_is_its_maximum() {
         len(&Err::<(), _>(FillError::UnknownBlock(id))),
     ];
     assert_eq!(largest, Op::ALL.map(Op::max_reply));
+}
+
+/// The land under a stage: a slope up to the east with a pool, and ids that say
+/// where a block is.
+struct Hill;
+
+impl StageHost for Hill {
+    fn blocks(&self, out: &mut Vec<u8>) {
+        out.clear();
+        out.extend((0..32_768_u16).flat_map(u16::to_le_bytes));
+    }
+
+    fn ground(&self, x: i64, z: i64) -> Option<Ground> {
+        (z >= 0).then(|| Ground {
+            height: x,
+            biome: (x % 2 == 0).then_some(crate::BiomeId::new(7)),
+            water: (x < 0).then_some(0),
+            surface: BlockId::new(3),
+        })
+    }
+
+    fn chunk_ground(&self, cx: i64, cz: i64) -> Option<ChunkGround> {
+        self.ground(32 * cx, 32 * cz)?;
+        Some(ChunkGround::new(|x, z| {
+            self.ground(32 * cx + i64::from(x), 32 * cz + i64::from(z))
+                .expect("the whole chunk column is past 0")
+        }))
+    }
+}
+
+/// What a stage that uses every operation is told, and what it makes.
+fn run_stage(host: &dyn StageHost, uniform: Option<BlockId>) -> (Vec<String>, crate::StageReply) {
+    let local = |x, y, z| LocalPos::new(x, y, z).unwrap();
+    let position = ChunkPos::new(-1, 2, 3).unwrap();
+    let mut chunk = StageChunk::new(host, position, 11, uniform);
+    let mut answers = vec![
+        format!("{:?}", (chunk.position(), chunk.seed(), chunk.uniform())),
+        format!("{:?}", chunk.get(local(1, 2, 3))),
+    ];
+    chunk.set(local(1, 2, 3), BlockId::new(600));
+    answers.push(format!("{:?}", chunk.get(local(1, 2, 3))));
+    for (x, z) in [(0, 0), (-3, 5), (i64::MIN, i64::MAX), (4, -1)] {
+        answers.push(format!("{:?}", chunk.ground(x, z)));
+    }
+    for (cx, cz) in [(-1, 0), (5, 1), (0, -1)] {
+        let ground = chunk.chunk_ground(cx, cz);
+        answers.push(format!(
+            "{:?}",
+            ground.map(|g| [g.at(0, 0), g.at(31, 0), g.at(3, 31)])
+        ));
+    }
+    (answers, chunk.into_reply())
+}
+
+#[test]
+fn a_stage_over_the_bytes_matches_the_linked_one() {
+    for uniform in [None, Some(BlockId::new(5))] {
+        let remote = Remote::new(|op: StageOp, request: &[u8], reply: &mut Vec<u8>| {
+            dispatch_stage(op, request, &Hill, reply).expect("the request decodes");
+            assert!(reply.len() <= op.max_reply(), "{op:?}: {}", reply.len());
+        });
+        let (answers, reply) = run_stage(&remote, uniform);
+        let linked = run_stage(&Hill, uniform);
+        assert_eq!(answers, linked.0);
+        assert!(across(&reply) == linked.1, "{uniform:?}");
+        // Block (1, 2, 3) is the 1 + 32 * (3 + 32 * 2) = 2145th.
+        let found = uniform.map_or(2145, BlockId::index);
+        assert_eq!(answers[1], format!("BlockId({found})"));
+        assert!(answers.iter().any(|a| a == "None"));
+    }
+}
+
+#[test]
+fn a_stage_s_request_that_is_not_its_arguments_is_refused() {
+    let mut reply = vec![9];
+    for op in StageOp::ALL {
+        for request in [&[0x7F][..], &[0xFF; 200]] {
+            assert!(
+                dispatch_stage(op, request, &Hill, &mut reply).is_err(),
+                "{op:?} {request:?}"
+            );
+            assert!(reply.is_empty());
+        }
+    }
+}
+
+#[test]
+fn the_imports_of_a_stage_have_these_names_and_largest_replies() {
+    let names = StageOp::ALL.map(StageOp::name);
+    assert_eq!(
+        names,
+        ["stage_blocks", "stage_ground", "stage_chunk_ground"]
+    );
+    assert!(
+        Op::ALL.iter().all(|op| !names.contains(&op.name())),
+        "the imports are one list"
+    );
+    let largest = StageOp::ALL.map(|op| {
+        let mut request = Vec::new();
+        if op != StageOp::Blocks {
+            // A column with a biome and water.
+            (-2_i64, 0_i64).encode(&mut request);
+        }
+        let mut reply = Vec::new();
+        dispatch_stage(op, &request, &Hill, &mut reply).expect("the request decodes");
+        reply.len()
+    });
+    assert_eq!(largest, StageOp::ALL.map(StageOp::max_reply));
 }

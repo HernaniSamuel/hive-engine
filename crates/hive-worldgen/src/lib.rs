@@ -1,21 +1,22 @@
 //! `hive-worldgen`, world generation: how a chunk's blocks follow from a seed
 //! and its position.
 //!
-//! This crate is layer 2 and depends on `hive-world` only. It fills a
+//! This crate is layer 2 and depends on `hive-world` and on `hive-noise`, whose
+//! noise and seeds games may use too (ADR 0058). It fills a
 //! [`hive_world::ChunkBlocks`], which its caller hands to
 //! [`hive_world::World::replace_chunk`] (contract 1 of
-//! `docs/ARCHITECTURE.md`). It follows ADRs 0019, 0025, 0049 to 0054. Entry point: build
-//! a [`Generator`] from a [`WorldGenDef`] with [`Generator::new`], or from
-//! [`Stage`]s of its own with [`Generator::with_stages`], and call
-//! [`Generator::generate`] for each chunk. [`GENERATOR_VERSION`] names what
-//! the engine's stages give.
+//! `docs/ARCHITECTURE.md`). It follows ADRs 0019, 0025, 0049 to 0055. Entry
+//! point: build a [`Generator`] from a [`WorldGenDef`] with [`Generator::new`],
+//! or with a game's [`Stage`]s among the engine's with
+//! [`Generator::with_game_stages`], and call [`Generator::generate`] for each
+//! chunk. [`GENERATOR_VERSION`] names what the engine's stages give.
 //!
 //! # What it does
 //!
 //! - [`Generator`]: an ordered list of stages run over one chunk.
 //! - [`WorldGenDef`], [`Land`], [`TerrainDef`], [`BiomeLayout`], [`Sea`],
 //!   [`Biomes`] and [`Trees`]: the seed and the settings of the engine's stages, as plain
-//!   data.
+//!   data. [`Land::Empty`] has none of those stages: a world of a game's alone.
 //! - The stage `hive:terrain`, of [`Land::Hills`]: hills from gradient noise,
 //!   a surface block over soil over rock.
 //! - The stage `hive:biomes`, of [`Land::Biomes`]: noise gives each column a
@@ -32,15 +33,21 @@
 //!   gives way to a stronger one too near, and each chunk writes the part of
 //!   the trunks and crowns of the trees around that falls inside it, over air
 //!   only, so that no block of the land is replaced (ADRs 0051 and 0052).
-//! - [`Generator::ground`] says the height, biome and water of one column
-//!   without making its chunk.
+//! - [`Ground`]: the height, biome, water and top block of one column of the
+//!   land. A stage asks for it, or for a whole chunk column's
+//!   ([`ChunkGround`]), with [`StageContext::ground`] and
+//!   [`StageContext::chunk_ground`], and so do the engine's trees: the parts of
+//!   the land do not read each other's inside (ADR 0055). [`LandView`] asks the
+//!   same for who cannot borrow the context. Outside a stage,
+//!   [`Generator::ground`] says it without making a chunk.
 //! - It keeps the heights and biomes of the last 1024 chunk columns it worked
 //!   out (about 5 MB a generator), which the chunks stacked over one another
 //!   share, and, with trees, the candidates and trees of up to 2048 chunk
 //!   columns (at most 17 MB), which the chunks near them share.
 //!   [`Generator::forget_columns`] frees them.
 //! - [`Stage`] and [`StageContext`]: a named step of generation, and what it
-//!   sees: the chunk's position and two seeds of its own.
+//!   sees: the chunk's position, two seeds of its own and the land's ground. One
+//!   that fails gives a [`StageError`], and the chunk is not made.
 //! - [`GENERATOR_VERSION`]: the version of the engine's stages' output, which
 //!   a save keeps with the terrain its edits were made on.
 //!
@@ -52,6 +59,8 @@
 //!
 //! - It holds no world and decides which chunks to make for nobody: the caller
 //!   does both.
+//! - The ground a stage is told is the land's: it does not have what other
+//!   stages wrote.
 //! - It uses no thread, clock or file, and builds for the web like everything
 //!   else.
 //! - Its terrain is a heightmap, one height per column: no overhangs, caves,
@@ -61,10 +70,10 @@
 //! # Invariants
 //!
 //! - The same stages, world seed and position give the same blocks on native
-//!   and web. The seeds and hashes are this crate's own code (FNV-1a and
-//!   `SplitMix64`); floats use only operations that are exact under IEEE 754
-//!   (`+ - * /`, `sqrt`, `floor`, `ceil`, `round`, `trunc`, `abs`, `min`,
-//!   `max`, `clamp` and conversions), and no container is randomly ordered.
+//!   and web. The noise and the mixing of seeds are `hive-noise`'s; floats use
+//!   only operations that are exact under IEEE 754 (`+ - * /`, `sqrt`,
+//!   `floor`, `ceil`, `round`, `trunc`, `abs`, `min`, `max`, `clamp` and
+//!   conversions), and no container is randomly ordered.
 //!   The crate's `clippy.toml` refuses the platform-dependent float functions
 //!   (trigonometry, exponentials, logarithms, powers, `cbrt`, `hypot`),
 //!   `mul_add`, `HashMap` and `HashSet`. Hashes of fixed chunks, committed in
@@ -89,7 +98,7 @@
 mod biomes;
 mod columns;
 mod generator;
-mod noise;
+mod land;
 mod sea;
 mod seed;
 mod stage;
@@ -97,9 +106,10 @@ mod terrain;
 mod trees;
 
 pub use biomes::{Biome, BiomeLayout, Biomes, HighGround};
-pub use generator::{Generator, Ground, Land, WorldGenDef};
+pub use generator::{Generator, Land, WorldGenDef};
+pub use land::{ChunkGround, Ground};
 pub use sea::Sea;
-pub use stage::{Stage, StageContext};
+pub use stage::{LandView, Stage, StageContext, StageError};
 pub use terrain::TerrainDef;
 pub use trees::{Crown, CrownShape, Tree, Trees};
 

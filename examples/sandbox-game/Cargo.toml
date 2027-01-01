@@ -22,6 +22,8 @@ module = []
 
 [dependencies]
 hive-api = { path = "../../crates/hive-api" }
+# The library for games the islands are made with (ADR 0058).
+hive-noise = { path = "../../crates/hive-noise" }
 
 [dev-dependencies]
 # The tests run the game in the engine. No window: the launcher's tests have it.

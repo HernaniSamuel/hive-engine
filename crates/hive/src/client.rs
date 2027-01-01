@@ -195,6 +195,9 @@ pub enum RunError {
     Setup(SetupError),
     /// The module of a hosted game did not start ([`run_module`]).
     Module(GameFault),
+    /// The game failed during a benchmark, which would measure a game that
+    /// stands still: a stage of generation did, or a hosted one's module.
+    Fault(GameFault),
     /// A texture the game declared cannot be used: not a PNG that can be a
     /// texture, or of another size than the others.
     Texture {
@@ -251,6 +254,7 @@ impl fmt::Display for RunError {
         match self {
             Self::Setup(e) => write!(f, "the game could not start: {e}"),
             Self::Module(fault) => write!(f, "the game's module could not start: {fault}"),
+            Self::Fault(fault) => write!(f, "the game failed: {fault}"),
             Self::Texture { name, error } => {
                 write!(f, "the texture {name:?} cannot be used: {error}")
             }
@@ -280,7 +284,7 @@ impl Error for RunError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Setup(e) => Some(e),
-            Self::Module(fault) => Some(fault),
+            Self::Module(fault) | Self::Fault(fault) => Some(fault),
             Self::Texture { error, .. } => Some(error),
             Self::Sound { error, .. } => Some(error),
             Self::Window(e) => Some(e.as_ref()),

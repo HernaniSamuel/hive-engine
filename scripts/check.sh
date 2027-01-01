@@ -44,8 +44,8 @@ headless() {
 # a game module alone compiles: an example is not among the targets clippy takes
 # by default, so the fixture that exports it is named, and so is the feature that
 # makes the sandbox's game a module, and the examples that run in Node: the
-# meshers from bytes, the cases of `hive-jobs` and of `hive-module` and the
-# engine playing the sandbox's module.
+# meshers from bytes, the cases of `hive-jobs` and of `hive-module`, the engine
+# running modules in Web Workers and the engine playing the sandbox's module.
 clippy_wasm() {
     cargo clippy --workspace --target wasm32-unknown-unknown -- -D warnings || return $?
     cargo clippy -p hive-api --example module_fixture --target wasm32-unknown-unknown \
@@ -58,6 +58,8 @@ clippy_wasm() {
         -- -D warnings || return $?
     cargo clippy -p hive-module --example wasm_cases --target wasm32-unknown-unknown \
         -- -D warnings || return $?
+    cargo clippy -p hive --no-default-features --example worker_cases \
+        --target wasm32-unknown-unknown -- -D warnings || return $?
     cargo clippy -p sandbox-game --example play_module --target wasm32-unknown-unknown \
         -- -D warnings
 }
@@ -81,8 +83,10 @@ wasm_example() {
 
 # ADR 0019: the same seed gives the same chunks in WebAssembly as on native.
 # The cases of `hive-worldgen`'s determinism test, run in Node, whose engine
-# (V8) is Chrome's. The module imports nothing.
+# (V8) is Chrome's. The module imports nothing. Before them, the values of the
+# noise they are made of, which games use too (ADR 0058).
 worldgen_wasm() {
+    wasm_example worldgen-wasm hive-noise noise_fingerprint scripts/wasm-fingerprint.mjs || return $?
     wasm_example worldgen-wasm hive-worldgen wasm_fingerprint scripts/wasm-fingerprint.mjs
 }
 

@@ -5,7 +5,8 @@
 //! glam (ADR 0010), and only `hive`, games and launchers depend on it (ADR
 //! 0035). `hive` re-exports the types a game is written against, so a launcher
 //! or a test keeps the paths it had. It does not re-export what hosting a game
-//! takes ([`Declarations`], [`KnownNames`], [`wire`], [`Op`], [`dispatch`] and
+//! takes ([`Declarations`], [`KnownNames`], [`wire`], [`Op`], [`dispatch`],
+//! [`StageHost`], [`StageOp`], [`dispatch_stage`], [`StageReply`] and
 //! [`PANIC_IMPORT`]), nor [`module!`] and the limits [`MAX_ACTIONS`],
 //! [`MAX_FILL_RADIUS`], [`MAX_PARAMS`], [`MAX_SOUNDS`] and
 //! [`MAX_STREAM_RADIUS`].
@@ -32,6 +33,11 @@
 //! - biomes: [`BiomeDef`], [`Climate`] and [`HighGround`] (ADR 0049, 0050);
 //! - trees: [`TreeDef`], [`Crown`], [`CrownShape`] and [`Growth`] (ADR 0051,
 //!   0052);
+//! - stages of generation that a game writes: [`StageDef`], [`StageId`],
+//!   [`StageUse`], [`Place`], the trait [`Stages`] with [`StageWorld`] and
+//!   [`StageStart`], and what one is given: [`StageChunk`], over the trait
+//!   [`StageHost`], with [`Ground`], [`ChunkGround`] and [`BiomeId`] (ADR 0055,
+//!   0056, 0057);
 //! - input: [`Button`], [`Tick`], [`TickInput`], [`ActionId`], [`ActionSet`],
 //!   [`Look`], [`Loudness`] and [`PresentInput`] (ADR 0005, 0007, 0009, 0029);
 //! - parameters: [`ParamDef`], [`ParamId`] and [`ParamChanges`] (ADR 0007);
@@ -50,9 +56,11 @@
 //!
 //! - [`wire`], the encoding of the types above, with [`wire::ABI`], its number;
 //! - [`Op`], the operations of [`Host`] as a module imports them,
-//!   [`dispatch`], the engine's answer to one, and [`PANIC_IMPORT`];
+//!   [`dispatch`], the engine's answer to one, and [`PANIC_IMPORT`]; [`StageOp`]
+//!   and [`dispatch_stage`] for those of [`StageHost`], and [`StageReply`], what
+//!   a stage made of its chunk;
 //! - on `wasm32` only, the module's side: what [`module!`] exports calls into,
-//!   and [`Host`] over the imports.
+//!   and [`Host`] and [`StageHost`] over the imports.
 //!
 //! # What it deliberately does not do
 //!
@@ -66,7 +74,7 @@
 //! - Rules 1 to 4 of ADR 0003: handles instead of references, fixed entry
 //!   points instead of callbacks, and plain data.
 //! - A handle ([`ActionId`], [`ParamId`], [`SoundId`], [`BlockId`],
-//!   [`TextureId`]) can be made from any number, so whoever is given one
+//!   [`TextureId`], [`StageId`]) can be made from any number, so whoever is given one
 //!   checks it.
 //! - Decoding bytes of a module never panics, whatever they are.
 //! - The only `unsafe` code is the module's side calling its imports, and the
@@ -91,6 +99,7 @@ mod sea;
 mod setting;
 mod setup;
 mod sound;
+mod stage;
 mod terrain;
 mod tick_rate;
 mod tree;
@@ -100,7 +109,7 @@ mod world;
 pub use biome::{BiomeDef, Climate, HighGround};
 pub use block::{BlockId, BlockTextures, TextureId};
 pub use coords::{CHUNK_SIZE, ChunkPos, LocalPos, WorldPos};
-pub use dispatch::{Op, PANIC_IMPORT, dispatch};
+pub use dispatch::{Op, PANIC_IMPORT, StageOp, dispatch, dispatch_stage};
 pub use frame::{Camera, Color, Cube, Frame, Target};
 pub use game::{Game, RestoreError};
 pub use glam as math;
@@ -114,6 +123,10 @@ pub use sea::SeaDef;
 pub use setting::{Setting, SettingError};
 pub use setup::{ActionDef, BlockDef, Declarations, KnownNames, Setup, SetupError, TextureDef};
 pub use sound::{MAX_SOUNDS, PlayError, SoundDef, SoundId, SoundPlay};
+pub use stage::{
+    BiomeId, ChunkGround, Ground, Place, StageChunk, StageDef, StageHost, StageId, StageReply,
+    StageStart, StageUse, StageWorld, Stages,
+};
 pub use terrain::{BiomeLayout, Land, TerrainDef, WorldGenDef};
 pub use tick_rate::TickRate;
 pub use tree::{Crown, CrownShape, Growth, TreeDef};
@@ -124,7 +137,7 @@ pub use world::{
 
 /// Makes a game a WebAssembly module the engine can host (ADR 0033, 0035):
 /// defines the exports `hive_abi`, `hive_buffer`, `hive_init`, `hive_tick`,
-/// `hive_present`, `hive_save` and `hive_restore`.
+/// `hive_present`, `hive_save`, `hive_restore`, `hive_stages` and `hive_stage`.
 ///
 /// `create` is a function `fn(&Options) -> impl Game`, which the module calls
 /// once, in `hive_init`. In a build that is not `wasm32` the macro only checks
@@ -192,6 +205,18 @@ macro_rules! module {
             #[unsafe(no_mangle)]
             pub extern "C" fn hive_restore(len: u32) -> u32 {
                 $crate::guest::restore(len)
+            }
+
+            #[cfg(target_arch = "wasm32")]
+            #[unsafe(no_mangle)]
+            pub extern "C" fn hive_stages(len: u32) -> u32 {
+                $crate::guest::stages(len)
+            }
+
+            #[cfg(target_arch = "wasm32")]
+            #[unsafe(no_mangle)]
+            pub extern "C" fn hive_stage(len: u32) -> u32 {
+                $crate::guest::stage(len)
             }
         };
     };

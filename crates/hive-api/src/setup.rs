@@ -1,5 +1,5 @@
 //! What a game declares before its first tick: its actions, parameters,
-//! textures, blocks, sounds, biomes and trees.
+//! textures, blocks, sounds, biomes, trees and stages of generation.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -7,7 +7,7 @@ use std::ops::RangeInclusive;
 
 use crate::{
     ActionId, BiomeDef, BlockId, BlockTextures, Button, Color, MAX_ACTIONS, MAX_PARAMS, MAX_SOUNDS,
-    ParamDef, ParamId, SoundDef, SoundId, TextureId, TickRate, TreeDef,
+    ParamDef, ParamId, SoundDef, SoundId, StageDef, StageId, TextureId, TickRate, TreeDef,
 };
 
 /// The most textures a game declares: the layers of one texture array (ADR
@@ -24,6 +24,13 @@ const MAX_BIOMES: usize = 256;
 const MAX_TREES: usize = 256;
 const MAX_TREE_SURFACES: usize = 16;
 const MAX_TREE_BIOMES: usize = 64;
+
+/// The most stages of generation a game declares, the most values one has and
+/// the longest the name of a value may be, in bytes: what keeps a save able to
+/// record them all (ADR 0057).
+const MAX_STAGES: usize = 32;
+const MAX_STAGE_VALUES: usize = 16;
+const MAX_VALUE_NAME_LEN: usize = 64;
 
 /// The longest the name of anything a game declares may be, in bytes. The same
 /// limit as `hive-world`'s: a save writes a name beside a few words of its own,
@@ -108,11 +115,11 @@ pub enum SetupError {
     /// `[a-z0-9_]`, or is longer than 128 bytes.
     InvalidName(String),
     /// A declaration of this kind has the name already: actions and parameters
-    /// share one namespace; blocks, textures, sounds, biomes and trees each have
-    /// their own (ADR 0012, 0027, 0049, 0052).
+    /// share one namespace; blocks, textures, sounds, biomes, trees and stages
+    /// each have their own (ADR 0012, 0027, 0049, 0052, 0057).
     DuplicateName(String),
-    /// The name of a block, a texture, a sound, a biome or a tree is in the
-    /// `hive` namespace, which is the engine's.
+    /// The name of a block, a texture, a sound, a biome, a tree or a stage is in
+    /// the `hive` namespace, which is the engine's.
     ReservedNamespace(String),
     /// The default button is already the default of another action.
     DuplicateButton(Button),
@@ -142,6 +149,16 @@ pub enum SetupError {
     TooManyTrees,
     /// The tree with this name names more than 16 surfaces or 64 biomes.
     TreeTooLarge(String),
+    /// More than 32 stages.
+    TooManyStages,
+    /// The stage with this name has more than 16 values.
+    TooManyValues(String),
+    /// The stage with this name has a value whose name is not 1 to 64 of
+    /// `[a-z0-9_]`, or two of one name.
+    InvalidValue(String),
+    /// Stages are declared and [`Game::stages`](crate::Game::stages) gives
+    /// none.
+    NoStages,
 }
 
 impl fmt::Display for SetupError {
@@ -158,7 +175,7 @@ impl fmt::Display for SetupError {
                 write!(
                     f,
                     "{name:?} is declared twice (actions and parameters share names, \
-                     blocks, textures, sounds, biomes and trees each have their own)"
+                     blocks, textures, sounds, biomes, trees and stages each have their own)"
                 )
             }
             Self::ReservedNamespace(name) => {
@@ -210,6 +227,21 @@ impl fmt::Display for SetupError {
                 "the tree {name:?} names more than {MAX_TREE_SURFACES} surfaces \
                  or {MAX_TREE_BIOMES} biomes"
             ),
+            Self::TooManyStages => {
+                write!(f, "more than {MAX_STAGES} stages declared")
+            }
+            Self::TooManyValues(name) => write!(
+                f,
+                "the stage {name:?} has more than {MAX_STAGE_VALUES} values"
+            ),
+            Self::InvalidValue(name) => write!(
+                f,
+                "the stage {name:?} has a value whose name is not 1 to \
+                 {MAX_VALUE_NAME_LEN} of a-z, 0-9 and _, or two of one name"
+            ),
+            Self::NoStages => {
+                write!(f, "stages are declared, but `Game::stages` gives none")
+            }
         }
     }
 }
@@ -269,11 +301,13 @@ pub struct Declarations {
     pub biomes: Vec<BiomeDef>,
     /// The trees, in declaration order; the engine orders them by name.
     pub trees: Vec<TreeDef>,
+    /// The stages, by [`StageId`].
+    pub stages: Vec<StageDef>,
 }
 
 /// The engine's side of [`Game::init`](crate::Game::init): where a game
-/// declares its actions, parameters, textures, blocks, sounds, biomes and
-/// trees and learns the tick rate.
+/// declares its actions, parameters, textures, blocks, sounds, biomes, trees
+/// and stages and learns the tick rate.
 ///
 /// A block or a texture with one of the [`KnownNames`] it was made with gets the
 /// id of that name; each other takes the next id after all of them, in
@@ -619,6 +653,46 @@ impl Setup {
         Ok(())
     }
 
+    /// Declares a stage of generation (ADR 0057) and returns its handle, to
+    /// list it in [`WorldGenDef::stages`](crate::WorldGenDef::stages): a
+    /// declaration alone runs nothing. Its code is what
+    /// [`Game::stages`](crate::Game::stages) gives.
+    ///
+    /// Handles come in declaration order, from 0. Stages have their own names:
+    /// one may share its name with anything of another kind.
+    ///
+    /// # Errors
+    ///
+    /// [`SetupError::InvalidName`] if the name is malformed,
+    /// [`SetupError::ReservedNamespace`] if it is in the `hive` namespace,
+    /// [`SetupError::DuplicateName`] if a stage has it already,
+    /// [`SetupError::TooManyStages`] past 32 stages,
+    /// [`SetupError::TooManyValues`] past 16 values and
+    /// [`SetupError::InvalidValue`] if the name of a value is not 1 to 64 of
+    /// `[a-z0-9_]` or is that of another one of the stage. They are checked in
+    /// that order.
+    pub fn stage(&mut self, def: StageDef) -> Result<StageId, SetupError> {
+        let name = def.name.as_str();
+        check_name(name)?;
+        if self.declared.stages.iter().any(|stage| stage.name == name) {
+            return Err(SetupError::DuplicateName(name.to_owned()));
+        }
+        let index = u8::try_from(self.declared.stages.len())
+            .ok()
+            .filter(|&index| usize::from(index) < MAX_STAGES)
+            .ok_or(SetupError::TooManyStages)?;
+        if def.values.len() > MAX_STAGE_VALUES {
+            return Err(SetupError::TooManyValues(name.to_owned()));
+        }
+        let names: BTreeSet<&str> = def.values.iter().map(String::as_str).collect();
+        let well_formed = |name: &&str| is_word(name) && name.len() <= MAX_VALUE_NAME_LEN;
+        if names.len() < def.values.len() || !names.iter().all(well_formed) {
+            return Err(SetupError::InvalidValue(name.to_owned()));
+        }
+        self.declared.stages.push(def);
+        Ok(StageId::new(index))
+    }
+
     /// Whether an action or a parameter already has `name`.
     fn is_declared(&self, name: &str) -> bool {
         self.declared.actions.iter().any(|a| a.name == name)
@@ -631,16 +705,19 @@ impl Setup {
 /// engine's own registry has the same rule, which a test of `hive` holds this
 /// one to.
 fn is_valid_name(name: &str) -> bool {
-    let part_ok = |part: &str| {
-        !part.is_empty()
-            && part
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-    };
     name.len() <= MAX_NAME_LEN
         && name
             .split_once(':')
-            .is_some_and(|(namespace, name)| part_ok(namespace) && part_ok(name))
+            .is_some_and(|(namespace, name)| is_word(namespace) && is_word(name))
+}
+
+/// Whether `text` is a part of a name, or the name of a value of a stage: not
+/// empty and made of `[a-z0-9_]`.
+fn is_word(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 /// The rule of the name of a block or a texture: well formed and not in the
@@ -689,6 +766,80 @@ mod tests {
         }
     }
 
+    fn stage(name: &str, values: &[&str]) -> StageDef {
+        StageDef {
+            name: name.to_owned(),
+            version: 1,
+            values: values.iter().map(|&value| value.to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn stages_get_ids_in_declaration_order() {
+        let mut s = setup();
+        s.block(&BlockDef::new("game:b")).unwrap();
+        // A name that is also a block's.
+        assert_eq!(s.stage(stage("game:b", &[])), Ok(StageId::new(0)));
+        let longest = "a".repeat(64);
+        let values = ["amount", "0_a", &longest];
+        assert_eq!(s.stage(stage("game:a", &values)), Ok(StageId::new(1)));
+        let declared = s.into_declarations().stages;
+        assert_eq!(declared, [stage("game:b", &[]), stage("game:a", &values)]);
+    }
+
+    #[test]
+    fn a_stage_with_a_bad_name_or_value_is_refused() {
+        let mut s = setup();
+        s.stage(stage("game:a", &[])).unwrap();
+        for name in ["islands", "game:", "Game:islands", "a:b:c"] {
+            assert_eq!(
+                s.stage(stage(name, &[])),
+                Err(SetupError::InvalidName(name.to_owned()))
+            );
+        }
+        let refused = || "game:b".to_owned();
+        assert_eq!(
+            s.stage(stage("hive:trees", &[])),
+            Err(SetupError::ReservedNamespace("hive:trees".to_owned()))
+        );
+        assert_eq!(
+            s.stage(stage("game:a", &[])),
+            Err(SetupError::DuplicateName("game:a".to_owned()))
+        );
+        let too_long = "a".repeat(65);
+        for bad in ["", "Amount", "a.b", "a:b", "é", &too_long] {
+            assert_eq!(
+                s.stage(stage("game:b", &["good", bad])),
+                Err(SetupError::InvalidValue(refused())),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(
+            s.stage(stage("game:b", &["x", "y", "x"])),
+            Err(SetupError::InvalidValue(refused()))
+        );
+        let names: Vec<String> = (0..17).map(|n| format!("v{n}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        assert_eq!(
+            s.stage(stage("game:b", &names)),
+            Err(SetupError::TooManyValues(refused()))
+        );
+        // Nothing refused was declared.
+        assert_eq!(s.stage(stage("game:b", &names[..16])), Ok(StageId::new(1)));
+    }
+
+    #[test]
+    fn at_most_32_stages_are_declared() {
+        let mut s = setup();
+        for n in 0..32 {
+            s.stage(stage(&format!("game:s{n}"), &[])).unwrap();
+        }
+        assert_eq!(
+            s.stage(stage("game:more", &[])),
+            Err(SetupError::TooManyStages)
+        );
+    }
+
     #[test]
     fn biomes_are_declared_in_any_order_with_air_or_declared_blocks() {
         let mut s = setup();
@@ -731,15 +882,17 @@ mod tests {
                 s.block(&BlockDef::new(name(len))).map(drop),
                 s.biome(biome(&name(len), BlockId::AIR)),
                 s.tree(tree(&name(len), BlockId::new(1))),
+                s.stage(stage(&name(len), &[])).map(drop),
             ]
         };
-        assert_eq!(declare(128), [const { Ok(()) }; 7]);
+        assert_eq!(declare(128), [const { Ok(()) }; 8]);
         let refused = |name: String| Err(SetupError::InvalidName(name));
         assert_eq!(
             declare(129),
             [
                 refused(name(129)),
                 refused(other(129)),
+                refused(name(129)),
                 refused(name(129)),
                 refused(name(129)),
                 refused(name(129)),
