@@ -1,0 +1,74 @@
+# Clippy reads only the nearest `clippy.toml`, so the root's settings are
+# repeated here.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-dbg-in-tests = true
+allow-print-in-tests = true
+
+# ADR 0019: the same seed gives the same chunks on native and web. Floats may
+# use `+ - * /`, `sqrt`, `floor`, `ceil`, `round`, `trunc`, `abs`, `min`,
+# `max`, `clamp` and conversions, which are exact (only the sign of a zero from
+# `min` or `max` of `+0.0` and `-0.0` is not fixed).
+# The library functions below are not: their precision differs by platform.
+# `mul_add` rounds once, so a reader who writes it out by hand, or a target
+# without a fused instruction, would not get the same bits.
+disallowed-methods = [
+    { path = "f32::sin", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::cos", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::tan", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::sin_cos", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::asin", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::acos", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::atan", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::atan2", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::sinh", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::cosh", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::tanh", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::asinh", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::acosh", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::atanh", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::exp", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::exp2", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::exp_m1", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::ln", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::ln_1p", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::log", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::log2", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::log10", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::powf", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::powi", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::cbrt", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::hypot", reason = "platform-dependent (ADR 0019)" },
+    { path = "f32::mul_add", reason = "fused rounding (ADR 0019)" },
+    { path = "f64::sin", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::cos", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::tan", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::sin_cos", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::asin", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::acos", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::atan", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::atan2", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::sinh", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::cosh", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::tanh", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::asinh", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::acosh", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::atanh", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::exp", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::exp2", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::exp_m1", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::ln", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::ln_1p", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::log", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::log2", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::log10", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::powf", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::powi", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::cbrt", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::hypot", reason = "platform-dependent (ADR 0019)" },
+    { path = "f64::mul_add", reason = "fused rounding (ADR 0019)" },
+]
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "random iteration order (ADR 0019)" },
+    { path = "std::collections::HashSet", reason = "random iteration order (ADR 0019)" },
+]

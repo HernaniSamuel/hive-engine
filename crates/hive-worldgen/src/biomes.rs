@@ -4,13 +4,12 @@
 
 use std::sync::Arc;
 
+use hive_noise::{Fractal, named_seed};
 use hive_world::{BlockId, CHUNK_SIZE, ChunkBlocks, LocalPos};
 
 use crate::columns::{Column, Columns};
 use crate::generator::take;
-use crate::noise::Fractal;
 use crate::sea::{Sea, SeaField};
-use crate::seed;
 use crate::stage::{Stage, StageContext};
 use crate::terrain::{TerrainDef, clamp};
 
@@ -251,7 +250,7 @@ impl BiomeField {
     pub(crate) fn new(stage_seed: u64, layout: BiomeLayout, biomes: &Biomes) -> Self {
         let climate = |name| {
             Fractal::new(
-                seed::stage_seed(stage_seed, name),
+                named_seed(stage_seed, name),
                 f64::from(layout.size),
                 CLIMATE_OCTAVES,
                 CLIMATE_ROUGHNESS,
@@ -267,7 +266,7 @@ impl BiomeField {
                 .map(|biome| {
                     let land = biome.land;
                     Fractal::new(
-                        seed::stage_seed(stage_seed, &biome.name),
+                        named_seed(stage_seed, &biome.name),
                         f64::from(land.wavelength),
                         land.octaves,
                         f64::from(land.roughness),

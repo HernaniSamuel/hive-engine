@@ -13,12 +13,12 @@
 
 use std::sync::Arc;
 
+use hive_noise::{mix, named_seed};
 use hive_world::{BlockId, CHUNK_SIZE, ChunkBlocks, ChunkPos, LocalPos};
 
 use crate::biomes::{BiomeField, Biomes, ground_bounds, kept};
 use crate::columns::{Column, Columns, Store};
 use crate::generator::take;
-use crate::seed::{self, mix};
 use crate::stage::{Stage, StageContext};
 use crate::terrain::clamp;
 
@@ -556,7 +556,7 @@ impl TreeStage {
                 if kind.most <= 0.0 {
                     continue;
                 }
-                let tree_seed = seed::stage_seed(stage_seed, &tree.name);
+                let tree_seed = named_seed(stage_seed, &tree.name);
                 let [low, high] = tree.height;
                 let heights = u64::from(high - low) + 1;
                 for cell in 0..CELLS * CELLS {

@@ -3,6 +3,7 @@
 Status: Approved
 ADRs: 0055, 0056, 0057, 0058 (build on 0003, 0019, 0031, 0033 to 0036, 0043, 0049 to 0054)
 Implementer model: opus
+Base: 1ce596efdd3b9ef71651dedcc697ff0a8bddcba3
 Goal: a game writes stages of generation in its own module, which run in the engine's generation
 jobs on desktop and web, alone or among the engine's stages, and can ask for the biome and the
 ground of a place.
@@ -214,12 +215,42 @@ the owner decides, with steps 1 to 4 already of use.
 Dependencies: none external. `hive-worldgen` and `sandbox-game` gain `hive-noise`.
 
 ## 1. feat(noise): a crate of noise that games may use
-- Status: todo
+- Status: done
 - Changes: `hive-noise`; `hive-worldgen` uses it; `crates/hive/tests/layers.rs` (the list of
   libraries for games); ARCHITECTURE.md (crate map, dependency rule).
 - Tests: committed hashes of a grid of values, on native and in the gate `worldgen-wasm`; the
   noise's tests move with it; `new` with numbers out of range; the layer test lets a game use
   `hive-noise` and still refuses `hive-world`; every hash of a chunk is unchanged.
+- Decisions:
+  - `chunk_seed` stays in `hive-worldgen` (`seed.rs`), over `hive_noise::mix`: it takes a
+    `ChunkPos`, and `hive-noise` knows no chunks. `fnv1a` stays private: `named_seed` is its use.
+  - `stage_seed` is renamed `named_seed` in the engine too, with no alias, since it also seeds the
+    noise of biomes, the sea and trees. `StageContext::stage_seed` keeps its name.
+  - `Fractal::new` clamps with a function of its own, NaN to the lower end, as `hive-worldgen`'s
+    `clamp` for `f32` does, and not with `f64::max`, which does not fix the sign of a zero. The
+    wavelength has no upper limit, as the plan gives none: an infinite one gives one value
+    everywhere. The engine's definitions were already inside these ranges.
+  - A coordinate that is infinite or NaN gives NaN, which the docs of `sample` say: a check in each
+    sample would cost the engine time for a case no block column has.
+  - `Fractal` is `Clone` and `Debug`: it is public now, and a game's stages are copied for each
+    thread (ADR 0056).
+  - `clippy.toml` is copied, not moved: `hive-worldgen` still computes in floats, and Clippy reads
+    only the nearest file.
+  - What a sample goes through is `#[inline]`, and so is `mix`. Without it the move to another crate
+    made the `load` benchmarks 3 to 6 % slower, also with only `sample` and `mix` inline; with it
+    they are within 1.1 % of `Base` (ms, before and after: hills 74.1 and 74.7, biomes 164.3 and
+    164.4, trees 191.0 and 192.2, trees-many 334.2 and 335.6, sea-inland 215.0 and 216.0, sea-coast
+    193.3 and 195.3).
+  - The committed hashes are of six grids of 64 by 64 values: the sandbox's hills, one octave alone,
+    every octave with numbers not exact in binary and between blocks, the shortest wavelength, far
+    out at 2^52, and the world's end, where a cell passes an `i64`. Each case's seed is the
+    `named_seed` of its name, so the hashes cover the seeds too. The code of `Base`, run apart on the
+    same grids, gave the same six hashes.
+  - The gate `worldgen-wasm` runs a second module, the example `noise_fingerprint` of `hive-noise`,
+    with the same script (`scripts/check.sh`, `scripts/wasm-fingerprint.mjs`), not listed in the
+    changes above. A name of its own, since examples of all crates are built into one directory.
+  - A launcher may not use the libraries for games: ADR 0058 gives them to games alone, and a test
+    says so. ARCHITECTURE.md also names the new crate under "Where to start reading".
 
 ## 2. refactor(worldgen): let stages ask for the ground
 - Status: todo

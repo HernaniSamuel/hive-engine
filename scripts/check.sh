@@ -81,8 +81,10 @@ wasm_example() {
 
 # ADR 0019: the same seed gives the same chunks in WebAssembly as on native.
 # The cases of `hive-worldgen`'s determinism test, run in Node, whose engine
-# (V8) is Chrome's. The module imports nothing.
+# (V8) is Chrome's. The module imports nothing. Before them, the values of the
+# noise they are made of, which games use too (ADR 0058).
 worldgen_wasm() {
+    wasm_example worldgen-wasm hive-noise noise_fingerprint scripts/wasm-fingerprint.mjs || return $?
     wasm_example worldgen-wasm hive-worldgen wasm_fingerprint scripts/wasm-fingerprint.mjs
 }
 

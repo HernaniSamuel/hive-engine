@@ -3,13 +3,12 @@
 
 use std::sync::Arc;
 
+use hive_noise::{Fractal, named_seed};
 use hive_world::{BlockId, ChunkBlocks, ChunkPos, is_valid_name};
 
 use crate::biomes::{BiomeField, BiomeLayout, BiomeStage, Biomes};
 use crate::columns::Columns;
-use crate::noise::Fractal;
 use crate::sea::Sea;
-use crate::seed;
 use crate::stage::{Stage, StageContext};
 use crate::terrain::{Terrain, TerrainDef};
 use crate::trees::{TreeStage, TreeStores, Trees};
@@ -234,7 +233,7 @@ impl Generator {
                 // One noise for the stages and `ground`, seeded as the biomes
                 // stage is.
                 let field = Arc::new(BiomeField::new(
-                    seed::stage_seed(seed, BiomeStage::NAME),
+                    named_seed(seed, BiomeStage::NAME),
                     layout,
                     &biomes,
                 ));
@@ -324,7 +323,7 @@ impl Generator {
         let stages = stages
             .into_iter()
             .zip(&names)
-            .map(|(stage, name)| (seed::stage_seed(seed, name), stage))
+            .map(|(stage, name)| (named_seed(seed, name), stage))
             .collect();
         Self {
             stages,
@@ -548,7 +547,7 @@ mod tests {
         let [first, moved, other_world] = &seen[..] else {
             panic!("three runs: {seen:?}");
         };
-        assert_eq!(first.stage_seed, seed::stage_seed(1, "test:a"));
+        assert_eq!(first.stage_seed, named_seed(1, "test:a"));
         assert_eq!(first.stage_seed, moved.stage_seed);
         assert_ne!(first.chunk_seed, moved.chunk_seed);
         assert_ne!(first.stage_seed, other_world.stage_seed);

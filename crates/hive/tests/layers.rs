@@ -1,7 +1,8 @@
 //! Checks the dependency rule of `docs/ARCHITECTURE.md` on the real workspace.
 //!
 //! The rule: a crate depends only on crates in lower layers; games (layer 5)
-//! use only `hive-api` among the engine crates, and `hive` in their tests;
+//! use only `hive-api` and the [`GAME_LIBRARIES`] among the engine crates, and
+//! `hive` in their tests;
 //! launchers (layer 6) use only `hive`, `hive-api` and games; `hive-api` (the
 //! boundary) depends on no HIVE crate and is a dependency only of `hive`, games
 //! and launchers. It applies to every dependency kind, dev-dependencies
@@ -42,6 +43,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("hive-diagnostics", Layer::Level(0)),
     ("hive-jobs", Layer::Level(0)),
     ("hive-module", Layer::Level(0)),
+    ("hive-noise", Layer::Level(0)),
     ("hive-world", Layer::Level(1)),
     ("hive-assets", Layer::Level(1)),
     ("hive-worldgen", Layer::Level(2)),
@@ -57,6 +59,10 @@ const LAYERS: &[(&str, Layer)] = &[
     ("sandbox", Layer::Level(6)),
     ("hive-api", Layer::Boundary),
 ];
+
+/// The libraries for games: engine crates that a game compiles into itself and
+/// that need no engine at run time (ADR 0058). Adding one needs an ADR.
+const GAME_LIBRARIES: &[&str] = &["hive-noise"];
 
 /// A HIVE crate that another depends on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,8 +81,8 @@ enum Violation {
     SameLayer { krate: String, dep: String },
     /// A crate depends on a crate of a higher layer.
     Upward { krate: String, dep: String },
-    /// A game or a launcher depends on an engine crate other than `hive` or
-    /// `hive-api`.
+    /// A game or a launcher depends on an engine crate other than `hive` and
+    /// `hive-api`, and, for a game, the [`GAME_LIBRARIES`].
     UsesEngineCrate { krate: String, dep: String },
     /// A game depends on `hive` outside its tests.
     GameUsesHiveOutsideTests { krate: String },
@@ -118,7 +124,9 @@ impl fmt::Display for Violation {
             Self::UsesEngineCrate { krate, dep } => write!(
                 f,
                 "`{krate}` depends on the engine crate `{dep}`: games and \
-                 launchers use only `hive` and `hive-api`"
+                 launchers use only `hive` and `hive-api`, and games also the \
+                 libraries for games ({})",
+                GAME_LIBRARIES.join(", ")
             ),
             Self::GameUsesHiveOutsideTests { krate } => write!(
                 f,
@@ -204,6 +212,7 @@ fn check(table: &[(&str, Layer)], crates: &[(String, Vec<Dependency>)]) -> Vec<V
                     } else if (layer == GAMES || layer == LAUNCHERS)
                         && to < GAMES_LEVEL
                         && dep != "hive"
+                        && !(layer == GAMES && GAME_LIBRARIES.contains(&dep.as_str()))
                     {
                         Some(Violation::UsesEngineCrate {
                             krate: krate.clone(),
@@ -407,6 +416,8 @@ mod violations {
             krate("hive-diagnostics", &[]),
             krate("hive-world", &["hive-diagnostics"]),
             krate("hive-mesh", &["hive-world", "hive-diagnostics"]),
+            krate("hive-noise", &[]),
+            krate("hive-worldgen", &["hive-noise", "hive-world"]),
             krate("hive-render", &["hive-diagnostics", "hive-assets"]),
             krate("hive-platform", &["hive-jobs"]),
             krate(
@@ -470,6 +481,40 @@ mod violations {
                 assert!(message.contains(name) && message.contains("hive-render"));
             }
         }
+    }
+
+    #[test]
+    fn a_game_may_use_the_libraries_for_games_and_no_other_crate() {
+        for crates in [
+            krate("sandbox-game", &["hive-api", "hive-noise"]),
+            with_dev("sandbox-game", &["hive-api"], &["hive-noise"]),
+        ] {
+            assert_eq!(check(LAYERS, &[crates]), []);
+        }
+        // One it may use allows no other, of the library's layer or above it.
+        for dep in ["hive-diagnostics", "hive-world", "hive-worldgen"] {
+            let crates = krate("sandbox-game", &["hive-api", "hive-noise", dep]);
+            assert_eq!(
+                check(LAYERS, &[crates]),
+                [Violation::UsesEngineCrate {
+                    krate: s("sandbox-game"),
+                    dep: s(dep),
+                }]
+            );
+        }
+    }
+
+    #[test]
+    fn launcher_depending_on_a_library_for_games_fails() {
+        let found = check(LAYERS, &[krate("sandbox", &["hive", "hive-noise"])]);
+        assert_eq!(
+            found,
+            [Violation::UsesEngineCrate {
+                krate: s("sandbox"),
+                dep: s("hive-noise"),
+            }]
+        );
+        assert!(found[0].to_string().contains("hive-noise"));
     }
 
     #[test]

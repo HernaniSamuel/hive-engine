@@ -30,6 +30,7 @@ A crate is created by the milestone that first needs it, not before.
 | 0 Foundation | `hive-diagnostics` | metric names, the stopwatch, per-frame statistics, settings types | skeleton |
 | 0 Foundation | `hive-jobs` | background work on threads (native), in Web Workers and time slices (web) | skeleton |
 | 0 Foundation | `hive-module` | compiling and running WebAssembly modules that exchange bytes with the engine, with wasmtime on native and the browser's own engine on the web | skeleton |
+| 0 Foundation | `hive-noise` | noise and seeds that give the same bits everywhere; a library for games | skeleton |
 | 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | skeleton |
 | 1 Data | `hive-assets` | decoding textures, their mip levels and texture arrays, and sounds; block models later | skeleton |
 | 2 Systems | `hive-worldgen` | terrain, biomes and their sea, structures | skeleton |
@@ -60,9 +61,11 @@ rewritten without `hive-physics` noticing.
 
 A game is two packages (ADR 0035): the game, in layer 5, which uses only
 `hive-api` (its tests may use `hive`), and a launcher, the program that opens
-the window, in layer 6, which may use `hive`, `hive-api` and games. `hive-api`
-depends on no other HIVE crate and is a dependency only of `hive`, which hosts
-it, of games and of launchers.
+the window, in layer 6, which may use `hive`, `hive-api` and games. A game may
+also use the *libraries for games*, which it compiles into itself and which need
+no engine at run time: today `hive-noise` alone (ADR 0058). `hive-api` depends on
+no other HIVE crate and is a dependency only of `hive`, which hosts it, of games
+and of launchers.
 
 The test `crates/hive/tests/layers.rs` checks the rule on every workspace
 member, for every dependency kind, dev-dependencies included. It also fails
@@ -317,6 +320,7 @@ Each file opens with `//!` docs: read those first, then its code.
 | metrics and settings | `crates/hive-diagnostics/src/metrics.rs`, `settings.rs` |
 | meshers and their shared tests | `crates/hive-mesh/src/lib.rs`, `crates/hive-mesh/tests/meshers.rs` |
 | terrain, biomes, sea, trees | `crates/hive-worldgen/src/generator.rs`, `terrain.rs`, `biomes.rs`, `sea.rs`, `trees.rs` |
+| noise and seeds, which games may use | `crates/hive-noise/src/noise.rs`, `seed.rs` |
 | rays and boxes | `crates/hive-physics/src/raycast.rs`, `boxes.rs` |
 | the renderer and its passes | `crates/hive-render/src/renderer.rs`, `frame.rs`, `mesh.rs`, `cube.rs`, `sky.rs` |
 | shaders and their reload | `crates/hive-render/src/shaders.rs` |

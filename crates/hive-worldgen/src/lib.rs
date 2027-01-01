@@ -1,7 +1,8 @@
 //! `hive-worldgen`, world generation: how a chunk's blocks follow from a seed
 //! and its position.
 //!
-//! This crate is layer 2 and depends on `hive-world` only. It fills a
+//! This crate is layer 2 and depends on `hive-world` and on `hive-noise`, whose
+//! noise and seeds games may use too (ADR 0058). It fills a
 //! [`hive_world::ChunkBlocks`], which its caller hands to
 //! [`hive_world::World::replace_chunk`] (contract 1 of
 //! `docs/ARCHITECTURE.md`). It follows ADRs 0019, 0025, 0049 to 0054. Entry point: build
@@ -61,10 +62,10 @@
 //! # Invariants
 //!
 //! - The same stages, world seed and position give the same blocks on native
-//!   and web. The seeds and hashes are this crate's own code (FNV-1a and
-//!   `SplitMix64`); floats use only operations that are exact under IEEE 754
-//!   (`+ - * /`, `sqrt`, `floor`, `ceil`, `round`, `trunc`, `abs`, `min`,
-//!   `max`, `clamp` and conversions), and no container is randomly ordered.
+//!   and web. The noise and the mixing of seeds are `hive-noise`'s; floats use
+//!   only operations that are exact under IEEE 754 (`+ - * /`, `sqrt`,
+//!   `floor`, `ceil`, `round`, `trunc`, `abs`, `min`, `max`, `clamp` and
+//!   conversions), and no container is randomly ordered.
 //!   The crate's `clippy.toml` refuses the platform-dependent float functions
 //!   (trigonometry, exponentials, logarithms, powers, `cbrt`, `hypot`),
 //!   `mul_add`, `HashMap` and `HashSet`. Hashes of fixed chunks, committed in
@@ -89,7 +90,6 @@
 mod biomes;
 mod columns;
 mod generator;
-mod noise;
 mod sea;
 mod seed;
 mod stage;

@@ -18,11 +18,10 @@
 //! `0 <= c < w / 2`, and its biome's blocks otherwise; its rock and soil depth
 //! are always its biome's.
 
+use hive_noise::{Fractal, named_seed};
 use hive_world::BlockId;
 
 use crate::generator::take;
-use crate::noise::Fractal;
-use crate::seed;
 use crate::terrain::clamp;
 
 /// The name of the sea's noise among the seeds of the biomes stage. No biome
@@ -183,7 +182,7 @@ impl SeaField {
         let u = 1.0 - 2.0 * f64::from(def.share);
         Self {
             noise: Fractal::new(
-                seed::stage_seed(stage_seed, NAME),
+                named_seed(stage_seed, NAME),
                 f64::from(def.size),
                 OCTAVES,
                 ROUGHNESS,

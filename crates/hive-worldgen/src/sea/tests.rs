@@ -152,13 +152,13 @@ fn field(def: &WorldGenDef) -> BiomeField {
     let Land::Biomes { layout, biomes, .. } = def.clone().clamped().land else {
         panic!("biomes");
     };
-    BiomeField::new(seed::stage_seed(def.seed, "hive:biomes"), layout, &biomes)
+    BiomeField::new(named_seed(def.seed, "hive:biomes"), layout, &biomes)
 }
 
 /// `c` and `w` of the sea's rules, worked out here from the plan's words.
 fn c_and_w(def: Sea, world_seed: u64, x: i64, z: i64) -> (f64, f64) {
     let noise = Fractal::new(
-        seed::stage_seed(seed::stage_seed(world_seed, "hive:biomes"), "sea"),
+        named_seed(named_seed(world_seed, "hive:biomes"), "sea"),
         f64::from(def.size),
         5,
         0.5,
@@ -348,7 +348,7 @@ fn the_height_never_jumps_at_the_shore_or_the_coasts_inner_edge() {
     let w = c_and_w(clamped, SEED, 0, 0).1;
     // Which side of 0 and of w the column's c is on.
     let side = |x: f64, z: f64| {
-        let c = SeaField::new(seed::stage_seed(SEED, "hive:biomes"), clamped).sample(x, z);
+        let c = SeaField::new(named_seed(SEED, "hive:biomes"), clamped).sample(x, z);
         (c < 0.0, c < w)
     };
     let mut crossed = BTreeSet::new();
@@ -430,7 +430,7 @@ fn the_share_of_the_sea_is_about_that_asked() {
     for share in [0.1, 0.4, 0.8] {
         for seed in 0..3 {
             let field = SeaField::new(
-                seed::stage_seed(seed, "hive:biomes"),
+                named_seed(seed, "hive:biomes"),
                 Sea {
                     share,
                     size: 256.0,

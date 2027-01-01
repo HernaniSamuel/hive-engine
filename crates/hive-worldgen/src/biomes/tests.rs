@@ -125,7 +125,7 @@ fn small() -> BiomeLayout {
 }
 
 fn field(seed: u64, layout: BiomeLayout, biomes: &Biomes) -> BiomeField {
-    BiomeField::new(seed::stage_seed(seed, "hive:biomes"), layout, biomes)
+    BiomeField::new(named_seed(seed, "hive:biomes"), layout, biomes)
 }
 
 fn pos(x: i64, y: i64, z: i64) -> ChunkPos {
@@ -237,7 +237,7 @@ fn one_biome_alone_gives_the_height_of_its_own_noise() {
         [grass, dirt],
     );
     let noise = Fractal::new(
-        seed::stage_seed(seed::stage_seed(SEED, "hive:biomes"), "test:plains"),
+        named_seed(named_seed(SEED, "hive:biomes"), "test:plains"),
         97.0,
         5,
         f64::from(0.6_f32),

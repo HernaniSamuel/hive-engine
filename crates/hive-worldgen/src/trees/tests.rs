@@ -231,12 +231,12 @@ fn parts(def: &WorldGenDef) -> (BiomeLayout, Biomes, Trees) {
 fn stage(def: &WorldGenDef) -> (TreeStage, u64) {
     let (layout, biomes, trees) = parts(def);
     let field = Arc::new(BiomeField::new(
-        seed::stage_seed(def.seed, "hive:biomes"),
+        named_seed(def.seed, "hive:biomes"),
         layout,
         &biomes,
     ));
     let stage = TreeStage::new(trees, layout.trees, field, Arc::default(), Arc::default());
-    (stage, seed::stage_seed(def.seed, "hive:trees"))
+    (stage, named_seed(def.seed, "hive:trees"))
 }
 
 fn pos(x: i64, y: i64, z: i64) -> ChunkPos {
@@ -319,12 +319,12 @@ struct Tried {
 /// that reach it and all that may beat them.
 fn tried_around(def: &WorldGenDef, field: &BiomeField, at: ChunkPos) -> Vec<Tried> {
     let (layout, biomes, trees) = parts(def);
-    let stage_seed = seed::stage_seed(def.seed, "hive:trees");
+    let stage_seed = named_seed(def.seed, "hive:trees");
     let origin = at.origin();
     let inside = |v: i64| (ChunkPos::MIN..=ChunkPos::MAX).contains(&v);
     let mut tried = Vec::new();
     for (index, tree) in trees.as_slice().iter().enumerate() {
-        let tree_seed = seed::stage_seed(stage_seed, &tree.name);
+        let tree_seed = named_seed(stage_seed, &tree.name);
         for column_x in at.x() - 2..=at.x() + 2 {
             for column_z in at.z() - 2..=at.z() + 2 {
                 if !inside(column_x) || !inside(column_z) {
@@ -395,7 +395,7 @@ fn covers_as_planned(crown: Crown, trunk: i64, dx: i64, up: i64, dz: i64) -> boo
 /// the stage's cells, stores or shortcuts.
 fn block_by_block(def: &WorldGenDef, at: ChunkPos) -> ChunkBlocks {
     let (layout, biomes, trees) = parts(def);
-    let field = BiomeField::new(seed::stage_seed(def.seed, "hive:biomes"), layout, &biomes);
+    let field = BiomeField::new(named_seed(def.seed, "hive:biomes"), layout, &biomes);
     let land = Generator::new(&definition_of(
         def.seed,
         layout,

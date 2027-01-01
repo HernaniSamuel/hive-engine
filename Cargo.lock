@@ -1578,6 +1578,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "hive-noise"
+version = "0.1.0"
+
+[[package]]
 name = "hive-persistence"
 version = "0.1.0"
 dependencies = [
@@ -1644,6 +1648,7 @@ name = "hive-worldgen"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "hive-noise",
  "hive-world",
 ]
 

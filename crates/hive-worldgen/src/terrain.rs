@@ -3,11 +3,11 @@
 
 use std::sync::Arc;
 
+use hive_noise::Fractal;
 use hive_world::{BlockId, CHUNK_SIZE, ChunkBlocks, LocalPos};
 
 use crate::columns::{Column, Columns};
 use crate::generator::take;
-use crate::noise::Fractal;
 use crate::stage::{Stage, StageContext};
 
 /// The settings of the terrain stage: hills of one height per column.
@@ -241,6 +241,7 @@ impl Stage for Terrain {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use hive_noise::named_seed;
     use hive_world::{BlockProperties, ChunkPos, RegistryBuilder, WorldPos};
 
     use super::*;
@@ -296,7 +297,7 @@ mod tests {
     /// The chunk computed one block at a time, with no shortcut.
     fn block_by_block(def: TerrainDef, at: ChunkPos) -> ChunkBlocks {
         let terrain = Terrain::new(def);
-        let noise = terrain.noise(crate::seed::stage_seed(SEED, "hive:terrain"));
+        let noise = terrain.noise(named_seed(SEED, "hive:terrain"));
         let mut out = ChunkBlocks::new();
         for (local, _) in ChunkBlocks::new().blocks() {
             let block: WorldPos = at.block(local);
@@ -774,7 +775,7 @@ mod tests {
         }
         // A copy, so the lock is free for the run below.
         let seen = seeds.lock().unwrap().clone();
-        assert_eq!(seen, [crate::seed::stage_seed(SEED, "hive:terrain"); 3]);
+        assert_eq!(seen, [named_seed(SEED, "hive:terrain"); 3]);
 
         // Above the ground the terrain leaves what an earlier stage wrote.
         let stages: Vec<Box<dyn Stage>> = vec![Box::new(Marker(marker)), terrain()];

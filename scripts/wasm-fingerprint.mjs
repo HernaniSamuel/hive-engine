@@ -1,5 +1,6 @@
 // The gate `worldgen-wasm` (ADR 0019): loads the WebAssembly build of
-// `crates/hive-worldgen/examples/wasm_fingerprint.rs` and compares the hash of
+// `crates/hive-worldgen/examples/wasm_fingerprint.rs`, or that of
+// `crates/hive-noise/examples/noise_fingerprint.rs`, and compares the hash of
 // every case with the committed one, in V8, the engine of Chrome.
 //
 // Usage: node scripts/wasm-fingerprint.mjs <path of the .wasm>
@@ -30,7 +31,7 @@ for (let i = 0; i < count; i += 1) {
   if (found !== expected) {
     wrong += 1;
     // Cases are numbered from 0 in the order of `CASES`, in
-    // `crates/hive-worldgen/tests/fingerprint/mod.rs`.
+    // `tests/fingerprint/mod.rs` of the module's crate.
     console.error(`error: case ${i}: ${found} in WebAssembly, committed ${expected}`);
   }
 }
