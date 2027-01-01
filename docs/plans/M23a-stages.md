@@ -253,7 +253,7 @@ Dependencies: none external. `hive-worldgen` and `sandbox-game` gain `hive-noise
     says so. ARCHITECTURE.md also names the new crate under "Where to start reading".
 
 ## 2. refactor(worldgen): let stages ask for the ground
-- Status: todo
+- Status: done
 - Changes: `land.rs`, `stage.rs`, `generator.rs`, `biomes.rs`, `trees.rs`, `columns.rs`;
   `Land::Empty`; callers in `hive`; ARCHITECTURE.md. The commit body has the `load` benchmarks
   before and after.
@@ -262,6 +262,40 @@ Dependencies: none external. `hive-worldgen` and `sandbox-game` gain `hive-noise
   at the world's edge; a far column asked for is not kept; `Land::Empty` is air, has no ground and
   round-trips; stages before and after the trees see what they should; an error stops the chunk and
   names the stage.
+- Decisions:
+  - `land.rs` holds `Survey`: the hills or the biomes' field, and the kept columns. The generator and
+    the stage that lays the land share one. `Ground` moved there. The noise of the hills is a type
+    `Hills` in `terrain.rs`, built once: the stage built it again for each chunk column.
+  - The trees ask `StageContext::chunk_ground`, the same call a game has, so there is one door. They
+    use three things a game does not get: `height` and `lowest` of a `ChunkGround`, which skip what
+    they do not need in the loop over blocks, and `Bounds`, given when the stage is built.
+  - A `ChunkGround` that is not kept works out a block column when asked and remembers it, as the
+    trees did, since they read few of the 1024 and most columns around a chunk are not kept yet. It
+    remembers in `Cell`s, so it is not `Sync`; each job has its own.
+  - `Bounds::sea_level` is there because `Ground::water` is `None` over the bed of a sea whose water is
+    air, where no tree grows today. By `water` alone such a world would have got trees, which no
+    committed hash covers; a new test does.
+  - `trees.rs` still names the type `Biomes`, in the signature of `Trees::new`, and uses only
+    `Biomes::index_of`, which was its own function, and the number of biomes.
+  - `ground` in the chunk's own column works the whole column out and keeps it, also in a chunk of sky.
+    `ground` of a far one works out that block column alone. `Generator::ground` gives the same and
+    still neither reads nor fills what is kept, since the map asks it for thousands.
+  - `chunk_ground` outside the world is `None` here too, since its blocks would pass an `i64`. Every
+    `i64` is a block column of the world, so `ground` has no such case. `ChunkGround::at` panics on a
+    local position of 32 or more, which would read another column.
+  - `StageError` has public `stage` and `why`, for `hive` to send it between copies of the program
+    (step 6), and `StageContext::error(why)` makes one with the stage's name. After an error `out` is
+    half a chunk, which the docs say not to use.
+  - Names are checked over the whole list, the engine's stages included. Without trees the two lists of
+    `with_game_stages` run one after the other.
+  - `Generator::with_stages` stays, as `with_game_stages` over `Land::Empty`: the tests of stages use it.
+  - `hive` cannot give a generator a stage before step 3, so its job expects no error. The record of
+    `Land::Empty` has no settings, which no other land's has; no game can ask for it before step 3.
+  - `Scripted`, a stage that runs a closure, is in `stage.rs` for the tests of three modules.
+  - The `load` benchmarks are within 3 % of `Base` (ms, medians of two runs each, alternated; `Base`,
+    step 1, step 2): hills 73.9, 74.0, 73.6; biomes 164.1, 163.5, 166.2; trees 190.5, 189.5, 192.8;
+    trees-many 332.9, 332.0, 339.4; sea-inland 214.7, 214.1, 220.7; sea-coast 193.4, 193.1, 199.1.
+    `#[inline]` on the field's functions did not change the sea's 3 %, and was left out.
 
 ## 3. feat(api): let a linked game write stages of generation
 - Status: todo

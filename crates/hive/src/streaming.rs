@@ -363,7 +363,9 @@ impl PortableJob for GenerateChunk {
 
     fn run(&self) -> ChunkBlocks {
         let mut blocks = ChunkBlocks::new();
-        self.generator.generate(self.pos, &mut blocks);
+        self.generator
+            .generate(self.pos, &mut blocks)
+            .expect("the engine's stages never fail");
         blocks
     }
 
@@ -540,6 +542,8 @@ pub(crate) fn terrain_record(def: &WorldGenDef, registry: &BlockRegistry) -> Ter
                 tree_settings(trees, registry, &mut settings);
             }
         }
+        // No settings at all, which no other land has.
+        Land::Empty => {}
     }
     TerrainRecord {
         generator: GENERATOR_VERSION,
@@ -3586,7 +3590,9 @@ mod tests {
         };
         let generated = |def: &hive_worldgen::WorldGenDef| {
             let mut blocks = ChunkBlocks::new();
-            Generator::new(def).generate(pos, &mut blocks);
+            Generator::new(def)
+                .generate(pos, &mut blocks)
+                .expect("the engine's stages never fail");
             blocks
         };
         assert!(generated(&first) != generated(&second), "the seeds differ");

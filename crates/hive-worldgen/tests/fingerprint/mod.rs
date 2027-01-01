@@ -498,7 +498,9 @@ impl Case {
     pub(crate) fn generate(&self) -> (ChunkBlocks, BlockId, BlockId) {
         let (def, pos, surface, rock) = self.request();
         let mut blocks = ChunkBlocks::new();
-        Generator::new(&def).generate(pos, &mut blocks);
+        Generator::new(&def)
+            .generate(pos, &mut blocks)
+            .expect("the engine's stages never fail");
         (blocks, surface, rock)
     }
 }

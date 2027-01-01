@@ -134,7 +134,7 @@ fn pos(x: i64, y: i64, z: i64) -> ChunkPos {
 
 fn generate(generator: &Generator, at: ChunkPos) -> ChunkBlocks {
     let mut out = ChunkBlocks::new();
-    generator.generate(at, &mut out);
+    generator.generate(at, &mut out).expect("no stage fails");
     out
 }
 
@@ -399,6 +399,7 @@ fn ground_agrees_with_the_generated_chunks() {
                 .filter(|high| ground.height as f64 >= f64::from(high.from))
                 .map_or(biome.land.surface, |high| high.surface);
             assert_eq!(top, (ground.height, surface), "{world_x} {world_z}");
+            assert_eq!(ground.surface, surface);
         }
     }
     assert!(found.len() > 1, "{found:?}");

@@ -430,7 +430,7 @@ fn bench_generate(c: &mut Criterion) {
         let pos = ChunkPos::new(0, y, 0).unwrap();
         // A chunk that stopped being what its name says would time the
         // wrong path.
-        generator.generate(pos, &mut blocks);
+        generator.generate(pos, &mut blocks).unwrap();
         let air = blocks
             .blocks()
             .filter(|&(_, id)| id == BlockId::AIR)
@@ -447,7 +447,9 @@ fn bench_generate(c: &mut Criterion) {
                 if forget {
                     generator.forget_columns();
                 }
-                generator.generate(black_box(pos), black_box(&mut blocks));
+                generator
+                    .generate(black_box(pos), black_box(&mut blocks))
+                    .unwrap();
             });
         });
     }
@@ -485,7 +487,7 @@ fn bench_load(c: &mut Criterion) {
             b.iter(|| {
                 let generator = Generator::new(black_box(&def));
                 for &pos in &positions {
-                    generator.generate(pos, black_box(&mut blocks));
+                    generator.generate(pos, black_box(&mut blocks)).unwrap();
                 }
             });
         });

@@ -33,7 +33,7 @@ A crate is created by the milestone that first needs it, not before.
 | 0 Foundation | `hive-noise` | noise and seeds that give the same bits everywhere; a library for games | skeleton |
 | 1 Data | `hive-world` | coordinates, block registry, chunk storage, change tracking | skeleton |
 | 1 Data | `hive-assets` | decoding textures, their mip levels and texture arrays, and sounds; block models later | skeleton |
-| 2 Systems | `hive-worldgen` | terrain, biomes and their sea, structures | skeleton |
+| 2 Systems | `hive-worldgen` | terrain, biomes and their sea, structures: the ordered stages that make a chunk, which ask for the land's ground through one door (ADR 0055) | skeleton |
 | 2 Systems | `hive-mesh` | chunk → GPU-ready geometry | optimized |
 | 2 Systems | `hive-lighting` | CPU light propagation (block light, skylight) | planned (phase 3) |
 | 2 Systems | `hive-physics` | AABB collision, voxel raycast | skeleton |
@@ -319,7 +319,8 @@ Each file opens with `//!` docs: read those first, then its code.
 | background work and web workers | `crates/hive-jobs/src/pool.rs`, `group.rs`, `web.rs` |
 | metrics and settings | `crates/hive-diagnostics/src/metrics.rs`, `settings.rs` |
 | meshers and their shared tests | `crates/hive-mesh/src/lib.rs`, `crates/hive-mesh/tests/meshers.rs` |
-| terrain, biomes, sea, trees | `crates/hive-worldgen/src/generator.rs`, `terrain.rs`, `biomes.rs`, `sea.rs`, `trees.rs` |
+| stages of generation and the ground they ask for | `crates/hive-worldgen/src/generator.rs`, `stage.rs`, `land.rs` |
+| terrain, biomes, sea, trees | `crates/hive-worldgen/src/terrain.rs`, `biomes.rs`, `sea.rs`, `trees.rs` |
 | noise and seeds, which games may use | `crates/hive-noise/src/noise.rs`, `seed.rs` |
 | rays and boxes | `crates/hive-physics/src/raycast.rs`, `boxes.rs` |
 | the renderer and its passes | `crates/hive-render/src/renderer.rs`, `frame.rs`, `mesh.rs`, `cube.rs`, `sky.rs` |

@@ -79,6 +79,12 @@ impl Column {
         self.beaches[usize::from(z)] >> x & 1 == 1
     }
 
+    /// The height, biome and beach at local `(x, z)`, both below 32, as
+    /// [`new`](Self::new) was given them.
+    pub(crate) fn spot(&self, x: u8, z: u8) -> (i32, u8, bool) {
+        (self.height(x, z), self.biome(x, z), self.beach(x, z))
+    }
+
     /// Every column's biome.
     pub(crate) fn biomes(&self) -> &[u8] {
         &self.biomes
@@ -236,6 +242,8 @@ mod tests {
                 assert_eq!(column.height(x, z), -50 + i32::from(x) + 100 * i32::from(z));
                 assert_eq!(column.biome(x, z), x ^ z);
                 assert_eq!(column.beach(x, z), (x + z) % 3 == 0);
+                let spot = (column.height(x, z), column.biome(x, z), column.beach(x, z));
+                assert_eq!(column.spot(x, z), spot);
             }
         }
         assert_eq!((column.low(), column.high()), (-50, -50 + 31 + 3100));
