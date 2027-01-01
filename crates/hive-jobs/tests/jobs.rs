@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hive_jobs::{JobGroup, Jobs, PortableJob};
+use hive_jobs::{JobGroup, Jobs, PortableJob, Shared, shared};
 
 /// Far longer than any step of these tests: reaching it means a hang.
 const HANG: Duration = Duration::from_mins(1);
@@ -388,4 +388,61 @@ fn a_panic_of_a_portable_job_or_of_its_finish_reaches_whoever_takes_the_result()
         );
         assert_eq!(group.in_flight(), 0);
     }
+}
+
+#[test]
+fn jobs_read_shared_bytes_by_their_number() {
+    fn shareable<T: Clone + Send + Sync>() {}
+    shareable::<Shared>();
+    for jobs in pools() {
+        let bytes = jobs.share([1, 2, 3]);
+        let others = jobs.share([1, 2, 3]);
+        assert_ne!(bytes.number(), others.number(), "the same bytes, twice");
+        let empty = jobs.share([]);
+        let mut group = jobs.group();
+        for (shared_bytes, expected) in [(&bytes, 6), (&others, 6), (&empty, 0)] {
+            let number = shared_bytes.number();
+            group.submit(move || {
+                let bytes = shared(number).expect("they are kept");
+                bytes.iter().map(|&byte| usize::from(byte)).sum()
+            });
+            assert_eq!(group.wait_next().map(|done| done.value), Some(expected));
+        }
+    }
+}
+
+#[test]
+fn shared_bytes_end_with_their_last_handle() {
+    let jobs = Jobs::inline();
+    let first = jobs.share([1]);
+    let other = jobs.share([2]);
+    let number = first.number();
+    let clone = first.clone();
+    drop(first);
+    assert_eq!(shared(number).as_deref(), Some([1].as_slice()));
+
+    // A job that holds a clone keeps them until it has run.
+    let mut group = jobs.group();
+    group.submit(move || shared(clone.number()).map_or(0, |bytes| bytes.len()));
+    assert!(shared(number).is_some());
+    assert_eq!(group.wait_next().map(|done| done.value), Some(1));
+    assert_eq!(shared(number), None);
+
+    // Those already read stay, and the pool is not what keeps them.
+    let read = shared(other.number());
+    drop((group, jobs));
+    assert!(shared(other.number()).is_some());
+    let number = other.number();
+    drop(other);
+    assert_eq!(shared(number), None);
+    assert_eq!(read.as_deref(), Some([2].as_slice()));
+}
+
+#[test]
+fn a_script_for_the_workers_changes_nothing_on_native() {
+    let jobs = Jobs::with_worker_script("this is no JavaScript");
+    assert_eq!(jobs.threads(), Jobs::new().threads());
+    let mut group = jobs.group();
+    group.submit_portable(Double(Some(4)), |value| value);
+    assert_eq!(drain(&mut group), [8]);
 }

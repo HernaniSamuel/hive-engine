@@ -24,6 +24,11 @@
 //!   byte is made. [`Jobs::set_workers`] moves the web's work back to the
 //!   frame's thread, and [`Jobs::take_message_time`] tells what the messages
 //!   cost that thread.
+//! - [`Jobs::share`]: bytes that many jobs read, by a number, with
+//!   [`shared()`]. Each Web Worker is sent them once.
+//! - [`Jobs::with_worker_script`]: on the web, a script whose functions answer
+//!   some of the program's imports inside the workers (ADR 0056), where all
+//!   the others throw.
 //!
 //! # What it deliberately does not do
 //!
@@ -41,6 +46,9 @@
 //!   state. It should take about 1 ms at most, since the web cannot interrupt
 //!   one. It should not hold a [`Jobs`] or a [`JobGroup`]: queued on an inline
 //!   pool that nothing else holds, it would keep itself alive for ever.
+//! - Shared bytes reach a worker before the jobs submitted after them, and are
+//!   in the table of the page's program too, so a job finds them wherever it
+//!   runs, while a [`Shared`] of them lives.
 //! - Every submitted job gives its group exactly one result, a value or a
 //!   panic, while a handle to the pool lives. A panic is caught where the job
 //!   runs and resumed in [`JobGroup::try_next`] or [`JobGroup::wait_next`]; the
@@ -60,9 +68,11 @@
 mod group;
 mod pool;
 mod portable;
+mod share;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
 pub use group::{Finished, JobGroup};
 pub use pool::Jobs;
 pub use portable::PortableJob;
+pub use share::{Shared, shared};

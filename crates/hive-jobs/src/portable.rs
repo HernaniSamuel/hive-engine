@@ -7,7 +7,10 @@
 /// Submitted with [`JobGroup::submit_portable`](crate::JobGroup::submit_portable).
 /// The rules of a job hold (see the [crate docs](crate)): it is pure and short.
 /// Its code must also not call the browser (no clock, no log, no `web-sys`),
-/// which a copy of the program cannot reach.
+/// which a copy of the program cannot reach, except through the imports that
+/// [`Jobs::with_worker_script`](crate::Jobs::with_worker_script) answers. What
+/// many jobs need can be shared instead of encoded in each
+/// ([`Jobs::share`](crate::Jobs::share)).
 ///
 /// The bytes live inside one running program: they are no format, have no
 /// version and are never stored or sent elsewhere. A decoded job must give the

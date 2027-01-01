@@ -94,7 +94,9 @@ Each is defined (in code, with docs) by the milestone listed.
    Each system submits through a `JobGroup<T>` of its own. A job is pure and
    short, about 1 ms at most, with no priority and no cancelling (ADR 0020).
    One that is data, a `PortableJob`, can run in a Web Worker (ADR 0043); a
-   closure runs on the page's thread there. Workers are never required.
+   closure runs on the page's thread there. Workers are never required. Bytes
+   that many jobs read are shared once, by number (`Jobs::share`), and a script
+   may answer a few of the program's imports in the workers (ADR 0056).
 3. **Render graph** (`hive-render`, phase 3; a fixed pass list until then).
    Every visual feature is a pass that declares what it reads and writes. A
    feature can be turned off, replaced or measured on its own.
@@ -214,7 +216,8 @@ through systems. Outside them there are two exceptions: a launcher, whose
 only, the example `play_module` of `sandbox-game`.
 
 Code that a job runs in a Web Worker must not call the browser: no clock, no
-log, no `web-sys` (contract 2).
+log, no `web-sys`. Only the imports that the pool's script answers may be called
+there (contract 2).
 
 ### Determinism and names
 
@@ -324,7 +327,7 @@ Each file opens with `//!` docs: read those first, then its code.
 | To find | Start at |
 |---|---|
 | blocks, chunks, versions | `crates/hive-world/src/world.rs`, `chunk.rs`, `fill.rs` |
-| background work and web workers | `crates/hive-jobs/src/pool.rs`, `group.rs`, `web.rs` |
+| background work and web workers | `crates/hive-jobs/src/pool.rs`, `group.rs`, `share.rs`, `web.rs` |
 | metrics and settings | `crates/hive-diagnostics/src/metrics.rs`, `settings.rs` |
 | meshers and their shared tests | `crates/hive-mesh/src/lib.rs`, `crates/hive-mesh/tests/meshers.rs` |
 | stages of generation and the ground they ask for | `crates/hive-worldgen/src/generator.rs`, `stage.rs`, `land.rs` |

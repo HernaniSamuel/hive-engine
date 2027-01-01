@@ -54,6 +54,23 @@ fn a_trap_in_a_worker_ends_the_page_with_its_text() {
     }
 }
 
+/// An import that the workers' script does not answer throws, though every
+/// object of JavaScript has something of its name.
+#[test]
+fn an_import_the_script_does_not_give_ends_the_page_with_its_name() {
+    let output = node_example::run_failing(
+        &example("calls_an_import_not_given", shim()),
+        env!("CARGO_TARGET_TMPDIR").as_ref(),
+    );
+    for text in [
+        "the import given came back",
+        "a job panicked in a worker",
+        "a job called the import ./job_cases_bg.js.__wbg_toString_",
+    ] {
+        assert!(output.contains(text), "no {text:?} in:\n{output}");
+    }
+}
+
 #[test]
 fn a_panic_in_a_worker_ends_the_page_with_its_message() {
     let output = node_example::run_failing(

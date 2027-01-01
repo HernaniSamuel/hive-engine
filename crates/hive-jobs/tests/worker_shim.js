@@ -21,10 +21,12 @@ const live = new Set();
 let processors = 4;
 // "threads": workers run. "none": there is no `Worker`. "throws": making one
 // throws. "fails": one is made, and reports an error before it is ready.
-// "refuses": posting jobs throws.
+// "refuses": posting jobs throws. "refuses shares": posting shared bytes does.
+// "spoils shares": a worker is sent shared bytes that no memory holds.
 let mode = "threads";
 let made = 0;
 let messages = [];
+let shares = [];
 let answers = 0;
 
 const errorEvent = () => ({ preventDefault() {} });
@@ -81,6 +83,16 @@ class ShimWorker {
         if (message.functions) {
             messages.push([this.index, message.functions.length]);
         }
+        if (message.share !== undefined) {
+            if (mode === "refuses shares") {
+                throw new Error("no shared bytes here");
+            }
+            shares.push([this.index, message.share, message.bytes?.length ?? -1]);
+            if (mode === "spoils shares") {
+                // One more than the longest vector of a 32-bit program.
+                message = { ...message, bytes: { length: 2 ** 31 } };
+            }
+        }
         if (this.thread) {
             this.thread.postMessage(message, transfer);
         } else if (mode === "threads") {
@@ -118,6 +130,11 @@ globalThis.hiveShim = {
         messages = [];
         return taken;
     },
+    takeShares() {
+        const taken = shares;
+        shares = [];
+        return taken;
+    },
     answers() {
         const taken = answers;
         answers = 0;
@@ -127,6 +144,9 @@ globalThis.hiveShim = {
         for (const worker of [...live]) {
             worker.onerror?.(errorEvent());
         }
+    },
+    failOne(index) {
+        [...live].find((worker) => worker.index === index).onerror(errorEvent());
     },
 };
 

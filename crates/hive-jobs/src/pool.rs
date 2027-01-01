@@ -17,6 +17,7 @@ use std::time::Duration;
 use web_time::Instant;
 
 use crate::group::JobGroup;
+use crate::share::Shared;
 #[cfg(target_arch = "wasm32")]
 use crate::web::{Movable, Web};
 
@@ -68,6 +69,33 @@ impl Jobs {
     /// 4, made by the first of them. Closures run on the page's thread, as
     /// portable jobs do until a worker is ready and where none starts.
     pub fn new() -> Self {
+        Self::with_worker_script("")
+    }
+
+    /// [`Jobs::new`], whose Web Workers answer some of the program's imports
+    /// with the functions of `script` (ADR 0056). On native `script` is
+    /// nothing.
+    ///
+    /// A worker runs a copy of the program whose imports all throw, so a job
+    /// cannot reach the browser. `script` is JavaScript that runs once in each
+    /// worker, in a function of its own, before the program is there. It calls
+    /// `answerImports({ name(...) { ... } })` with functions by the name that a
+    /// `#[wasm_bindgen] extern "C"` block gives them (`js_name`, if it has
+    /// one), and the worker answers those imports with them.
+    /// `program()` gives them the copy's exports, its `memory` among them,
+    /// whose `buffer` is another object each time the memory grows. An import
+    /// may call those exports, so the program must hold no borrow they need.
+    ///
+    /// Such an import takes and returns only 32-bit integers and floats: a
+    /// worker has none of the code `wasm-bindgen` writes for other types.
+    /// Bytes are an address and a length. A `u32` arrives signed: `>>> 0` makes
+    /// it whole again. What a function throws ends the job as a panic does.
+    ///
+    /// The script is not on the page, where a portable job may run too (ADR
+    /// 0043). A job made by [`PortableJob::decode`](crate::PortableJob::decode)
+    /// runs in a worker; any other must do without these imports.
+    #[cfg_attr(not(target_arch = "wasm32"), expect(unused_variables))]
+    pub fn with_worker_script(script: &'static str) -> Self {
         let threads = if cfg!(target_arch = "wasm32") {
             0
         } else {
@@ -78,7 +106,7 @@ impl Jobs {
         let mut pool = Pool::with_threads(threads);
         #[cfg(target_arch = "wasm32")]
         {
-            pool.web = Some(Web::new());
+            pool.web = Some(Web::new(script));
         }
         Self::from_pool(pool)
     }
@@ -155,6 +183,22 @@ impl Jobs {
         }
     }
 
+    /// Shares `bytes` with the jobs of this pool, which read them with
+    /// [`shared()`](crate::shared()) by the number of the [`Shared`] this
+    /// returns: for what many jobs need, which would be dear to put in the
+    /// bytes of each. They are forgotten when its last clone is dropped.
+    ///
+    /// On the web each worker is sent them once, before any job submitted after
+    /// this call.
+    pub fn share(&self, bytes: impl Into<Arc<[u8]>>) -> Shared {
+        let shared = Shared::new(bytes.into());
+        #[cfg(target_arch = "wasm32")]
+        if let Some(web) = self.pool.web() {
+            web.share(&shared);
+        }
+        shared
+    }
+
     /// The time this thread spent receiving the workers' answers, and sending
     /// them more, since the last call. It is spent between frames, outside any
     /// timing of the caller's. Zero on native.
@@ -186,10 +230,10 @@ pub(crate) fn worker_count(processors: usize, most: usize) -> usize {
     processors.saturating_sub(SPARE_PROCESSORS).clamp(1, most)
 }
 
-/// What the handles share. The workers hold only [`Shared`], so the last handle
+/// What the handles share. The workers hold only [`Common`], so the last handle
 /// to go drops this and stops them.
 pub(crate) struct Pool {
-    shared: Arc<Shared>,
+    shared: Arc<Common>,
     workers: Mutex<Workers>,
     /// The Web Workers, of a pool made by [`Jobs::new`] on the web.
     #[cfg(target_arch = "wasm32")]
@@ -198,7 +242,7 @@ pub(crate) struct Pool {
 
 /// What the handles and the workers share.
 #[derive(Default)]
-struct Shared {
+struct Common {
     queue: Mutex<Queue>,
     /// Signalled when a job is queued and when the queue closes.
     wake: Condvar,
@@ -264,7 +308,7 @@ enum Workers {
 impl Pool {
     fn with_threads(threads: usize) -> Self {
         Self {
-            shared: Arc::new(Shared::default()),
+            shared: Arc::new(Common::default()),
             workers: Mutex::new(Workers::Unstarted(threads)),
             #[cfg(target_arch = "wasm32")]
             web: None,
@@ -406,7 +450,7 @@ fn spawn_thread(index: usize, body: Job) -> io::Result<JoinHandle<()>> {
 
 /// A worker's life: run the queued jobs, sleep while there are none, leave when
 /// the queue closes.
-fn work(shared: &Shared) {
+fn work(shared: &Common) {
     loop {
         let job = {
             let mut queue = lock(&shared.queue);

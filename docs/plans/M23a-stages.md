@@ -437,7 +437,7 @@ Dependencies: none external. `hive-worldgen` and `sandbox-game` gain `hive-noise
     errors kept) each failed at least one test.
 
 ## 5. feat(jobs): give the workers bytes and imports
-- Status: todo
+- Status: done
 - Changes: `hive-jobs` (`web.rs`, `worker.js`, `pool.rs`); the example `job_cases`; ARCHITECTURE.md,
   contract 2.
 - By hand, before the rest: a throwaway page whose worker calls one scripted import, run once in the
@@ -445,6 +445,41 @@ Dependencies: none external. `hive-worldgen` and `sandbox-game` gain `hive-noise
 - Tests, in Node: a job reads shared bytes; bytes shared before and after the workers start;
   forgotten ones are gone; a job whose worker is lost runs elsewhere with them; an import the
   script gives answers and any other still throws; natively, shared bytes and their end.
+- Decisions:
+  - By hand, first, in Brave (Chrome 159) without a window: a page with a program of `wasm-bindgen`
+    0.2.130, whose copy in a worker of a `blob:` called one scripted import. It compiled and ran a small
+    module from the copy's memory, whose own import came back into the copy, and compiled the sandbox's
+    module (897 KB) in under 1 ms; two other imports threw. After the step, every case of `job_cases` ran
+    in that browser too, over its real `Worker`.
+  - `with_worker_script` is a constructor, as `with_threads` is, and `Jobs::new` is it with no script: the
+    workers start once, so a script set later could come too late.
+  - The script is put after `worker.js` in the same `Blob`, in a function of its own, so that it is not
+    evaluated from a string, which a page's policy may forbid, and its names clash with none. It has two
+    names to use: `answerImports(functions)`, and `program()` for the copy's exports. A syntax error in it
+    stops the workers, and the jobs run on the page.
+  - The functions are in a `Map`: in a plain object an import called `toString`, as `js-sys` has, would
+    find the one every object has. The test uses that name for the import that is not given.
+  - An import's name is matched whole, `__wbg_<name>_` and 16 hexadecimal digits, as 0.2.130 writes it. The
+    name is the `js_name` if there is one.
+  - The table of shared bytes and the handle are in `share.rs`, not listed above, since native, the page and
+    the workers all use them. The table is of the program, so the page and an inline pool read from it too,
+    and `shared` gives `Option<Arc<[u8]>>`: nothing is copied, and a job may keep what it read.
+  - Numbers are `u32`, from a counter of the program: JavaScript holds them exactly, and two pools never
+    use the same one.
+  - `Shared` does not touch the pool when it drops, or jobs that hold one could not be `Send`, as the web's
+    pool has values of JavaScript. The pool has weak handles, and each time it may send jobs it first
+    compares them with what each ready worker has. So a worker forgets at the next `run_pending` or answer,
+    also when there are no jobs or the workers are off.
+  - `hive_job_share(number, len, keep)` both keeps and forgets, so that the plan's fifth export is enough.
+    Forgetting is not "no bytes": empty bytes may be shared.
+  - A worker that cannot be sent the bytes, or has no memory for them, is dropped as a lost one is. In a
+    browser it goes on getting messages until the page knows, and a job without its bytes would answer with
+    a panic, which ends the page; so it gives up its program and answers nothing. Node ends the thread
+    instead, so only the run in the browser showed this.
+  - A worker that refused a message of jobs was dropped with the older jobs it had not answered, whose
+    results then never came. `Crew::dismiss`, which every way of losing a worker now uses, puts them back;
+    a case tests it.
+  - The pool's private `Shared` is now `Common`: the plan gives the name to the public type.
 
 ## 6. feat(module): run modules inside Web Workers
 - Status: todo
