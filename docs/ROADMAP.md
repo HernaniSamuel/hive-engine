@@ -449,6 +449,17 @@ chosen:
   it costs to generate, mesh and draw caves, which today's open hills do not
   show. Probably more than one milestone. *You see:* walk through a forest with
   flowers into the mouth of a cave, and find ore in its walls
+- Biomes placed by the game's own rule: today the engine gives each place the
+  biome of the nearest climate, by temperature and humidity alone (ADR 0050). A
+  game or mod that wants another rule (by height, in rings, one rare magic biome)
+  must leave the engine's land out whole (`Land::Empty`) and loses the blending of
+  the land, the sea and the trees with it. A stage would say which biome a place
+  has, as M23b's stages say how high its ground is, and the engine goes on
+  blending, laying the land and growing the trees. Its planner settles how the
+  blend works where no climate says how near two biomes are, whether the rule may
+  read a region map (ADR 0059), and what it costs, since every column asks. If
+  this cannot be done with the land in the engine, ADR 0061 is open again. *You
+  see:* a ring of one biome around a mountain, its edges blended like the others
 - Large distances from the origin, the way out ADR 0010 names, in two parts that
   may be two milestones. Drawing relative to the camera: the CPU subtracts
   its position from each chunk's origin before the shader gets it, so that
@@ -629,6 +640,13 @@ run. It has no number, so that what already says "phase 4" stays right.
 - Conflicts: what adds up, what has one owner, and the same result every time
   when two mods change the same block, or both bring stages of generation, whose
   order must be settled
+- Changing what another mod declared: a mod gives another's biome or tree other
+  blocks, hills, climate or density, or takes it away. Today it can only add
+  biomes and trees of its own, and a name declared twice is an error (ADR 0049).
+  Its planner settles whether this is a change to a named field or a whole new
+  definition, who wins when two mods change the same one, what else may be changed
+  so (blocks, sounds), and what becomes of a world's edits, since a changed biome
+  is another terrain (ADR 0031)
 - Mods that talk to each other
 - Turning a mod on or off in an existing world, and what its blocks, state and
   settings become in the save
