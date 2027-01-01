@@ -155,6 +155,7 @@ fn a_hosted_game_starts_from_the_view_given() {
             Opening::Blast,
             Opening::Forest,
             Opening::Coast,
+            Opening::Islands,
         ] {
             let mut runner = open(world, opening, Vec::new());
             assert_views(camera_of(&runner), VIEW);
@@ -255,9 +256,9 @@ fn node_times() {
 
 /// The scene `editing`, whose edits the module makes, `sky`, whose sky the
 /// module asks for, `biomes`, whose biomes the module declares, `forest`,
-/// whose trees it declares, and `coast`, whose sea it asks for, are the same
-/// pictures both ways, but for the few pixels on
-/// the edges of faces that a camera off by the last bits of a float moves: the
+/// whose trees it declares, `coast`, whose sea it asks for, and `islands`, whose
+/// islands its own stage makes, are the same pictures both ways, but for the few
+/// pixels on the edges of faces that a camera off by the last bits of a float moves: the
 /// module's `sin` and `atan2` are not the system's. Measured on Windows: 32
 /// pixels of 921 600 of `editing`. A GPU test.
 #[test]
@@ -268,6 +269,7 @@ fn a_hosted_scene_is_the_linked_one() {
         Scene::Biomes,
         Scene::Forest,
         Scene::Coast,
+        Scene::Islands,
     ] {
         let linked = shoot(scene);
         let _turn = ONE_AT_A_TIME

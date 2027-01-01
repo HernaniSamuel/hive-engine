@@ -18,8 +18,9 @@
 //!
 //! It opens no window, reads no command line and touches no file: the launcher
 //! does, and names the save the engine keeps of this game. It uses only
-//! `hive-api` (layer 5 of `docs/ARCHITECTURE.md`, contract 6; its tests use
-//! `hive`) and has no `cfg` for the platform.
+//! `hive-api` (layer 5 of `docs/ARCHITECTURE.md`, contract 6) and the library
+//! for games `hive-noise` (ADR 0058); its tests use `hive`. It has no `cfg` for
+//! the platform.
 //!
 //! # Invariants
 //!
@@ -64,7 +65,10 @@
 //!   none at 0), `sandbox:sea` (0 to 0.95, how much of the world is sea; at 0
 //!   there is none), `sandbox:sea_level` (0 to 128), `sandbox:sea_size` (512 to
 //!   8192 blocks) and `sandbox:view_distance` shape it. The water is a solid,
-//!   opaque block: the player walks on it.
+//!   opaque block: the player walks on it. Over land and sea float islands,
+//!   which the engine knows nothing of: the game makes them, in a stage of
+//!   generation of its own (`islands.rs`, ADR 0056), as large and as many as the
+//!   slider `sandbox:islands` says (0 to 1; at 0 there is none).
 //!
 //! The engine meshes the chunks and draws the mesh of the binary greedy mesher
 //! (ADR 0039); the `chunks` group of the debug panel switches live between four
@@ -169,6 +173,7 @@ mod blasts;
 mod echo;
 mod editing;
 mod flight;
+mod islands;
 mod player;
 mod rooms;
 mod saving;
@@ -183,8 +188,8 @@ use std::f32::consts::TAU;
 use hive_api::math::{Quat, Vec2, Vec3};
 use hive_api::{
     ActionId, BlockDef, BlockId, BlockTextures, Button, Camera, Color, Fill, Frame, Game, Look,
-    Options, ParamId, PresentInput, RestoreError, Setup, SetupError, Tick, TickInput, TickRate,
-    World,
+    Options, ParamId, PresentInput, RestoreError, Setup, SetupError, Stages, Tick, TickInput,
+    TickRate, World,
 };
 
 use blasts::Blasts;
@@ -646,10 +651,13 @@ pub enum Opening {
     /// As the scene `coast`: flying a little above a beach, with the sea on
     /// one side. Only in the biomes.
     Coast,
+    /// As the scene `islands`: flying among the islands, a little below their
+    /// tops. Only in the biomes.
+    Islands,
 }
 
 impl Opening {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::View,
         Self::Window,
         Self::Editing,
@@ -660,6 +668,7 @@ impl Opening {
         Self::Sky,
         Self::Forest,
         Self::Coast,
+        Self::Islands,
     ];
 
     /// Its name in [`Options`].
@@ -675,6 +684,7 @@ impl Opening {
             Self::Sky => "sky",
             Self::Forest => "forest",
             Self::Coast => "coast",
+            Self::Islands => "islands",
         }
     }
 
@@ -743,6 +753,7 @@ pub fn create(options: &Options) -> Sandbox {
         Opening::Sky => game.watching_the_sky(),
         Opening::Forest => game.walking_in_the_forest(),
         Opening::Coast => game.over_the_coast(),
+        Opening::Islands => game.among_the_islands(),
     };
     if options.get(BLASTS_OPTION) == Some("on") {
         game.blasts = Blasts::On;
@@ -942,6 +953,12 @@ impl Sandbox {
         self.viewing_the_biomes(terrain::COAST)
     }
 
+    /// The game as the scene `islands` runs it: flying at
+    /// [`terrain::AMONG_ISLANDS`]. Without the biomes it is unchanged.
+    fn among_the_islands(self) -> Self {
+        self.viewing_the_biomes(terrain::AMONG_ISLANDS)
+    }
+
     /// The game with the camera at the view of `start`; without the biomes it
     /// is unchanged.
     fn viewing_the_biomes(mut self, start: Start) -> Self {
@@ -1108,6 +1125,13 @@ impl Game for Sandbox {
         self.editing = Some(Editing::declare(setup, blocks, materials)?);
         self.sounds = Some(Sounds::declare(setup, materials)?);
         Ok(())
+    }
+
+    fn stages(&self) -> Option<Box<dyn Stages>> {
+        match &self.scenery {
+            Scenery::Terrain(terrain) => terrain.stages(self.blocks?),
+            Scenery::Shapes { .. } | Scenery::Rooms { .. } => None,
+        }
     }
 
     fn tick(&mut self, input: &TickInput, world: &mut World) {

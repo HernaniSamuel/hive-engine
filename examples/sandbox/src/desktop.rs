@@ -192,6 +192,9 @@ enum Scene {
     /// The world of biomes from a little above a beach, the sea on one side,
     /// loaded whole, borders off.
     Coast,
+    /// The world of biomes from among its floating islands, a little below
+    /// their tops, the land under them, loaded whole, borders off.
+    Islands,
 }
 
 /// Ticks of every scene, at `SCREENSHOT_HZ`; the first one fills the chunk of
@@ -259,7 +262,7 @@ fn screenshot_dir() -> PathBuf {
 }
 
 impl Scene {
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 20] = [
         Self::Chunk,
         Self::Panel,
         Self::Wireframe,
@@ -279,6 +282,7 @@ impl Scene {
         Self::BiomeMap,
         Self::Forest,
         Self::Coast,
+        Self::Islands,
     ];
 
     /// The name on the command line and in the file name.
@@ -303,6 +307,7 @@ impl Scene {
             Self::BiomeMap => "biome-map",
             Self::Forest => "forest",
             Self::Coast => "coast",
+            Self::Islands => "islands",
         }
     }
 
@@ -331,7 +336,9 @@ impl Scene {
             | Self::Saving
             | Self::Reload => WorldKind::Shapes,
             Self::Rooms => WorldKind::Rooms,
-            Self::Biomes | Self::BiomeMap | Self::Forest | Self::Coast => WorldKind::Biomes,
+            Self::Biomes | Self::BiomeMap | Self::Forest | Self::Coast | Self::Islands => {
+                WorldKind::Biomes
+            }
         }
     }
 
@@ -345,6 +352,7 @@ impl Scene {
             Self::Sky => Opening::Sky,
             Self::Forest => Opening::Forest,
             Self::Coast => Opening::Coast,
+            Self::Islands => Opening::Islands,
             _ => Opening::View,
         };
         options(self.world(), opening)
@@ -1119,9 +1127,9 @@ pub(crate) mod tests {
     /// depends on a default: `xray` is the naive mesh with `x-ray` and the
     /// others the greedy one, `wireframe` has `on` and the rest `off`; only
     /// `terrain`, `streaming`, `mountains`, `blast` and `sky` show the terrain,
-    /// and only `biomes`, `biome-map`, `forest` and `coast` the biomes; the shapes have
-    /// borders but in `editing` and `collision`, and so does `forest`; only
-    /// `streaming` is partly loaded.
+    /// and only `biomes`, `biome-map`, `forest`, `coast` and `islands` the biomes;
+    /// the shapes have borders but in `editing` and `collision`, and so does
+    /// `forest`; only `streaming` is partly loaded.
     #[test]
     fn the_scenes_carry_their_drawing_and_wireframe() {
         use WorldKind::{Biomes, Rooms, Shapes, Terrain};
@@ -1133,7 +1141,9 @@ pub(crate) mod tests {
                 | Scene::Blast
                 | Scene::Sky => Terrain,
                 Scene::Rooms => Rooms,
-                Scene::Biomes | Scene::BiomeMap | Scene::Forest | Scene::Coast => Biomes,
+                Scene::Biomes | Scene::BiomeMap | Scene::Forest | Scene::Coast | Scene::Islands => {
+                    Biomes
+                }
                 _ => Shapes,
             };
             let (drawing, wireframe) = match scene {
@@ -1298,6 +1308,15 @@ pub(crate) mod tests {
         assert_eq!(
             Scene::Coast.options(),
             options(WorldKind::Biomes, Opening::Coast)
+        );
+    }
+
+    #[test]
+    fn the_islands_scene_is_the_biomes_scene_among_the_islands() {
+        assert_eq!(Scene::Islands.spec(), Scene::Biomes.spec());
+        assert_eq!(
+            Scene::Islands.options(),
+            options(WorldKind::Biomes, Opening::Islands)
         );
     }
 

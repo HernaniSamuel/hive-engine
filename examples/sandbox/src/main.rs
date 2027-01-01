@@ -91,9 +91,10 @@
 //! the chunks folded and that of the biomes under it. The scene `forest` is
 //! among the trees of that world, at eye height, borders on. The scene `coast`
 //! is that world from a little above a beach, the sea on one side and land on
-//! the other, borders off. Every
-//! scene leaves out the chunks outside its view, as the window does, which
-//! does not change the picture.
+//! the other, borders off. The scene `islands` is that world from a little below
+//! the tops of two of its floating islands, the land under them, borders off.
+//! Every scene leaves out the chunks outside its view, as the window does,
+//! which does not change the picture.
 //! `--screenshot` is desktop only; with `--hosted` after the scene it takes the
 //! picture of the game as a module, to `target/screenshots/<scene>-hosted.png`.
 //! It takes no other argument but `--set` and `--view`, with either of which

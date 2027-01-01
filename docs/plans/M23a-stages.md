@@ -537,10 +537,57 @@ Dependencies: none external. `hive-worldgen` and `sandbox-game` gain `hive-noise
     what a broken script does.
 
 ## 7. feat(sandbox): floating islands
-- Status: todo
+- Status: done
 - Changes: `sandbox-game` (`islands.rs`, `terrain.rs`, `lib.rs`); the launcher (the scene
   `islands`); README, CLAUDE.md (the scenes). The commit body has the desktop and web benchmarks.
 - Tests: `sandbox:islands` at 0 gives the definition of M22a, and a save of M22a has its brick in
   view there; islands are whole across the borders of chunks, block by block against a slow
   version; no island writes over land or a tree; the top follows the biome; none over the landing;
   the scene linked and hosted.
+- Decisions:
+  - The mask's wavelength is 320, not 260, chosen by pictures: at 260 an island hung right under the
+    start of the scene `biomes` and hid the beach, the desert and the pines it is there to show. At 320
+    the land that scene, `coast` and `forest` are there to show is all in view, and the nearest island
+    to the landing is some 90 blocks away. The other numbers, the stage's name and those of its noises
+    are the plan's.
+  - `terrain.rs` declares the stage, beside its slider and so in the world of biomes alone, unlike the
+    blocks, biomes and trees, which every world declares. A declared stage gives the engine the
+    module's code to hold and, on the web, to send to each worker, which the other worlds do without.
+  - The slider comes after the sea's. Like the sea's, it leaves its part out at 0, so the definition is
+    that of M22a. `Place::AfterTrees`, as the plan's defaults say.
+  - The top block goes by the biome's name, in `islands.rs`, as `trees.rs` names biomes, and a test
+    compares it with the surface each biome declares. It is not `Ground::surface`, which is a beach, snow
+    or the bed of the sea. "Snow over the tundra" is the block `frost`, the surface of that biome.
+  - What is kept of a block column is its bottom and top, as `i16`, and its top block: 6 KiB a chunk
+    column with islands, and nothing for one without. So the ground is asked for once a chunk column, and
+    only where there is an island. A `BTreeMap` finds them and a queue has their order of arrival.
+    1024 columns hold the some 900 of the largest view distance.
+  - A chunk beyond the heights an island can have, worked out from the numbers, is left before anything
+    else, and so is one of a single block that is not air.
+  - The formula is compared with one written again in the tests, with the numbers as literals, block by
+    block: over a land of narrow strips of biomes, in two orders of chunks, and in the sandbox's world.
+    The place where a mountain and its pines reach into an island, (-2752, 6688), was found by a search:
+    pines stop under the snow, at 170, and few islands hang so low.
+  - Tests of older worlds set `sandbox:islands` to 0 where they compare blocks or a definition. The test
+    of the landing reads the sea under the islands, which hang far above its line of sight. The game of
+    M21 in the tests of saves became one of M21 or M22a (`BeforeIslands`), which differ in the sea.
+  - The scene `islands` looks from y = 232 at an island of grass and one of stone, over the plains, a
+    mountain, a beach, the desert and the sea.
+  - From the review of step 1: README.md and, with the owner's word, CLAUDE.md say that
+    `worldgen-wasm` runs the noise too.
+    ARCHITECTURE.md names `islands.rs` as the model of a game's stage.
+  - Desktop (RTX 3060, 1920x1080, `sandbox:sea=0.2`), two runs each, alternated; work's 99th percentile
+    in ms, then `loaded` in s: `Base` 0.70, 0.70 and 1.18, 1.18; islands at 0: 0.70, 0.70 and 1.18, 1.19;
+    with the islands: 0.71, 0.67 and 1.19, 1.19. Within the limits. `worldgen` a frame goes from 0.021 ms
+    to 0.027, and the blocks in memory from 52 MiB to 66.
+  - Web (Brave, 4 workers), three runs each, alternated. `loaded` in s: `Base` 0.96, 0.97, 1.03; islands
+    at 0: 1.11, 1.02, 0.98; with the islands: 1.06, 0.97, 0.98. Work's 99th percentile in ms: 2.5, 2.4,
+    2.6; 2.6, 2.4, 2.6; 2.7, 2.8, 2.8. `jobs` a frame in ms: 0.0143, 0.0147, 0.0155; 0.0165, 0.0161,
+    0.0184; 0.0192, 0.0194, 0.0205.
+  - So `jobs` misses its limit: medians 0.0147, 0.0165 and 0.0194, each step beyond the spread. Three more
+    runs each say the same (0.0137, 0.0136, 0.0159; 0.0154, 0.0181, 0.0189; 0.0200, 0.0196, 0.0210). It is
+    2 and then 3 µs a frame, some 5 in all. The stages did run in the workers: with `workers=0` they take `jobs` from
+    0.254 ms to 0.362. Likely causes, not measured apart: the 935 KB of the module sent once to each
+    worker, also with the islands at 0, and the islands' own chunks to mesh (0.85 a frame against 0.75).
+    The owner accepted the miss: some 5 µs of a frame, and `workers=0` shows what the limit was for.
+  - The scenes `terrain` and `mountains` are byte for byte the files `Base` writes.

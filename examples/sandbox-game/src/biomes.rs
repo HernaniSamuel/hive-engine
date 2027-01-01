@@ -166,7 +166,7 @@ mod tests {
 
     use super::*;
     use crate::tests::camera_of;
-    use crate::{Mode, Opening, Sandbox, WorldKind, create, options, terrain};
+    use crate::{Mode, Opening, Sandbox, WorldKind, create, islands, options, terrain};
 
     /// Picks one of the game's blocks.
     type Surface = fn(Blocks) -> BlockId;
@@ -187,7 +187,12 @@ mod tests {
     /// The highest block of the column at `(x, z)` below y = 320, above the
     /// highest ground.
     fn top(r: &Runner<Sandbox>, x: i64, z: i64) -> (i64, BlockId) {
-        (0..320)
+        top_under(r, x, z, 320)
+    }
+
+    /// The highest block of the column at `(x, z)` below y = `limit`.
+    fn top_under(r: &Runner<Sandbox>, x: i64, z: i64, limit: i64) -> (i64, BlockId) {
+        (0..limit)
             .rev()
             .map(|y| (y, r.world().block(WorldPos::new(x, y, z))))
             .find(|&(_, block)| block != BlockId::AIR)
@@ -359,9 +364,10 @@ mod tests {
         // The middle of the view and 20 degrees to each side of it.
         for turn in [-20.0_f32, 0.0, 20.0] {
             let along = Quat::from_rotation_y(turn.to_radians()) * ahead;
+            // Under the islands, which hang far above the line of sight.
             let ground = |distance: i32| {
                 let at = (eyes + along * distance as f32).floor().as_i64vec3();
-                top(&r, at.x, at.z)
+                top_under(&r, at.x, at.z, islands::LOWEST)
             };
             let shore = (1..=100)
                 .find(|&distance| ground(distance).1 == blocks.water)
