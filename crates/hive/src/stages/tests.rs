@@ -2,6 +2,8 @@
 //! which thread, and what a world does with it. What a save calls them is
 //! tested in `streaming`.
 
+mod reload;
+
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -59,6 +61,12 @@ impl Code {
             world: None,
             starts: Arc::default(),
         }
+    }
+}
+
+impl From<Code> for StageCode {
+    fn from(code: Code) -> Self {
+        (Box::new(code) as Box<dyn Stages>).into()
     }
 }
 
@@ -199,7 +207,7 @@ fn world(jobs: &Jobs, stages: Vec<StageDef>, code: Code) -> WorldState {
     let (biomes, trees) = biomes();
     WorldState::new(registry(), jobs)
         .with_biomes(&biomes, &trees)
-        .with_stages(stages, Box::new(code))
+        .with_stages(stages, code.into())
 }
 
 /// Around the origin.
@@ -258,7 +266,7 @@ fn stages_run_in_their_place_and_see_what_those_before_them_wrote() {
         chunk.set(local(stage.index() as u8, 31, 0), BRICK);
     });
     let stages = ["test:a", "test:b", "test:c", "test:d"].map(declared);
-    let stages = WorldStages::new(stages.to_vec(), Box::new(code), 5);
+    let stages = WorldStages::new(stages.to_vec(), code.into(), 5);
     // Listed out of place: the order within a place is that of the list.
     let def = woods(vec![
         used(2, Place::AfterTrees, 0.0),
@@ -289,7 +297,7 @@ fn what_a_stage_wrote_before_the_trees_is_not_grown_over() {
             chunk.set(local(x, 11, z), BRICK);
         }
     });
-    let stages = WorldStages::new(vec![declared("test:roof")], Box::new(code), 5);
+    let stages = WorldStages::new(vec![declared("test:roof")], code.into(), 5);
     let row = |place| {
         let def = woods(vec![used(0, place, 0.0)]);
         let blocks = made(&terrain(&stages, &def).generator(), chunk(0, 0, 0)).expect("declared");
@@ -315,7 +323,7 @@ fn a_stage_that_touches_nothing_leaves_the_land_as_it_was() {
         let found = chunk.get(at);
         chunk.set(at, found);
     });
-    let stages = WorldStages::new(vec![declared("test:idle")], Box::new(code), 5);
+    let stages = WorldStages::new(vec![declared("test:idle")], code.into(), 5);
     let with = terrain(&stages, &woods(vec![used(0, Place::AfterTrees, 0.0)]));
     let without = terrain(&stages, &woods(Vec::new()));
     assert_ne!(with, without);
@@ -377,7 +385,7 @@ fn a_stage_is_told_the_land_the_seeds_and_its_values() {
         assert_eq!(chunk.chunk_ground(i64::MAX, 0), None);
     });
     let starts = Arc::clone(&code.starts);
-    let stages = WorldStages::new(vec![declared("test:asks")], Box::new(code), 5);
+    let stages = WorldStages::new(vec![declared("test:asks")], code.into(), 5);
     let terrain = terrain(&stages, &woods(vec![used(0, Place::AfterTrees, 2.5)]));
     let generator = terrain.generator();
     let pos = chunk(-2, 0, 3);
@@ -441,7 +449,7 @@ fn scattered() -> Code {
 fn threads_and_the_order_of_the_chunks_do_not_change_them() {
     let code = scattered();
     let starts = Arc::clone(&code.starts);
-    let stages = WorldStages::new(vec![declared("test:scattered")], Box::new(code), 5);
+    let stages = WorldStages::new(vec![declared("test:scattered")], code.into(), 5);
     let terrain = terrain(&stages, &woods(vec![used(0, Place::AfterTrees, 20.0)]));
     let chunks: Vec<ChunkPos> = (0..4 * 4 * 4)
         .map(|i| chunk(i % 4 - 2, i / 4 % 4 - 1, i / 16 - 2))
@@ -502,7 +510,7 @@ fn the_pool_s_threads_and_inline_jobs_load_the_same_world() {
 fn a_copy_is_started_for_each_terrain_and_dropped_after_its_source() {
     let code = Code::new(|_, _, _| {});
     let starts = Arc::clone(&code.starts);
-    let stages = WorldStages::new(vec![declared("test:idle")], Box::new(code), 5);
+    let stages = WorldStages::new(vec![declared("test:idle")], code.into(), 5);
     let with = |value| terrain(&stages, &empty(vec![used(0, Place::AfterTrees, value)]));
     let [a, b] = [with(1.0).generator(), with(2.0).generator()];
     let started = || {
@@ -517,15 +525,12 @@ fn a_copy_is_started_for_each_terrain_and_dropped_after_its_source() {
     // Held here, by the source and by this thread's copy, the only one.
     assert_eq!(Arc::strong_count(&starts), 3);
 
+    // What each job does first.
+    drop_unused_copies();
+    assert_eq!(Arc::strong_count(&starts), 3);
     drop((a, b, stages));
     assert_eq!(Arc::strong_count(&starts), 2);
-    let other = WorldStages::new(
-        vec![declared("test:idle")],
-        Box::new(Code::new(|_, _, _| {})),
-        5,
-    );
-    let other = terrain(&other, &empty(vec![used(0, Place::AfterTrees, 1.0)]));
-    made(&other.generator(), chunk(0, 0, 0)).expect("made");
+    drop_unused_copies();
     assert_eq!(Arc::strong_count(&starts), 1);
 }
 
@@ -537,7 +542,7 @@ fn a_copy_that_failed_is_not_used_again() {
         }
     });
     let starts = Arc::clone(&code.starts);
-    let stages = WorldStages::new(vec![declared("test:fails")], Box::new(code), 5);
+    let stages = WorldStages::new(vec![declared("test:fails")], code.into(), 5);
     let generator = terrain(&stages, &empty(vec![used(0, Place::AfterTrees, 0.0)])).generator();
     made(&generator, chunk(1, 0, 0)).expect("made");
     let error = made(&generator, chunk(0, 0, 0)).expect_err("an unknown block");

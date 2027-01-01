@@ -82,6 +82,17 @@ impl<P: Program> Runner<P> {
         Self::with_jobs(game, rate, Jobs::new())
     }
 
+    /// [`new`](Self::new) with `threads` worker threads for the background jobs,
+    /// whatever the machine has. With 0, and with any number on the web, the jobs
+    /// run when the caller says ([`run_jobs`](Self::run_jobs)).
+    ///
+    /// # Errors
+    ///
+    /// As [`new`](Self::new).
+    pub fn with_threads(game: P, rate: TickRate, threads: usize) -> Result<Self, P::StartError> {
+        Self::with_jobs(game, rate, Jobs::with_threads(threads))
+    }
+
     /// [`new`](Self::new) with the pool given, as
     /// [`Simulation::with_jobs`] takes it.
     pub(crate) fn with_jobs(game: P, rate: TickRate, jobs: Jobs) -> Result<Self, P::StartError> {
@@ -366,7 +377,9 @@ impl Runner<ModuleGame> {
     /// options, its `init` is told the names the world already has and it gets
     /// that state back. Blocks and textures keep their ids by name, a block no
     /// longer declared turns magenta, the chunks and their edits stay, and no
-    /// terrain is generated again unless the game asks for another. Parameters
+    /// terrain is generated again unless the game asks for another or this one
+    /// has stages of the game's: those the new module declares the same make it
+    /// again, but for the edited chunks (ADR 0057). Parameters
     /// keep their values by name, clamped, except one still at its default,
     /// which takes the new one. Held buttons and the sounds asked for and not
     /// taken are forgotten, the number of the tick goes on and a fault is

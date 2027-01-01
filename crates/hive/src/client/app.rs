@@ -806,7 +806,8 @@ impl<P: Program> App<P> {
         }
         let size = (self.size.width, self.size.height);
         let tick = self.runner.tick();
-        let result = run.borrow_mut().frame(now, tick, size, &self.metrics);
+        let ran = run.borrow().game_ran(self.runner.fault());
+        let result = ran.and_then(|()| run.borrow_mut().frame(now, tick, size, &self.metrics));
         match result {
             Ok(false) => true,
             Ok(true) => {

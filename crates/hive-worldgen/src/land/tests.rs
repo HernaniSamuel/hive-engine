@@ -142,24 +142,27 @@ fn grounds(generator: &Generator, [cx, cz]: [i64; 2]) -> Vec<Ground> {
 
 /// That a stage at work on the chunk column `own` is told the ground that
 /// [`Generator::ground`] gives of each chunk column of `others`, by both
-/// questions.
+/// questions, of its context and of the land it may take along.
 fn assert_told(def: &WorldGenDef, own: [i64; 2], others: &[[i64; 2]]) {
     let reference = Generator::new(def);
     for &[cx, cz] in others {
         let at = pos(own[0], 2, own[1]);
         let ((single, whole), _) = asked(def, at, move |context| {
+            let land = context.land();
             let columns = (0..32_u8).flat_map(|z| (0..32_u8).map(move |x| (x, z)));
             let single: Vec<Ground> = columns
                 .clone()
                 .map(|(x, z)| {
-                    context
-                        .ground(cx * 32 + i64::from(x), cz * 32 + i64::from(z))
-                        .expect("a land")
+                    let (x, z) = (cx * 32 + i64::from(x), cz * 32 + i64::from(z));
+                    let ground = context.ground(x, z);
+                    assert_eq!(land.ground(x, z), ground);
+                    ground.expect("a land")
                 })
                 .collect();
             let chunk = context.chunk_ground(cx, cz).expect("a land");
             // Twice, for what is worked out once to come back the same.
-            let whole = [(); 2].map(|()| {
+            let taken = land.chunk_ground(cx, cz).expect("a land");
+            let whole = [&chunk, &chunk, &taken].map(|chunk| {
                 columns
                     .clone()
                     .map(|(x, z)| chunk.at(x, z))

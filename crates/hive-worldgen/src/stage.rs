@@ -124,12 +124,51 @@ impl<'a> StageContext<'a> {
         self.land?.chunk_ground(self.position, [cx, cz])
     }
 
+    /// The land as this stage may ask about it, as a value of its own.
+    pub fn land(&self) -> LandView {
+        LandView {
+            position: self.position,
+            land: self.land.cloned(),
+        }
+    }
+
     /// The error of this stage, for the reason `why`.
     pub fn error(&self, why: impl Into<String>) -> StageError {
         StageError {
             stage: self.stage.to_owned(),
             why: why.into(),
         }
+    }
+}
+
+/// What a [`StageContext`] answers about the land, without its borrows
+/// ([`StageContext::land`]): for a stage whose code runs where no borrow
+/// reaches, as in a WebAssembly module, whose imports own what they answer with.
+#[derive(Clone)]
+pub struct LandView {
+    /// The chunk of the stage that asks.
+    position: ChunkPos,
+    land: Option<Arc<Survey>>,
+}
+
+impl fmt::Debug for LandView {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LandView")
+            .field("position", &self.position)
+            .finish_non_exhaustive()
+    }
+}
+
+impl LandView {
+    /// [`StageContext::ground`].
+    pub fn ground(&self, x: i64, z: i64) -> Option<Ground> {
+        let land = self.land.as_ref()?;
+        Some(land.ground_from(self.position, x, z))
+    }
+
+    /// [`StageContext::chunk_ground`].
+    pub fn chunk_ground(&self, cx: i64, cz: i64) -> Option<ChunkGround> {
+        self.land.as_ref()?.chunk_ground(self.position, [cx, cz])
     }
 }
 

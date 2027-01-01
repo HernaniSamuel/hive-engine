@@ -11,7 +11,7 @@ use std::time::Duration;
 use glam::Vec3;
 use hive_api::{
     BiomeDef, BlockId, BoxMove, EditError, Fill, FillError, Host, MoveStart, Moved, PlayError, Ray,
-    RayHit, Setting, SettingError, SoundPlay, StageDef, Stages, StreamArea, StreamError, TreeDef,
+    RayHit, Setting, SettingError, SoundPlay, StageDef, StreamArea, StreamError, TreeDef,
     WorldGenDef, WorldPos,
 };
 use hive_jobs::Jobs;
@@ -22,7 +22,7 @@ use hive_worldgen::{GENERATOR_VERSION, StageError};
 use crate::convert::{self, WorldBiomes};
 use crate::settings::SettingRequests;
 use crate::sound::SoundRequests;
-use crate::stages::WorldStages;
+use crate::stages::{StageCode, WorldStages};
 use crate::streaming::{ChangeLog, ChunkStatus, Slice, Streaming, TerrainInView};
 
 /// A box [`World::move_box`] moved in the latest tick, for the debug view of
@@ -102,7 +102,8 @@ impl WorldState {
     /// current one under the same ids, for a game that declares `sounds`
     /// sounds, `biomes` and `trees` (ADR 0036, 0049, 0052). Chunks, edits and
     /// the stream stay, and the next request with biomes or trees that changed
-    /// regenerates; the sounds asked for and not taken are dropped.
+    /// regenerates; the sounds asked for and not taken are dropped. The game's
+    /// stages are then to be replaced too ([`set_stages`](Self::set_stages)).
     ///
     /// # Panics
     ///
@@ -120,6 +121,16 @@ impl WorldState {
         self.sounds = SoundRequests::new(sounds);
         self.registry_number += 1;
         self.set_biomes(biomes, trees);
+    }
+
+    /// Takes the stages `declared` and their `code`, none without it, in the
+    /// place of any before. What those made is made again with the new code, if
+    /// it declares the same stages ([`Streaming::set_stages`]). After
+    /// [`reload`](Self::reload), whose registry the blocks they write are of.
+    pub(crate) fn set_stages(&mut self, declared: Vec<StageDef>, code: Option<StageCode>) {
+        let blocks = self.inner.registry().len();
+        self.stages = code.map(|code| WorldStages::new(declared, code, blocks));
+        self.streaming.set_stages(self.stages.as_ref());
     }
 
     /// Takes the biomes `declared` and the `trees`, warning of two biomes of
@@ -180,9 +191,8 @@ impl WorldState {
 
     /// The same world for a game that declared the stages `declared`, whose code
     /// is `code`; without this, none.
-    pub(crate) fn with_stages(mut self, declared: Vec<StageDef>, code: Box<dyn Stages>) -> Self {
-        let blocks = self.inner.registry().len();
-        self.stages = Some(WorldStages::new(declared, code, blocks));
+    pub(crate) fn with_stages(mut self, declared: Vec<StageDef>, code: StageCode) -> Self {
+        self.set_stages(declared, Some(code));
         self
     }
 

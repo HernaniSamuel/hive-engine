@@ -75,11 +75,13 @@
 //!   [`WorldGenDef::stages`], over the engine's land or over [`Land::Empty`], and
 //!   gives the code as a [`Stages`] by [`Game::stages`]. Each thread that makes
 //!   chunks has a copy of it, which is given one [`StageChunk`] at a time and may
-//!   ask for the [`Ground`] of any column ([`ChunkGround`] for 32×32 of them).
-//!   Every block it writes is checked. A stage that fails pauses the game, also
-//!   while a world first loads. The listed stages are part of the terrain: its
-//!   edits are its own. Only a linked game has them so far: a module that
-//!   declares one is refused ([`GameFault::Stage`]).
+//!   ask for the [`Ground`] of any column ([`ChunkGround`] for 32×32 of them):
+//!   the copy of a hosted game is another instance of its module. Every block
+//!   it writes is checked. A stage that fails pauses the game with its name
+//!   ([`GameFault::Stage`]), also while a world first loads. The listed stages
+//!   are part of the terrain: its edits are its own. After a reload that
+//!   declares them the same, the new code makes every chunk again but the edited
+//!   ones; a new version is another terrain.
 //! - **Terrain** (ADR 0025): in a tick a game asks with [`World::stream`] for
 //!   the terrain around the centre of a [`StreamArea`], described by a
 //!   [`WorldGenDef`] (a seed and a [`Land`]: the hills of a [`TerrainDef`],

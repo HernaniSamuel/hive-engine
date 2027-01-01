@@ -24,6 +24,7 @@ macro_rules! for_each_case {
             a_start_that_traps_stops_the_start
             an_import_reaches_memory_that_grew_during_the_call
             a_stack_overflow_through_an_import_is_a_trap
+            a_job_can_hold_a_module_which_lasts_as_long_as_its_clones
         }
     };
 }
@@ -107,6 +108,22 @@ pub(crate) fn start(module: &Module) -> Instance<Echo> {
         Ok(instance) => instance,
         Err(error) => panic!("the test's module starts: {error}"),
     }
+}
+
+/// Jobs hold the module whose stages they run (ADR 0056), and must be able to
+/// go to another thread.
+pub(crate) fn a_job_can_hold_a_module_which_lasts_as_long_as_its_clones() {
+    fn held(module: Module) -> impl Fn() -> Instance<Echo> + Send + Sync + 'static {
+        move || start(&module)
+    }
+    let echo = r#"(func (export "go") (param i32) (result i32) (local.get 0))"#;
+    let first = module(echo);
+    let job = held(first.clone());
+    // Others come and go meanwhile.
+    drop((first, module("")));
+    let mut instance = job();
+    drop(job);
+    assert_eq!(call(&mut instance, &[7]), Ok(vec![7]));
 }
 
 /// The error of starting a module that cannot start.

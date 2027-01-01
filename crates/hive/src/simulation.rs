@@ -16,9 +16,10 @@ pub(crate) use self::reload::Reload;
 pub use self::reload::ReloadError;
 use crate::convert;
 use crate::program::Home;
+use crate::stages::StageCode;
 use crate::{
     ActionDef, Frame, GameFault, OpenError, ParamDef, PresentInput, Program, SoundDef, SoundPlay,
-    Stages, TextureDef, Tick, TickInput, TickRate, WorldState,
+    TextureDef, Tick, TickInput, TickRate, WorldState,
 };
 
 /// A game ([`Program`]: a linked [`Game`](crate::Game) or a hosted one) after
@@ -145,7 +146,7 @@ impl<P: Program> Simulation<P> {
         game: P,
         rate: TickRate,
         declared: Declarations,
-        stages: Option<Box<dyn Stages>>,
+        stages: Option<StageCode>,
         blocks: RegistryBuilder,
         jobs: Jobs,
     ) -> Self {

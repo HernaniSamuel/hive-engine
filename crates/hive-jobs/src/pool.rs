@@ -90,7 +90,11 @@ impl Jobs {
         Self::with_threads(0)
     }
 
-    fn with_threads(threads: usize) -> Self {
+    /// A pool with `threads` worker threads, started with the first job, for a
+    /// caller that knows better than [`Jobs::new`] how many suit it, as a
+    /// benchmark does. 0 is [`Jobs::inline`], and so is any number on the web,
+    /// where no thread starts.
+    pub fn with_threads(threads: usize) -> Self {
         Self::from_pool(Pool::with_threads(threads))
     }
 

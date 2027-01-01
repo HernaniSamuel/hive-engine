@@ -135,7 +135,8 @@ Each is defined (in code, with docs) by the milestone listed.
      `StageChunk` is all it reaches: the chunk's blocks and the land's ground.
      The request lists the stages, among the engine's or over `Land::Empty`, and
      a save tells terrains apart by their names, versions and values (ADR 0057).
-     Only linked games run them so far: a module that declares one is refused.
+     A module's copies are other instances of it. After a reload, stages declared
+     the same make their terrain again, but for the edited chunks.
 
    A game runs **linked** into the program or **hosted** as a WebAssembly
    module, from the same source (ADR 0035). `World` is a thin type over the

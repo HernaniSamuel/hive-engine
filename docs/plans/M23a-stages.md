@@ -361,7 +361,7 @@ Dependencies: none external. `hive-worldgen` and `sandbox-game` gain `hive-noise
     the land, with the one of `Land::Empty` that step 2 left.
 
 ## 4. feat(hive): run the stages of hosted games
-- Status: todo
+- Status: done
 - Changes: `stages.rs`, `module_game.rs`, `program.rs`, `simulation/reload.rs`, `streaming.rs`; a
   stage in the fixture `module_fixture`; the bench `stages`, over the biomes, sea and trees of the
   sandbox's land as the `load` benchmarks have them; `client/benchmark.rs`, which fails on a fault;
@@ -384,6 +384,57 @@ Dependencies: none external. `hive-worldgen` and `sandbox-game` gain `hive-noise
   chunk's version; orders owed in the requested and in another terrain survive a reload, over the
   land of the new module, and of the old one if the version differs; no copy outlives its source by
   more than the next job of its thread.
+- Decisions:
+  - Code of a hosted game runs in a wasmtime store, whose imports are `'static`, so what answers them
+    owns what it reads. `LentChunk` (`stages.rs`) is the chunk handed to the instance and back: the
+    blocks move, none are copied. `hive-worldgen` gained `LandView`, by `StageContext::land`, the same
+    answers about the ground without the context's borrows. The plan does not list that crate.
+  - On the web `Module` is already a number into a table of the page's thread, which the plan has in
+    step 6: a source holds the module, sources are in jobs, and jobs are `Send`. An entry goes with its
+    last clone.
+  - `StageCode` is the code of a game, linked or hosted, and `CodeCopy` a thread's copy of it. A source
+    has a number from a counter of the process, by which copies and results are told apart. The bytes
+    of `hive_init` are kept by `ModuleGame::start`, only for a module that declared a stage.
+  - A new instance runs `hive_init` with the same bytes, and only whether it succeeded is looked at:
+    what it declares is known. Whatever fails as it starts is the stage's error, with its name.
+  - Which imports are answered follows from what is lent, in one `Answers`: the world during a tick, the
+    chunk during `hive_stage`. Each refuses the other's with the message it had.
+  - `WorldState::set_stages` is apart from `WorldState::reload`, which many tests call for blocks,
+    biomes and trees alone; `commit_reload` calls one after the other.
+  - Revisions count over the whole `Streaming`, not in each request, so that "the first revision since
+    the last reload" holds for a request made later. Terrains that list no stage never go over: nothing
+    of theirs changed.
+  - Values go over by name too, as the ids do: a module may declare them in another order. One generator
+    is made for each terrain, which the request and the owed chunks share, as before.
+  - A result of an older source for a chunk that is owed orders is neither stored nor shown, though it
+    could be shown until the next: a loaded chunk is owed nothing in its terrain, and the code stands
+    on that. A chunk read back from the save is taken whoever asked for it.
+  - `unmakeable` has the chunks that no code can make, until the request changes, so that the walk does
+    not ask for them for ever and `finish_loading` ends. `failed_sources` has the sources logged.
+  - `drop_unused_copies` runs first in each job that makes or decodes a chunk, not only when a stage
+    runs: the new game may have no stages. Copies are then started in the same job.
+  - The biome map forgets its generator after each run of the panel: hidden, it held the old module
+    alive. From the review: a test counts who holds the generator after a run that drew the map.
+  - `ScreenshotError::Module` is now `Fault`, "the game failed": a linked game has no module to blame.
+    `RunError::Fault` is its like for the benchmark, whose `BenchmarkRun::game_ran` is asked before each
+    frame. `client/app.rs`, not listed above, calls it. A panic of a module's tick ends the run too,
+    which before never ended. A fault after the last measured frame does not lose the report.
+  - `Jobs::with_threads` is public and `Runner::with_threads` new, for the bench to have 1 and 4 threads.
+  - The fixture's stage is in `module_fixture/ball.rs` and the land of the `load` benchmarks in
+    `module_fixture/load.rs`, a copy, since a module sees no crate of HIVE. A ball's middle keeps 40
+    blocks from the sides of its cell, so a chunk asks about one ball. The draw is SplitMix64's. The
+    options choose the version, radius and block of the ball, the view, and where it fails; the block is
+    no value of the stage, so that another one is new code under the same declaration.
+  - The bench times the first tick and the load, without the start and the end of the game, and with the
+    start of each thread's copy, which a player waits for too. Medians in ms at 1 and 4 threads: `none`
+    164.2 and 50.0; `linked` 186.5 and 55.2; `hosted` 202.7 and 62.4. `hosted` is 1.23 and 1.25 times
+    `none`, and 1.09 and 1.13 times `linked`, within the limits.
+  - What a reload does to chunks and orders is tested in `stages/tests/reload.rs` with linked closures,
+    where a test says what each code writes and when each job runs; `module_game/tests/stages.rs` has
+    the same paths through real modules, and modules in the text format for what a built one cannot do.
+    A test of random reloads, requests, edits and orders checks each view against a model. Four faults
+    put into `streaming.rs` by hand (no floor, late results taken for owed chunks, no first revision, old
+    errors kept) each failed at least one test.
 
 ## 5. feat(jobs): give the workers bytes and imports
 - Status: todo

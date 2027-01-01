@@ -15,8 +15,10 @@
 //! stopped half way.
 
 use std::cell::{RefCell, RefMut};
+use std::collections::BTreeMap;
 use std::ops::DerefMut;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use js_sys::{Function, Object, Reflect, Uint8Array, WebAssembly};
 use wasm_bindgen::closure::Closure;
@@ -31,12 +33,50 @@ type Import = Closure<dyn FnMut(u32, u32, u32, u32) -> Result<u32, JsValue>>;
 /// What is said of a call stack exhausted inside an import.
 const OVERFLOW: &str = "the call stack overflowed in an import";
 
-/// A compiled module, which any number of [`Instance`]s can run. It belongs to
-/// the thread that compiled it, as every JavaScript value does.
+/// A compiled module, which any number of [`Instance`]s can run.
+///
+/// It is a number of the table [`MODULES`], so that a job, which must be able
+/// to go to another thread, can hold one. The module itself belongs to the
+/// thread that compiled it, as every JavaScript value does, and a program has
+/// no other on the web. The last clone to go takes it out of the table.
 #[derive(Clone, Debug)]
-pub struct Module(WebAssembly::Module);
+pub struct Module(Arc<Entry>);
+
+/// What takes a module out of [`MODULES`] when it is dropped.
+#[derive(Debug)]
+struct Entry(u64);
+
+thread_local! {
+    /// The modules in use, by number, and the number of the next one.
+    static MODULES: RefCell<(BTreeMap<u64, WebAssembly::Module>, u64)> =
+        const { RefCell::new((BTreeMap::new(), 0)) };
+}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        // Fails only as the program ends, and the table with it.
+        let _ = MODULES.try_with(|modules| modules.borrow_mut().0.remove(&self.0));
+    }
+}
 
 impl Module {
+    /// Puts `module` in the table.
+    fn keep(module: WebAssembly::Module) -> Self {
+        MODULES.with_borrow_mut(|(modules, next)| {
+            let number = *next;
+            *next += 1;
+            modules.insert(number, module);
+            Self(Arc::new(Entry(number)))
+        })
+    }
+
+    /// The module itself: another handle of the same value.
+    fn compiled(&self) -> WebAssembly::Module {
+        MODULES
+            .with_borrow(|(modules, _)| modules.get(&self.0.0).cloned())
+            .expect("the program has one thread, and a module is in its table while held")
+    }
+
     /// Compiles the bytes of a module, on the calling thread. Chrome refuses
     /// one above 8 MiB there (ADR 0037).
     ///
@@ -47,7 +87,7 @@ impl Module {
     /// [`ModuleError::Invalid`] if the browser does not accept the bytes.
     pub fn compile(wasm: &[u8]) -> Result<Self, ModuleError> {
         WebAssembly::Module::new(&Uint8Array::from(wasm).into())
-            .map(Self)
+            .map(Self::keep)
             .map_err(|error| ModuleError::Invalid(message(&error)))
     }
 }
@@ -149,7 +189,8 @@ impl<I: Imports> Instance<I> {
         names: &'static [&'static str],
         imports: I,
     ) -> Result<Self, ModuleError> {
-        check_imports(module, names)?;
+        let module = module.compiled();
+        check_imports(&module, names)?;
         let state = Rc::new(RefCell::new(State {
             imports,
             memory: None,
@@ -181,7 +222,7 @@ impl<I: Imports> Instance<I> {
         }
         let namespaces = Object::new();
         Reflect::set(&namespaces, &NAMESPACE.into(), &offered).map_err(link)?;
-        let instance = WebAssembly::Instance::new(&module.0, &namespaces);
+        let instance = WebAssembly::Instance::new(&module, &namespaces);
         // A start function that called an import faulted, even if it caught
         // the exception. A borrow not given back is a stack overflow in it.
         let fault = match state.try_borrow_mut() {
@@ -317,8 +358,8 @@ impl<I: Imports> Instance<I> {
 /// Refuses a module that asks for something that is not among the functions
 /// `names` of the module `hive`, before it is instantiated: the browser's own
 /// error would not say which.
-fn check_imports(module: &Module, names: &[&str]) -> Result<(), ModuleError> {
-    for import in WebAssembly::Module::imports(&module.0).iter() {
+fn check_imports(module: &WebAssembly::Module, names: &[&str]) -> Result<(), ModuleError> {
+    for import in WebAssembly::Module::imports(module).iter() {
         let field = |key: &str| {
             Reflect::get(&import, &key.into())
                 .ok()

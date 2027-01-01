@@ -10,7 +10,7 @@ use std::time::Duration;
 use hive_api::wire::{ABI, Wire};
 use hive_api::{
     BiomeDef, BlockDef, BlockTextures, Climate, Color, Crown, CrownShape, Declarations, Growth,
-    HighGround, StageDef, TerrainDef, TextureId, TreeDef,
+    HighGround, TerrainDef, TextureId, TreeDef,
 };
 use hive_jobs::Jobs;
 
@@ -18,6 +18,7 @@ use super::*;
 use crate::{BlockId, Button, Program, Runner, Setting, Tick, WorldPos};
 
 mod reload;
+mod stages;
 
 #[path = "../../tests/support/fixture.rs"]
 mod build;
@@ -341,6 +342,8 @@ struct Text {
     tick: &'static str,
     /// The bytes at 8192, for the request of an import.
     request: Vec<u8>,
+    /// More functions.
+    more: &'static str,
 }
 
 impl Default for Text {
@@ -355,6 +358,7 @@ impl Default for Text {
             present: "(i32.const 0)",
             tick: "(i32.const 0)",
             request: Vec::new(),
+            more: "",
         }
     }
 }
@@ -377,6 +381,7 @@ impl Text {
             init,
             tick,
             present,
+            more,
             ..
         } = self;
         let len = self.declared.len();
@@ -396,7 +401,8 @@ impl Text {
                     (i32.const {len}))
                 (func (export "hive_tick") (param i32) (result i32) {tick})
                 (func (export "hive_present") (param i32) (result i32) {present})
-                (func (export "hive_save") (param i32) (result i32) (i32.const 0)))"#
+                (func (export "hive_save") (param i32) (result i32) (i32.const 0))
+                {more})"#
         );
         Module::compile(text.as_bytes()).expect("the text compiles")
     }
@@ -944,55 +950,6 @@ fn an_edit_of_the_water_survives_a_save() {
     load(&mut runner);
     assert_eq!(runner.fault(), None);
     assert_eq!(runner.world().block(water), BlockId::AIR);
-}
-
-/// Until stages run in modules (M23a, step 4).
-#[test]
-fn a_module_that_declares_a_stage_does_not_start() {
-    let stage = |name: &str| StageDef {
-        name: name.to_owned(),
-        version: 1,
-        values: Vec::new(),
-    };
-    let start = |stages| {
-        let mut declared = Vec::new();
-        let declarations = Declarations {
-            stages,
-            ..Declarations::default()
-        };
-        Ok::<_, SetupError>(declarations).encode(&mut declared);
-        let module = Text {
-            declared,
-            ..Text::default()
-        };
-        module.start().expect_err("refused")
-    };
-    let fault = start(vec![stage("test:islands")]);
-    assert!(
-        matches!(&fault, GameFault::Stage { stage, .. } if stage == "test:islands"),
-        "{fault:?}"
-    );
-    // A list a setup refuses is refused before that.
-    assert_eq!(
-        start(vec![stage("test:a"), stage("test:a")]),
-        GameFault::Setup(SetupError::DuplicateName("test:a".to_owned()))
-    );
-}
-
-#[test]
-fn a_chunk_cannot_be_reached_in_a_tick() {
-    let module = Text {
-        imports: r#"(import "hive" "stage_blocks"
-            (func $blocks (param i32 i32 i32 i32) (result i32)))"#,
-        tick: "(call $blocks (i32.const 0) (i32.const 0) (i32.const 64) (i32.const 0))",
-        ..Text::default()
-    };
-    let fault = module.tick_fault();
-    let GameFault::Module(ModuleError::Import { import, message }) = fault else {
-        panic!("an import's refusal: {fault:?}");
-    };
-    assert_eq!(import, "stage_blocks");
-    assert!(message.contains("while a stage runs"), "{message}");
 }
 
 #[test]

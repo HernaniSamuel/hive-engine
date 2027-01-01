@@ -7,18 +7,28 @@
 //! same blocks. What a save names of it is `streaming::terrain_record`'s.
 //!
 //! [`Terrain::generator`] puts a [`GameStage`] among the engine's for each
-//! listed stage. Each thread that runs one has a copy of the game's [`Stages`]
-//! of its own, in a list of the thread: the first chunk of a generator has the
-//! copy started ([`Stages::start`]), one started for another generator is
-//! started again, one whose source is gone is dropped at the thread's next
-//! stage, and one that failed is not kept. So a copy never carries over what it
-//! worked out for another terrain.
+//! listed stage. Each thread that runs one has a copy of the game's code of its
+//! own, in a list of the thread: of a linked game its [`Stages`], and of a
+//! hosted one another instance of its module. The first chunk of a generator has
+//! the copy started ([`Stages::start`]), one started for another generator is
+//! started again, one whose source is gone is dropped by the thread's next job
+//! that makes a chunk ([`drop_unused_copies`]), and one that failed is not kept.
+//! So a copy never carries over what it worked out for another terrain.
 //!
 //! A stage answers with bytes (`StageReply`), linked too: what it wrote is
-//! checked here, id by id, before a block of it is used.
+//! checked here, id by id, before a block of it is used. Whatever goes wrong in
+//! a module, as it starts or as it runs, is the error of the stage that was to
+//! make the chunk.
+//!
+//! A reload gives the world another source ([`WorldStages`]), and a terrain
+//! whose stages it declares too goes over to it ([`Terrain::moved_to`]). One
+//! whose stages it does not declare keeps the old source, the only one that has
+//! them (ADR 0057).
 
 use std::cell::RefCell;
 use std::fmt;
+use std::mem;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use hive_api::{
@@ -26,19 +36,50 @@ use hive_api::{
     StageUse, StageWorld, Stages, StreamError,
 };
 use hive_world::{BlockId, ChunkBlocks};
-use hive_worldgen::{Generator, Land, Stage, StageContext, StageError, WorldGenDef};
+use hive_worldgen::{Generator, Land, LandView, Stage, StageContext, StageError, WorldGenDef};
 
-use crate::convert;
+use crate::module_game::{HostedStages, StageInstance};
+use crate::{GameFault, convert};
 
-/// Where the code of a game's stages comes from: a value of the game linked
-/// into the program, which each thread copies.
+/// The code of a game's stages, which each thread that runs them copies.
+///
+/// Public because [`Run`](crate::program::Run) gives it, and, as that trait, in
+/// a private module.
+pub enum StageCode {
+    /// A value of the game linked into the program. Behind a mutex because a
+    /// [`Stages`] may be sent to another thread and not shared; held only while
+    /// it is copied.
+    Linked(Mutex<Box<dyn Stages>>),
+    /// The module of a hosted game.
+    Hosted(HostedStages),
+}
+
+impl fmt::Debug for StageCode {
+    // The code has nothing to show.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Linked(_) => "Linked",
+            Self::Hosted(_) => "Hosted",
+        })
+    }
+}
+
+impl From<Box<dyn Stages>> for StageCode {
+    fn from(stages: Box<dyn Stages>) -> Self {
+        Self::Linked(Mutex::new(stages))
+    }
+}
+
+/// Where the stages of a terrain come from: the code of one game, linked or
+/// hosted. A reload brings another.
 ///
 /// Everything made with it holds it: the request, the orders owed and the jobs
 /// in flight.
 pub(crate) struct StageSource {
-    /// Behind a mutex because a [`Stages`] may be sent to another thread and not
-    /// shared; held only while it is copied.
-    linked: Mutex<Box<dyn Stages>>,
+    /// Which one it is, never given twice: what a job's result says of the
+    /// source it was made with, without holding it.
+    number: u64,
+    code: StageCode,
     /// The blocks of the world's registry: an id a stage writes is below it.
     blocks: usize,
 }
@@ -47,6 +88,7 @@ impl fmt::Debug for StageSource {
     // The code has nothing to show.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StageSource")
+            .field("number", &self.number)
             .field("blocks", &self.blocks)
             .finish_non_exhaustive()
     }
@@ -54,12 +96,18 @@ impl fmt::Debug for StageSource {
 
 impl StageSource {
     /// Another copy of the code, not yet started.
-    fn copy(&self) -> Box<dyn Stages> {
-        // A panic of `copy` leaves the value as it was: it takes `&self`.
-        self.linked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .copy()
+    ///
+    /// # Errors
+    ///
+    /// Why a module did not give another instance of itself.
+    fn copy(&self) -> Result<CodeCopy, GameFault> {
+        match &self.code {
+            // A panic of `copy` leaves the value as it was: it takes `&self`.
+            StageCode::Linked(stages) => Ok(CodeCopy::Linked(
+                stages.lock().unwrap_or_else(PoisonError::into_inner).copy(),
+            )),
+            StageCode::Hosted(module) => module.instance().map(CodeCopy::Hosted),
+        }
     }
 }
 
@@ -72,16 +120,45 @@ pub(crate) struct WorldStages {
 }
 
 impl WorldStages {
-    /// The stages `declared`, whose code is `linked`, for a world whose registry
+    /// The stages `declared`, whose code is `code`, for a world whose registry
     /// has `blocks` blocks.
-    pub(crate) fn new(declared: Vec<StageDef>, linked: Box<dyn Stages>, blocks: usize) -> Self {
+    pub(crate) fn new(declared: Vec<StageDef>, code: StageCode, blocks: usize) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         Self {
             declared,
             source: Arc::new(StageSource {
-                linked: Mutex::new(linked),
+                number: NEXT.fetch_add(1, Ordering::Relaxed),
+                code,
                 blocks,
             }),
         }
+    }
+
+    /// The number of the source, as [`Terrain::source`] gives it.
+    pub(crate) fn source(&self) -> u64 {
+        self.source.number
+    }
+
+    /// The stage `old` of another source as this one declares it: under its
+    /// name, with the same version and names of values. `None` if it does not.
+    fn same(&self, old: &ListedStage) -> Option<ListedStage> {
+        let (id, declared) = (0..)
+            .zip(&self.declared)
+            .find(|(_, declared)| declared.name == old.name)?;
+        if declared.version != old.version || declared.values.len() != old.values.len() {
+            return None;
+        }
+        // By name: the order they are declared in may be another.
+        let values = declared
+            .values
+            .iter()
+            .map(|name| old.values.iter().find(|(held, _)| held == name).cloned())
+            .collect::<Option<_>>()?;
+        Some(ListedStage {
+            id: StageId::new(id),
+            values,
+            ..old.clone()
+        })
     }
 
     /// The stage `used`, by the names of its declaration; `None` if it is not
@@ -133,12 +210,7 @@ pub(crate) struct Terrain {
 
 impl PartialEq for Terrain {
     fn eq(&self, other: &Self) -> bool {
-        let same_source = match (&self.source, &other.source) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        same_source && self.world == other.world && self.stages == other.stages
+        self.source() == other.source() && self.world == other.world && self.stages == other.stages
     }
 }
 
@@ -218,6 +290,26 @@ impl Terrain {
         &self.stages
     }
 
+    /// The number of the source of its stages; `None` exactly when it has none.
+    pub(crate) fn source(&self) -> Option<u64> {
+        self.source.as_ref().map(|source| source.number)
+    }
+
+    /// This terrain with the code of `new`, which makes another of it although a
+    /// save calls both the same. `None` if `new` does not declare each of its
+    /// stages with the same version and values, or if it has no stage, and so is
+    /// of no source.
+    pub(crate) fn moved_to(&self, new: &WorldStages) -> Option<Self> {
+        self.source.as_ref()?;
+        let stages: Option<Arc<[ListedStage]>> =
+            self.stages.iter().map(|stage| new.same(stage)).collect();
+        Some(Self {
+            world: self.world.clone(),
+            stages: stages?,
+            source: Some(Arc::clone(&new.source)),
+        })
+    }
+
     /// A generator of this terrain, which must be [`clamped`](Self::clamped) if
     /// it has stages.
     pub(crate) fn generator(&self) -> Generator {
@@ -269,9 +361,8 @@ impl Terrain {
     }
 
     /// Appends the land to `out`, for another copy of the program (ADR 0043).
-    /// The stages do not go along: a linked game's are a value of this one, so
-    /// a job that runs them is never sent, and the map of the biomes, whose jobs
-    /// are, asks for the ground alone.
+    /// The stages do not go along: a job that runs them is not sent, and the map
+    /// of the biomes, whose jobs are, asks for the ground alone.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) {
         self.world.encode(out);
     }
@@ -283,13 +374,58 @@ impl Terrain {
     }
 }
 
+/// A copy of the code of a game's stages.
+enum CodeCopy {
+    Linked(Box<dyn Stages>),
+    Hosted(StageInstance),
+}
+
+impl CodeCopy {
+    /// [`Stages::start`].
+    ///
+    /// # Errors
+    ///
+    /// What the module of a hosted game failed with.
+    fn start(&mut self, world: &StageWorld) -> Result<(), GameFault> {
+        match self {
+            Self::Linked(stages) => {
+                stages.start(world);
+                Ok(())
+            }
+            Self::Hosted(instance) => instance.start(world),
+        }
+    }
+
+    /// [`Stages::run`] of `stage` on `chunk`: what it made of it, and the chunk
+    /// back.
+    ///
+    /// # Errors
+    ///
+    /// As [`start`](Self::start). The chunk is then gone.
+    fn run(
+        &mut self,
+        stage: StageId,
+        chunk: LentChunk,
+    ) -> Result<(StageReply, LentChunk), GameFault> {
+        match self {
+            Self::Linked(stages) => {
+                let mut view = StageChunk::new(&chunk, chunk.position, chunk.seed, chunk.uniform());
+                stages.run(stage, &mut view);
+                let reply = view.into_reply();
+                Ok((reply, chunk))
+            }
+            Self::Hosted(instance) => instance.run(stage, chunk),
+        }
+    }
+}
+
 /// A copy of the code of a game's stages, of one thread.
 struct ThreadCopy {
     /// Weak, so that a thread with nothing to do keeps no game's code alive.
     source: Weak<StageSource>,
     /// What it was started with. Held, so that its address is of no other.
     world: Arc<StageWorld>,
-    stages: Box<dyn Stages>,
+    code: CodeCopy,
 }
 
 thread_local! {
@@ -297,13 +433,24 @@ thread_local! {
     static COPIES: RefCell<Vec<ThreadCopy>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Drops this thread's copies of the code of games that are gone, as the module
+/// a reload replaced. Every job that makes a chunk calls it, also one that runs
+/// no stage: the game may have no more of them, and an instance of a module has
+/// some megabytes of memory.
+pub(crate) fn drop_unused_copies() {
+    COPIES.with_borrow_mut(|copies| copies.retain(|copy| copy.source.strong_count() > 0));
+}
+
 impl ThreadCopy {
     /// Takes this thread's copy of `source` out of its list, or a new one,
     /// started for `world`. Out of the list, so that one that panics, or that
     /// is not put back because it failed, is gone.
-    fn take(source: &Arc<StageSource>, world: &Arc<StageWorld>) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Why the module of a hosted game gave no copy, or why that did not start.
+    fn take(source: &Arc<StageSource>, world: &Arc<StageWorld>) -> Result<Self, GameFault> {
         let held = COPIES.with_borrow_mut(|copies| {
-            copies.retain(|copy| copy.source.strong_count() > 0);
             let of_source = |copy: &Self| std::ptr::eq(copy.source.as_ptr(), Arc::as_ptr(source));
             let index = copies.iter().position(of_source)?;
             Some(copies.swap_remove(index))
@@ -311,15 +458,18 @@ impl ThreadCopy {
         match held {
             // By address: another generator may have another land and the same
             // stages, and a copy may have kept what it asked of the first.
-            Some(copy) if Arc::ptr_eq(&copy.world, world) => copy,
+            Some(copy) if Arc::ptr_eq(&copy.world, world) => Ok(copy),
             held => {
-                let mut stages = held.map_or_else(|| source.copy(), |copy| copy.stages);
-                stages.start(world);
-                Self {
+                let mut code = match held {
+                    Some(copy) => copy.code,
+                    None => source.copy()?,
+                };
+                code.start(world)?;
+                Ok(Self {
                     source: Arc::downgrade(source),
                     world: Arc::clone(world),
-                    stages,
-                }
+                    code,
+                })
             }
         }
     }
@@ -345,18 +495,16 @@ impl Stage for GameStage {
     }
 
     fn run(&self, context: &StageContext<'_>, blocks: &mut ChunkBlocks) -> Result<(), StageError> {
-        let mut copy = ThreadCopy::take(&self.source, &self.world);
-        let reply = {
-            let host = ChunkHost { context, blocks };
-            let mut chunk = StageChunk::new(
-                &host,
-                convert::api_chunk(context.position()),
-                context.chunk_seed(),
-                blocks.uniform().map(convert::api_block),
-            );
-            copy.stages.run(self.id, &mut chunk);
-            chunk.into_reply()
+        let failed = |fault: GameFault| context.error(fault.to_string());
+        let mut copy = ThreadCopy::take(&self.source, &self.world).map_err(failed)?;
+        let chunk = LentChunk {
+            position: convert::api_chunk(context.position()),
+            seed: context.chunk_seed(),
+            blocks: mem::take(blocks),
+            land: context.land(),
         };
+        let (reply, chunk) = copy.code.run(self.id, chunk).map_err(failed)?;
+        *blocks = chunk.blocks;
         write(reply, self.source.blocks, blocks).map_err(|id| {
             let why = format!("it wrote block id {id}, which is not one the game declared");
             context.error(why)
@@ -383,24 +531,35 @@ fn write(reply: StageReply, known: usize, blocks: &mut ChunkBlocks) -> Result<()
     Ok(())
 }
 
-/// What a stage's [`StageChunk`] asks: the chunk as the stages before it left
-/// it, and the land.
-struct ChunkHost<'a> {
-    context: &'a StageContext<'a>,
-    blocks: &'a ChunkBlocks,
+/// The chunk a stage works on, as the stages before it left it, and the land:
+/// what its [`StageChunk`] asks. Lent whole, as the world is to a hosted tick
+/// (ADR 0033), since the imports of a module must own what they answer with.
+pub(crate) struct LentChunk {
+    pub(crate) position: hive_api::ChunkPos,
+    /// The stage's seed there.
+    pub(crate) seed: u64,
+    blocks: ChunkBlocks,
+    land: LandView,
 }
 
-impl StageHost for ChunkHost<'_> {
+impl LentChunk {
+    /// The one block it is made of, if it is.
+    pub(crate) fn uniform(&self) -> Option<hive_api::BlockId> {
+        self.blocks.uniform().map(convert::api_block)
+    }
+}
+
+impl StageHost for LentChunk {
     fn blocks(&self, out: &mut Vec<u8>) {
         self.blocks.write_ids(out);
     }
 
     fn ground(&self, x: i64, z: i64) -> Option<Ground> {
-        self.context.ground(x, z).map(convert::api_ground)
+        self.land.ground(x, z).map(convert::api_ground)
     }
 
     fn chunk_ground(&self, cx: i64, cz: i64) -> Option<ChunkGround> {
-        let ground = self.context.chunk_ground(cx, cz)?;
+        let ground = self.land.chunk_ground(cx, cz)?;
         Some(ChunkGround::new(|x, z| {
             convert::api_ground(ground.at(x, z))
         }))

@@ -59,3 +59,7 @@ hive-module = { path = "../hive-module", features = ["wat"] }
 [[bench]]
 name = "module"
 harness = false
+
+[[bench]]
+name = "stages"
+harness = false

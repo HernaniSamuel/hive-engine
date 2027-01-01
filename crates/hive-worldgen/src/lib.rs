@@ -37,7 +37,8 @@
 //!   land. A stage asks for it, or for a whole chunk column's
 //!   ([`ChunkGround`]), with [`StageContext::ground`] and
 //!   [`StageContext::chunk_ground`], and so do the engine's trees: the parts of
-//!   the land do not read each other's inside (ADR 0055). Outside a stage,
+//!   the land do not read each other's inside (ADR 0055). [`LandView`] asks the
+//!   same for who cannot borrow the context. Outside a stage,
 //!   [`Generator::ground`] says it without making a chunk.
 //! - It keeps the heights and biomes of the last 1024 chunk columns it worked
 //!   out (about 5 MB a generator), which the chunks stacked over one another
@@ -108,7 +109,7 @@ pub use biomes::{Biome, BiomeLayout, Biomes, HighGround};
 pub use generator::{Generator, Land, WorldGenDef};
 pub use land::{ChunkGround, Ground};
 pub use sea::Sea;
-pub use stage::{Stage, StageContext, StageError};
+pub use stage::{LandView, Stage, StageContext, StageError};
 pub use terrain::TerrainDef;
 pub use trees::{Crown, CrownShape, Tree, Trees};
 
