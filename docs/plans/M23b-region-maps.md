@@ -1,6 +1,7 @@
 # Plan: M23b Region maps by games
 
 Status: Approved
+Base: f43f668842ba53c65fab88eef98f4b33e9c387d9
 ADRs: 0059, 0060, 0061 (build on 0019, 0020, 0033, 0043, 0051, 0055 to 0058)
 Implementer model: opus
 Goal: a game writes region maps of its own, for its stages to read, and its stages may change the
@@ -213,12 +214,38 @@ decides.
 Dependencies: none.
 
 ## 1. fix(module): keep the address of a worker's instance valid
-- Status: todo
+- Status: done
 - Changes: `hive-module` (`worker.rs`, as #63 says: `Box::into_raw`, freed when a call was cut and
   in `Drop`), docs of `Imports` (an import may run another instance, never its own); closes #63.
 - Tests: in the cases all three share, an import that makes another instance, calls it and answers
   with its reply; one whose inner instance traps, after which both the outer and a new one work; an
   inner call that grows the program's memory. By hand, the same in a browser.
+- Decisions:
+  - The main risk holds: an instance runs inside an import of another on wasmtime, on the page's
+    thread and in a worker, the last two in Node and in a browser (Brave, Chromium 159, without a
+    window, on a page made for it and not kept).
+  - A type of its own, `Lent`, owns the address of `Box::into_raw` and frees it in `Drop`, and
+    `WorkerInstance` has an `Option<Lent>`: all the ways out of `WorkerInstance::new` free it
+    without code of their own, and the one `Box::from_raw` is next to its `SAFETY`.
+  - `LEFT`, where the script leaves replies and texts, is a `Cell` and no longer a `RefCell`. This is
+    not in #63; the browser found it. When the stack ends in `hive_module_leave` for an instance
+    inside, the borrow was never given back, and the instance around it, which goes on, panicked on
+    it ("RefCell already borrowed"). Without nesting nothing went on after that. Node did
+    not show it, probably because its `TextDecoder` and `TextEncoder` are JavaScript and need more
+    stack than that function, so that the stack ends in them first. So the gate does not guard it;
+    the case fails in the browser with the `RefCell` and passes with the `Cell`.
+  - A fourth case, which the plan does not name: a recursion without end through an import that runs
+    an instance. It is the one way the two things a nested call shares, the stack and the
+    `thread_local!`s, get in each other's way.
+  - The instance inside is kept between calls, out of its place while it runs, as `GameStage` is to
+    keep copies. One made at each level of that recursion filled the browser's room for memories
+    ("Cannot allocate Wasm memory for new instance").
+  - The first case nests three instances, the most the design has (a stage that asks for a shape
+    that asks for a map).
+  - The case of the memory has the inner reply as long as the whole memory of the program, so that
+    it must grow, whatever its size is; on native it only checks the bytes.
+  - The docs of `Imports` say what nesting costs in stack on native, measured with a test that was
+    not kept: wasmtime gives each instance 512 KiB of its own.
 
 ## 2. feat(worldgen): maps of regions that stages read
 - Status: todo

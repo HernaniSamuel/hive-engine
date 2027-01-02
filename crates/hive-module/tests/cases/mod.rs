@@ -36,6 +36,10 @@ macro_rules! for_each_case {
             a_start_that_traps_stops_the_start
             an_import_reaches_memory_that_grew_during_the_call
             a_stack_overflow_through_an_import_is_a_trap
+            an_import_can_run_other_instances
+            an_instance_that_traps_inside_an_import_leaves_the_others_usable
+            an_instance_inside_an_import_can_grow_the_programs_memory
+            a_stack_overflow_through_an_import_that_runs_an_instance_is_a_trap
             a_job_can_hold_a_module_which_lasts_as_long_as_its_clones
         }
     };
@@ -163,7 +167,10 @@ pub(crate) fn fault_without_a_call(body: &str) -> ModuleError {
     error
 }
 
-pub(crate) fn call(instance: &mut Instance<Echo>, request: &[u8]) -> Result<Vec<u8>, ModuleError> {
+pub(crate) fn call<I: Imports>(
+    instance: &mut Instance<I>,
+    request: &[u8],
+) -> Result<Vec<u8>, ModuleError> {
     let mut reply = vec![0xFF; 3];
     let result = instance.call("go", request, &mut reply);
     if result.is_err() {
@@ -434,13 +441,7 @@ pub(crate) fn an_import_reaches_memory_that_grew_during_the_call() {
 pub(crate) fn a_stack_overflow_through_an_import_is_a_trap() {
     // Each level calls an import, so the stack may end inside the engine's own
     // frames. Several times, since where it ends is not ours to say.
-    let endless = module(
-        r#"(func $deeper (param i32) (result i32)
-            (drop (call $double
-                (i32.const 1024) (i32.const 1) (i32.const 2048) (i32.const 16)))
-            (call $deeper (local.get 0)))
-        (func (export "go") (param i32) (result i32) (call $deeper (local.get 0)))"#,
-    );
+    let endless = module(ENDLESS);
     for _ in 0..4 {
         let mut instance = start(&endless);
         for _ in 0..2 {
@@ -450,4 +451,166 @@ pub(crate) fn a_stack_overflow_through_an_import_is_a_trap() {
         // What answers the imports is still there.
         assert!(!instance.imports().calls.is_empty());
     }
+}
+
+/// Imports that run another instance inside, as those of a stage do that asks
+/// for what another stage makes (ADR 0059): of the first module of `inside`,
+/// whose own imports run the next one. With none left, the reply is the request
+/// twice.
+struct Nested {
+    inside: Vec<Module>,
+    /// The instance inside, made at the first call and out of here while it
+    /// runs. A browser has no room for one at each level of a recursion.
+    kept: Option<Box<Instance<Nested>>>,
+    /// Why instances inside failed. The import then replies nothing.
+    failures: Vec<ModuleError>,
+}
+
+/// The most an import of [`Nested`] replies: the end of the inner reply.
+const NESTED_REPLY: usize = 8;
+
+impl Imports for Nested {
+    fn max_reply(&self, _import: usize) -> usize {
+        NESTED_REPLY
+    }
+
+    fn call(&mut self, _import: usize, request: &[u8], reply: &mut Vec<u8>) -> Result<(), String> {
+        let Some((module, inside)) = self.inside.split_first() else {
+            reply.extend_from_slice(&request.repeat(2));
+            return Ok(());
+        };
+        let mut instance = self.kept.take().unwrap_or_else(|| {
+            let made = nested(module, inside).expect("the test's module starts");
+            Box::new(made)
+        });
+        match call(&mut instance, request) {
+            Ok(inner) => {
+                reply.extend_from_slice(&inner[inner.len().saturating_sub(NESTED_REPLY)..]);
+            }
+            Err(error) => self.failures.push(error),
+        }
+        self.kept = Some(instance);
+        Ok(())
+    }
+}
+
+/// An instance of `module` whose imports run those of `inside`.
+fn nested(module: &Module, inside: &[Module]) -> Result<Instance<Nested>, ModuleError> {
+    let imports = Nested {
+        inside: inside.to_vec(),
+        kept: None,
+        failures: Vec::new(),
+    };
+    Instance::new(module, NAMES, imports)
+}
+
+/// A module that replies its request, then `mark`, then what an import answers
+/// to the request. Every one has its buffers at the same addresses, so a byte
+/// written to the memory of another would show.
+fn marking(mark: u8) -> Module {
+    module(&format!(
+        r#"(func (export "go") (param $len i32) (result i32)
+            (local $n i32)
+            (local.set $n (call $double
+                (i32.const 1024) (local.get $len) (i32.const 2048) (i32.const 16)))
+            (i32.store8 offset=1024 (local.get $len) (i32.const {mark}))
+            (memory.copy
+                (i32.add (i32.const 1025) (local.get $len)) (i32.const 2048) (local.get $n))
+            (i32.add (i32.add (local.get $len) (i32.const 1)) (local.get $n)))"#
+    ))
+}
+
+/// The body of a module that calls an import at every level of a recursion
+/// without end, on a request of one byte, and else replies with the request.
+const ENDLESS: &str = r#"(func $deeper (result i32)
+        (drop (call $double
+            (i32.const 1024) (i32.const 1) (i32.const 2048) (i32.const 16)))
+        (call $deeper))
+    (func (export "go") (param i32) (result i32)
+        (if (i32.eq (local.get 0) (i32.const 1)) (then (return (call $deeper))))
+        (local.get 0))"#;
+
+pub(crate) fn an_import_can_run_other_instances() {
+    // Three at once: a stage that asks for a shape that asks for a map.
+    let mut instance =
+        nested(&marking(1), &[marking(2), marking(3)]).expect("the test's module starts");
+    for byte in [5, 6] {
+        assert_eq!(
+            call(&mut instance, &[byte]),
+            Ok(vec![byte, 1, byte, 2, byte, 3, byte, byte])
+        );
+    }
+    assert_eq!(instance.imports().failures, []);
+}
+
+pub(crate) fn an_instance_that_traps_inside_an_import_leaves_the_others_usable() {
+    let unreachable = r#"(func (export "go") (param i32) (result i32)
+        (if (i32.eq (local.get 0) (i32.const 1)) (then unreachable))
+        (local.get 0))"#;
+    for body in [unreachable, ENDLESS] {
+        let (outer, inside) = (marking(1), [module(body)]);
+        let mut instance = nested(&outer, &inside).expect("the test's module starts");
+        for _ in 0..2 {
+            // The outer one goes on, in the same call and in the next.
+            assert_eq!(call(&mut instance, &[9]), Ok(vec![9, 1]));
+            assert_eq!(call(&mut instance, &[5, 6]), Ok(vec![5, 6, 1, 5, 6]));
+        }
+        let failures = instance.imports().failures.clone();
+        assert!(
+            matches!(failures[..], [ModuleError::Trap(_), ModuleError::Trap(_)]),
+            "{failures:?}"
+        );
+        let mut another = nested(&outer, &inside).expect("the test's module starts");
+        assert_eq!(call(&mut another, &[7, 8]), Ok(vec![7, 8, 1, 7, 8]));
+    }
+}
+
+/// The size in bytes of the memory of the program that runs the modules. On
+/// native, where nothing moves as it grows, any size.
+fn program_memory() -> usize {
+    #[cfg(target_arch = "wasm32")]
+    return core::arch::wasm32::memory_size::<0>() * 65536;
+    #[cfg(not(target_arch = "wasm32"))]
+    return 1 << 20;
+}
+
+pub(crate) fn an_instance_inside_an_import_can_grow_the_programs_memory() {
+    // A reply of as many bytes as the request says, which end in 1 to 8.
+    let long = module(
+        r#"(func (export "go") (param i32) (result i32)
+            (local $len i32)
+            (local.set $len (i32.load (i32.const 1024)))
+            (drop (memory.grow (i32.add
+                (i32.div_u (local.get $len) (i32.const 65536)) (i32.const 1))))
+            (i64.store offset=1016 (local.get $len) (i64.const 0x0807060504030201))
+            (local.get $len))"#,
+    );
+    let mut instance = nested(&marking(1), &[long]).expect("the test's module starts");
+    // As much as the whole memory, so that it has no room for it. On the web,
+    // what JavaScript saw of that memory before is then detached.
+    let before = program_memory();
+    let request = (before as u32).to_le_bytes();
+    let mut expected = request.to_vec();
+    expected.extend([1, 1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(call(&mut instance, &request), Ok(expected));
+    assert_eq!(instance.imports().failures, []);
+    if cfg!(target_arch = "wasm32") {
+        assert!(program_memory() > before, "the memory did not grow");
+    }
+}
+
+pub(crate) fn a_stack_overflow_through_an_import_that_runs_an_instance_is_a_trap() {
+    // The stack may also end inside the engine's frames of the instance inside,
+    // while the one around it goes on to its end.
+    let (outer, inside) = (module(ENDLESS), [marking(2)]);
+    for _ in 0..4 {
+        let mut instance = nested(&outer, &inside).expect("the test's module starts");
+        for _ in 0..2 {
+            let error = call(&mut instance, &[1]).expect_err("the stack ends");
+            assert!(matches!(error, ModuleError::Trap(_)), "{error}");
+        }
+    }
+    // Neither what ended there nor the instances left behind are in the way.
+    let mut another = nested(&marking(1), &inside).expect("the test's module starts");
+    assert_eq!(call(&mut another, &[5]), Ok(vec![5, 1, 5, 2, 5, 5]));
 }
