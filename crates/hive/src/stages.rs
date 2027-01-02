@@ -1,5 +1,6 @@
-//! The stages of generation a game writes (ADR 0055, 0056, 0057): what of them
-//! belongs to a terrain, and how the jobs that make chunks run them.
+//! The stages of generation a game writes (ADR 0055, 0056, 0057, 0059, 0060):
+//! what of them belongs to a terrain, and how the jobs that make chunks run
+//! them.
 //!
 //! A [`Terrain`] is everything a chunk's blocks follow from: the engine's
 //! definition of the land, the game's stages listed for it and the
@@ -7,18 +8,30 @@
 //! same blocks. What a save names of it is `streaming::terrain_record`'s.
 //!
 //! [`Terrain::generator`] puts a [`GameStage`] among the engine's for each
-//! listed stage. Each thread that runs one has a copy of the game's code of its
-//! own, in a list of the thread: of a linked game its [`Stages`], and of a
-//! hosted one another instance of its module. The first chunk of a generator has
-//! the copy started ([`Stages::start`]), one started for another generator is
-//! started again, one whose source is gone is dropped by the thread's next job
-//! that makes a chunk ([`drop_unused_copies`]), and one that failed is not kept.
-//! So a copy never carries over what it worked out for another terrain.
+//! listed stage. Each thread that runs one has copies of the game's code of its
+//! own, mostly one, in a list of the thread: of a linked game its [`Stages`],
+//! and of a hosted one another instance of its module. The first chunk of a
+//! generator has the copy started ([`Stages::start`]), one started for another
+//! generator is started again, one whose source is gone is dropped by the
+//! thread's next job that makes a chunk ([`drop_unused_copies`]), and one that
+//! failed is not kept. So a copy never carries over what it worked out for
+//! another terrain.
 //!
-//! A stage answers with bytes (`StageReply`), linked too: what it wrote is
-//! checked here, id by id, before a block of it is used. Whatever goes wrong in
-//! a module, as it starts or as it runs, is the error of the stage that was to
-//! make the chunk.
+//! A copy writes chunks, plans the regions of a stage's map and shapes the
+//! ground, and what it works on is lent to it: a [`LentChunk`], a [`LentRegion`]
+//! or a [`LentColumn`]. A question to one of them may need what a stage has not
+//! made yet, such as the ground of a far column. This thread then makes it
+//! inside the question, and since the copy that asks is out of the list, with a
+//! second copy, which stays in the list after. Writing may ask for a shape and
+//! that for a region, which asks for nothing of a stage: so there are three at
+//! most.
+//!
+//! A stage answers with plain data ([`StageReply`], [`ShapeReply`]), linked too:
+//! what it wrote is checked here, id by id, before a block of it is used.
+//! Whatever goes wrong in a module, as it starts or as it runs, is the error of
+//! the stage that was to answer. If that was inside the question of another, the
+//! one that asks is told `None`, and what was lent to it keeps the error
+//! ([`Kept`]), which is the chunk's whatever that stage then does.
 //!
 //! A reload gives the world another source ([`WorldStages`]), and a terrain
 //! whose stages it declares too goes over to it ([`Terrain::moved_to`]). One
@@ -34,7 +47,7 @@
 //! inside the worker (`hive_module`). The stages of a linked game are values of
 //! this copy, so the jobs that run them stay on the page's thread.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::fmt;
 use std::mem;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -42,13 +55,17 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use hive_api::wire::Wire;
 use hive_api::{
-    ChunkGround, Ground, Place, StageChunk, StageDef, StageHost, StageId, StageReply, StageStart,
-    StageUse, StageWorld, Stages, StreamError,
+    ChunkGround, Grid, Ground, MapHost, MapRegion, Place, ShapeColumn, ShapeHost, ShapeReply,
+    StageChunk, StageDef, StageHost, StageId, StageReply, StageStart, StageUse, StageWorld, Stages,
+    StreamError,
 };
 use hive_jobs::{Jobs, Shared, shared};
 use hive_module::WORKER_SCRIPT;
 use hive_world::{BlockId, ChunkBlocks};
-use hive_worldgen::{Generator, Land, LandView, Stage, StageContext, StageError, WorldGenDef};
+use hive_worldgen::{
+    Generator, Land, LandView, MapContext, MapLand, Shape, ShapeContext, ShapeLand, Stage,
+    StageContext, StageError, WorldGenDef,
+};
 
 use crate::module_game::{HostedStages, StageInstance};
 use crate::{GameFault, convert};
@@ -129,7 +146,10 @@ impl SharedCode {
 type SentSource = ((u64, u32), (u32, u32));
 
 /// A [`ListedStage`] in those bytes, its fields in their order.
-type SentStage = (StageId, (String, (u32, (Place, Vec<(String, f32)>))));
+type SentStage = (StageId, (String, (u32, (Place, (SentValues, SentLimits)))));
+type SentValues = Vec<(String, f32)>;
+/// The side of its map and the limit of its ground.
+type SentLimits = (Option<u16>, Option<u16>);
 
 thread_local! {
     /// The sources made from the bytes of jobs on this thread. Weak: the
@@ -227,7 +247,9 @@ impl WorldStages {
     }
 
     /// The stage `old` of another source as this one declares it: under its
-    /// name, with the same version and names of values. `None` if it does not.
+    /// name, with the same version and names of values. `None` if it does not. Its
+    /// map and its ground are those declared now, for which the version speaks
+    /// (ADRs 0059 and 0060).
     fn same(&self, old: &ListedStage) -> Option<ListedStage> {
         let (id, declared) = (0..)
             .zip(&self.declared)
@@ -243,8 +265,12 @@ impl WorldStages {
             .collect::<Option<_>>()?;
         Some(ListedStage {
             id: StageId::new(id),
+            name: declared.name.clone(),
+            version: declared.version,
+            place: old.place,
             values,
-            ..old.clone()
+            map: declared.map,
+            ground: declared.ground,
         })
     }
 
@@ -267,6 +293,8 @@ impl WorldStages {
             version: declared.version,
             place: *place,
             values: names.zip(values.iter().copied()).collect(),
+            map: declared.map,
+            ground: declared.ground,
         })
     }
 }
@@ -281,6 +309,10 @@ pub(crate) struct ListedStage {
     pub(crate) place: Place,
     /// Each after its name.
     pub(crate) values: Vec<(String, f32)>,
+    /// [`StageDef::map`], which no save holds either.
+    map: Option<u16>,
+    /// [`StageDef::ground`], as `map`.
+    ground: Option<u16>,
 }
 
 /// What the chunks of a world are made from.
@@ -412,6 +444,8 @@ impl Terrain {
                     Box::new(GameStage {
                         id: stage.id,
                         name: stage.name.clone(),
+                        map: stage.map,
+                        ground: stage.ground,
                         source: Arc::clone(source),
                         world: Arc::clone(&world),
                     }) as Box<dyn Stage>
@@ -471,8 +505,9 @@ impl Terrain {
                 .iter()
                 .cloned()
                 .map(|stage| {
-                    let of_values = (stage.version, (stage.place, stage.values));
-                    (stage.id, (stage.name, of_values))
+                    let limits = (stage.map, stage.ground);
+                    let of_place = (stage.place, (stage.values, limits));
+                    (stage.id, (stage.name, (stage.version, of_place)))
                 })
                 .collect();
             (source, stages).encode(&mut sent);
@@ -499,12 +534,17 @@ impl Terrain {
             return world.into();
         }
         let (source, stages): (SentSource, Vec<SentStage>) = Wire::decode(sent).expect(WRITTEN);
-        let listed = |(id, (name, (version, (place, values)))): SentStage| ListedStage {
-            id,
-            name,
-            version,
-            place,
-            values,
+        let listed = |(id, (name, (version, (place, (values, limits))))): SentStage| {
+            let (map, ground) = limits;
+            ListedStage {
+                id,
+                name,
+                version,
+                place,
+                values,
+                map,
+                ground,
+            }
         };
         Self {
             world,
@@ -536,28 +576,52 @@ impl CodeCopy {
         }
     }
 
-    /// [`Stages::run`] of `stage` on `chunk`: what it made of it, and the chunk
-    /// back.
-    ///
-    /// # Errors
-    ///
-    /// As [`start`](Self::start). The chunk is then gone.
+    /// [`Stages::run`] of `stage` on `chunk`: what it made of it, or what it
+    /// failed with, as [`start`](Self::start) does; and the chunk back, which
+    /// knows what failed in its questions ([`LentChunk::failed`]).
     fn run(
         &mut self,
         stage: StageId,
         chunk: LentChunk,
-    ) -> Result<(StageReply, LentChunk), GameFault> {
+    ) -> (Result<StageReply, GameFault>, LentChunk) {
         match self {
             Self::Linked(stages) => {
                 let mut view = StageChunk::new(&chunk, chunk.position, chunk.seed, chunk.uniform());
                 stages.run(stage, &mut view);
                 let reply = view.into_reply();
-                Ok((reply, chunk))
+                (Ok(reply), chunk)
             }
             Self::Hosted(instance) => instance.run(stage, chunk),
         }
     }
+
+    /// [`Stages::map`] of `stage` for `region`.
+    fn map(&mut self, stage: StageId, region: &LentRegion) -> Vec<u8> {
+        match self {
+            Self::Linked(stages) => {
+                let view = MapRegion::new(region, region.position, region.side);
+                stages.map(stage, &view)
+            }
+            Self::Hosted(_) => unreachable!("{NOT_HOSTED}"),
+        }
+    }
+
+    /// [`Stages::shape`] of `stage` on `column`.
+    fn shape(&mut self, stage: StageId, column: &LentColumn) -> ShapeReply {
+        match self {
+            Self::Linked(stages) => {
+                let mut view = ShapeColumn::new(column, column.position);
+                stages.shape(stage, &mut view);
+                view.into_reply()
+            }
+            Self::Hosted(_) => unreachable!("{NOT_HOSTED}"),
+        }
+    }
 }
+
+/// Why no module is asked for a region or a shape: one that declares a map or a
+/// ground is refused as it starts, until step 5 of the plan of M23b.
+pub(crate) const NOT_HOSTED: &str = "a game module cannot have a map or shape the ground yet";
 
 /// A copy of the code of a game's stages, of one thread.
 struct ThreadCopy {
@@ -569,7 +633,8 @@ struct ThreadCopy {
 }
 
 thread_local! {
-    /// The copies this thread made, one a source.
+    /// The copies this thread made and none of its calls has: one a source, or
+    /// more if a stage ran inside the question of another.
     static COPIES: RefCell<Vec<ThreadCopy>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -592,7 +657,9 @@ impl ThreadCopy {
     fn take(source: &Arc<StageSource>, world: &Arc<StageWorld>) -> Result<Self, GameFault> {
         let held = COPIES.with_borrow_mut(|copies| {
             let of_source = |copy: &Self| std::ptr::eq(copy.source.as_ptr(), Arc::as_ptr(source));
-            let index = copies.iter().position(of_source)?;
+            // The last one put back: of several that were in use one inside the
+            // other, the outermost, so that each goes on with what it has kept.
+            let index = copies.iter().rposition(of_source)?;
             Some(copies.swap_remove(index))
         });
         match held {
@@ -614,7 +681,7 @@ impl ThreadCopy {
         }
     }
 
-    /// Keeps the copy for the thread's next chunk.
+    /// Keeps the copy for the thread's next question.
     fn put_back(self) {
         COPIES.with_borrow_mut(|copies| copies.push(self));
     }
@@ -624,9 +691,24 @@ impl ThreadCopy {
 struct GameStage {
     id: StageId,
     name: String,
+    /// As [`ListedStage`] has them.
+    map: Option<u16>,
+    ground: Option<u16>,
     source: Arc<StageSource>,
     /// Shared by the stages of one generator, which a copy is started for once.
     world: Arc<StageWorld>,
+}
+
+impl GameStage {
+    /// This thread's copy of the code: see [`ThreadCopy::take`].
+    fn copy(&self) -> Result<ThreadCopy, GameFault> {
+        ThreadCopy::take(&self.source, &self.world)
+    }
+}
+
+/// Why the block `id`, which a stage gave, fails it.
+fn undeclared(id: usize) -> String {
+    format!("it wrote block id {id}, which is not one the game declared")
 }
 
 impl Stage for GameStage {
@@ -636,22 +718,81 @@ impl Stage for GameStage {
 
     fn run(&self, context: &StageContext<'_>, blocks: &mut ChunkBlocks) -> Result<(), StageError> {
         let failed = |fault: GameFault| context.error(fault.to_string());
-        let mut copy = ThreadCopy::take(&self.source, &self.world).map_err(failed)?;
+        let mut copy = self.copy().map_err(failed)?;
         let chunk = LentChunk {
             position: convert::api_chunk(context.position()),
             seed: context.chunk_seed(),
             blocks: mem::take(blocks),
             land: context.land(),
+            failed: Kept::default(),
         };
-        let (reply, chunk) = copy.code.run(self.id, chunk).map_err(failed)?;
+        let (reply, chunk) = copy.code.run(self.id, chunk);
+        // First, and the copy goes too: it may have kept the `None` it was told.
+        chunk.failed.check()?;
+        let reply = reply.map_err(failed)?;
         *blocks = chunk.blocks;
-        write(reply, self.source.blocks, blocks).map_err(|id| {
-            let why = format!("it wrote block id {id}, which is not one the game declared");
-            context.error(why)
-        })?;
+        write(reply, self.source.blocks, blocks).map_err(|id| context.error(undeclared(id)))?;
         copy.put_back();
         Ok(())
     }
+
+    fn map_side(&self) -> Option<u16> {
+        self.map
+    }
+
+    fn map(&self, context: &MapContext<'_>) -> Result<Vec<u8>, StageError> {
+        let failed = |fault: GameFault| context.error(fault.to_string());
+        let mut copy = self.copy().map_err(failed)?;
+        let region = LentRegion {
+            position: context.position(),
+            side: self.map.expect("asked only of a stage with a map"),
+            land: context.land(),
+        };
+        let bytes = copy.code.map(self.id, &region);
+        copy.put_back();
+        Ok(bytes)
+    }
+
+    fn shapes(&self) -> Option<u16> {
+        self.ground
+    }
+
+    fn shape(&self, context: &ShapeContext<'_>) -> Result<Option<Shape>, StageError> {
+        let failed = |fault: GameFault| context.error(fault.to_string());
+        let mut copy = self.copy().map_err(failed)?;
+        let column = LentColumn {
+            position: context.position(),
+            land: context.land(),
+            failed: Kept::default(),
+        };
+        let reply = copy.code.shape(self.id, &column);
+        // As in `run`.
+        column.failed.check()?;
+        let shape =
+            shaped(&reply, self.source.blocks).map_err(|id| context.error(undeclared(id)))?;
+        copy.put_back();
+        Ok(shape)
+    }
+}
+
+/// The engine's id of `id`, or its index back if it is not one of the `known`
+/// blocks.
+fn known_block(id: hive_api::BlockId, known: usize) -> Result<BlockId, usize> {
+    let index = id.index();
+    let bits = u16::try_from(index).ok().filter(|_| index < known);
+    bits.map(BlockId::from_bits).ok_or(index)
+}
+
+/// What a stage replied as the engine's shape, `None` if it set nothing, or the
+/// first id of it that is not one of the `known` blocks.
+fn shaped(reply: &ShapeReply, known: usize) -> Result<Option<Shape>, usize> {
+    let mut shape = None;
+    for ([x, z], height, surface) in reply.set() {
+        let surface = surface.map(|id| known_block(id, known)).transpose()?;
+        let shape = shape.get_or_insert_with(Shape::new);
+        shape.set(x, z, height.into(), surface);
+    }
+    Ok(shape)
 }
 
 /// Makes `blocks` what a stage replied, or gives the first id of it that is not
@@ -659,16 +800,33 @@ impl Stage for GameStage {
 fn write(reply: StageReply, known: usize, blocks: &mut ChunkBlocks) -> Result<(), usize> {
     match reply {
         StageReply::Untouched => {}
-        StageReply::Filled(id) => {
-            let index = id.index();
-            let bits = u16::try_from(index).ok().filter(|_| index < known);
-            blocks.fill(BlockId::from_bits(bits.ok_or(index)?));
-        }
+        StageReply::Filled(id) => blocks.fill(known_block(id, known)?),
         StageReply::Blocks(bytes) => {
             *blocks = ChunkBlocks::from_ids(&bytes, known).map_err(BlockId::index)?;
         }
     }
     Ok(())
+}
+
+/// The error of a stage that was to answer the question of another, which is told
+/// `None`: kept for the engine to report in place of whatever that one then does.
+#[derive(Default)]
+struct Kept(OnceCell<StageError>);
+
+impl Kept {
+    /// What the stage that asked is told of `answer`.
+    fn told<T>(&self, answer: Result<Option<T>, StageError>) -> Option<T> {
+        answer.unwrap_or_else(|error| {
+            // The first one stays: what came after may follow from it.
+            self.0.get_or_init(|| error);
+            None
+        })
+    }
+
+    /// The error, if a question failed.
+    fn check(&self) -> Result<(), StageError> {
+        self.0.get().cloned().map_or(Ok(()), Err)
+    }
 }
 
 /// The chunk a stage works on, as the stages before it left it, and the land:
@@ -680,6 +838,7 @@ pub(crate) struct LentChunk {
     pub(crate) seed: u64,
     blocks: ChunkBlocks,
     land: LandView,
+    failed: Kept,
 }
 
 impl LentChunk {
@@ -689,25 +848,59 @@ impl LentChunk {
     }
 }
 
-/// What the land answers with, of which only a stage that shapes the ground can
-/// make an error, and no game declares one yet (step 4 of the plan of M23b).
-const SHAPED: &str = "no stage of a game shapes the ground";
-
 impl StageHost for LentChunk {
     fn blocks(&self, out: &mut Vec<u8>) {
         self.blocks.write_ids(out);
     }
 
     fn ground(&self, x: i64, z: i64) -> Option<Ground> {
-        let ground = self.land.ground(x, z).expect(SHAPED);
+        let ground = self.failed.told(self.land.ground(x, z));
         ground.map(convert::api_ground)
     }
 
     fn chunk_ground(&self, cx: i64, cz: i64) -> Option<ChunkGround> {
-        let ground = self.land.chunk_ground(cx, cz).expect(SHAPED)?;
-        Some(ChunkGround::new(|x, z| {
-            convert::api_ground(ground.at(x, z))
-        }))
+        let ground = self.failed.told(self.land.chunk_ground(cx, cz))?;
+        Some(convert::api_chunk_ground(&ground))
+    }
+
+    fn map(&self, dx: i32, dz: i32) -> Option<Vec<u8>> {
+        let region = self.failed.told(self.land.map(dx, dz))?;
+        Some(region.to_vec())
+    }
+}
+
+/// The region of its map a stage plans, and the land: what its [`MapRegion`]
+/// asks. Nothing it asks for can fail.
+struct LentRegion {
+    position: [i64; 2],
+    /// In chunks.
+    side: u16,
+    land: MapLand,
+}
+
+impl MapHost for LentRegion {
+    fn grounds(&self, grid: &Grid) -> Option<Vec<Ground>> {
+        let ground = |[x, z]: [i64; 2]| self.land.ground(x, z).map(convert::api_ground);
+        grid.positions().map(ground).collect()
+    }
+}
+
+/// The chunk column whose ground a stage shapes, as the stages before it left
+/// it, and the stage's map: what its [`ShapeColumn`] asks.
+struct LentColumn {
+    position: [i64; 2],
+    land: ShapeLand,
+    failed: Kept,
+}
+
+impl ShapeHost for LentColumn {
+    fn given(&self) -> ChunkGround {
+        convert::api_chunk_ground(&self.land.given())
+    }
+
+    fn map(&self, dx: i32, dz: i32) -> Option<Vec<u8>> {
+        let region = self.failed.told(self.land.map(dx, dz))?;
+        Some(region.to_vec())
     }
 }
 

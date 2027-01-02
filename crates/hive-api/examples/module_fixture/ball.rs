@@ -24,12 +24,14 @@ pub(crate) fn declaration(version: u32) -> StageDef {
         name: "fixture:ball".to_owned(),
         version,
         values: vec!["radius".to_owned()],
+        ..StageDef::default()
     }
 }
 
 /// The code of the stage.
 #[derive(Clone, Debug)]
 pub(crate) struct Ball {
+    pub(crate) id: StageId,
     /// What a ball is made of, which no terrain is told apart by: another block
     /// is what new code under the same version would be.
     pub(crate) block: BlockId,
@@ -42,7 +44,7 @@ pub(crate) struct Ball {
 }
 
 /// The constants of `SplitMix64` (Steele, Lea and Flood, 2014).
-fn mix(seed: u64) -> u64 {
+pub(crate) fn mix(seed: u64) -> u64 {
     let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -76,10 +78,12 @@ impl Stages for Ball {
 
     fn start(&mut self, world: &StageWorld) {
         assert!(!self.fails_to_start, "the fixture panics in stages");
-        let stage = world.stages.first().expect("the world lists the stage");
-        let radius = stage.values.first().copied().unwrap_or(0.0);
-        // A float converts to the nearest integer there is.
-        self.world = Some((stage.seed, (radius as i64).clamp(0, RADIUS)));
+        let stage = world.stages.iter().find(|stage| stage.stage == self.id);
+        self.world = stage.map(|stage| {
+            let radius = stage.values.first().copied().unwrap_or(0.0);
+            // A float converts to the nearest integer there is.
+            (stage.seed, (radius as i64).clamp(0, RADIUS))
+        });
     }
 
     fn run(&mut self, _: StageId, chunk: &mut StageChunk<'_>) {

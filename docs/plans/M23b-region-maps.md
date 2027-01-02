@@ -372,7 +372,7 @@ Dependencies: none.
   - ARCHITECTURE.md changes in the one line that says where the ground and the maps are.
 
 ## 4. feat(api): let a linked game make maps and shape the ground
-- Status: todo
+- Status: done
 - Changes: `hive-api` (`stage.rs`, `setup.rs`, the wire of `StageDef`, ABI 6), `hive` (`stages.rs`,
   `convert.rs`); the fixture's stage `fixture:trench`: a map of 16 chunks over a grid of 64×64, and
   a trench 8 blocks wide and 6 deep across each region where the map says; ARCHITECTURE.md, contract
@@ -382,6 +382,54 @@ Dependencies: none.
   a stage that asks for a far column and a far region, which others shape; one that fails inside
   another's question pauses the game with its own name; a reload-free change of a value makes new
   maps; the record of a stage with a map is that of one without.
+- Decisions:
+  - What a stage is handed is a thin type over a trait, as `StageChunk` is over `StageHost`:
+    `MapRegion` over `MapHost` (`grounds`) and `ShapeColumn` over `ShapeHost` (`given`, `map`);
+    `StageHost` gains `map`. Three traits and not one, so that what an export may ask for is in the
+    types. `MapHost` has no question for one column: `MapRegion::ground` is a grid of one.
+  - `ShapeHost::given` gives the whole chunk column, asked for at the first `given` and kept. So a
+    linked stage that looks at one block column has 1024 worked out, as a hosted one will; one that
+    looks at none has none.
+  - `ShapeReply` is what a stage made of a column, `StageReply`'s counterpart: an iterator over the
+    columns set. Its bytes are step 5's, as all the wire but that of `StageDef` is.
+  - `Grid::positions` is public: the engine answers by it, and a game can pair it with the answer.
+    Parts of a large grid are as many whole rows as fit in 4096 columns, or pieces of a row that
+    does not. A grid of no column asks the engine nothing, and so is empty over `Land::Empty` too.
+  - `Setup::stage` looks at the map before the ground, after all it looked at before. A limit of 0 is
+    taken, as in step 3.
+  - `StageDef` is `Default` as the plan has it, and the declarations there were end in
+    `..StageDef::default()`.
+  - `Remote`, the module's side, answers `map` with `None`, which is right for a stage without one:
+    no module has one before step 5.
+  - A module that declares a map or a ground is refused with `GameFault::Stage` and the stage's name,
+    in `ModuleGame::start`, which a reload goes through too. No new variant, since step 5 removes it.
+  - The side and the limit are already in the bytes of a job (`SentStage`), though step 5 names their
+    test: `ListedStage` has the fields now, and a decoded one without them would be wrong without a
+    sign. Tested with a hosted source whose declarations the test changes.
+  - `CodeCopy::run` gives the chunk back also after a fault, and no longer inside the `Result`, since
+    the error kept in it wins over a module's fault too.
+  - The kept error is a type of its own, `Kept`, in `LentChunk` and `LentColumn`; the first one
+    stays. `LentRegion` has none: nothing a map asks for can fail. A copy that was told `None` is
+    not put back, as one that failed is not: it may have kept what it was told.
+  - `ThreadCopy::take` takes the last copy put back, not the first. Of nested ones that is the
+    outermost, so the copy that runs the chunks stays the same and finds what it kept.
+  - The trench goes along x, in the row of the grid where the land is lowest; on flat land the
+    stage's seed draws it. So the map needs the whole region. Its two bytes are the row and the
+    depth, which is the stage's value: a changed value is seen only through a new map.
+  - The fixture's options are `trench`, `trench_depth` and `trench_block`, like those of the ball.
+    Its code of two stages is `Declared`, which goes by `StageId`; the ball now finds its own entry
+    by it, and not the first.
+  - The engine's tests are in `stages/tests/maps.rs`, apart from those of the blocks; the closure
+    stages of `stages/tests.rs` gained two closures. Two tests the plan does not name: new code under
+    the same version takes the side and the limit declared now, and the largest side and limit that
+    `Setup` takes make a generator, which holds the limits of the two crates together.
+  - ARCHITECTURE.md has 3294 words. What contract 6 lost (the copies each thread has,
+    a module's copies, what a reload does) is in the docs of `hive` and of `stages.rs`.
+  - The docs of `Stages` say that a thread may have three copies, and that what `map` or `shape`
+    leaves in `self` may be missing in `run`: a game's author cannot see `stages.rs`, which alone
+    said so (from the review).
+  - The paragraph on stages in the docs of `hive` was wrapped again where it changed, one of the
+    small items of #64; the others stay open.
 
 ## 5. feat(module): maps and shaped ground in hosted games
 - Status: todo

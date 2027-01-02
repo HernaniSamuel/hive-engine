@@ -56,8 +56,8 @@ const POS: [&[u8]; 3] = [
 ];
 
 #[test]
-fn the_abi_is_the_fifth() {
-    assert_eq!(ABI, 5);
+fn the_abi_is_the_sixth() {
+    assert_eq!(ABI, 6);
 }
 
 #[test]
@@ -293,6 +293,8 @@ fn the_declarations() {
             name: "z:z".to_owned(),
             version: 3,
             values: vec!["v".to_owned()],
+            map: Some(16),
+            ground: None,
         }],
     };
     check(
@@ -331,6 +333,8 @@ fn the_declarations() {
             &[3, 0, 0, 0],
             &[1, 0, 0, 0, 1, 0, 0, 0],
             b"v",
+            &[1, 16, 0],
+            &[0],
         ],
     );
 }
@@ -786,6 +790,8 @@ fn the_errors() {
         (SetupError::TreeTooLarge(name()), 14),
         (SetupError::TooManyValues(name()), 16),
         (SetupError::InvalidValue(name()), 17),
+        (SetupError::InvalidMap(name()), 19),
+        (SetupError::InvalidGround(name()), 20),
     ] {
         check(&error, &[&[tag], named[0], named[1]]);
     }
@@ -867,7 +873,7 @@ fn bytes_that_are_no_value_are_refused_by_what_is_wrong() {
     assert_eq!(EditError::decode(&[2]), Err(WireError::BadTag));
     assert_eq!(StreamError::decode(&[4]), Err(WireError::BadTag));
     assert_eq!(PlayError::decode(&[2]), Err(WireError::BadTag));
-    assert_eq!(SetupError::decode(&[19]), Err(WireError::BadTag));
+    assert_eq!(SetupError::decode(&[21]), Err(WireError::BadTag));
     assert_eq!(String::decode(&[1, 0, 0, 0, 0xFF]), Err(WireError::NotUtf8));
     assert_eq!(TickRate::decode(&[0, 0, 0, 0]), Err(WireError::BadValue));
     assert_eq!(TickRate::decode(&[241, 0, 0, 0]), Err(WireError::BadValue));

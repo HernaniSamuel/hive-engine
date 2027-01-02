@@ -114,6 +114,12 @@ impl<F: FnMut(StageOp, &[u8], &mut Vec<u8>)> StageHost for Remote<F> {
     fn chunk_ground(&self, cx: i64, cz: i64) -> Option<ChunkGround> {
         self.call(StageOp::ChunkGround, |out| (cx, cz).encode(out))
     }
+
+    fn map(&self, _: i32, _: i32) -> Option<Vec<u8>> {
+        // The answer for a stage without a map, and no module has one yet: the
+        // engine refuses it as it starts (step 5 of the plan of M23b).
+        None
+    }
 }
 
 #[cfg(test)]

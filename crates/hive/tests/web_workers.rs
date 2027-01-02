@@ -45,6 +45,7 @@ fn filling(id: u16) -> Vec<u8> {
             name: "test:fill".to_owned(),
             version: 1,
             values: Vec::new(),
+            ..StageDef::default()
         })
         .expect("a new name");
     let (declared, declared_len) = escaped(&Ok::<_, SetupError>(setup.into_declarations()));

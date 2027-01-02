@@ -675,6 +675,10 @@ impl StageHost for Hill {
                 .expect("the whole chunk column is past 0")
         }))
     }
+
+    fn map(&self, _: i32, _: i32) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// What a stage that uses every operation is told, and what it makes.

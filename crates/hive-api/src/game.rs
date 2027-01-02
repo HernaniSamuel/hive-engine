@@ -46,7 +46,7 @@ pub trait Game: 'static {
     fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError>;
 
     /// The code of the stages [`init`](Self::init) declared
-    /// ([`Setup::stage`]), which the engine copies for each thread that makes
+    /// ([`Setup::stage`]), which the engine copies for the threads that make
     /// chunks (ADR 0056). Asked for once, after `init`, of a game that declared
     /// one: it may hold what `init` learned, such as block ids, and never the
     /// state of the game. By default there is none, and a game that declared a

@@ -2794,6 +2794,7 @@ mod tests {
             values: (0..16)
                 .map(|v| format!("{}{v:02}", "v".repeat(62)))
                 .collect(),
+            ..StageDef::default()
         };
         let uses = (0..32).map(|i| used(i, Place::BeforeTrees, &[1.0; 16]));
         ((0..32).map(declared).collect(), uses.collect())
@@ -2931,6 +2932,7 @@ mod tests {
             name: name.to_owned(),
             version,
             values: values.iter().map(|&value| value.to_owned()).collect(),
+            ..StageDef::default()
         }
     }
 
@@ -3076,6 +3078,12 @@ mod tests {
             );
         }
 
+        // The side of a map and the limit of the ground, for which the version
+        // speaks.
+        let mut mapped = declared.clone();
+        mapped[0].map = Some(16);
+        mapped[1].ground = Some(6);
+        assert_eq!(record_with(&land, &mapped, &uses, &registry), base);
         // The order of declaration, and so the ids.
         let [a, b] = declared.clone();
         let swapped = [used(1, after, &[1.0]), used(0, after, &[1.0])];

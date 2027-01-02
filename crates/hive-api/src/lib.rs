@@ -6,8 +6,8 @@
 //! 0035). `hive` re-exports the types a game is written against, so a launcher
 //! or a test keeps the paths it had. It does not re-export what hosting a game
 //! takes ([`Declarations`], [`KnownNames`], [`wire`], [`Op`], [`dispatch`],
-//! [`StageHost`], [`StageOp`], [`dispatch_stage`], [`StageReply`] and
-//! [`PANIC_IMPORT`]), nor [`module!`] and the limits [`MAX_ACTIONS`],
+//! [`StageHost`], [`MapHost`], [`ShapeHost`], [`StageOp`], [`dispatch_stage`],
+//! [`StageReply`], [`ShapeReply`] and [`PANIC_IMPORT`]), nor [`module!`] and the limits [`MAX_ACTIONS`],
 //! [`MAX_FILL_RADIUS`], [`MAX_PARAMS`], [`MAX_SOUNDS`] and
 //! [`MAX_STREAM_RADIUS`].
 //!
@@ -35,9 +35,10 @@
 //!   0052);
 //! - stages of generation that a game writes: [`StageDef`], [`StageId`],
 //!   [`StageUse`], [`Place`], the trait [`Stages`] with [`StageWorld`] and
-//!   [`StageStart`], and what one is given: [`StageChunk`], over the trait
-//!   [`StageHost`], with [`Ground`], [`ChunkGround`] and [`BiomeId`] (ADR 0055,
-//!   0056, 0057);
+//!   [`StageStart`], and what one is given: [`StageChunk`] over the trait
+//!   [`StageHost`], [`MapRegion`] over [`MapHost`], with [`Grid`], and
+//!   [`ShapeColumn`] over [`ShapeHost`]; they tell the [`Ground`],
+//!   [`ChunkGround`] and [`BiomeId`] (ADR 0055, 0056, 0057, 0059, 0060);
 //! - input: [`Button`], [`Tick`], [`TickInput`], [`ActionId`], [`ActionSet`],
 //!   [`Look`], [`Loudness`] and [`PresentInput`] (ADR 0005, 0007, 0009, 0029);
 //! - parameters: [`ParamDef`], [`ParamId`] and [`ParamChanges`] (ADR 0007);
@@ -58,7 +59,7 @@
 //! - [`Op`], the operations of [`Host`] as a module imports them,
 //!   [`dispatch`], the engine's answer to one, and [`PANIC_IMPORT`]; [`StageOp`]
 //!   and [`dispatch_stage`] for those of [`StageHost`], and [`StageReply`], what
-//!   a stage made of its chunk;
+//!   a stage made of its chunk, as [`ShapeReply`] is of a column's ground;
 //! - on `wasm32` only, the module's side: what [`module!`] exports calls into,
 //!   and [`Host`] and [`StageHost`] over the imports.
 //!
@@ -124,8 +125,9 @@ pub use setting::{Setting, SettingError};
 pub use setup::{ActionDef, BlockDef, Declarations, KnownNames, Setup, SetupError, TextureDef};
 pub use sound::{MAX_SOUNDS, PlayError, SoundDef, SoundId, SoundPlay};
 pub use stage::{
-    BiomeId, ChunkGround, Ground, Place, StageChunk, StageDef, StageHost, StageId, StageReply,
-    StageStart, StageUse, StageWorld, Stages,
+    BiomeId, ChunkGround, Grid, Ground, MapHost, MapRegion, Place, ShapeColumn, ShapeHost,
+    ShapeReply, StageChunk, StageDef, StageHost, StageId, StageReply, StageStart, StageUse,
+    StageWorld, Stages,
 };
 pub use terrain::{BiomeLayout, Land, TerrainDef, WorldGenDef};
 pub use tick_rate::TickRate;

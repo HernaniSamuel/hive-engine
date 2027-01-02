@@ -96,6 +96,7 @@ pub(super) fn declaration() -> StageDef {
         name: "sandbox:islands".to_owned(),
         version: VERSION,
         values: vec!["amount".to_owned()],
+        ..StageDef::default()
     }
 }
 
@@ -392,6 +393,10 @@ mod tests {
                 // What an island does not take its surface from.
                 surface: BlockId::new(6),
             }))
+        }
+
+        fn map(&self, _: i32, _: i32) -> Option<Vec<u8>> {
+            panic!("the stage has no map");
         }
     }
 

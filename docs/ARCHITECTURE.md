@@ -133,14 +133,12 @@ Each is defined (in code, with docs) by the milestone listed.
      plays sounds, and asks for the engine's values (`Setting`, ADR 0038),
      which hold for one tick.
    - **`present` describes** the frame to draw, as plain data, from `&self`.
-   - **`Stages` write terrain**: code of the game's that runs in the jobs which
-     make chunks, apart from the tick, in a copy for each thread (ADR 0056). A
-     `StageChunk` is all it reaches: the chunk's blocks and the land's ground.
-     The request lists the stages, among the engine's or over `Land::Empty`, and
-     a save tells terrains apart by their names, versions and values (ADR 0057).
-     A module's copies are other instances of it, on the web inside the workers.
-     After a reload, stages declared the same make their terrain again, but for
-     the edited chunks.
+   - **`Stages` write terrain**, in the jobs that make chunks and apart from the
+     tick (ADR 0056). A stage reaches only what it is handed: a chunk and the
+     ground around it, a region of a map of its own, which it plans over the
+     land (ADR 0059), or a chunk column whose ground it shapes before the land
+     is laid (ADR 0060). A save tells terrains apart by the names, versions and
+     values of their stages (ADR 0057).
 
    A game runs **linked** into the program or **hosted** as a WebAssembly
    module, from the same source (ADR 0035). `World` is a thin type over the

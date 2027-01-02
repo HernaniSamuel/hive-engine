@@ -2,8 +2,8 @@
 //! the calls of its entry points, answers its imports with the [`WorldState`],
 //! and trusts nothing it sends.
 //!
-//! Its stages of generation run in other instances of the same module, one for
-//! each thread that makes chunks ([`HostedStages`], ADR 0056). What an import
+//! Its stages of generation run in other instances of the same module, which the
+//! threads that make chunks have ([`HostedStages`], ADR 0056). What an import
 //! reaches depends on the instance: the game's has the world, during a tick
 //! alone, and one of the stages has the chunk, while a stage runs on it alone.
 //! On the web those of the stages are in the Web Workers, which get the module's
@@ -15,13 +15,13 @@ use std::sync::Arc;
 
 use hive_api::wire::{ABI, Wire};
 use hive_api::{
-    Declarations, KnownNames, Op, PANIC_IMPORT, StageId, StageOp, StageReply, StageWorld, dispatch,
-    dispatch_stage,
+    Declarations, KnownNames, Op, PANIC_IMPORT, StageDef, StageId, StageOp, StageReply, StageWorld,
+    dispatch, dispatch_stage,
 };
 use hive_module::{Imports, Instance, Module, ModuleError};
 
 use crate::program::{Home, Run};
-use crate::stages::{LentChunk, StageCode};
+use crate::stages::{LentChunk, NOT_HOSTED, StageCode};
 use crate::{
     Frame, OpenError, Options, PresentInput, RestoreError, Setup, SetupError, TickInput, TickRate,
     WorldState,
@@ -330,21 +330,20 @@ impl StageInstance {
     }
 
     /// [`Stages::run`](hive_api::Stages::run), by `hive_stage`: what `stage` made
-    /// of `chunk`, and `chunk` back, which a fault drops.
+    /// of `chunk` or the module's fault, and `chunk` back.
     pub(crate) fn run(
         &mut self,
         stage: StageId,
         chunk: LentChunk,
-    ) -> Result<(StageReply, LentChunk), GameFault> {
+    ) -> (Result<StageReply, GameFault>, LentChunk) {
         let running = &mut self.running;
         running.ask(&(stage, (chunk.position, (chunk.seed, chunk.uniform()))));
         running.instance.imports().chunk = Some(chunk);
         let result = running.call("hive_stage");
         // Back whatever happened: only this function takes it out.
         let chunk = running.instance.imports().chunk.take();
-        result?;
         let chunk = chunk.expect("the chunk was lent for the call alone");
-        Ok((running.answer()?, chunk))
+        (result.and_then(|()| running.answer()), chunk)
     }
 }
 
@@ -403,6 +402,13 @@ impl Run for ModuleGame {
         running.call("hive_init")?;
         let declared: Result<Declarations, SetupError> = running.answer()?;
         let declared = redeclare(&declared?, rate, known)?;
+        let has_either = |stage: &&StageDef| stage.map.is_some() || stage.ground.is_some();
+        if let Some(stage) = declared.stages.iter().find(has_either) {
+            return Err(GameFault::Stage {
+                stage: stage.name.clone(),
+                why: NOT_HOSTED.to_owned(),
+            });
+        }
         // The request is still that of `hive_init`.
         self.stages = (!declared.stages.is_empty()).then(|| HostedStages {
             module: self.module.clone(),

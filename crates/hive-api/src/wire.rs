@@ -45,7 +45,7 @@ use crate::{
 ///
 /// Adding an import leaves it alone. Any other change, to these bytes above
 /// all, raises it.
-pub const ABI: u32 = 5;
+pub const ABI: u32 = 6;
 
 /// The most items a list reserves room for before reading them, so that a
 /// count a module made up reserves little. A longer list grows as it is read.
@@ -376,7 +376,9 @@ struct_wire!(WorldGenDef { seed, land, stages });
 struct_wire!(StageDef {
     name,
     version,
-    values
+    values,
+    map,
+    ground
 });
 struct_wire!(StageUse {
     stage,
@@ -1160,6 +1162,8 @@ impl Wire for SetupError {
             Self::TooManyValues(name) => (16, Some(name)),
             Self::InvalidValue(name) => (17, Some(name)),
             Self::NoStages => (18, None),
+            Self::InvalidMap(name) => (19, Some(name)),
+            Self::InvalidGround(name) => (20, Some(name)),
         };
         tag.encode(out);
         if let Some(name) = name {
@@ -1191,6 +1195,8 @@ impl Wire for SetupError {
             16 => Self::TooManyValues(input.value()?),
             17 => Self::InvalidValue(input.value()?),
             18 => Self::NoStages,
+            19 => Self::InvalidMap(input.value()?),
+            20 => Self::InvalidGround(input.value()?),
             _ => return Err(WireError::BadTag),
         })
     }

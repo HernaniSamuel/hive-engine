@@ -192,10 +192,11 @@ const IDLE: &str = stages!(
 fn text_stage(imports: &str, more: &'static str) -> Text {
     let mut setup = Setup::new(TickRate::DEFAULT);
     let stage = setup
-        .stage(hive_api::StageDef {
+        .stage(StageDef {
             name: "test:text".to_owned(),
             version: 1,
             values: Vec::new(),
+            ..StageDef::default()
         })
         .expect("a new name");
     let mut declared = Vec::new();
@@ -348,6 +349,36 @@ fn a_list_of_stages_a_setup_refuses_stops_the_start() {
         module.start().expect_err("refused"),
         GameFault::Setup(refused)
     );
+}
+
+#[test]
+fn a_module_that_has_a_map_or_shapes_the_ground_does_not_start_yet() {
+    let whole = ("trench", "1");
+    let game = ModuleGame::new(module(), ball(&[whole])).expect("it instantiates");
+    let fault = Runner::new(game, TickRate::DEFAULT).expect_err("refused");
+    let GameFault::Stage { stage, why } = &fault else {
+        panic!("not of a stage: {fault:?}");
+    };
+    assert_eq!(stage, "fixture:trench");
+    assert!(why.contains("cannot have a map"), "{why}");
+
+    for (map, ground) in [(Some(16), None), (None, Some(6))] {
+        let mut setup = Setup::new(TickRate::DEFAULT);
+        let def = StageDef {
+            map,
+            ground,
+            ..fixture::ball::declaration(1)
+        };
+        setup.stage(def).expect("a good declaration");
+        let mut declared = Vec::new();
+        Ok::<_, SetupError>(setup.into_declarations()).encode(&mut declared);
+        let module = Text {
+            declared,
+            ..Text::default()
+        };
+        let fault = module.start().expect_err("refused");
+        assert!(matches!(fault, GameFault::Stage { .. }), "{fault:?}");
+    }
 }
 
 #[test]
