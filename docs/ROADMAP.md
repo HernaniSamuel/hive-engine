@@ -446,17 +446,21 @@ chosen:
   where each one goes and when it goes away; the engine draws them, keeps them
   with their chunk in the save, and drops those of a block that is broken. They
   live beside the mesh, whose record has no bit left (ADR 0042), so that a mark
-  remeshes nothing. Neither a block state, which would multiply the ids, nor the
-  one picture over a whole block of "Pictures made while the game runs". After
-  block shapes, see-through textures and liquids. Its planner settles the limit
-  of marks a chunk and which go first when it is full, a mark that crosses the
-  edge of a block or of a chunk, what a mark does when the state or the shape of
-  its block changes, how the game adds, finds and removes them in batches (the
-  water that washes blood but not paint), marks on entities, now or later, and
-  how a drop becomes a mark: the short-lived effects of phase 3 tell the game
-  nothing, so a mark that is saved comes from rays cast in the tick, many in one
-  call (ADR 0022). *You see:* splash paint over a wall and a staircase, restart
-  and find it there, then let water run over it and wash it off
+  remeshes nothing. Not a block state, which would multiply the ids. The cracks
+  of a block being broken are drawn the same way, over all its faces, but are
+  not marks: the game says how far they have grown for as long as they last, as
+  it asks for the outline (ADR 0022), and they are neither saved nor counted in
+  the limit of a chunk. After block shapes and see-through textures; washing
+  marks off with water waits for liquids. Its planner settles the limit of marks
+  a chunk and which go first when it is full, a mark that crosses the edge of a
+  block or of a chunk, what a mark does when the state or the shape of its block
+  changes, how the game adds, finds and removes them in batches (water, once it
+  flows, washes blood but not paint), marks on entities, now or later, and how a
+  drop becomes a mark: the short-lived effects of phase 3 tell the game nothing,
+  so a mark that is saved comes from rays cast in the tick, many in one call
+  (ADR 0022). *You see:* splash paint over a wall and a staircase, restart and
+  find it there, and watch cracks grow over a painted block until it breaks and
+  takes its paint with it
 - Caves, ores, plants and structures: the stages of generation after the terrain
   (ADR 0019) and the trees of M21. The engine ships the tools and the game
   declares the content as data (ADR 0012): how caves are carved, which ore lies
@@ -622,12 +626,11 @@ run. It has no number, so that what already says "phase 4" stays right.
   world with an accent, move jump to another key, and walk around on a phone
 - Pictures made while the game runs: a game or mod writes the pixels of a
   texture during play and shows it on the UI, on a face of a block or on an
-  entity: a map in the hand, a banner, the skin a player chose. Also a picture
-  laid over a block that exists, such as the cracks of one being broken, which
-  follows its shape and asks for no new mesh of the chunk. Its planner settles
-  the limits of size, number and pixels a tick, what is saved, and what a server
-  sends to its clients. *You see:* a map in the hand that draws itself as you
-  walk, and cracks that grow on the block you are breaking
+  entity: a map in the hand, a banner, the skin a player chose. Such a picture
+  can also be that of a mark ("Marks on surfaces", above), as in graffiti drawn
+  by a player. Its planner settles the limits of size, number and pixels a tick,
+  what is saved, and what a server sends to its clients. *You see:* a map in the
+  hand that draws itself as you walk
 - Several worlds: a menu made by the game lists the worlds of the player,
   creates, opens, copies, renames and deletes them, and exports one as a file to
   open on another computer, on desktop and web. Today a game names one save
