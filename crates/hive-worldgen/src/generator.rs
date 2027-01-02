@@ -6,12 +6,13 @@ use std::sync::Arc;
 use hive_noise::named_seed;
 use hive_world::{BlockId, ChunkBlocks, ChunkPos, is_valid_name};
 
+use crate::atlas::{Atlas, MAX_LIMIT, MAX_SIDE, Placed};
 use crate::biomes::{BiomeField, BiomeLayout, BiomeStage, Biomes};
 #[cfg(test)]
 use crate::columns::Columns;
 use crate::land::{Ground, Survey};
 use crate::sea::Sea;
-use crate::stage::{Stage, StageContext, StageError};
+use crate::stage::{LandView, Stage, StageContext, StageError};
 use crate::terrain::{Hills, Terrain, TerrainDef};
 use crate::trees::{TreeStage, TreeStores, Trees};
 
@@ -181,22 +182,11 @@ pub(crate) fn take<const N: usize>(bytes: &mut &[u8]) -> [u8; N] {
 
 /// Generates chunks by running an ordered list of [`Stage`]s over each one.
 pub struct Generator {
-    /// In running order.
-    stages: Vec<Placed>,
-    /// The ground of the land, with what is kept of it; `None` with
-    /// [`Land::Empty`].
-    land: Option<Arc<Survey>>,
+    /// The stages in running order, the ground of the land, the maps and what
+    /// the stages made of the ground, with what is kept of them.
+    atlas: Arc<Atlas>,
     /// What the tree stage keeps; empty, and unused, without one.
     trees: Arc<TreeStores>,
-}
-
-/// A stage in a generator's list.
-struct Placed {
-    /// Read from the stage once, so that the name checked is the name its seed
-    /// comes from and its errors say.
-    name: String,
-    seed: u64,
-    stage: Box<dyn Stage>,
 }
 
 impl Generator {
@@ -217,11 +207,20 @@ impl Generator {
     /// `after_trees`, each list in its order. Where there are no trees, or no
     /// land ([`Land::Empty`]), the two lists still run, one after the other.
     ///
+    /// The stages may shape the ground before the land is laid on it
+    /// ([`Stage::shape`]), all of them before the first block is written.
+    ///
+    /// It also keeps the last 4096 regions of the stages' maps
+    /// ([`Stage::map`]), at most 64 MiB of them, and what the stages made of the
+    /// ground of the last 2048 chunk columns, at most 16 MB.
+    ///
     /// # Panics
     ///
     /// Panics if a stage's name is not `namespace:name` ([`is_valid_name`]) or
-    /// if two stages have the same name, the engine's included: both are
-    /// mistakes in the code that lists them, not input.
+    /// if two stages have the same name, the engine's included, or if a
+    /// [`Stage::map_side`] is not a power of two up to 256 or a
+    /// [`Stage::shapes`] is above 256: all are mistakes in the code that lists
+    /// them, not input.
     pub fn with_game_stages(
         def: &WorldGenDef,
         before_trees: Vec<Box<dyn Stage>>,
@@ -251,6 +250,39 @@ impl Generator {
     ) -> Self {
         let WorldGenDef { seed, land } = def.clone().clamped();
         let stores = Arc::new(stores);
+        let place = |stage: Box<dyn Stage>| {
+            let name = stage.name().to_owned();
+            assert!(
+                is_valid_name(&name),
+                "stage name {name:?} is not `namespace:name`"
+            );
+            let side = stage.map_side();
+            assert!(
+                side.is_none_or(|side| side.is_power_of_two() && side <= MAX_SIDE),
+                "the map of {name:?} has regions of {side:?} chunks"
+            );
+            let limit = stage.shapes();
+            assert!(
+                limit.is_none_or(|limit| limit <= MAX_LIMIT),
+                "{name:?} moves the ground by {limit:?} blocks, more than {MAX_LIMIT}"
+            );
+            Placed {
+                seed: named_seed(seed, &name),
+                name,
+                side,
+                limit,
+                stage,
+            }
+        };
+        let before_trees: Vec<Placed> = before_trees.into_iter().map(place).collect();
+        let after_trees: Vec<Placed> = after_trees.into_iter().map(place).collect();
+        // The land's heights are bounded with what every stage may add to them.
+        let moved: i64 = before_trees
+            .iter()
+            .chain(&after_trees)
+            .filter_map(|placed| placed.limit)
+            .map(i64::from)
+            .sum();
         let mut survey = None;
         let mut land_stage: Option<Box<dyn Stage>> = None;
         let mut tree_stage: Option<Box<dyn Stage>> = None;
@@ -259,7 +291,7 @@ impl Generator {
         match land {
             Land::Hills(terrain) => {
                 let hills = Arc::new(Hills::new(named_seed(seed, Terrain::NAME), terrain));
-                let ground = survey.insert(Survey::of_hills(Arc::clone(&hills)));
+                let ground = survey.insert(Survey::of_hills(Arc::clone(&hills), moved));
                 land_stage = Some(Box::new(Terrain::new(hills, Arc::clone(ground))));
             }
             Land::Biomes {
@@ -272,7 +304,7 @@ impl Generator {
                     layout,
                     &biomes,
                 ));
-                let ground = survey.insert(Survey::of_biomes(Arc::clone(&field)));
+                let ground = survey.insert(Survey::of_biomes(Arc::clone(&field), moved));
                 land_stage = Some(Box::new(BiomeStage::new(field, Arc::clone(ground))));
                 // Empty when the factor is 0.
                 if !trees.is_empty() {
@@ -287,31 +319,21 @@ impl Generator {
             }
             Land::Empty => {}
         }
-        let mut stages: Vec<Placed> = Vec::new();
-        let order = land_stage
+        let stages: Vec<Placed> = land_stage
+            .map(place)
             .into_iter()
             .chain(before_trees)
-            .chain(tree_stage)
-            .chain(after_trees);
-        for stage in order {
-            let name = stage.name().to_owned();
+            .chain(tree_stage.map(place))
+            .chain(after_trees)
+            .collect();
+        for (index, Placed { name, .. }) in stages.iter().enumerate() {
             assert!(
-                is_valid_name(&name),
-                "stage name {name:?} is not `namespace:name`"
-            );
-            assert!(
-                stages.iter().all(|placed| placed.name != name),
+                stages[..index].iter().all(|placed| placed.name != *name),
                 "stage name {name:?} is used twice"
             );
-            stages.push(Placed {
-                seed: named_seed(seed, &name),
-                name,
-                stage,
-            });
         }
         Self {
-            stages,
-            land: survey,
+            atlas: Arc::new(Atlas::new(survey, stages)),
             trees: stores,
         }
     }
@@ -331,34 +353,50 @@ impl Generator {
         &self.trees
     }
 
-    /// The ground of the block column `(x, z)`, the same as the chunks have
-    /// and [`StageContext::ground`] gives, worked out for that column alone:
-    /// the kept columns are neither read nor filled. `None` with
-    /// [`Land::Empty`].
+    /// The ground of the block column `(x, z)` in the engine's land alone,
+    /// worked out for that column alone: the kept columns are neither read nor
+    /// filled. `None` with [`Land::Empty`].
+    ///
+    /// Where a stage shapes the ground ([`Stage::shape`]) the chunks may have
+    /// another one, which [`StageContext::ground`] gives; without such a stage
+    /// the two are the same.
     pub fn ground(&self, x: i64, z: i64) -> Option<Ground> {
-        self.land.as_ref().map(|land| land.at(x, z))
+        self.atlas.land().map(|land| land.at(x, z))
     }
 
-    /// Throws away everything kept of chunk columns, their heights and
-    /// their trees, to free the memory: for a
-    /// generator that stays alive with few chunks left to make. What it
-    /// generates does not change.
+    /// Throws away everything kept of chunk columns, their heights, their trees
+    /// and what the stages made of their ground, and the regions of the stages'
+    /// maps, to free the memory: for a generator that stays alive with few
+    /// chunks left to make. What it generates does not change.
     pub fn forget_columns(&self) {
-        if let Some(land) = &self.land {
+        if let Some(land) = self.atlas.land() {
             land.columns().clear();
         }
+        self.atlas.clear();
         self.trees.clear();
     }
 
     /// The number of chunk columns whose heights are kept now, at most 1024.
     pub fn kept_columns(&self) -> usize {
-        self.land.as_ref().map_or(0, |land| land.columns().len())
+        self.atlas.land().map_or(0, |land| land.columns().len())
     }
 
     /// The store of them, for tests to look into.
     #[cfg(test)]
     pub(crate) fn columns(&self) -> &Columns {
-        self.land.as_ref().expect("a land").columns()
+        self.atlas.land().expect("a land").columns()
+    }
+
+    /// The number of regions of maps kept, and their bytes.
+    #[cfg(test)]
+    pub(crate) fn kept_regions(&self) -> [usize; 2] {
+        self.atlas.kept()
+    }
+
+    /// The number of chunk columns whose shape is kept.
+    #[cfg(test)]
+    pub(crate) fn kept_shapes(&self) -> usize {
+        self.atlas.kept_shapes()
     }
 
     /// Generates the chunk at `pos` into `out`: clears it to air, then runs the
@@ -368,14 +406,24 @@ impl Generator {
     ///
     /// # Errors
     ///
-    /// The error of the first stage that fails, after which no other runs;
-    /// `out` then holds a chunk half made, not to be used. The engine's stages
-    /// never fail.
+    /// The error of the first stage that fails, on the ground of the chunk's
+    /// column, on the chunk, on the region of its map that holds it or on what
+    /// another one asked of it, after which no other runs; `out` then holds a
+    /// chunk half made, not to be used. The engine's stages never fail by
+    /// themselves.
     pub fn generate(&self, pos: ChunkPos, out: &mut ChunkBlocks) -> Result<(), StageError> {
         out.fill(BlockId::AIR);
-        for Placed { name, seed, stage } in &self.stages {
-            let context = StageContext::new(pos, name, *seed, self.land.as_ref());
-            stage.run(&context, out)?;
+        let mut land = LandView::new(Arc::clone(&self.atlas), pos, 0);
+        // Also where no stage will look at the ground, as high in the sky: so a
+        // stage is only asked for a shape while another runs if that is of
+        // another chunk column. Nothing is done if no stage shapes the ground.
+        land.shape()?;
+        for (index, placed) in self.atlas.stages().iter().enumerate() {
+            let land = land.of_stage(index);
+            // Before the stage runs, also where it will not read it: so a stage
+            // is only asked for a region while it runs if that is another one.
+            land.map(0, 0)?;
+            placed.stage.run(&StageContext::new(land), out)?;
         }
         out.compact();
         Ok(())
@@ -627,8 +675,8 @@ mod tests {
             land: Land::Empty,
         };
         let writes = move |context: &StageContext<'_>, blocks: &mut ChunkBlocks| {
-            assert_eq!(context.ground(0, 0), None);
-            assert!(context.chunk_ground(0, 0).is_none());
+            assert_eq!(context.ground(0, 0), Ok(None));
+            assert!(matches!(context.chunk_ground(0, 0), Ok(None)));
             blocks.set(probed(), stone);
             Ok(())
         };

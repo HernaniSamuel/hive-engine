@@ -134,12 +134,33 @@ impl<I: Imports> Answer for RefCell<State<I>> {
     }
 }
 
+/// A handle whose address the script has, until this is dropped.
+///
+/// It keeps what [`Box::into_raw`] gave and no `Box`: under Stacked Borrows,
+/// moving a `Box` ends every pointer taken from it, and the instance moves.
+struct Lent(*mut Handle);
+
+impl Lent {
+    fn new(handle: Handle) -> Self {
+        Self(Box::into_raw(Box::new(handle)))
+    }
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        // SAFETY: the address is of `Box::into_raw` in `new`, and only this frees
+        // it, once. The script uses it only while the instance runs or starts,
+        // and never again after an import was cut: a `Lent` is dropped after the
+        // call that was cut, or with the instance.
+        drop(unsafe { Box::from_raw(self.0) });
+    }
+}
+
 /// An instance that the worker's script has.
 pub(crate) struct WorkerInstance {
     number: u32,
-    /// What the script has the address of, so boxed; `None` once it may no
-    /// longer use it.
-    handle: Option<Box<Handle>>,
+    /// `None` once the script may no longer use it.
+    handle: Option<Lent>,
 }
 
 impl WorkerInstance {
@@ -150,13 +171,13 @@ impl WorkerInstance {
         names: &[&str],
         held: &mut Held<I>,
     ) -> Result<Self, ModuleError> {
-        let handle: Box<Handle> = Box::new(held.handle());
+        let handle = Lent::new(held.handle());
         let list: Vec<[u32; 2]> = names
             .iter()
             .map(|name| [name.as_ptr() as usize as u32, name.len() as u32])
             .collect();
         let returned = hive_module_new(
-            &raw const *handle,
+            handle.0,
             wasm.as_ptr(),
             wasm.len(),
             list.as_ptr(),
@@ -250,10 +271,16 @@ impl Drop for WorkerInstance {
 // The exports `worker_modules.js` calls.
 
 thread_local! {
-    /// What the script left during the call under way: a reply or the texts of an
-    /// error.
-    static LEFT: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
-    /// Where the reply of the last import is, until the next one.
+    /// What the script left as the last call ended: a reply or the texts of an
+    /// error. The calls of instances that run inside an import took theirs
+    /// before.
+    ///
+    /// Not a `RefCell`: a stack overflow in [`hive_module_leave`], for an instance
+    /// inside an import, would leave it borrowed for the instance around it, which
+    /// goes on.
+    static LEFT: Cell<Vec<Vec<u8>>> = const { Cell::new(Vec::new()) };
+    /// Where the reply of the last import is, until the next one. The script asks
+    /// for it at once, so those of instances inside were read before.
     static REPLY: Cell<*const u8> = const { Cell::new(ptr::null()) };
 }
 
@@ -263,7 +290,9 @@ extern "C" fn hive_module_leave(len: usize) -> *mut u8 {
     let mut bytes = vec![0; len];
     let address = bytes.as_mut_ptr();
     // Moving the vector does not move its bytes.
-    LEFT.with_borrow_mut(|left| left.push(bytes));
+    let mut left = LEFT.take();
+    left.push(bytes);
+    LEFT.set(left);
     address
 }
 

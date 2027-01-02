@@ -2,10 +2,11 @@
 //! the calls of its entry points, answers its imports with the [`WorldState`],
 //! and trusts nothing it sends.
 //!
-//! Its stages of generation run in other instances of the same module, one for
-//! each thread that makes chunks ([`HostedStages`], ADR 0056). What an import
+//! Its stages of generation run in other instances of the same module, which the
+//! threads that make chunks have ([`HostedStages`], ADR 0056). What an import
 //! reaches depends on the instance: the game's has the world, during a tick
-//! alone, and one of the stages has the chunk, while a stage runs on it alone.
+//! alone, and one of the stages has what a stage is at work on ([`Lent`]): a
+//! chunk, a region of its map or a chunk column, each during its export alone.
 //! On the web those of the stages are in the Web Workers, which get the module's
 //! bytes and the request of its `hive_init` (`stages`).
 
@@ -15,13 +16,13 @@ use std::sync::Arc;
 
 use hive_api::wire::{ABI, Wire};
 use hive_api::{
-    Declarations, KnownNames, Op, PANIC_IMPORT, StageId, StageOp, StageReply, StageWorld, dispatch,
-    dispatch_stage,
+    Declarations, KnownNames, Op, PANIC_IMPORT, ShapeReply, StageId, StageOp, StageOpError,
+    StageReply, StageWorld, dispatch, dispatch_stage,
 };
 use hive_module::{Imports, Instance, Module, ModuleError};
 
 use crate::program::{Home, Run};
-use crate::stages::{LentChunk, StageCode};
+use crate::stages::{Lent, LentChunk, LentColumn, LentRegion, StageCode};
 use crate::{
     Frame, OpenError, Options, PresentInput, RestoreError, Setup, SetupError, TickInput, TickRate,
     WorldState,
@@ -61,9 +62,9 @@ pub enum GameFault {
     Reply(String),
     /// A declaration of its `init` was refused, as a linked game's is.
     Setup(SetupError),
-    /// One of its stages of generation could not make a chunk: it wrote a block
-    /// the game did not declare or, in a module, failed in any of the ways
-    /// above.
+    /// One of its stages of generation could not do its part of a chunk: it gave
+    /// a block the game did not declare or a region of its map that is too large
+    /// or, in a module, failed in any of the ways above.
     Stage {
         /// The name of the stage.
         stage: String,
@@ -110,8 +111,9 @@ impl From<GameFault> for OpenError {
 struct Answers {
     /// The world, during `hive_tick` alone.
     world: Option<Box<WorldState>>,
-    /// The chunk of a stage, during `hive_stage` alone.
-    chunk: Option<LentChunk>,
+    /// What a stage is at work on, during `hive_stage`, `hive_map` or
+    /// `hive_shape` alone.
+    lent: Option<Lent>,
     /// What the module's panic hook sent.
     panic: Option<String>,
 }
@@ -120,7 +122,7 @@ impl Imports for Answers {
     fn max_reply(&self, import: usize) -> usize {
         match Called::of(import) {
             Called::World(op) => op.max_reply(),
-            Called::Chunk(op) => op.max_reply(),
+            Called::Stage(op) => op.max_reply(),
             Called::Panic => 0,
         }
     }
@@ -135,13 +137,12 @@ impl Imports for Answers {
                     .ok_or("the world can only be reached in a tick")?;
                 dispatch(op, request, world, reply).map_err(|error| error.to_string())
             }
-            Called::Chunk(op) => {
-                let chunk = self
-                    .chunk
-                    .as_ref()
-                    .ok_or("a chunk can only be reached while a stage runs")?;
-                dispatch_stage(op, request, chunk, reply).map_err(|error| error.to_string())
-            }
+            Called::Stage(op) => self
+                .lent
+                .as_ref()
+                .ok_or(StageOpError::Away(op))
+                .and_then(|lent| dispatch_stage(op, request, lent.work(), reply))
+                .map_err(|error| error.to_string()),
             Called::Panic => {
                 // Lossy: the module is failing already, and the message is all
                 // there is to say why.
@@ -155,16 +156,16 @@ impl Imports for Answers {
 /// An import, by its position in [`IMPORTS`].
 enum Called {
     World(Op),
-    Chunk(StageOp),
+    Stage(StageOp),
     Panic,
 }
 
 impl Called {
     fn of(import: usize) -> Self {
-        let chunk = || StageOp::ALL.get(import.checked_sub(Op::ALL.len())?);
-        match (Op::ALL.get(import), chunk()) {
+        let stage = || StageOp::ALL.get(import.checked_sub(Op::ALL.len())?);
+        match (Op::ALL.get(import), stage()) {
             (Some(&op), _) => Self::World(op),
-            (None, Some(&op)) => Self::Chunk(op),
+            (None, Some(&op)) => Self::Stage(op),
             (None, None) => Self::Panic,
         }
     }
@@ -330,21 +331,59 @@ impl StageInstance {
     }
 
     /// [`Stages::run`](hive_api::Stages::run), by `hive_stage`: what `stage` made
-    /// of `chunk`, and `chunk` back, which a fault drops.
+    /// of `chunk` or the module's fault, and `chunk` back.
     pub(crate) fn run(
         &mut self,
         stage: StageId,
         chunk: LentChunk,
-    ) -> Result<(StageReply, LentChunk), GameFault> {
+    ) -> (Result<StageReply, GameFault>, LentChunk) {
+        let request = (stage, (chunk.position, (chunk.seed, chunk.uniform())));
+        let (result, lent) = self.work("hive_stage", &request, Lent::Chunk(chunk));
+        let Lent::Chunk(chunk) = lent else {
+            unreachable!("what was lent comes back");
+        };
+        (result.and_then(|()| self.running.answer()), chunk)
+    }
+
+    /// [`Stages::map`](hive_api::Stages::map), by `hive_map`, whose whole reply is
+    /// the region's bytes.
+    pub(crate) fn map(&mut self, stage: StageId, region: LentRegion) -> Result<Vec<u8>, GameFault> {
+        let [x, z] = region.position;
+        let (result, _) = self.work("hive_map", &(stage, (x, z)), Lent::Region(region));
+        // Taken, not copied: the next call makes the room it needs.
+        result.map(|()| std::mem::take(&mut self.running.reply))
+    }
+
+    /// [`Stages::shape`](hive_api::Stages::shape), by `hive_shape`, as
+    /// [`run`](Self::run) gives it.
+    pub(crate) fn shape(
+        &mut self,
+        stage: StageId,
+        column: LentColumn,
+    ) -> (Result<ShapeReply, GameFault>, LentColumn) {
+        let [x, z] = column.position;
+        let (result, lent) = self.work("hive_shape", &(stage, (x, z)), Lent::Column(column));
+        let Lent::Column(column) = lent else {
+            unreachable!("what was lent comes back");
+        };
+        (result.and_then(|()| self.running.answer()), column)
+    }
+
+    /// Calls `export` with `request`, its imports answered by `lent`, which comes
+    /// back whatever happened.
+    fn work(
+        &mut self,
+        export: &str,
+        request: &impl Wire,
+        lent: Lent,
+    ) -> (Result<(), GameFault>, Lent) {
         let running = &mut self.running;
-        running.ask(&(stage, (chunk.position, (chunk.seed, chunk.uniform()))));
-        running.instance.imports().chunk = Some(chunk);
-        let result = running.call("hive_stage");
-        // Back whatever happened: only this function takes it out.
-        let chunk = running.instance.imports().chunk.take();
-        result?;
-        let chunk = chunk.expect("the chunk was lent for the call alone");
-        Ok((running.answer()?, chunk))
+        running.ask(request);
+        running.instance.imports().lent = Some(lent);
+        let result = running.call(export);
+        // Only this function takes it out.
+        let lent = running.instance.imports().lent.take();
+        (result, lent.expect("it was lent for the call alone"))
     }
 }
 

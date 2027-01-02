@@ -8,7 +8,9 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use hive_world::{BlockId, ChunkBlocks, LocalPos};
-use hive_worldgen::GENERATOR_VERSION;
+use hive_worldgen::{
+    GENERATOR_VERSION, Generator, Shape, ShapeContext, Stage, StageContext, StageError,
+};
 
 use fingerprint::{CASES, HASHES_VERSION, Kind, WOOD, hash};
 
@@ -38,6 +40,58 @@ fn every_case_has_its_committed_hash() {
         "the generator's output changed (raise GENERATOR_VERSION and HASHES_VERSION with the \
          hashes):\n{wrong}"
     );
+}
+
+/// A stage that shapes the ground into what it already is.
+struct Unmoved(fn(&ShapeContext<'_>) -> Option<Shape>);
+
+impl Stage for Unmoved {
+    // The trait ties the name to `self`.
+    #[allow(clippy::unnecessary_literal_bound)]
+    fn name(&self) -> &str {
+        "test:unmoved"
+    }
+
+    fn run(&self, _: &StageContext<'_>, _: &mut ChunkBlocks) -> Result<(), StageError> {
+        Ok(())
+    }
+
+    fn shapes(&self) -> Option<u16> {
+        Some(256)
+    }
+
+    fn shape(&self, column: &ShapeContext<'_>) -> Result<Option<Shape>, StageError> {
+        Ok((self.0)(column))
+    }
+}
+
+#[test]
+fn a_shape_that_changes_nothing_leaves_every_hash() {
+    let as_given = |column: &ShapeContext<'_>| {
+        let given = column.given();
+        let mut shape = Shape::new();
+        for z in 0..32 {
+            for x in 0..32 {
+                shape.set(x, z, given.at(x, z).height, None);
+            }
+        }
+        Some(shape)
+    };
+    for shape in [
+        |_: &ShapeContext<'_>| None,
+        |_: &ShapeContext<'_>| Some(Shape::new()),
+        as_given,
+    ] {
+        for case in CASES {
+            let (def, pos, ..) = case.request();
+            let stages: Vec<Box<dyn Stage>> = vec![Box::new(Unmoved(shape))];
+            let mut blocks = ChunkBlocks::new();
+            Generator::with_game_stages(&def, stages, Vec::new())
+                .generate(pos, &mut blocks)
+                .expect("no stage fails");
+            assert_eq!(hash(&blocks), case.expected, "{}", case.name);
+        }
+    }
 }
 
 /// The blocks with air right above them in the chunk: what is on top of the

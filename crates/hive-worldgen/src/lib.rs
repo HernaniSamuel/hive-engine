@@ -5,8 +5,9 @@
 //! noise and seeds games may use too (ADR 0058). It fills a
 //! [`hive_world::ChunkBlocks`], which its caller hands to
 //! [`hive_world::World::replace_chunk`] (contract 1 of
-//! `docs/ARCHITECTURE.md`). It follows ADRs 0019, 0025, 0049 to 0055. Entry
-//! point: build a [`Generator`] from a [`WorldGenDef`] with [`Generator::new`],
+//! `docs/ARCHITECTURE.md`). It follows ADRs 0019, 0025, 0049 to 0055, 0059
+//! and 0060.
+//! Entry point: build a [`Generator`] from a [`WorldGenDef`] with [`Generator::new`],
 //! or with a game's [`Stage`]s among the engine's with
 //! [`Generator::with_game_stages`], and call [`Generator::generate`] for each
 //! chunk. [`GENERATOR_VERSION`] names what the engine's stages give.
@@ -39,15 +40,28 @@
 //!   [`StageContext::chunk_ground`], and so do the engine's trees: the parts of
 //!   the land do not read each other's inside (ADR 0055). [`LandView`] asks the
 //!   same for who cannot borrow the context. Outside a stage,
-//!   [`Generator::ground`] says it without making a chunk.
+//!   [`Generator::ground`] says it without making a chunk, but of the engine's
+//!   land alone, without what stages made of its shape.
+//! - The map of a stage ([`Stage::map`], ADR 0059), for what one chunk cannot
+//!   decide alone: square regions of bytes that only the stage reads, each
+//!   planned whole over the land ([`MapContext`], [`MapLand`]) when a chunk
+//!   first needs it, and read with [`StageContext::map`].
+//! - The shape of the ground ([`Stage::shape`], [`Shape`], ADR 0060): before the
+//!   land is laid, each stage that declares it may give the block columns of a
+//!   chunk column another height, within its limit, and another top block, over
+//!   what the stages before it left ([`ShapeContext`], [`ShapeLand`]). The land
+//!   is laid on the result, its soil, rock and sea too, and every stage and the
+//!   trees are told that ground, so blocks and answers cannot differ.
 //! - It keeps the heights and biomes of the last 1024 chunk columns it worked
 //!   out (about 5 MB a generator), which the chunks stacked over one another
 //!   share, and, with trees, the candidates and trees of up to 2048 chunk
-//!   columns (at most 17 MB), which the chunks near them share.
+//!   columns (at most 17 MB), which the chunks near them share. With maps it
+//!   keeps the last 4096 regions, at most 64 MiB, and with stages that shape
+//!   the ground what they made of the last 2048 chunk columns, at most 16 MB.
 //!   [`Generator::forget_columns`] frees them.
 //! - [`Stage`] and [`StageContext`]: a named step of generation, and what it
-//!   sees: the chunk's position, two seeds of its own and the land's ground. One
-//!   that fails gives a [`StageError`], and the chunk is not made.
+//!   sees: the chunk's position, two seeds of its own, the land's ground and
+//!   its map. One that fails gives a [`StageError`], and the chunk is not made.
 //! - [`GENERATOR_VERSION`]: the version of the engine's stages' output, which
 //!   a save keeps with the terrain its edits were made on.
 //!
@@ -59,8 +73,9 @@
 //!
 //! - It holds no world and decides which chunks to make for nobody: the caller
 //!   does both.
-//! - The ground a stage is told is the land's: it does not have what other
-//!   stages wrote.
+//! - The ground a stage is told is the land's, as it was shaped: it does not
+//!   have the blocks other stages wrote. A map, and [`Generator::ground`], know
+//!   the land alone.
 //! - It uses no thread, clock or file, and builds for the web like everything
 //!   else.
 //! - Its terrain is a heightmap, one height per column: no overhangs, caves,
@@ -82,10 +97,10 @@
 //! - A stage's seeds depend on the world's seed, the stage's name and, for
 //!   [`StageContext::chunk_seed`], the position: adding, removing or
 //!   reordering stages never changes another stage's seeds.
-//! - In a world of biomes a column is a function of its x and z alone, and the
-//!   noise of a biome's land is seeded by its name: the order biomes are given
-//!   in changes nothing, and a new one changes only the columns whose climate
-//!   is near its own (ADR 0050). The sea moves no biome, and land beyond its
+//! - In a world of biomes a column of the land is a function of its x and z
+//!   alone, and the noise of a biome's land is seeded by its name: the order
+//!   biomes are given in changes nothing, and a new one changes only the columns
+//!   whose climate is near its own (ADR 0050). The sea moves no biome, and land beyond its
 //!   coast and above its level keeps its blocks, bit for bit (ADR 0053).
 //! - A stage writes only the chunk it is given. What crosses a border, a tree,
 //!   has a start and a reach: each chunk finds every start that reaches it,
@@ -94,7 +109,12 @@
 //! - A chunk's blocks do not depend on what was generated before it, on which
 //!   generator of the same definition made it, or on the thread: what a
 //!   generator keeps changes the time and never the blocks.
+//! - A region of a map, and the shape of a chunk column, follow from the
+//!   definition and their place alone. Making a region reads no other, and
+//!   making a shape reads regions and no other shape, so threads that wait for
+//!   one never wait for each other.
 
+mod atlas;
 mod biomes;
 mod columns;
 mod generator;
@@ -107,9 +127,11 @@ mod trees;
 
 pub use biomes::{Biome, BiomeLayout, Biomes, HighGround};
 pub use generator::{Generator, Land, WorldGenDef};
-pub use land::{ChunkGround, Ground};
+pub use land::{ChunkGround, Ground, Shape};
 pub use sea::Sea;
-pub use stage::{LandView, Stage, StageContext, StageError};
+pub use stage::{
+    LandView, MapContext, MapLand, ShapeContext, ShapeLand, Stage, StageContext, StageError,
+};
 pub use terrain::TerrainDef;
 pub use trees::{Crown, CrownShape, Tree, Trees};
 

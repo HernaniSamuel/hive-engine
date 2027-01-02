@@ -2,6 +2,7 @@
 //! which thread, and what a world does with it. What a save calls them is
 //! tested in `streaming`.
 
+mod maps;
 mod reload;
 
 use std::collections::BTreeSet;
@@ -46,10 +47,15 @@ fn registry() -> BlockRegistry {
 }
 
 type Write = dyn Fn(&StageWorld, StageId, &mut StageChunk<'_>) + Send + Sync;
+type Plan = dyn Fn(&StageWorld, StageId, &MapRegion<'_>) -> Vec<u8> + Send + Sync;
+type Form = dyn Fn(&StageWorld, StageId, &mut ShapeColumn<'_>) + Send + Sync;
 
-/// Stages that run a closure, which is told the world its copy was started for.
+/// Stages that run closures, which are told the world their copy was started
+/// for.
 struct Code {
     write: Arc<Write>,
+    plan: Arc<Plan>,
+    form: Arc<Form>,
     world: Option<StageWorld>,
     /// The worlds any copy was started for.
     starts: Arc<Mutex<Vec<StageWorld>>>,
@@ -61,9 +67,37 @@ impl Code {
     ) -> Self {
         Self {
             write: Arc::new(write),
+            plan: Arc::new(|_, _, _| panic!("no stage has a map")),
+            form: Arc::new(|_, _, _| panic!("no stage shapes the ground")),
             world: None,
             starts: Arc::default(),
         }
+    }
+
+    /// The same with `plan` for the maps.
+    fn planning(
+        self,
+        plan: impl Fn(&StageWorld, StageId, &MapRegion<'_>) -> Vec<u8> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            plan: Arc::new(plan),
+            ..self
+        }
+    }
+
+    /// The same with `form` for the ground.
+    fn forming(
+        self,
+        form: impl Fn(&StageWorld, StageId, &mut ShapeColumn<'_>) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            form: Arc::new(form),
+            ..self
+        }
+    }
+
+    fn started(&self) -> &StageWorld {
+        self.world.as_ref().expect("started before it is asked")
     }
 }
 
@@ -77,6 +111,8 @@ impl Stages for Code {
     fn copy(&self) -> Box<dyn Stages> {
         Box::new(Self {
             write: Arc::clone(&self.write),
+            plan: Arc::clone(&self.plan),
+            form: Arc::clone(&self.form),
             world: None,
             starts: Arc::clone(&self.starts),
         })
@@ -88,8 +124,15 @@ impl Stages for Code {
     }
 
     fn run(&mut self, stage: StageId, chunk: &mut StageChunk<'_>) {
-        let world = self.world.as_ref().expect("started before it runs");
-        (self.write)(world, stage, chunk);
+        (self.write)(self.started(), stage, chunk);
+    }
+
+    fn map(&mut self, stage: StageId, region: &MapRegion<'_>) -> Vec<u8> {
+        (self.plan)(self.started(), stage, region)
+    }
+
+    fn shape(&mut self, stage: StageId, column: &mut ShapeColumn<'_>) {
+        (self.form)(self.started(), stage, column);
     }
 }
 
@@ -99,6 +142,7 @@ fn declared(name: &str) -> StageDef {
         name: name.to_owned(),
         version: 1,
         values: vec!["size".to_owned()],
+        ..StageDef::default()
     }
 }
 
@@ -206,7 +250,7 @@ fn local(x: u8, y: u8, z: u8) -> hive_api::LocalPos {
 }
 
 /// A world of [`registry`] and [`biomes`] whose game declared `stages`.
-fn world(jobs: &Jobs, stages: Vec<StageDef>, code: Code) -> WorldState {
+fn world(jobs: &Jobs, stages: Vec<StageDef>, code: impl Into<StageCode>) -> WorldState {
     let (biomes, trees) = biomes();
     WorldState::new(registry(), jobs)
         .with_biomes(&biomes, &trees)
@@ -344,18 +388,28 @@ fn a_stage_that_touches_nothing_leaves_the_land_as_it_was() {
     }
 }
 
-/// The stages of `hive-api`'s fixture, hosted, for jobs of `jobs`.
+/// The ball of `hive-api`'s fixture, hosted, for jobs of `jobs`.
 fn hosted_stages(jobs: &Jobs) -> WorldStages {
-    let mut game = game(&[
+    let options = [
         ("blocks", "fixture:stone,fixture:glass"),
         ("ball", "1"),
         ("ball_block", "fixture:glass"),
-    ]);
+    ];
+    hosted_with(&options, jobs)
+}
+
+/// The stages of `hive-api`'s fixture with these options, hosted, for jobs of
+/// `jobs`.
+fn hosted_with(options: &[(&str, &str)], jobs: &Jobs) -> WorldStages {
+    let mut game = game(options);
     let declared = game
         .start(TickRate::DEFAULT, &KnownNames::default())
         .expect("the fixture starts");
     let code = game.stage_code(&declared).expect("it has stages");
-    WorldStages::new(declared.stages, code.expect("it declared one"), 3, jobs)
+    // `hive:air` is not declared.
+    let blocks = declared.blocks.len() + 1;
+    let code = code.expect("it declared one");
+    WorldStages::new(declared.stages, code, blocks, jobs)
 }
 
 /// `terrain` as a job sent to another copy of the program has it.
@@ -395,6 +449,88 @@ fn a_terrain_of_a_hosted_game_sent_to_a_worker_makes_the_same_chunks() {
         glass += here.blocks().filter(|(_, id)| id.index() == 2).count();
     }
     assert!(glass > 10_000, "{glass}");
+}
+
+#[test]
+fn the_side_of_a_map_and_the_limit_of_the_ground_are_sent_too() {
+    let jobs = Jobs::inline();
+    let limits = |terrain: &Terrain| {
+        let [stage] = terrain.stages() else {
+            panic!("one stage: {terrain:?}");
+        };
+        (stage.map, stage.ground)
+    };
+    let options = [
+        // As many as the blocks of `registry`, which the land is of.
+        ("blocks", "fixture:a,fixture:b,fixture:c,fixture:brick"),
+        ("trench", "1"),
+        ("trench_row", "1"),
+        ("trench_block", "fixture:brick"),
+    ];
+    let listed = terrain(
+        &hosted_with(&options, &jobs),
+        &woods(vec![used(0, Place::BeforeTrees, 6.0)]),
+    );
+    let there = sent(&listed);
+    assert_eq!(there, listed);
+    assert_eq!(limits(&there), (Some(16), Some(6)));
+    // What a worker needs them for: its chunks are those of the page.
+    let chunks = [chunk(0, 0, 0), chunk(0, 0, 1), chunk(-3, 0, 16)];
+    let trench = |terrain: &Terrain| {
+        let generator = terrain.generator();
+        let blocks = chunks.map(|pos| made(&generator, pos).expect("made"));
+        let has_brick = |blocks: &ChunkBlocks| {
+            let mut blocks = blocks.blocks();
+            blocks.any(|(_, id)| id.index() == BRICK.index())
+        };
+        (blocks.each_ref().map(has_brick), blocks)
+    };
+    let page = trench(&listed);
+    assert_eq!(page.0, [true, false, true]);
+    assert!(page == trench(&there));
+
+    // A reload's module may declare others under the same version: the terrain
+    // that goes over to it takes them, and a worker too.
+    let mut new = hosted_with(&options, &jobs);
+    new.declared[0].map = Some(32);
+    new.declared[0].ground = Some(9);
+    let moved = listed.moved_to(&new).expect("the same stage");
+    assert_eq!(limits(&moved), (Some(32), Some(9)));
+    let there = sent(&moved);
+    assert_eq!(there, moved);
+    assert_eq!(limits(&there), (Some(32), Some(9)));
+}
+
+#[test]
+fn two_terrains_that_alternate_in_a_worker_keep_their_regions() {
+    let jobs = Jobs::inline();
+    let options = [
+        ("blocks", "fixture:stone,fixture:glass"),
+        ("trench", "1"),
+        ("trench_block", "fixture:glass"),
+    ];
+    let stages = hosted_with(&options, &jobs);
+    // Terrains that differ in the depth of the trench, which the map has. Each
+    // job brings its own copy of one.
+    let [a, b, c] = [6.0, 5.0, 4.0]
+        .map(|depth| terrain(&stages, &woods(vec![used(0, Place::BeforeTrees, depth)])));
+    let job = |terrain: &Terrain| {
+        let generator = decoded_generator(&sent(terrain));
+        made(&generator, chunk(0, 0, 0)).expect("made");
+        generator
+    };
+    let [first, second] = [&a, &b].map(job);
+    // A generator holds its regions, so the same one makes none again.
+    for _ in 0..3 {
+        assert!(Arc::ptr_eq(&job(&a), &first));
+        assert!(Arc::ptr_eq(&job(&b), &second));
+    }
+    // A third takes the place of the one used longest ago, which is not the one
+    // made first.
+    job(&a);
+    job(&c);
+    assert!(Arc::ptr_eq(&job(&a), &first));
+    assert!(!Arc::ptr_eq(&job(&b), &second));
 }
 
 #[test]
@@ -484,6 +620,7 @@ fn a_stage_is_told_the_land_the_seeds_and_its_values() {
             seen.1.push((x, 11, chunk.ground(x, 11)));
         }
         assert_eq!(chunk.chunk_ground(i64::MAX, 0), None);
+        assert_eq!(chunk.map(0, 0), None, "it declared no map");
     });
     let starts = Arc::clone(&code.starts);
     let stages = WorldStages::new(vec![declared("test:asks")], code.into(), 5, &Jobs::inline());
@@ -546,6 +683,36 @@ fn scattered() -> Code {
     })
 }
 
+/// The `chunks` of `terrain`, each after its index, made by `threads` threads
+/// that take turns in the order of the indices `order`.
+fn made_by(
+    threads: usize,
+    terrain: &Terrain,
+    chunks: &[ChunkPos],
+    order: &[usize],
+) -> Vec<(usize, ChunkBlocks)> {
+    let generator = terrain.generator();
+    let mut all: Vec<(usize, ChunkBlocks)> = std::thread::scope(|scope| {
+        let generator = &generator;
+        let workers: Vec<_> = (0..threads)
+            .map(|first| {
+                let turns = order.iter().copied().skip(first).step_by(threads);
+                scope.spawn(move || {
+                    turns
+                        .map(|i| (i, made(generator, chunks[i]).expect("made")))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().expect("no panic"))
+            .collect()
+    });
+    all.sort_by_key(|&(i, _)| i);
+    all
+}
+
 #[test]
 fn threads_and_the_order_of_the_chunks_do_not_change_them() {
     let code = scattered();
@@ -560,30 +727,7 @@ fn threads_and_the_order_of_the_chunks_do_not_change_them() {
     let chunks: Vec<ChunkPos> = (0..4 * 4 * 4)
         .map(|i| chunk(i % 4 - 2, i / 4 % 4 - 1, i / 16 - 2))
         .collect();
-    // Each chunk by its position in `chunks`, made by `threads` threads that
-    // take turns.
-    let all = |threads: usize, order: &[usize]| {
-        let generator = terrain.generator();
-        let mut all: Vec<(usize, ChunkBlocks)> = std::thread::scope(|scope| {
-            let (generator, chunks) = (&generator, &chunks);
-            let workers: Vec<_> = (0..threads)
-                .map(|first| {
-                    let turns = order.iter().copied().skip(first).step_by(threads);
-                    scope.spawn(move || {
-                        turns
-                            .map(|i| (i, made(generator, chunks[i]).expect("made")))
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .collect();
-            workers
-                .into_iter()
-                .flat_map(|worker| worker.join().expect("no panic"))
-                .collect()
-        });
-        all.sort_by_key(|&(i, _)| i);
-        all
-    };
+    let all = |threads, order: &[usize]| made_by(threads, &terrain, &chunks, order);
     let forward: Vec<usize> = (0..chunks.len()).collect();
     let mixed: Vec<usize> = forward.iter().map(|i| (i * 37 + 11) % 64).collect();
     let one = all(1, &forward);

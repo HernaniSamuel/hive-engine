@@ -68,7 +68,11 @@
 //!   opaque block: the player walks on it. Over land and sea float islands,
 //!   which the engine knows nothing of: the game makes them, in a stage of
 //!   generation of its own (`islands.rs`, ADR 0056), as large and as many as the
-//!   slider `sandbox:islands` says (0 to 1; at 0 there is none).
+//!   slider `sandbox:islands` says (0 to 1; at 0 there is none). Another stage
+//!   of the game's makes villages of a few huts on a clearing and the dirt roads
+//!   between them (`villages.rs`): it plans them on a map of its own and shapes
+//!   the ground for them (ADRs 0059 and 0060), and `sandbox:villages` (0 to 1)
+//!   makes them fewer, none at 0.
 //!
 //! The engine meshes the chunks and draws the mesh of the binary greedy mesher
 //! (ADR 0039); the `chunks` group of the debug panel switches live between four
@@ -182,6 +186,7 @@ mod sky;
 mod sounds;
 mod terrain;
 mod trees;
+mod villages;
 
 use std::f32::consts::TAU;
 
@@ -654,10 +659,13 @@ pub enum Opening {
     /// As the scene `islands`: flying among the islands, a little below their
     /// tops. Only in the biomes.
     Islands,
+    /// As the scene `village`: flying a little above a village, over a road that
+    /// leaves it. Only in the biomes.
+    Village,
 }
 
 impl Opening {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::View,
         Self::Window,
         Self::Editing,
@@ -669,6 +677,7 @@ impl Opening {
         Self::Forest,
         Self::Coast,
         Self::Islands,
+        Self::Village,
     ];
 
     /// Its name in [`Options`].
@@ -685,6 +694,7 @@ impl Opening {
             Self::Forest => "forest",
             Self::Coast => "coast",
             Self::Islands => "islands",
+            Self::Village => "village",
         }
     }
 
@@ -754,6 +764,7 @@ pub fn create(options: &Options) -> Sandbox {
         Opening::Forest => game.walking_in_the_forest(),
         Opening::Coast => game.over_the_coast(),
         Opening::Islands => game.among_the_islands(),
+        Opening::Village => game.over_the_village(),
     };
     if options.get(BLASTS_OPTION) == Some("on") {
         game.blasts = Blasts::On;
@@ -957,6 +968,12 @@ impl Sandbox {
     /// [`terrain::AMONG_ISLANDS`]. Without the biomes it is unchanged.
     fn among_the_islands(self) -> Self {
         self.viewing_the_biomes(terrain::AMONG_ISLANDS)
+    }
+
+    /// The game as the scene `village` runs it: flying at [`terrain::VILLAGE`].
+    /// Without the biomes it is unchanged.
+    fn over_the_village(self) -> Self {
+        self.viewing_the_biomes(terrain::VILLAGE)
     }
 
     /// The game with the camera at the view of `start`; without the biomes it

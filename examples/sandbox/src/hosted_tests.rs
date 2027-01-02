@@ -108,6 +108,40 @@ fn the_game_hosted_plays_as_the_game_linked() {
     assert!(highest > start.y + 0.8, "from {start} up to {highest}");
 }
 
+/// From a village to beyond the border of its cell, which a road crosses, the
+/// module makes every block the linked game does: its map, its shape of the
+/// ground and its huts.
+#[test]
+fn the_villages_hosted_are_the_villages_linked() {
+    let asked = options(WorldKind::Biomes, Opening::View)
+        .with("view_distance", "7")
+        // Between the village at (708, 366) and that at (926, 846).
+        .with("view", "800,75,512,0,0");
+    let mut linked = Runner::new(create(&asked), TickRate::DEFAULT).unwrap();
+    let hosted = ModuleGame::new(&built_module(), asked).unwrap();
+    let mut hosted = Runner::new(hosted, TickRate::DEFAULT).unwrap();
+    linked.step();
+    linked.finish_loading();
+    hosted.step();
+    hosted.finish_loading();
+    assert!(hosted.fault().is_none());
+    // The first village whole, and the road from it beyond the border at z = 512.
+    for x in 660..940 {
+        for z in 340..690 {
+            for y in 50..90 {
+                let pos = WorldPos::new(x, y, z);
+                assert!(linked.world().is_loaded(pos), "{pos:?}");
+                let block = linked.world().block(pos);
+                assert_eq!(block, hosted.world().block(pos), "at {pos:?}");
+            }
+        }
+    }
+    // There is a hut: the air over its floor, and its roof over that.
+    let hut = |y| linked.world().block(WorldPos::new(708, y, 366 - 14));
+    assert_eq!([71, 74, 76].map(hut), [BlockId::AIR; 3]);
+    assert!(hut(70) != BlockId::AIR && hut(75) != BlockId::AIR, "no hut");
+}
+
 /// The camera `present` builds, at the latest tick.
 fn camera_of(runner: &Runner<ModuleGame>) -> Camera {
     let mut frame = Frame::default();
@@ -156,6 +190,7 @@ fn a_hosted_game_starts_from_the_view_given() {
             Opening::Forest,
             Opening::Coast,
             Opening::Islands,
+            Opening::Village,
         ] {
             let mut runner = open(world, opening, Vec::new());
             assert_views(camera_of(&runner), VIEW);
@@ -256,10 +291,10 @@ fn node_times() {
 
 /// The scene `editing`, whose edits the module makes, `sky`, whose sky the
 /// module asks for, `biomes`, whose biomes the module declares, `forest`,
-/// whose trees it declares, `coast`, whose sea it asks for, and `islands`, whose
-/// islands its own stage makes, are the same pictures both ways, but for the few
-/// pixels on the edges of faces that a camera off by the last bits of a float moves: the
-/// module's `sin` and `atan2` are not the system's. Measured on Windows: 32
+/// whose trees it declares, `coast`, whose sea it asks for, and `islands` and
+/// `village`, which its own stages make, are the same pictures both ways, but for
+/// the few pixels on the edges of faces that a camera off by the last bits of a
+/// float moves: the module's `sin` and `atan2` are not the system's. Measured on Windows: 32
 /// pixels of 921 600 of `editing`. A GPU test.
 #[test]
 fn a_hosted_scene_is_the_linked_one() {
@@ -270,6 +305,7 @@ fn a_hosted_scene_is_the_linked_one() {
         Scene::Forest,
         Scene::Coast,
         Scene::Islands,
+        Scene::Village,
     ] {
         let linked = shoot(scene);
         let _turn = ONE_AT_A_TIME

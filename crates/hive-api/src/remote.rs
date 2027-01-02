@@ -1,7 +1,7 @@
-//! [`Host`] and [`StageHost`] as the module's side has them: each operation
-//! encodes its arguments, sends them and decodes the reply that
-//! [`dispatch`](crate::dispatch) or [`dispatch_stage`](crate::dispatch_stage)
-//! wrote (ADR 0033, 0056).
+//! [`Host`], [`StageHost`], [`MapHost`] and [`ShapeHost`] as the module's side
+//! has them: each operation encodes its arguments, sends them and decodes the
+//! reply that [`dispatch`](crate::dispatch) or
+//! [`dispatch_stage`](crate::dispatch_stage) wrote (ADR 0033, 0056).
 //!
 //! What carries the bytes is a function: the imports in a module (`guest`), and
 //! those two themselves in the tests, which join the two sides with no
@@ -9,11 +9,12 @@
 
 use std::cell::RefCell;
 
+use crate::stage::Grounds;
 use crate::wire::{Wire, encode_slice};
 use crate::{
-    BlockId, BoxMove, ChunkGround, EditError, Fill, FillError, Ground, Host, Moved, Op, PlayError,
-    Ray, RayHit, Setting, SettingError, SoundPlay, StageHost, StageOp, StreamArea, StreamError,
-    WorldGenDef, WorldPos,
+    BlockId, BoxMove, ChunkGround, EditError, Fill, FillError, Grid, Ground, Host, MapHost,
+    MapPart, Moved, Op, PlayError, Ray, RayHit, Setting, SettingError, ShapeHost, SoundPlay,
+    StageHost, StageOp, StreamArea, StreamError, WorldGenDef, WorldPos,
 };
 
 /// The engine at the other end of `send`, which takes an operation, an [`Op`] or
@@ -113,6 +114,34 @@ impl<F: FnMut(StageOp, &[u8], &mut Vec<u8>)> StageHost for Remote<F> {
 
     fn chunk_ground(&self, cx: i64, cz: i64) -> Option<ChunkGround> {
         self.call(StageOp::ChunkGround, |out| (cx, cz).encode(out))
+    }
+
+    fn map(&self, dx: i32, dz: i32, from: u32) -> Option<MapPart> {
+        self.map_part(dx, dz, from)
+    }
+}
+
+impl<F: FnMut(StageOp, &[u8], &mut Vec<u8>)> MapHost for Remote<F> {
+    fn grounds(&self, grid: &Grid) -> Option<Vec<Ground>> {
+        let grounds: Option<Grounds> = self.call(StageOp::Land, |out| grid.encode(out));
+        grounds.map(|Grounds(grounds)| grounds)
+    }
+}
+
+impl<F: FnMut(StageOp, &[u8], &mut Vec<u8>)> ShapeHost for Remote<F> {
+    fn given(&self) -> ChunkGround {
+        self.call(StageOp::Given, |_| {})
+    }
+
+    fn map(&self, dx: i32, dz: i32, from: u32) -> Option<MapPart> {
+        self.map_part(dx, dz, from)
+    }
+}
+
+impl<F: FnMut(StageOp, &[u8], &mut Vec<u8>)> Remote<F> {
+    /// A piece of the stage's map, the same whether it runs or shapes.
+    fn map_part(&self, dx: i32, dz: i32, from: u32) -> Option<MapPart> {
+        self.call(StageOp::Map, |out| ((dx, dz), from).encode(out))
     }
 }
 

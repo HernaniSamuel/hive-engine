@@ -56,8 +56,8 @@ const POS: [&[u8]; 3] = [
 ];
 
 #[test]
-fn the_abi_is_the_fifth() {
-    assert_eq!(ABI, 5);
+fn the_abi_is_the_sixth() {
+    assert_eq!(ABI, 6);
 }
 
 #[test]
@@ -293,6 +293,8 @@ fn the_declarations() {
             name: "z:z".to_owned(),
             version: 3,
             values: vec!["v".to_owned()],
+            map: Some(16),
+            ground: None,
         }],
     };
     check(
@@ -331,6 +333,8 @@ fn the_declarations() {
             &[3, 0, 0, 0],
             &[1, 0, 0, 0, 1, 0, 0, 0],
             b"v",
+            &[1, 16, 0],
+            &[0],
         ],
     );
 }
@@ -637,6 +641,147 @@ fn what_a_stage_made_of_its_chunk() {
 }
 
 #[test]
+fn a_grid_and_the_ground_of_its_columns() {
+    let grid = Grid {
+        x: -1,
+        z: 2,
+        step: 8,
+        columns: 0x0102,
+        rows: 3,
+    };
+    check(
+        &grid,
+        &[
+            &[0xFF; 8],
+            &[2, 0, 0, 0, 0, 0, 0, 0],
+            &[8, 0, 0, 0],
+            &[2, 1, 0, 0],
+            &[3, 0, 0, 0],
+        ],
+    );
+    let under = Ground {
+        height: -2,
+        biome: Some(BiomeId::new(5)),
+        water: Some(1),
+        surface: BlockId::new(9),
+    };
+    let dry = Ground {
+        height: 3,
+        biome: None,
+        water: None,
+        surface: BlockId::new(0x0201),
+    };
+    let bytes = encoded(&Grounds(vec![under, dry]));
+    // As in a `ChunkGround`.
+    let expected: [&[u8]; 6] = [
+        &[0xFE, 0xFF, 0xFF, 0xFF, 1, 0, 0, 0],
+        &[5, 0, 9, 0],
+        &[3, 0, 0, 0],
+        &[0, 0, 0, 0x80],
+        &[0xFF, 0xFF],
+        &[1, 2],
+    ];
+    assert_eq!(bytes, expected.concat());
+    let back = |bytes: &[u8]| Grounds::decode(bytes).map(|Grounds(grounds)| grounds);
+    assert_eq!(back(&bytes), Ok(vec![under, dry]));
+    assert_eq!(back(&[]), Ok(Vec::new()));
+    // Cut between two columns it is shorter: whoever asked knows how many.
+    assert_eq!(back(&bytes[..12]), Ok(vec![under]));
+    for len in (0..24).filter(|len| len % 12 != 0) {
+        assert_eq!(back(&bytes[..len]), Err(WireError::Truncated), "{len}");
+    }
+}
+
+#[test]
+fn a_piece_of_a_region() {
+    let request = ((-1_i32, 2_i32), 0x0102_u32);
+    check(&request, &[&[0xFF; 4], &[2, 0, 0, 0], &[2, 1, 0, 0]]);
+    let region: Vec<u8> = (0..=255).collect();
+    let part = MapPart::new(&region, 253);
+    let bytes = encoded(&Some(part.clone()));
+    assert_eq!(bytes, [1, 0, 1, 0, 0, 253, 254, 255]);
+    assert_eq!(Option::decode(&bytes), Ok(Some(part)));
+    for len in 1..5 {
+        assert_eq!(
+            Option::<MapPart>::decode(&bytes[..len]),
+            Err(WireError::Truncated)
+        );
+    }
+    // The bytes have no count, so a cut among them is a shorter piece, whose rest
+    // is asked for again.
+    let cut = Option::<MapPart>::decode(&bytes[..6]).unwrap().unwrap();
+    assert_eq!((cut.len, cut.bytes), (256, vec![253]));
+    // At the end, past it, and of nothing.
+    for (region, from) in [(&region[..], 256), (&region[..], u32::MAX), (&[], 0)] {
+        let part = MapPart::new(region, from);
+        assert_eq!((part.len as usize, part.bytes), (region.len(), Vec::new()));
+    }
+}
+
+#[test]
+fn what_a_stage_made_of_the_ground_of_a_column() {
+    struct Nothing;
+
+    impl crate::ShapeHost for Nothing {
+        fn given(&self) -> ChunkGround {
+            unreachable!("not asked for");
+        }
+
+        fn map(&self, _: i32, _: i32, _: u32) -> Option<MapPart> {
+            None
+        }
+    }
+
+    let untouched = crate::ShapeColumn::new(&Nothing, [0, 0]).into_reply();
+    check(&untouched, &[&[0]]);
+    assert_eq!(ShapeReply::decode(&[2]), Err(WireError::BadTag));
+
+    let mut column = crate::ShapeColumn::new(&Nothing, [0, 0]);
+    column.set(1, 0, -2, Some(BlockId::new(0x0201)));
+    // Air is a block that is named, and not the land's own.
+    column.set(9, 0, 7, Some(BlockId::AIR));
+    column.set(31, 31, i64::MAX, None);
+    let reply = column.into_reply();
+    let bytes = encoded(&reply);
+    // A tag, two bits, a height and a block for each of 1024 columns.
+    assert_eq!(bytes.len(), 1 + 2 * 128 + 4 * 1024 + 2 * 1024);
+    let (named, heights, blocks) = (1 + 128, 1 + 256, 1 + 256 + 4096);
+    let mut expected = vec![0; bytes.len()];
+    expected[0] = 1;
+    expected[1..3].copy_from_slice(&[0b10, 0b10]);
+    expected[1 + 127] = 0x80;
+    expected[named..named + 2].copy_from_slice(&[0b10, 0b10]);
+    expected[heights + 4..heights + 8].copy_from_slice(&[0xFE, 0xFF, 0xFF, 0xFF]);
+    expected[heights + 36] = 7;
+    expected[blocks - 4..blocks].copy_from_slice(&[0xFF, 0xFF, 0xFF, 0x7F]);
+    expected[blocks + 2..blocks + 4].copy_from_slice(&[1, 2]);
+    assert!(bytes == expected);
+    let back = ShapeReply::decode(&bytes).expect("it decodes");
+    assert!(back == reply);
+    let set: Vec<_> = back.set().collect();
+    assert_eq!(
+        set,
+        [
+            ([1, 0], -2, Some(BlockId::new(0x0201))),
+            ([9, 0], 7, Some(BlockId::AIR)),
+            ([31, 31], i32::MAX, None),
+        ]
+    );
+    for len in 0..bytes.len() {
+        assert_eq!(ShapeReply::decode(&bytes[..len]), Err(WireError::Truncated));
+    }
+    let longer = [&bytes[..], &[0]].concat();
+    assert_eq!(ShapeReply::decode(&longer), Err(WireError::TrailingBytes));
+    // Something where a clear bit leaves it out: a block named for a column that
+    // is not set, a height of one, and a block that the bits do not name.
+    for (at, byte) in [(named, 0b11), (heights, 1), (blocks + 2 * 1023, 1)] {
+        let mut damaged = bytes.clone();
+        damaged[at] = byte;
+        assert_eq!(ShapeReply::decode(&damaged), Err(WireError::BadValue));
+    }
+}
+
+#[test]
 fn a_texture_crosses_without_its_path() {
     let with_path = TextureDef {
         name: "t:t".to_owned(),
@@ -786,6 +931,8 @@ fn the_errors() {
         (SetupError::TreeTooLarge(name()), 14),
         (SetupError::TooManyValues(name()), 16),
         (SetupError::InvalidValue(name()), 17),
+        (SetupError::InvalidMap(name()), 19),
+        (SetupError::InvalidGround(name()), 20),
     ] {
         check(&error, &[&[tag], named[0], named[1]]);
     }
@@ -867,7 +1014,7 @@ fn bytes_that_are_no_value_are_refused_by_what_is_wrong() {
     assert_eq!(EditError::decode(&[2]), Err(WireError::BadTag));
     assert_eq!(StreamError::decode(&[4]), Err(WireError::BadTag));
     assert_eq!(PlayError::decode(&[2]), Err(WireError::BadTag));
-    assert_eq!(SetupError::decode(&[19]), Err(WireError::BadTag));
+    assert_eq!(SetupError::decode(&[21]), Err(WireError::BadTag));
     assert_eq!(String::decode(&[1, 0, 0, 0, 0xFF]), Err(WireError::NotUtf8));
     assert_eq!(TickRate::decode(&[0, 0, 0, 0]), Err(WireError::BadValue));
     assert_eq!(TickRate::decode(&[241, 0, 0, 0]), Err(WireError::BadValue));

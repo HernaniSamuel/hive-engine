@@ -172,7 +172,8 @@ fn border(field: &BiomeField) -> (i64, i64) {
     (0..4000_i64)
         .map(|i| (i % 63 - 31, i / 63 - 31))
         .find(|&(cx, cz)| {
-            let column = field.column(cx * 32, cz * 32);
+            let spot = |x: u8, z: u8| field.at(cx * 32 + i64::from(x), cz * 32 + i64::from(z));
+            let column = Column::new(|x, z| kept(spot(x, z)));
             column.biomes().iter().any(|&b| b != column.biomes()[0])
         })
         .expect("a border")

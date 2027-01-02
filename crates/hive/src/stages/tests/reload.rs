@@ -355,11 +355,56 @@ fn orders_survive_a_reload_over_the_code_that_has_their_stage() {
 }
 
 #[test]
+fn the_map_and_the_ground_declared_now_hold_for_the_new_code() {
+    // The floor is five blocks up, as far as the limit lets it, and its block
+    // says how long the sides of the map's regions are.
+    let code = || {
+        Code::new(|_, _, _| {})
+            .planning(|_, _, region| vec![(region.side() / 32) as u8])
+            .forming(|_, _, column| {
+                let side = column.map(0, 0).expect("it has a map")[0];
+                let block = if side == 1 { BRICK } else { WOOD };
+                for (x, z) in (0..32).flat_map(|x| (0..32).map(move |z| (x, z))) {
+                    column.set(x, z, column.given(x, z).height + 5, Some(block));
+                }
+            })
+    };
+    let with = |map, ground| {
+        vec![StageDef {
+            map: Some(map),
+            ground: Some(ground),
+            ..version(1)
+        }]
+    };
+    let def = crate::WorldGenDef {
+        land: crate::Land::Hills(flat()),
+        ..floor(1.0)
+    };
+    let mut world = world(&Jobs::inline(), with(1, 1), code());
+    load(&mut world, &def);
+    let top = |world: &WorldState, x| {
+        let at = |&y: &i64| world.block(WorldPos::new(x, y, 0)) != AIR;
+        let y = (0..32).rev().find(at).expect("some ground");
+        (y, world.block(WorldPos::new(x, y, 0)))
+    };
+    assert_eq!([top(&world, 1), top(&world, 33)], [(11, BRICK); 2]);
+    world
+        .set_block(WorldPos::new(5, 20, 5), STONE)
+        .expect("loaded");
+
+    // Under the same version, so it is the same terrain: the edited chunk stays.
+    swap(&mut world, with(2, 3), code());
+    world.finish_loading();
+    assert_eq!([top(&world, 1), top(&world, 33)], [(11, BRICK), (13, WOOD)]);
+}
+
+#[test]
 fn stages_and_values_go_over_by_name() {
     let two = |name: &str, values: [&str; 2]| StageDef {
         name: name.to_owned(),
         version: 1,
         values: values.map(str::to_owned).to_vec(),
+        ..StageDef::default()
     };
     let listed = |stage, values: [f32; 2]| StageUse {
         values: values.to_vec(),

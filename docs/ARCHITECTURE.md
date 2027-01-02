@@ -133,20 +133,18 @@ Each is defined (in code, with docs) by the milestone listed.
      plays sounds, and asks for the engine's values (`Setting`, ADR 0038),
      which hold for one tick.
    - **`present` describes** the frame to draw, as plain data, from `&self`.
-   - **`Stages` write terrain**: code of the game's that runs in the jobs which
-     make chunks, apart from the tick, in a copy for each thread (ADR 0056). A
-     `StageChunk` is all it reaches: the chunk's blocks and the land's ground.
-     The request lists the stages, among the engine's or over `Land::Empty`, and
-     a save tells terrains apart by their names, versions and values (ADR 0057).
-     A module's copies are other instances of it, on the web inside the workers.
-     After a reload, stages declared the same make their terrain again, but for
-     the edited chunks.
+   - **`Stages` write terrain**, in the jobs that make chunks and apart from the
+     tick (ADR 0056). A stage reaches only what it is handed: a chunk and the
+     ground around it, a region of a map of its own, which it plans over the
+     land (ADR 0059), or a chunk column whose ground it shapes before the land
+     is laid (ADR 0060). A save tells terrains apart by the names, versions and
+     values of their stages (ADR 0057).
 
    A game runs **linked** into the program or **hosted** as a WebAssembly
    module, from the same source (ADR 0035). `World` is a thin type over the
    trait `Host`: `hive` implements it with `WorldState`, and in a module it is
-   the imports, whose bytes `hive_api::wire` defines (ADR 0033); so is
-   `StageChunk` over `StageHost`. A change to those bytes raises `wire::ABI`,
+   the imports, whose bytes `hive_api::wire` defines (ADR 0033); so are the
+   three that a stage is handed over traits of theirs. A change to those bytes raises `wire::ABI`,
    and modules built before it are refused; a new import, or a new `Setting` at
    the end of the list, does not. A module or a stage that fails pauses the game
    and never the engine. `Runner::reload` swaps a module between two ticks and
@@ -332,7 +330,7 @@ Each file opens with `//!` docs: read those first, then its code.
 | background work and web workers | `crates/hive-jobs/src/pool.rs`, `group.rs`, `share.rs`, `web.rs` |
 | metrics and settings | `crates/hive-diagnostics/src/metrics.rs`, `settings.rs` |
 | meshers and their shared tests | `crates/hive-mesh/src/lib.rs`, `crates/hive-mesh/tests/meshers.rs` |
-| stages of generation and the ground they ask for | `crates/hive-worldgen/src/generator.rs`, `stage.rs`, `land.rs` |
+| stages of generation, the ground they ask for and shape, their maps | `crates/hive-worldgen/src/generator.rs`, `stage.rs`, `land.rs`, `atlas.rs` |
 | terrain, biomes, sea, trees | `crates/hive-worldgen/src/terrain.rs`, `biomes.rs`, `sea.rs`, `trees.rs` |
 | noise and seeds, which games may use | `crates/hive-noise/src/noise.rs`, `seed.rs` |
 | rays and boxes | `crates/hive-physics/src/raycast.rs`, `boxes.rs` |
@@ -344,6 +342,6 @@ Each file opens with `//!` docs: read those first, then its code.
 | the platform: storage, sound devices, file watching | `crates/hive-platform/src/storage.rs`, `audio.rs`, `microphone.rs`, `watch.rs` |
 
 **The sandbox**: the game, and the model for the next ones, is
-`examples/sandbox-game/src/lib.rs` (a stage of generation of its own:
-`islands.rs`); its launcher, with the command line and the screenshot scenes, is
+`examples/sandbox-game/src/lib.rs` (stages of generation of its own:
+`islands.rs`; `villages.rs`, with a map); its launcher, with the command line and the screenshot scenes, is
 `examples/sandbox/src/main.rs`, with `desktop.rs`, `page.rs` and `rebuild.rs`.

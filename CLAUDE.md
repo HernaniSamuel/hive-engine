@@ -88,10 +88,11 @@ uses them does not apply.
   size of `panel`, the map of the chunks folded and that of the biomes under
   it), `forest` (among the trees of the world of biomes at eye height, borders
   on, no panel), `coast` (that world from a little above a beach, the sea on
-  one side and land on the other, borders off) and `islands` (that world from a
+  one side and land on the other, borders off), `islands` (that world from a
   little below the tops of two floating islands, which a stage of the game
-  makes, the land under them, borders off). Every
-  scene has the crosshair and the cube of the chosen block.
+  makes, the land under them, borders off) and `village` (that world from a
+  little above a village, which another stage makes, a road leaving it, borders
+  off). Every scene has the crosshair and the cube of the chosen block.
   `--hosted` after the scene plays the game as a WebAssembly module and writes
   `target/screenshots/<scene>-hosted.png`. `--set <name=value,...>`, in any
   place, sets values first (README) and writes `<scene>-changed.png`
@@ -99,8 +100,8 @@ uses them does not apply.
   starts the camera there (not in `editing`). The `values` and `view` lines of
   the text the owner copies with the panel's `copy state` go behind the two.
   Agents use it whenever a step changes what is drawn, and open the image
-  to look at it; they check `terrain`, `editing`, `coast` and `islands` with
-  `--hosted` too.
+  to look at it; they check `terrain`, `editing`, `coast`, `islands` and
+  `village` with `--hosted` too.
   Screenshots go to `target/screenshots/`: never committed.
 - **The page (M16).** `node scripts/web-benchmark.mjs benchmark` (README)
   runs the built web page in an installed Chromium browser without a window

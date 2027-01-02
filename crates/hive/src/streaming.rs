@@ -365,20 +365,28 @@ struct GenerateChunk {
     def: Terrain,
     pos: ChunkPos,
     /// The generator of `def`. The jobs of one request share it; a decoded
-    /// job shares the one of the job decoded before it, if that had the same
+    /// job shares the one of an earlier job, if one of the last had the same
     /// definition ([`decoded_generator`]).
     generator: Arc<Generator>,
 }
 
 thread_local! {
-    /// The definition of the job decoded last, and its generator.
-    static LAST_DECODED: RefCell<Option<(Terrain, Arc<Generator>)>> =
-        const { RefCell::new(None) };
+    /// The definitions of the jobs decoded last, each with its generator, the one
+    /// used last at the end: at most [`DECODED`].
+    static LAST_DECODED: RefCell<Vec<(Terrain, Arc<Generator>)>> =
+        const { RefCell::new(Vec::new()) };
 }
 
-/// The generator of `def` for a decoded job: that of the job decoded before on
-/// this thread if it had the same definition, else a new one, which replaces
-/// it.
+/// The generators a thread keeps for the jobs it decodes (the plan of M23b). Two,
+/// since the jobs of two terrains alternate when an edit or an order is owed to
+/// one that is no longer in view: with one, each would throw away what the other
+/// has just worked out, the regions of maps included, which take milliseconds
+/// (ADR 0059).
+const DECODED: usize = 2;
+
+/// The generator of `def` for a decoded job: that of an earlier job on this
+/// thread if one of the last [`DECODED`] definitions is the same, else a new one,
+/// which replaces that of the definition used longest ago.
 ///
 /// The jobs of the biomes' map use it too, so that a worker builds no noise
 /// again for each.
@@ -386,16 +394,22 @@ thread_local! {
 /// Only a Web Worker, which has one thread, decodes jobs (tests aside). A
 /// generator of its own for each job would keep no column heights
 /// ([`Generator::new`]), so the chunks of a column would compute its noise
-/// again each. A worker holds one such generator, so two definitions whose
-/// jobs alternate (an edit owed to an old terrain) only lose the reuse.
+/// again each. The code of a game that a reload replaced also stays with its last
+/// terrain, until another one takes its place.
 pub(crate) fn decoded_generator(def: &Terrain) -> Arc<Generator> {
-    LAST_DECODED.with_borrow_mut(|last| match last {
-        Some((last_def, generator)) if last_def == def => Arc::clone(generator),
-        _ => {
-            let generator = Arc::new(def.generator());
-            *last = Some((def.clone(), Arc::clone(&generator)));
-            generator
-        }
+    LAST_DECODED.with_borrow_mut(|last| {
+        let held = last.iter().position(|(held, _)| held == def);
+        let entry = if let Some(index) = held {
+            last.remove(index)
+        } else {
+            if last.len() == DECODED {
+                last.remove(0);
+            }
+            (def.clone(), Arc::new(def.generator()))
+        };
+        let generator = Arc::clone(&entry.1);
+        last.push(entry);
+        generator
     })
 }
 
@@ -2794,6 +2808,7 @@ mod tests {
             values: (0..16)
                 .map(|v| format!("{}{v:02}", "v".repeat(62)))
                 .collect(),
+            ..StageDef::default()
         };
         let uses = (0..32).map(|i| used(i, Place::BeforeTrees, &[1.0; 16]));
         ((0..32).map(declared).collect(), uses.collect())
@@ -2931,6 +2946,7 @@ mod tests {
             name: name.to_owned(),
             version,
             values: values.iter().map(|&value| value.to_owned()).collect(),
+            ..StageDef::default()
         }
     }
 
@@ -3076,6 +3092,12 @@ mod tests {
             );
         }
 
+        // The side of a map and the limit of the ground, for which the version
+        // speaks.
+        let mut mapped = declared.clone();
+        mapped[0].map = Some(16);
+        mapped[1].ground = Some(6);
+        assert_eq!(record_with(&land, &mapped, &uses, &registry), base);
         // The order of declaration, and so the ids.
         let [a, b] = declared.clone();
         let swapped = [used(1, after, &[1.0]), used(0, after, &[1.0])];
@@ -4148,11 +4170,16 @@ mod tests {
         };
         assert!(generated(&first) != generated(&second), "the seeds differ");
 
-        let jobs = [&first, &first, &second, &first].map(decode);
-        assert!(Arc::ptr_eq(&jobs[0].generator, &jobs[1].generator));
-        assert!(!Arc::ptr_eq(&jobs[1].generator, &jobs[2].generator));
-        // Only the last definition is kept.
-        assert!(!Arc::ptr_eq(&jobs[0].generator, &jobs[3].generator));
+        let mut third = second.clone();
+        third.seed += 1;
+        let jobs = [&first, &first, &second, &first, &third, &first, &second].map(decode);
+        let shared = |a: usize, b: usize| Arc::ptr_eq(&jobs[a].generator, &jobs[b].generator);
+        assert!(shared(0, 1));
+        assert!(!shared(1, 2));
+        // The two used last are kept: the third definition takes the place of the
+        // second, and not of the first, which was used after it.
+        assert!(shared(0, 3) && shared(0, 5));
+        assert!(!shared(2, 6));
         for job in &jobs {
             let blocks = job.run().expect("the engine's stages never fail");
             assert!(blocks == generated(&job.def.world), "{:?}", job.def);

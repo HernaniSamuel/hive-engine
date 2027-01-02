@@ -9,10 +9,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hive_api::{
-    BiomeDef, BiomeId, BiomeLayout, BlockDef, BlockId, BlockTextures, BoxMove, ChunkPos, Color,
-    Crown, CrownShape, Fill, FillError, Ground, HighGround, KnownNames, Land, MAX_FILL_RADIUS,
-    MoveStart, Moved, Over, Ray, RayHit, SeaDef, SetupError, Shape, StreamError, TerrainDef,
-    TextureDef, TreeDef, WorldGenDef, WorldPos,
+    BiomeDef, BiomeId, BiomeLayout, BlockDef, BlockId, BlockTextures, BoxMove, ChunkGround,
+    ChunkPos, Color, Crown, CrownShape, Fill, FillError, Ground, HighGround, KnownNames, Land,
+    MAX_FILL_RADIUS, MoveStart, Moved, Over, Ray, RayHit, SeaDef, SetupError, Shape, StreamError,
+    TerrainDef, TextureDef, TreeDef, WorldGenDef, WorldPos,
 };
 use hive_persistence::SaveError;
 use hive_world::{BlockProperties, BlockRegistry, RegistryBuilder, RegistryError};
@@ -49,6 +49,11 @@ pub(crate) fn api_ground(ground: hive_worldgen::Ground) -> Ground {
         water,
         surface: api_block(surface),
     }
+}
+
+/// The API's ground of the same chunk column, worked out whole.
+pub(crate) fn api_chunk_ground(ground: &hive_worldgen::ChunkGround) -> ChunkGround {
+    ChunkGround::new(|x, z| api_ground(ground.at(x, z)))
 }
 
 /// The API's id of the same block.

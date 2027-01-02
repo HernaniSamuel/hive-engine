@@ -53,7 +53,7 @@
 //! running anything of theirs. The [`Imports`] are still there to be taken
 //! back, but the operation that was cut short may be half done, and the
 //! engine's stack in its linear memory is not rewound, so each overflow loses a
-//! little of it.
+//! little of it, and any instance that the operation was running.
 //!
 //! # Invariants
 //!
@@ -101,6 +101,18 @@ const MEMORY: &str = "memory";
 const BUFFER: &str = "hive_buffer";
 
 /// What answers the imports of an [`Instance`].
+///
+/// An operation may make and run other instances, whose imports may do the same,
+/// but never the one whose import it answers, which is still running. What goes
+/// wrong in an instance inside is its caller's to handle: the one around it goes
+/// on.
+///
+/// On native each instance that runs may take 512 KiB of the thread's stack,
+/// wasmtime's limit, whatever those around it took, and a thread whose stack ends
+/// takes the program with it. Three, one inside the other, were measured to fit in
+/// the 2 MiB of a thread of `std`'s, and four not; two do not fit in the 1 MiB of
+/// the main thread on Windows. On the web all share one stack, whose end is a
+/// trap.
 pub trait Imports: 'static {
     /// The most bytes [`call`](Self::call) replies with for this import. A
     /// module that leaves less room is refused before the operation runs.

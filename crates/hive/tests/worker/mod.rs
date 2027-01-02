@@ -1,7 +1,7 @@
 //! The worlds that `tests/web_workers.rs` has made twice: on native, and by the
 //! Web Workers of the example `worker_cases`. Their text is compared.
 
-use hive::{CHUNK_SIZE, ModuleGame, Options, Runner, WorldPos};
+use hive::{CHUNK_SIZE, Options, Program, Runner, WorldPos};
 
 /// How far the worlds reach from their centre, in chunks.
 pub(crate) const RADIUS: i64 = 3;
@@ -9,6 +9,9 @@ pub(crate) const RADIUS: i64 = 3;
 /// The centre of the world of [`ball`], in chunks. The stage's ball is at height
 /// 232 in the cell of 8 by 8 chunk columns this is the middle of.
 pub(crate) const BALL: [i64; 3] = [4, 7, 4];
+
+/// The centre of the world of [`trench`], in chunks.
+pub(crate) const TRENCH: [i64; 3] = [4, 0, 4];
 
 /// The centre of the worlds of the two modules in the text format.
 pub(crate) const FILLED: [i64; 3] = [0, 0, 0];
@@ -19,25 +22,41 @@ pub(crate) const FILLED: [i64; 3] = [0, 0, 0];
 /// chunk in the middle.
 pub(crate) fn ball(fails: bool) -> Options {
     let [x, y, z] = BALL;
-    let options = [
-        ("blocks", "fixture:stone,fixture:glass".to_owned()),
-        ("land", "biomes".to_owned()),
-        ("biomes", "fixture:plain=230".to_owned()),
-        ("terrain", "fixture:stone".to_owned()),
-        ("view", format!("{x}:{y}:{z}:{RADIUS}")),
-        ("calls", "0".to_owned()),
-        ("ball", "1".to_owned()),
-        ("ball_block", "fixture:glass".to_owned()),
-    ]
-    .iter()
-    .fold(Options::new(), |options, (name, value)| {
-        options.with(name, value)
-    });
+    let options = land(230, BALL)
+        .with("ball", "1")
+        .with("ball_block", "fixture:glass");
     if fails {
         options.with("ball_fails", &format!("{x}:{y}:{z}"))
     } else {
         options
     }
+}
+
+/// The same for a land at height 10 with a trench in the middle, from west to
+/// east: in each chunk the stage asks for the ground of a far column, which is
+/// shaped by what a region farther still says, so that three instances of the
+/// module run one inside the other. A region takes two questions.
+pub(crate) fn trench() -> Options {
+    land(10, TRENCH)
+        .with("trench", "1")
+        .with("trench_block", "fixture:glass")
+        // The blocks of z 144 to 151, in the chunks of z 4.
+        .with("trench_row", "18")
+        .with("trench_bytes", "65538")
+        .with("trench_far", "1")
+}
+
+/// The options of the fixture for a land of one biome at `height`, seen around
+/// the chunk `center`.
+fn land(height: i64, center: [i64; 3]) -> Options {
+    let [x, y, z] = center;
+    Options::new()
+        .with("blocks", "fixture:stone,fixture:glass")
+        .with("land", "biomes")
+        .with("biomes", &format!("fixture:plain={height}"))
+        .with("terrain", "fixture:stone")
+        .with("view", &format!("{x}:{y}:{z}:{RADIUS}"))
+        .with("calls", "0")
 }
 
 /// The first block of each chunk within [`RADIUS`] of `center`, in a fixed order.
@@ -54,7 +73,7 @@ pub(crate) fn chunks(center: [i64; 3]) -> impl Iterator<Item = WorldPos> {
 
 /// What the chunks within [`RADIUS`] of `center` hold: how many blocks there are
 /// of each of the first ids, and the FNV-1a hash of every one.
-pub(crate) fn text(runner: &Runner<ModuleGame>, center: [i64; 3]) -> String {
+pub(crate) fn text<P: Program>(runner: &Runner<P>, center: [i64; 3]) -> String {
     let mut counts = [0_u32; 3];
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     let world = runner.world();

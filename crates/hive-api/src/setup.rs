@@ -32,6 +32,12 @@ const MAX_STAGES: usize = 32;
 const MAX_STAGE_VALUES: usize = 16;
 const MAX_VALUE_NAME_LEN: usize = 64;
 
+/// The longest side of a region of a stage's map, in chunks (ADR 0059), and the
+/// most blocks a stage may move the ground by (ADR 0060). `hive-worldgen` has
+/// the same limits.
+const MAX_MAP_SIDE: u16 = 256;
+const MAX_GROUND_LIMIT: u16 = 256;
+
 /// The longest the name of anything a game declares may be, in bytes. The same
 /// limit as `hive-world`'s: a save writes a name beside a few words of its own,
 /// in a string of at most 65 535 bytes, and 128 is far above what any real name
@@ -156,6 +162,11 @@ pub enum SetupError {
     /// The stage with this name has a value whose name is not 1 to 64 of
     /// `[a-z0-9_]`, or two of one name.
     InvalidValue(String),
+    /// The stage with this name has a map whose regions are not of a power of
+    /// two of chunks a side, from 1 to 256.
+    InvalidMap(String),
+    /// The stage with this name moves the ground by more than 256 blocks.
+    InvalidGround(String),
     /// Stages are declared and [`Game::stages`](crate::Game::stages) gives
     /// none.
     NoStages,
@@ -238,6 +249,16 @@ impl fmt::Display for SetupError {
                 f,
                 "the stage {name:?} has a value whose name is not 1 to \
                  {MAX_VALUE_NAME_LEN} of a-z, 0-9 and _, or two of one name"
+            ),
+            Self::InvalidMap(name) => write!(
+                f,
+                "the map of the stage {name:?} has regions whose side is not a \
+                 power of two of chunks up to {MAX_MAP_SIDE}"
+            ),
+            Self::InvalidGround(name) => write!(
+                f,
+                "the stage {name:?} moves the ground by more than \
+                 {MAX_GROUND_LIMIT} blocks"
             ),
             Self::NoStages => {
                 write!(f, "stages are declared, but `Game::stages` gives none")
@@ -667,10 +688,12 @@ impl Setup {
     /// [`SetupError::ReservedNamespace`] if it is in the `hive` namespace,
     /// [`SetupError::DuplicateName`] if a stage has it already,
     /// [`SetupError::TooManyStages`] past 32 stages,
-    /// [`SetupError::TooManyValues`] past 16 values and
+    /// [`SetupError::TooManyValues`] past 16 values,
     /// [`SetupError::InvalidValue`] if the name of a value is not 1 to 64 of
-    /// `[a-z0-9_]` or is that of another one of the stage. They are checked in
-    /// that order.
+    /// `[a-z0-9_]` or is that of another one of the stage,
+    /// [`SetupError::InvalidMap`] if the side of its map's regions is not a power
+    /// of two up to 256 and [`SetupError::InvalidGround`] if it moves the ground
+    /// by more than 256 blocks. They are checked in that order.
     pub fn stage(&mut self, def: StageDef) -> Result<StageId, SetupError> {
         let name = def.name.as_str();
         check_name(name)?;
@@ -688,6 +711,13 @@ impl Setup {
         let well_formed = |name: &&str| is_word(name) && name.len() <= MAX_VALUE_NAME_LEN;
         if names.len() < def.values.len() || !names.iter().all(well_formed) {
             return Err(SetupError::InvalidValue(name.to_owned()));
+        }
+        let fits = |side: u16| side.is_power_of_two() && side <= MAX_MAP_SIDE;
+        if !def.map.is_none_or(fits) {
+            return Err(SetupError::InvalidMap(name.to_owned()));
+        }
+        if def.ground.is_some_and(|limit| limit > MAX_GROUND_LIMIT) {
+            return Err(SetupError::InvalidGround(name.to_owned()));
         }
         self.declared.stages.push(def);
         Ok(StageId::new(index))
@@ -771,6 +801,7 @@ mod tests {
             name: name.to_owned(),
             version: 1,
             values: values.iter().map(|&value| value.to_owned()).collect(),
+            ..StageDef::default()
         }
     }
 
@@ -826,6 +857,49 @@ mod tests {
         );
         // Nothing refused was declared.
         assert_eq!(s.stage(stage("game:b", &names[..16])), Ok(StageId::new(1)));
+    }
+
+    #[test]
+    fn a_stage_with_a_bad_map_or_limit_of_the_ground_is_refused() {
+        let mut s = setup();
+        let with = |map, ground| StageDef {
+            map,
+            ground,
+            ..stage("game:a", &[])
+        };
+        let refused = || "game:a".to_owned();
+        for side in [0, 3, 24, 255, 257, 512, u16::MAX] {
+            assert_eq!(
+                // The map is looked at first.
+                s.stage(with(Some(side), Some(u16::MAX))),
+                Err(SetupError::InvalidMap(refused())),
+                "{side}"
+            );
+        }
+        for limit in [257, u16::MAX] {
+            assert_eq!(
+                s.stage(with(Some(16), Some(limit))),
+                Err(SetupError::InvalidGround(refused())),
+                "{limit}"
+            );
+        }
+        // Nothing refused was declared, and what is taken is kept as it is.
+        let taken = [
+            (Some(1), Some(0)),
+            (Some(2), None),
+            (None, Some(1)),
+            (Some(256), Some(256)),
+        ];
+        for (index, (map, ground)) in (0..).zip(taken) {
+            let def = StageDef {
+                name: format!("game:{index}"),
+                ..with(map, ground)
+            };
+            assert_eq!(s.stage(def), Ok(StageId::new(index)));
+        }
+        let declared = s.into_declarations().stages;
+        let declared: Vec<_> = declared.iter().map(|def| (def.map, def.ground)).collect();
+        assert_eq!(declared, taken);
     }
 
     #[test]

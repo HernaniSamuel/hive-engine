@@ -9,19 +9,23 @@ use std::fs;
 use std::path::Path;
 
 use hive::{
-    BlockDef, Land, Module, ModuleGame, Options, Place, Runner, Setup, SetupError, StageDef,
-    StageUse, StreamArea, TickRate, WorldGenDef, WorldPos,
+    BlockDef, Land, Module, ModuleGame, Options, Place, Program, Runner, Setup, SetupError,
+    StageDef, StageUse, StreamArea, TickRate, WorldGenDef, WorldPos,
 };
 use hive_api::wire::{ABI, Wire};
 use hive_api::{Op, RestoreError, StageReply};
 
 #[path = "support/fixture.rs"]
 mod fixture;
+// The fixture is written to be a crate of its own.
+#[allow(unreachable_pub)]
+#[path = "../../hive-api/examples/module_fixture.rs"]
+mod linked;
 #[path = "../../../scripts/node_example.rs"]
 mod node_example;
 mod worker;
 
-use worker::{BALL, FILLED, RADIUS, ball, text};
+use worker::{BALL, FILLED, RADIUS, TRENCH, ball, text, trench};
 
 /// The bytes of `value` as the text format has them in a string.
 fn escaped(value: &impl Wire) -> (String, usize) {
@@ -45,6 +49,7 @@ fn filling(id: u16) -> Vec<u8> {
             name: "test:fill".to_owned(),
             version: 1,
             values: Vec::new(),
+            ..StageDef::default()
         })
         .expect("a new name");
     let (declared, declared_len) = escaped(&Ok::<_, SetupError>(setup.into_declarations()));
@@ -104,7 +109,10 @@ fn filling(id: u16) -> Vec<u8> {
 fn played(wasm: &[u8], options: Options) -> Runner<ModuleGame> {
     let module = Module::compile(wasm).expect("a module");
     let game = ModuleGame::new(&module, options).expect("it instantiates");
-    let mut runner = Runner::new(game, TickRate::DEFAULT).expect("the game starts");
+    loaded(Runner::new(game, TickRate::DEFAULT).expect("the game starts"))
+}
+
+fn loaded<P: Program>(mut runner: Runner<P>) -> Runner<P> {
     runner.step();
     runner.finish_loading();
     runner
@@ -137,12 +145,18 @@ fn the_stages_of_hosted_games_run_in_web_workers() {
     );
 
     let [(_, fixture), _, (_, second)] = &modules;
-    let whole = text(&played(fixture, ball(false)), BALL);
+    let [whole, dug] = [(ball(false), BALL), (trench(), TRENCH)].map(|(options, center)| {
+        let hosted = text(&played(fixture, options.clone()), center);
+        let game = linked::create(&options);
+        let runner = Runner::new(game, TickRate::DEFAULT).expect("the game starts");
+        assert_eq!(hosted, text(&loaded(runner), center));
+        hosted
+    });
     let fault = played(fixture, ball(true));
     let fault = fault.fault().expect("paused").to_string();
     assert!(fault.contains("the fixture panics in stage"), "{fault}");
     let filled = text(&played(second, Options::new()), FILLED);
-    let wanted = format!("ball: {whole}\npanic: {fault}\nreload: {filled}");
+    let wanted = format!("ball: {whole}\ntrench: {dug}\npanic: {fault}\nreload: {filled}");
     let printed: Vec<&str> = output.lines().collect();
     let (cases, made) = printed.split_first().expect("it prints");
     assert!(
@@ -150,6 +164,8 @@ fn the_stages_of_hosted_games_run_in_web_workers() {
         "{output}"
     );
     assert_eq!(made.join("\n"), wanted);
-    // The land, the ball in it, and air: the world is not of one block.
-    assert!(!whole.contains("[0,") && !whole.contains(" 0,") && !whole.contains(" 0]"));
+    // The land, what the stage made of it, and air: no world is of one block.
+    for world in [whole, dug] {
+        assert!(!world.contains("[0,") && !world.contains(" 0,") && !world.contains(" 0]"));
+    }
 }

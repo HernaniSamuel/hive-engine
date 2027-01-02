@@ -23,6 +23,13 @@
 //! | `ball_radius` | its value, at most 40, the default; `NaN` has the engine refuse the request, which counts |
 //! | `ball_block` | the name of the block of the balls, or else the first; default the first; `unknown` is one the game did not declare |
 //! | `ball_fails` | `x:y:z`: the chunk the stage panics on; default none |
+//! | `trench` | a number: declares the stage `fixture:trench` ([`trench`]) with this version, after the ball, and `terrain` lists it before the trees; default none |
+//! | `trench_depth` | its value, 6 by default, and no more by the limit it declares |
+//! | `trench_block` | the block of its floor, as `ball_block` has it |
+//! | `trench_row` | the row of the 64 of a region that its trench takes, 0 to 63, and not the lowest |
+//! | `trench_bytes` | the bytes of each region of its map, which are checked wherever it is read; with fewer than 2 there is no trench |
+//! | `trench_far` | any: a trench is where the region to the east says, and in each chunk the stage asks for the ground 40 chunks to the east, and writes a block by it |
+//! | `pair` | the names of two blocks, with a comma: declares the stages `fixture:first` and `fixture:second` ([`pair`]), which name them, and `terrain` lists one before the trees and the other after them; default none |
 //! | `sea` | a number: the share of the sea the land of biomes has, at level 2, of the blocks `fixture:water`, `fixture:floor` and `fixture:beach`; default no sea |
 //! | `sea_unknown` | `water`, `floor` or `beach`: that block of the sea is one the game did not declare |
 //! | `panic` | `create`, `init`, `tick`, `present`, `save`, `restore` or `stages`, which is the start of its stages |
@@ -46,16 +53,23 @@
 pub(crate) mod ball;
 #[path = "module_fixture/load.rs"]
 mod load;
+#[path = "module_fixture/pair.rs"]
+pub(crate) mod pair;
+#[path = "module_fixture/trench.rs"]
+pub(crate) mod trench;
 
 use ball::Ball;
 use hive_api::math::Vec3;
 use hive_api::{
     ActionId, BiomeDef, BiomeLayout, BlockDef, BlockId, BlockTextures, BoxMove, Button, CHUNK_SIZE,
-    ChunkPos, Climate, Color, Crown, CrownShape, Cube, Fill, Frame, Game, Growth, Land, Options,
-    Over, ParamId, Place, PresentInput, Ray, RestoreError, SeaDef, Setting, Setup, SetupError,
-    Shape, SoundDef, SoundId, SoundPlay, StageId, StageUse, Stages, StreamArea, TerrainDef,
-    TextureDef, TickInput, TreeDef, World, WorldGenDef, WorldPos,
+    ChunkPos, Climate, Color, Crown, CrownShape, Cube, Fill, Frame, Game, Growth, Land, MapRegion,
+    Options, Over, ParamId, Place, PresentInput, Ray, RestoreError, SeaDef, Setting, Setup,
+    SetupError, Shape, ShapeColumn, SoundDef, SoundId, SoundPlay, StageChunk, StageId, StageUse,
+    StageWorld, Stages, StreamArea, TerrainDef, TextureDef, TickInput, TreeDef, World, WorldGenDef,
+    WorldPos,
 };
+use pair::Pair;
+use trench::Trench;
 
 /// The fixture game.
 #[derive(Debug)]
@@ -69,6 +83,8 @@ pub struct Fixture {
     /// The land of [`load`], if the option `land` asks for it.
     load: Option<Land>,
     ball: Option<StageId>,
+    trench: Option<StageId>,
+    pair: Option<[StageId; 2]>,
     calls: u32,
     /// The ticks run.
     ticks: u64,
@@ -93,6 +109,8 @@ pub fn create(options: &Options) -> Fixture {
         speed: 0.0,
         load: None,
         ball: None,
+        trench: None,
+        pair: None,
         calls: options
             .get("calls")
             .and_then(|text| text.parse().ok())
@@ -116,6 +134,42 @@ fn asset(entry: &str) -> (&str, Option<Vec<u8>>) {
         .filter_map(|byte| u8::from_str_radix(byte, 16).ok())
         .collect();
     (name, Some(bytes))
+}
+
+/// The code of the stages declared, each under its id.
+struct Declared(Vec<(StageId, Box<dyn Stages>)>);
+
+impl Declared {
+    fn of(&mut self, stage: StageId) -> &mut dyn Stages {
+        let found = self.0.iter_mut().find(|(id, _)| *id == stage);
+        &mut *found.expect("the engine runs what was declared").1
+    }
+}
+
+impl Stages for Declared {
+    fn copy(&self) -> Box<dyn Stages> {
+        Box::new(Self(
+            self.0.iter().map(|(id, code)| (*id, code.copy())).collect(),
+        ))
+    }
+
+    fn start(&mut self, world: &StageWorld) {
+        for (_, code) in &mut self.0 {
+            code.start(world);
+        }
+    }
+
+    fn run(&mut self, stage: StageId, chunk: &mut StageChunk<'_>) {
+        self.of(stage).run(stage, chunk);
+    }
+
+    fn map(&mut self, stage: StageId, region: &MapRegion<'_>) -> Vec<u8> {
+        self.of(stage).map(stage, region)
+    }
+
+    fn shape(&mut self, stage: StageId, column: &mut ShapeColumn<'_>) {
+        self.of(stage).shape(stage, column);
+    }
 }
 
 impl Fixture {
@@ -150,17 +204,47 @@ impl Fixture {
         numbers.ok()?.try_into().ok()
     }
 
-    /// The stages the terrain lists: the balls, if they are declared.
+    /// The stages the terrain lists: those that are declared.
     fn listed(&self) -> Vec<StageUse> {
-        let radius = self.options.get("ball_radius").map(str::parse);
-        self.ball
-            .iter()
-            .map(|&stage| StageUse {
+        let listed = |stage: Option<StageId>, place, value: &str, default: f32| {
+            let value = self.options.get(value).and_then(|text| text.parse().ok());
+            stage.map(|stage| StageUse {
                 stage,
-                place: Place::AfterTrees,
-                values: vec![radius.clone().and_then(Result::ok).unwrap_or(40.0)],
+                place,
+                values: vec![value.unwrap_or(default)],
             })
-            .collect()
+        };
+        let pair = self.pair.into_iter().flat_map(|[first, second]| {
+            [(first, Place::BeforeTrees), (second, Place::AfterTrees)].map(|(stage, place)| {
+                StageUse {
+                    stage,
+                    place,
+                    values: Vec::new(),
+                }
+            })
+        });
+        [
+            listed(self.ball, Place::AfterTrees, "ball_radius", 40.0),
+            listed(
+                self.trench,
+                Place::BeforeTrees,
+                "trench_depth",
+                trench::DEPTH.into(),
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(pair)
+        .collect()
+    }
+
+    /// The block the option `name` gives a stage: one of the game's, the first
+    /// by default, or one it did not declare.
+    fn stage_block(&self, name: &str) -> BlockId {
+        match self.options.get(name).unwrap_or_default() {
+            "unknown" => BlockId::new(999),
+            name => self.named(name).unwrap_or(BlockId::AIR),
+        }
     }
 
     /// The chunks the terrain is streamed around.
@@ -404,6 +488,17 @@ impl Game for Fixture {
         if let Some(version) = self.options.get("ball").and_then(|text| text.parse().ok()) {
             self.ball = Some(setup.stage(ball::declaration(version))?);
         }
+        if let Some(version) = self
+            .options
+            .get("trench")
+            .and_then(|text| text.parse().ok())
+        {
+            self.trench = Some(setup.stage(trench::declaration(version))?);
+        }
+        if self.options.get("pair").is_some() {
+            let [first, second] = pair::declarations();
+            self.pair = Some([setup.stage(first)?, setup.stage(second)?]);
+        }
         let names = self.options.get("sounds").unwrap_or("fixture:step");
         for entry in names.split(',').filter(|entry| !entry.is_empty()) {
             let (name, file) = asset(entry);
@@ -503,20 +598,39 @@ impl Game for Fixture {
     }
 
     fn stages(&self) -> Option<Box<dyn Stages>> {
-        let block = match self.options.get("ball_block").unwrap_or_default() {
-            "unknown" => BlockId::new(999),
-            name => self.named(name).unwrap_or(BlockId::AIR),
-        };
-        self.ball.map(|_| {
-            Box::new(Ball {
-                block,
+        let number = |name| -> Option<usize> { self.options.get(name)?.parse().ok() };
+        let ball = self.ball.map(|id| {
+            let code = Ball {
+                id,
+                block: self.stage_block("ball_block"),
                 fails: self
                     .numbers("ball_fails")
                     .and_then(|[x, y, z]| ChunkPos::new(x, y, z)),
                 fails_to_start: self.options.get("panic") == Some("stages"),
                 world: None,
-            }) as Box<dyn Stages>
-        })
+            };
+            (id, Box::new(code) as Box<dyn Stages>)
+        });
+        let trench = self.trench.map(|id| {
+            let code = Trench {
+                id,
+                block: self.stage_block("trench_block"),
+                row: number("trench_row").map(|row| row as u8),
+                bytes: number("trench_bytes"),
+                far: self.options.get("trench_far").is_some(),
+                world: None,
+            };
+            (id, Box::new(code) as Box<dyn Stages>)
+        });
+        let names = self.options.get("pair").unwrap_or_default();
+        let (paving, other) = names.split_once(',').unwrap_or_default();
+        let blocks = [paving, other].map(|name| self.named(name).unwrap_or(BlockId::AIR));
+        let pair = self.pair.into_iter().flat_map(|[first, second]| {
+            let code = Pair { first, blocks };
+            [first, second].map(|id| (id, Box::new(code.clone()) as Box<dyn Stages>))
+        });
+        let declared: Vec<_> = [ball, trench].into_iter().flatten().chain(pair).collect();
+        (!declared.is_empty()).then(|| Box::new(Declared(declared)) as Box<dyn Stages>)
     }
 
     fn save(&self, out: &mut Vec<u8>) {
