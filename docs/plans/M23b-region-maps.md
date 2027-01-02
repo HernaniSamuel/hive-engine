@@ -306,7 +306,7 @@ Dependencies: none.
     hand, get their context from an atlas with a stage that does nothing in its place.
 
 ## 3. feat(worldgen): let stages shape the ground
-- Status: todo
+- Status: done
 - Changes: `atlas.rs`, `columns.rs`, `land.rs`, `terrain.rs`, `biomes.rs`, `trees.rs`, `stage.rs`;
   the crate's docs; callers in `hive`.
 - Tests: over hills, inland, a coast and a sea, each block of a shaped world equals one written
@@ -316,6 +316,60 @@ Dependencies: none.
   another column of the same chunk; 8 threads shape a column once; no far column enters the land's
   store; the limit; a beach raised and land dug under the level; no tree on a top block it does
   not grow on, and a tree whole across the border of a shaped column; an error. Benchmarks as in 2.
+- Decisions:
+  - The `load` benchmarks, medians in ms, two runs of `Base` and two of this step, alternated:
+
+    | `load/` | before | after |
+    |---|---|---|
+    | `hills` | 73.9, 73.7 | 74.5, 74.3 |
+    | `biomes` | 166.1, 166.5 | 166.0, 165.9 |
+    | `trees-none` | 172.2, 172.5 | 172.2, 172.1 |
+    | `trees` | 192.0, 193.1 | 193.1, 193.1 |
+    | `trees-many` | 337.2, 339.0 | 338.6, 338.7 |
+    | `sea-none` | 175.1, 176.3 | 176.3, 176.1 |
+    | `sea-inland` | 219.5, 220.5 | 220.9, 221.3 |
+    | `sea-none-coast` | 176.8, 177.8 | 177.7, 177.7 |
+    | `sea-coast` | 196.4, 197.2 | 197.0, 196.9 |
+
+    All within 1 %. The first version had `hills` at 80 to 81 ms, 9 % slower, for three reasons that
+    the code now avoids: the land was matched for each block column instead of once a chunk column,
+    the look-up of a shape was inlined into `generate`, and the top block was worked out for columns
+    that do not reach their surface in the chunk.
+  - `Shape` holds, for each block column, `None` or a height (`i32`) and an optional top block, 8 KB
+    in all, and not the bits and lists of the wire of step 5: the same data, simpler. It is in
+    `land.rs`, next to the one function that lays it over the land, `Survey::shaped`.
+  - `Shape::set` takes an `i64` and brings it into an `i32`, as the plan has it for `hive-api`.
+  - The stages that lay the land keep the `Survey`, as the plan says, and ask their context for the
+    shape only if the chunk's column is not kept: the kept one has the shape in it.
+  - What a stage set lies over the land and not over the ground it was given: so a beach that one
+    stage raises and the next puts back is a beach again. A column that was none never becomes one.
+  - The soil under a top block that is named is the land's at that height. The plan names the top
+    block alone; ADR 0060 says it.
+  - The noise of a chunk column is worked out once for all the stages that shape it and for the limit,
+    which read the same `ChunkGround`. For this its cells are behind an `Rc` and it is `Clone`, and so
+    no longer `Send`; nothing sends one. The limit asks for the columns set alone, so one with few
+    touched costs less than the 1024 the plan counts.
+  - `generate` makes the shape of the chunk's column first of all, and not before the first stage of
+    the game: the same where there is a stage that shapes, since that is the game's and runs for
+    every chunk, and one place less to tell the stages apart.
+  - The owned value of a `ShapeContext` is `ShapeLand`, with `given` and `map`, which the context
+    borrows and asks, as `StageContext` does with `LandView`.
+  - `Survey` is told the sum of the limits when it is built and widens its own `Bounds`, which the
+    terrain, the biomes and the trees all take from it. For this `Generator` reads the game's stages
+    before it builds the land's.
+  - A limit above 256 panics in `Generator::with_game_stages`, as a bad side of a map does:
+    `Setup::stage` refuses a game's before (step 4). A limit of 0 is allowed: top blocks alone.
+  - `Store::get_or_make` takes a `make` that can fail and does not keep the error: the `Atlas` already
+    does. Its one infallible use was in tests.
+  - In `hive`, `LentChunk` expects that no ground fails, since no stage of a game shapes before step
+    4, which is to keep the error as the plan says.
+  - Tests are in `atlas/shape_tests.rs`, apart from those of the maps. The hashes with a stage that
+    changes nothing are in `tests/determinism.rs`, with a third case the plan does not name: a stage
+    that sets every column to what it was. Another moves a flat land, with and without trees, whole
+    by 40 blocks, and by 80 with two stages, and compares it with the land made at that height: it
+    fails without the wider `Bounds`, and, with two stages (from the review), if they are widened by
+    the larger limit and not by the sum.
+  - ARCHITECTURE.md changes in the one line that says where the ground and the maps are.
 
 ## 4. feat(api): let a linked game make maps and shape the ground
 - Status: todo

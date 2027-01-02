@@ -7,9 +7,9 @@ use std::sync::Arc;
 use hive_noise::{Fractal, named_seed};
 use hive_world::{BlockId, CHUNK_SIZE, ChunkBlocks, LocalPos};
 
-use crate::columns::Column;
+use crate::columns::{Column, ColumnSpot};
 use crate::generator::take;
-use crate::land::Survey;
+use crate::land::{Bounds, Survey};
 use crate::sea::{Sea, SeaField};
 use crate::stage::{Stage, StageContext, StageError};
 use crate::terrain::{TerrainDef, clamp};
@@ -370,16 +370,19 @@ impl BiomeField {
         // Exact up to 2^53 blocks, as in the hills (ADR 0024).
         let (height, biome, near_shore) = self.shape(x as f64, z as f64);
         let height = height.floor() as i64;
-        let beach = near_shore
-            && self.sea().is_some_and(|sea| {
-                let level = sea.level_block();
-                (level..=level + i64::from(sea.beach_height)).contains(&height)
-            });
         Spot {
             height,
             biome,
-            beach,
+            beach: near_shore && self.beach_at(height),
         }
+    }
+
+    /// Whether a surface at `height` is among the heights of a beach.
+    pub(crate) fn beach_at(&self, height: i64) -> bool {
+        self.sea().is_some_and(|sea| {
+            let level = sea.level_block();
+            (level..=level + i64::from(sea.beach_height)).contains(&height)
+        })
     }
 
     /// The sea, if the surface at `height` is under its water.
@@ -387,33 +390,29 @@ impl BiomeField {
         self.sea().filter(|sea| height < sea.level_block())
     }
 
-    /// The top block of a column of the biome of index `biome` whose surface is
-    /// at `height` and is a beach or not, and the soil under it.
-    pub(crate) fn top(&self, biome: usize, height: i64, beach: bool) -> (BlockId, BlockId) {
-        match self.sea() {
+    /// The top block of a column, the one a stage named if it did, and the soil
+    /// under it, which is the land's at that height either way.
+    pub(crate) fn top(&self, spot: ColumnSpot) -> (BlockId, BlockId) {
+        let height = i64::from(spot.height);
+        let (surface, soil) = match self.sea() {
             Some(sea) if height < sea.level_block() => (sea.floor, sea.floor),
-            Some(sea) if beach => (sea.beach, sea.beach),
-            _ => self.biomes.as_slice()[biome].top(height),
-        }
-    }
-
-    /// The columns of the chunk that starts at `(x, z)`.
-    pub(crate) fn column(&self, x: i64, z: i64) -> Column {
-        Column::new(|local_x, local_z| {
-            kept(self.at(x + i64::from(local_x), z + i64::from(local_z)))
-        })
+            Some(sea) if spot.beach => (sea.beach, sea.beach),
+            _ => self.biomes.as_slice()[usize::from(spot.biome)].top(height),
+        };
+        (spot.top.unwrap_or(surface), soil)
     }
 }
 
 /// A spot as a [`Column`] keeps it.
-pub(crate) fn kept(spot: Spot) -> (i32, u8, bool) {
-    (
+pub(crate) fn kept(spot: Spot) -> ColumnSpot {
+    ColumnSpot {
         // Within 65 536 + 4096 of zero, once clamped.
-        i32::try_from(spot.height).expect("a clamped height"),
+        height: i32::try_from(spot.height).expect("a clamped height"),
         // At most 256 biomes.
-        u8::try_from(spot.biome).expect("an index of a biome"),
-        spot.beach,
-    )
+        biome: u8::try_from(spot.biome).expect("an index of a biome"),
+        beach: spot.beach,
+        top: None,
+    }
 }
 
 /// The lowest that any column of `biomes` can be, and the highest ground or
@@ -464,10 +463,8 @@ impl Underground {
 pub(crate) struct BiomeStage {
     /// The world's noise of this stage, seeded with its stage seed.
     field: Arc<BiomeField>,
-    /// No ground is lower than this, and no ground or water higher than
-    /// `highest` ([`ground_bounds`]).
-    lowest: i64,
-    highest: i64,
+    /// Of `survey`.
+    bounds: Bounds,
     /// Under every biome.
     underground: Underground,
     /// The ground of `field`, which keeps the columns worked out so far.
@@ -480,13 +477,11 @@ impl BiomeStage {
 
     /// `survey` is that of `field`.
     pub(crate) fn new(field: Arc<BiomeField>, survey: Arc<Survey>) -> Self {
-        let (lowest, highest) = ground_bounds(field.biomes(), field.sea());
         let underground =
             Underground::of(field.biomes().as_slice().iter().map(|biome| &biome.land));
         Self {
             field,
-            lowest,
-            highest,
+            bounds: survey.bounds(),
             underground,
             survey,
         }
@@ -523,17 +518,18 @@ impl Stage for BiomeStage {
         // Not `bottom + 32 - 1`, which overflows in the last chunk of the world.
         let top = bottom + i64::from(CHUNK_SIZE - 1);
         // A chunk wholly above or below every column needs no noise.
-        if bottom > self.highest {
+        if bottom > self.bounds.highest {
             return Ok(());
         }
         let Underground { depth, rock } = self.underground;
-        if top < self.lowest - depth
+        if top < self.bounds.lowest - depth
             && let Some(rock) = rock
         {
             blocks.fill(rock);
             return Ok(());
         }
-        let column = self.survey.column([position.x(), position.z()]);
+        let own = [position.x(), position.z()];
+        let column = self.survey.column(own, || context.shape())?;
         // The same two shortcuts, with the bounds of this column's heights and
         // the biomes it has.
         if bottom > i64::from(column.high()) {
@@ -561,10 +557,10 @@ impl Stage for BiomeStage {
         let side = CHUNK_SIZE as u8;
         for z in 0..side {
             for x in 0..side {
-                let height = i64::from(column.height(x, z));
-                let index = usize::from(column.biome(x, z));
-                let biome = &biomes[index];
-                let (surface, soil) = self.field.top(index, height, column.beach(x, z));
+                let spot = column.spot(x, z);
+                let height = i64::from(spot.height);
+                let biome = &biomes[usize::from(spot.biome)];
+                let (surface, soil) = self.field.top(spot);
                 let depth = i64::from(biome.land.soil_depth);
                 let sea = self.field.sea_over(height);
                 let filled = sea.map_or(height, Sea::level_block);

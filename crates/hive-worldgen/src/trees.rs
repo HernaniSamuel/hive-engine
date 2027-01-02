@@ -514,7 +514,15 @@ impl TreeStage {
 
     /// The candidates of the chunk column `key`, with the seed and the ground
     /// that `context` gives this stage.
-    fn candidates(&self, context: &StageContext<'_>, key: [i64; 2]) -> Arc<Vec<Candidate>> {
+    ///
+    /// # Errors
+    ///
+    /// That of a stage that failed to shape their ground.
+    fn candidates(
+        &self,
+        context: &StageContext<'_>,
+        key: [i64; 2],
+    ) -> Result<Arc<Vec<Candidate>>, StageError> {
         self.stores.candidates.get_or_make(key, || {
             let [cx, cz] = key;
             // Within the world, as `key` is.
@@ -522,8 +530,8 @@ impl TreeStage {
             // The world has the column and the land is of biomes, or there is
             // nothing to grow on. Its ground is not kept, unless it is the
             // chunk's own.
-            let Some(ground) = context.chunk_ground(cx, cz) else {
-                return Vec::new();
+            let Some(ground) = context.chunk_ground(cx, cz)? else {
+                return Ok(Vec::new());
             };
             let mut found = Vec::new();
             for (index, (tree, kind)) in self.trees.as_slice().iter().zip(&self.kinds).enumerate() {
@@ -570,7 +578,8 @@ impl TreeStage {
                         strength: mix(second),
                         x: origin_x + i64::from(x),
                         z: origin_z + i64::from(z),
-                        // Within 65 536 + 4096 of zero, once clamped.
+                        // Within 65 536 + 4096 of zero, once clamped, and 256
+                        // more a stage that shapes it.
                         ground: i32::try_from(height).expect("a clamped height"),
                         // Below `heights`, at most 64.
                         height: low + ((second >> 8) % heights) as u8,
@@ -580,17 +589,25 @@ impl TreeStage {
                 }
             }
             found.shrink_to_fit();
-            found
+            Ok(found)
         })
     }
 
     /// The trees of the chunk column `key`: its candidates that no stronger one
     /// of any kind, of it or of the columns around, is too near to.
-    fn trees_of(&self, context: &StageContext<'_>, key: [i64; 2]) -> Arc<Vec<Candidate>> {
+    ///
+    /// # Errors
+    ///
+    /// As [`candidates`](Self::candidates).
+    fn trees_of(
+        &self,
+        context: &StageContext<'_>,
+        key: [i64; 2],
+    ) -> Result<Arc<Vec<Candidate>>, StageError> {
         self.stores.trees.get_or_make(key, || {
-            let own = self.candidates(context, key);
+            let own = self.candidates(context, key)?;
             if own.is_empty() {
-                return Vec::new();
+                return Ok(Vec::new());
             }
             // The cell of a candidate in the grid of the 3×3 chunk columns,
             // which starts a chunk before this one.
@@ -600,7 +617,7 @@ impl TreeStage {
             };
             let mut grid: Vec<Vec<Candidate>> = vec![Vec::new(); (GRID * GRID) as usize];
             for near in neighbours(key) {
-                for c in self.candidates(context, near).iter() {
+                for c in self.candidates(context, near)?.iter() {
                     let [x, z] = cell(c);
                     grid[(z * GRID + x) as usize].push(*c);
                 }
@@ -626,7 +643,7 @@ impl TreeStage {
             };
             let mut trees: Vec<Candidate> = own.iter().filter(|c| !beaten(c)).copied().collect();
             trees.shrink_to_fit();
-            trees
+            Ok(trees)
         })
     }
 
@@ -704,7 +721,7 @@ impl Stage for TreeStage {
         }
         let key = [position.x(), position.z()];
         // Trees grow only on a land of biomes, which has an answer.
-        let Some(ground) = context.chunk_ground(key[0], key[1]) else {
+        let Some(ground) = context.chunk_ground(key[0], key[1])? else {
             return Ok(());
         };
         if top <= ground.lowest() {
@@ -715,7 +732,7 @@ impl Stage for TreeStage {
         // The trees that reach into the chunk, with the local column of each.
         let mut near: Vec<(Candidate, i64, i64)> = Vec::new();
         for around in neighbours(key) {
-            for tree in self.trees_of(context, around).iter() {
+            for tree in self.trees_of(context, around)?.iter() {
                 // Within a chunk of this one, so no overflow.
                 let (x, z) = (tree.x - origin.x, tree.z - origin.z);
                 let kind = &self.trees.as_slice()[usize::from(tree.tree)];

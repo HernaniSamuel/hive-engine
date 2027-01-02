@@ -6,9 +6,9 @@ use std::sync::Arc;
 use hive_noise::Fractal;
 use hive_world::{BlockId, CHUNK_SIZE, ChunkBlocks, LocalPos};
 
-use crate::columns::Column;
+use crate::columns::ColumnSpot;
 use crate::generator::take;
-use crate::land::Survey;
+use crate::land::{Bounds, Survey};
 use crate::stage::{Stage, StageContext, StageError};
 
 /// The settings of the terrain stage: hills of one height per column.
@@ -147,9 +147,9 @@ impl Hills {
         }
     }
 
-    /// The block on top of every column.
-    pub(crate) fn surface(&self) -> BlockId {
-        self.def.surface
+    /// The top block of a column.
+    pub(crate) fn top(&self, spot: ColumnSpot) -> BlockId {
+        spot.top.unwrap_or(self.def.surface)
     }
 
     /// The height of a block where the noise is `value`.
@@ -170,16 +170,16 @@ impl Hills {
         self.height_at(self.noise.sample(x as f64, z as f64))
     }
 
-    /// The block column `(x, z)` as a [`Column`] keeps it: no biome, no beach.
-    pub(crate) fn kept(&self, x: i64, z: i64) -> (i32, u8, bool) {
-        // Within 65 536 + 4096 of zero, once clamped.
-        let height = i32::try_from(self.height(x, z)).expect("a clamped height");
-        (height, 0, false)
-    }
-
-    /// The columns of the chunk that starts at `(x, z)`.
-    pub(crate) fn column(&self, x: i64, z: i64) -> Column {
-        Column::new(|local_x, local_z| self.kept(x + i64::from(local_x), z + i64::from(local_z)))
+    /// The block column `(x, z)` as a [`Column`](crate::columns::Column) keeps
+    /// it: no biome, no beach.
+    pub(crate) fn kept(&self, x: i64, z: i64) -> ColumnSpot {
+        ColumnSpot {
+            // Within 65 536 + 4096 of zero, once clamped.
+            height: i32::try_from(self.height(x, z)).expect("a clamped height"),
+            biome: 0,
+            beach: false,
+            top: None,
+        }
     }
 }
 
@@ -187,6 +187,8 @@ impl Hills {
 pub(crate) struct Terrain {
     /// Seeded with this stage's seed.
     hills: Arc<Hills>,
+    /// Of `survey`.
+    bounds: Bounds,
     /// Their ground, which keeps the columns worked out so far.
     survey: Arc<Survey>,
 }
@@ -197,7 +199,11 @@ impl Terrain {
 
     /// `survey` is that of `hills`.
     pub(crate) fn new(hills: Arc<Hills>, survey: Arc<Survey>) -> Self {
-        Self { hills, survey }
+        Self {
+            hills,
+            bounds: survey.bounds(),
+            survey,
+        }
     }
 }
 
@@ -215,7 +221,9 @@ impl Stage for Terrain {
         let top = bottom + i64::from(CHUNK_SIZE - 1);
         let def = &self.hills.def;
         let depth = i64::from(def.soil_depth);
-        let (lowest, highest) = self.hills.bounds();
+        let Bounds {
+            lowest, highest, ..
+        } = self.bounds;
         // A chunk wholly above or below every column needs no noise.
         if bottom > highest {
             return Ok(());
@@ -224,7 +232,8 @@ impl Stage for Terrain {
             blocks.fill(def.rock);
             return Ok(());
         }
-        let column = self.survey.column([position.x(), position.z()]);
+        let own = [position.x(), position.z()];
+        let column = self.survey.column(own, || context.shape())?;
         // The same two shortcuts, with the bounds of this column's heights.
         if bottom > i64::from(column.high()) {
             return Ok(());
@@ -236,14 +245,15 @@ impl Stage for Terrain {
         let side = CHUNK_SIZE as u8;
         for z in 0..side {
             for x in 0..side {
-                let height = i64::from(column.height(x, z));
+                let spot = column.spot(x, z);
+                let height = i64::from(spot.height);
                 for y in 0..side {
                     let block_y = bottom + i64::from(y);
                     if block_y > height {
                         break;
                     }
                     let id = if block_y == height {
-                        def.surface
+                        self.hills.top(spot)
                     } else if block_y >= height - depth {
                         def.soil
                     } else {
@@ -548,7 +558,8 @@ mod tests {
         generate(&generator, pos(cx, 0, cz));
         let column = generator
             .columns()
-            .get_or_make([cx, cz], || panic!("chunk 0 needs the column"));
+            .get_or_make([cx, cz], || panic!("chunk 0 needs the column"))
+            .expect("kept");
         (i64::from(column.low()), i64::from(column.high()))
     }
 
@@ -790,7 +801,7 @@ mod tests {
         let seeds = Arc::default();
         let terrain = || -> Box<dyn Stage> {
             let hills = Arc::new(Hills::new(named_seed(SEED, Terrain::NAME), def));
-            let survey = Survey::of_hills(Arc::clone(&hills));
+            let survey = Survey::of_hills(Arc::clone(&hills), 0);
             Box::new(SeedLog {
                 terrain: Terrain::new(hills, survey),
                 seeds: Arc::clone(&seeds),

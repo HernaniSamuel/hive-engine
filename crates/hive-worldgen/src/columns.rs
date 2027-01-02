@@ -1,7 +1,7 @@
-//! The height and biome of the block columns of a chunk, and the stores a
-//! generator keeps what it works out in, by chunk column: the chunks stacked
-//! over one another, and their neighbours, share it, so it is worked out once
-//! for all of them instead of once for each.
+//! The height, biome and top block of the block columns of a chunk, and the
+//! stores a generator keeps what it works out in, by chunk column: the chunks
+//! stacked over one another, and their neighbours, share it, so it is worked out
+//! once for all of them instead of once for each.
 //!
 //! What is kept follows from the definition alone, so it changes no block: a
 //! value that was thrown away, or was never kept, comes out the same again
@@ -11,7 +11,9 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use hive_world::CHUNK_SIZE;
+use hive_world::{BlockId, CHUNK_SIZE};
+
+use crate::stage::StageError;
 
 /// Block columns on a side of a chunk.
 const SIDE: usize = CHUNK_SIZE as usize;
@@ -19,11 +21,24 @@ const SIDE: usize = CHUNK_SIZE as usize;
 /// The most chunk columns kept, first in, first out. The chunks within the
 /// largest view distance, 16 chunks, and the two around it, where streaming
 /// keeps what it loaded before it unloads it (ADR 0025), stand on 1009 of
-/// them; 1024 columns of 5 KB are 5 MB.
+/// them; 1024 columns of 5 KB are 5 MB, and those in which a stage named a top
+/// block have 4 KB more.
 pub(crate) const CAPACITY: usize = 1024;
 
-/// The height and biome of each of the 1024 block columns of a chunk, which
-/// are those of every chunk above and below it.
+/// What is kept of one block column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ColumnSpot {
+    pub(crate) height: i32,
+    /// The biome's index; 0 where there are no biomes.
+    pub(crate) biome: u8,
+    pub(crate) beach: bool,
+    /// The top block that a stage named when it shaped the ground (ADR 0060);
+    /// `None` for the land's own at that height.
+    pub(crate) top: Option<BlockId>,
+}
+
+/// The height, biome and top block of each of the 1024 block columns of a
+/// chunk, which are those of every chunk above and below it.
 pub(crate) struct Column {
     /// By `z`, then `x`.
     heights: [i32; SIDE * SIDE],
@@ -32,6 +47,9 @@ pub(crate) struct Column {
     biomes: [u8; SIDE * SIDE],
     /// Whether each one is a beach: bit `x` of word `z`.
     beaches: [u32; SIDE],
+    /// The top blocks named, in the order of `heights`; `None` where none is, as
+    /// in all but few columns.
+    tops: Option<Box<[Option<BlockId>; SIDE * SIDE]>>,
     /// The lowest of the heights.
     low: i32,
     /// The highest of the heights.
@@ -39,18 +57,27 @@ pub(crate) struct Column {
 }
 
 impl Column {
-    /// The column whose height, biome and beach at local `(x, z)` are
-    /// `ground(x, z)`, asked for once each, `x` fastest.
-    pub(crate) fn new(mut ground: impl FnMut(u8, u8) -> (i32, u8, bool)) -> Self {
+    /// The column that is `spot(x, z)` at local `(x, z)`, asked for once each,
+    /// `x` fastest.
+    pub(crate) fn new(mut spot: impl FnMut(u8, u8) -> ColumnSpot) -> Self {
         let mut heights = [0; SIDE * SIDE];
         let mut biomes = [0; SIDE * SIDE];
         let mut beaches = [0_u32; SIDE];
+        let mut tops: Option<Box<[Option<BlockId>; SIDE * SIDE]>> = None;
         let (mut low, mut high) = (i32::MAX, i32::MIN);
         for (index, (slot, biome)) in heights.iter_mut().zip(&mut biomes).enumerate() {
             // Both below 32.
             let (x, z) = ((index % SIDE) as u8, (index / SIDE) as u8);
-            let beach;
-            (*slot, *biome, beach) = ground(x, z);
+            let (beach, top);
+            ColumnSpot {
+                height: *slot,
+                biome: *biome,
+                beach,
+                top,
+            } = spot(x, z);
+            if top.is_some() {
+                tops.get_or_insert_with(|| Box::new([None; SIDE * SIDE]))[index] = top;
+            }
             beaches[usize::from(z)] |= u32::from(beach) << x;
             low = low.min(*slot);
             high = high.max(*slot);
@@ -59,30 +86,22 @@ impl Column {
             heights,
             biomes,
             beaches,
+            tops,
             low,
             high,
         }
     }
 
-    /// The height at local `(x, z)`, both below 32.
-    pub(crate) fn height(&self, x: u8, z: u8) -> i32 {
-        self.heights[usize::from(z) * SIDE + usize::from(x)]
-    }
-
-    /// The biome's index at local `(x, z)`, both below 32.
-    pub(crate) fn biome(&self, x: u8, z: u8) -> u8 {
-        self.biomes[usize::from(z) * SIDE + usize::from(x)]
-    }
-
-    /// Whether local `(x, z)`, both below 32, is a beach.
-    pub(crate) fn beach(&self, x: u8, z: u8) -> bool {
-        self.beaches[usize::from(z)] >> x & 1 == 1
-    }
-
-    /// The height, biome and beach at local `(x, z)`, both below 32, as
-    /// [`new`](Self::new) was given them.
-    pub(crate) fn spot(&self, x: u8, z: u8) -> (i32, u8, bool) {
-        (self.height(x, z), self.biome(x, z), self.beach(x, z))
+    /// The block column at local `(x, z)`, both below 32, as
+    /// [`new`](Self::new) was given it.
+    pub(crate) fn spot(&self, x: u8, z: u8) -> ColumnSpot {
+        let index = usize::from(z) * SIDE + usize::from(x);
+        ColumnSpot {
+            height: self.heights[index],
+            biome: self.biomes[index],
+            beach: self.beaches[usize::from(z)] >> x & 1 == 1,
+            top: self.tops.as_ref().and_then(|tops| tops[index]),
+        }
     }
 
     /// Every column's biome.
@@ -167,11 +186,20 @@ impl<V: Weigh> Store<V> {
     /// The value at `key`: the kept one, or else the one `make` gives, which
     /// is then kept. The lock is not held while `make` runs, so two threads may
     /// both make the value of one key; they make the same one.
-    pub(crate) fn get_or_make(&self, key: [i64; 2], make: impl FnOnce() -> V) -> Arc<V> {
+    ///
+    /// # Errors
+    ///
+    /// That of `make`, which is not kept: whatever fails below a store is kept
+    /// where it did, in the [`Atlas`](crate::atlas::Atlas).
+    pub(crate) fn get_or_make(
+        &self,
+        key: [i64; 2],
+        make: impl FnOnce() -> Result<V, StageError>,
+    ) -> Result<Arc<V>, StageError> {
         if let Some(value) = self.get(key) {
-            return value;
+            return Ok(value);
         }
-        let value = Arc::new(make());
+        let value = Arc::new(make()?);
         let mut kept = self.lock();
         let kept = &mut *kept;
         // Another thread may have kept it meanwhile: the key must be in
@@ -191,7 +219,7 @@ impl<V: Weigh> Store<V> {
                 }
             }
         }
-        value
+        Ok(value)
     }
 
     /// Throws every kept value away.
@@ -226,24 +254,27 @@ mod tests {
 
     use super::*;
 
-    /// A column that tells its key apart from the others.
-    fn marked(mark: i32) -> Column {
-        Column::new(|x, z| {
-            let height = mark + i32::from(x) + 100 * i32::from(z);
-            (height, x ^ z, (x + z) % 3 == 0)
-        })
+    /// A block column that tells its place, and `mark`, apart from the others.
+    fn spot(mark: i32, x: u8, z: u8) -> ColumnSpot {
+        ColumnSpot {
+            height: mark + i32::from(x) + 100 * i32::from(z),
+            biome: x ^ z,
+            beach: (x + z).is_multiple_of(3),
+            top: (x > z).then(|| BlockId::from_bits(x.into())),
+        }
+    }
+
+    #[allow(clippy::unnecessary_wraps)] // It is given to `Store::get_or_make`.
+    fn marked(mark: i32) -> Result<Column, StageError> {
+        Ok(Column::new(|x, z| spot(mark, x, z)))
     }
 
     #[test]
-    fn a_column_has_each_height_biome_and_their_bounds() {
-        let column = marked(-50);
+    fn a_column_has_each_block_column_and_the_bounds_of_the_heights() {
+        let column = marked(-50).expect("made");
         for z in 0..32 {
             for x in 0..32 {
-                assert_eq!(column.height(x, z), -50 + i32::from(x) + 100 * i32::from(z));
-                assert_eq!(column.biome(x, z), x ^ z);
-                assert_eq!(column.beach(x, z), (x + z) % 3 == 0);
-                let spot = (column.height(x, z), column.biome(x, z), column.beach(x, z));
-                assert_eq!(column.spot(x, z), spot);
+                assert_eq!(column.spot(x, z), spot(-50, x, z));
             }
         }
         assert_eq!((column.low(), column.high()), (-50, -50 + 31 + 3100));
@@ -254,10 +285,11 @@ mod tests {
         let columns = Columns::default();
         let made = Cell::new(0);
         let get = |key: i64| {
-            columns.get_or_make([key, -key], || {
+            let column = columns.get_or_make([key, -key], || {
                 made.set(made.get() + 1);
                 marked(key as i32)
-            })
+            });
+            column.expect("made")
         };
         let capacity = CAPACITY as i64;
         for key in 0..capacity {
@@ -279,21 +311,22 @@ mod tests {
         // The first one is not, and comes back equal.
         let again = get(0);
         assert_eq!(made.get(), before + 1);
-        assert_eq!(again.height(3, 2), 203);
+        assert_eq!(again.spot(3, 2).height, 203);
         assert_eq!(columns.len(), CAPACITY);
     }
 
     #[test]
     fn clearing_throws_every_column_away() {
         let columns = Columns::default();
+        let get = |key| columns.get_or_make([key, 0], || marked(0)).expect("made");
         for key in 0..3 {
-            columns.get_or_make([key, 0], || marked(0));
+            get(key);
         }
         columns.clear();
         assert_eq!(columns.len(), 0);
         // And the order starts over: the store fills to its size again.
         for key in 0..CAPACITY as i64 + 5 {
-            columns.get_or_make([key, 0], || marked(0));
+            get(key);
         }
         assert_eq!(columns.len(), CAPACITY);
     }
@@ -303,18 +336,36 @@ mod tests {
         let columns = Columns::default();
         // The inner call stands for another thread that gets in while `make`
         // runs, with no lock held.
-        columns.get_or_make([1, 2], || {
-            columns.get_or_make([1, 2], || marked(0));
+        let outer = columns.get_or_make([1, 2], || {
+            columns.get_or_make([1, 2], || marked(0))?;
             marked(0)
         });
+        outer.expect("made");
         assert_eq!(columns.len(), 1);
         assert_eq!(columns.lock().order.len(), 1);
     }
 
     #[test]
+    fn what_fails_is_not_kept() {
+        let columns = Columns::default();
+        let error = StageError {
+            stage: "test:stage".to_owned(),
+            why: "no column".to_owned(),
+        };
+        let made = columns.get_or_make([1, 2], || Err(error.clone()));
+        assert_eq!(made.err(), Some(error));
+        assert_eq!(columns.len(), 0);
+        columns.get_or_make([1, 2], || marked(0)).expect("made");
+    }
+
+    #[test]
     fn a_store_keeps_to_both_limits_and_the_newest_stays() {
         let store = Store::<Vec<u8>>::new(3, 10);
-        let get = |key: i64, len: usize| store.get_or_make([key, 0], || vec![0; len]);
+        let get = |key: i64, len: usize| {
+            store
+                .get_or_make([key, 0], || Ok(vec![0; len]))
+                .expect("made");
+        };
         for key in 0..5 {
             get(key, 0);
         }

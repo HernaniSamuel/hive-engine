@@ -332,7 +332,7 @@ Each file opens with `//!` docs: read those first, then its code.
 | background work and web workers | `crates/hive-jobs/src/pool.rs`, `group.rs`, `share.rs`, `web.rs` |
 | metrics and settings | `crates/hive-diagnostics/src/metrics.rs`, `settings.rs` |
 | meshers and their shared tests | `crates/hive-mesh/src/lib.rs`, `crates/hive-mesh/tests/meshers.rs` |
-| stages of generation, the ground and the maps they ask for | `crates/hive-worldgen/src/generator.rs`, `stage.rs`, `land.rs`, `atlas.rs` |
+| stages of generation, the ground they ask for and shape, their maps | `crates/hive-worldgen/src/generator.rs`, `stage.rs`, `land.rs`, `atlas.rs` |
 | terrain, biomes, sea, trees | `crates/hive-worldgen/src/terrain.rs`, `biomes.rs`, `sea.rs`, `trees.rs` |
 | noise and seeds, which games may use | `crates/hive-noise/src/noise.rs`, `seed.rs` |
 | rays and boxes | `crates/hive-physics/src/raycast.rs`, `boxes.rs` |

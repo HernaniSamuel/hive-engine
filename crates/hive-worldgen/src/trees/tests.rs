@@ -246,6 +246,7 @@ impl Given {
             name: TreeStage::NAME.to_owned(),
             seed,
             side: None,
+            limit: None,
             stage,
         };
         let atlas = Atlas::new(Some(survey), vec![placed]);
@@ -260,11 +261,8 @@ impl Given {
 /// The tree stage of `def` with stores of its own, and what it is given.
 fn stage(def: &WorldGenDef) -> (TreeStage, Given) {
     let (layout, biomes, trees) = parts(def);
-    let survey = Survey::of_biomes(Arc::new(BiomeField::new(
-        named_seed(def.seed, "hive:biomes"),
-        layout,
-        &biomes,
-    )));
+    let field = BiomeField::new(named_seed(def.seed, "hive:biomes"), layout, &biomes);
+    let survey = Survey::of_biomes(Arc::new(field), 0);
     let stage = TreeStage::new(
         trees,
         layout.trees,
@@ -323,7 +321,10 @@ fn candidates_in(
     zs: std::ops::Range<i64>,
 ) -> Vec<Candidate> {
     xs.flat_map(|x| zs.clone().map(move |z| [x, z]))
-        .flat_map(|key| stage.candidates(&given.context(), key).to_vec())
+        .flat_map(|key| {
+            let found = stage.candidates(&given.context(), key);
+            found.expect("no stage fails").to_vec()
+        })
         .collect()
 }
 
@@ -334,7 +335,10 @@ fn trees_in(
     zs: std::ops::Range<i64>,
 ) -> Vec<Candidate> {
     xs.flat_map(|x| zs.clone().map(move |z| [x, z]))
-        .flat_map(|key| stage.trees_of(&given.context(), key).to_vec())
+        .flat_map(|key| {
+            let trees = stage.trees_of(&given.context(), key);
+            trees.expect("no stage fails").to_vec()
+        })
         .collect()
 }
 

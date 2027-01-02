@@ -689,17 +689,22 @@ impl LentChunk {
     }
 }
 
+/// What the land answers with, of which only a stage that shapes the ground can
+/// make an error, and no game declares one yet (step 4 of the plan of M23b).
+const SHAPED: &str = "no stage of a game shapes the ground";
+
 impl StageHost for LentChunk {
     fn blocks(&self, out: &mut Vec<u8>) {
         self.blocks.write_ids(out);
     }
 
     fn ground(&self, x: i64, z: i64) -> Option<Ground> {
-        self.land.ground(x, z).map(convert::api_ground)
+        let ground = self.land.ground(x, z).expect(SHAPED);
+        ground.map(convert::api_ground)
     }
 
     fn chunk_ground(&self, cx: i64, cz: i64) -> Option<ChunkGround> {
-        let ground = self.land.chunk_ground(cx, cz)?;
+        let ground = self.land.chunk_ground(cx, cz).expect(SHAPED)?;
         Some(ChunkGround::new(|x, z| {
             convert::api_ground(ground.at(x, z))
         }))

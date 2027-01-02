@@ -1,5 +1,6 @@
 //! A named step of generation and what it may ask about the chunk it works on,
-//! the land and the map it plans larger things on (ADRs 0019, 0055 and 0059).
+//! the land, the map it plans larger things on and the ground it shapes (ADRs
+//! 0019, 0055, 0059 and 0060).
 
 use std::fmt;
 use std::sync::Arc;
@@ -7,7 +8,7 @@ use std::sync::Arc;
 use hive_world::{ChunkBlocks, ChunkPos};
 
 use crate::atlas::{Atlas, Placed};
-use crate::land::{ChunkGround, Ground, Survey};
+use crate::land::{ChunkGround, Ground, Shape, Shaped, Survey};
 use crate::seed;
 
 /// One step of generating a chunk, such as the terrain.
@@ -62,6 +63,37 @@ pub trait Stage: Send + Sync {
     fn map(&self, region: &MapContext<'_>) -> Result<Vec<u8>, StageError> {
         let _ = region;
         Ok(Vec::new())
+    }
+
+    /// The most blocks this stage moves the ground by, up or down, 0 to 256.
+    /// `None`, as by default, for a stage that does not shape it. A generator
+    /// reads it once, when it is built: what it says widens the heights in which
+    /// every chunk must be looked at.
+    fn shapes(&self) -> Option<u16> {
+        None
+    }
+
+    /// Shapes the ground of one chunk column before the land is laid on it (ADR
+    /// 0060): what it is to be, or `None` to leave it all as it was given, which
+    /// costs the least. Not called without [`shapes`](Self::shapes), nor with
+    /// [`Land::Empty`](crate::Land::Empty), which has no ground.
+    ///
+    /// The engine then lays its land on the last stage's ground, and every
+    /// question about the ground is answered with it, so a stage that only moves
+    /// it writes no block. All shaping comes before all blocks, in running order.
+    ///
+    /// It must depend on what `column` says alone, as the blocks of
+    /// [`run`](Self::run) on its context: a column may be shaped again, by any
+    /// thread.
+    ///
+    /// # Errors
+    ///
+    /// Whatever keeps the stage from shaping it, by [`ShapeContext::error`].
+    /// Every chunk of the column then fails with it, and so does whoever asks
+    /// for its ground.
+    fn shape(&self, column: &ShapeContext<'_>) -> Result<Option<Shape>, StageError> {
+        let _ = column;
+        Ok(None)
     }
 }
 
@@ -134,12 +166,19 @@ impl<'a> StageContext<'a> {
     }
 
     /// The ground of the block column `(x, z)`, in blocks, anywhere in the
-    /// world: the land alone, without what any stage wrote on it. `None` with
+    /// world: what the engine's land is there, as every stage that shapes the
+    /// ground left it ([`Stage::shape`]), this one and those after it included,
+    /// without the blocks any stage wrote on it. `None` with
     /// [`Land::Empty`](crate::Land::Empty), which has none.
     ///
     /// The first question about the chunk's own column works all of it out,
-    /// and the generator keeps it for the chunks above and below.
-    pub fn ground(&self, x: i64, z: i64) -> Option<Ground> {
+    /// and the generator keeps it for the chunks above and below. One about
+    /// another chunk column has the stages shape all of that, once.
+    ///
+    /// # Errors
+    ///
+    /// That of the stage that failed to shape the column, by its name.
+    pub fn ground(&self, x: i64, z: i64) -> Result<Option<Ground>, StageError> {
         self.land.ground(x, z)
     }
 
@@ -147,8 +186,18 @@ impl<'a> StageContext<'a> {
     /// [`ground`](Self::ground) gives it: cheaper for more than a few block
     /// columns. `None` with [`Land::Empty`](crate::Land::Empty), and for a
     /// chunk column outside the world ([`ChunkPos::MIN`]..=[`ChunkPos::MAX`]).
-    pub fn chunk_ground(&self, cx: i64, cz: i64) -> Option<ChunkGround> {
+    ///
+    /// # Errors
+    ///
+    /// As [`ground`](Self::ground).
+    pub fn chunk_ground(&self, cx: i64, cz: i64) -> Result<Option<ChunkGround>, StageError> {
         self.land.chunk_ground(cx, cz)
+    }
+
+    /// What the stages made of the ground of the chunk's own column, for those
+    /// that lay the land on it.
+    pub(crate) fn shape(&self) -> Shaped {
+        self.land.shape()
     }
 
     /// The region of this stage's map that is `dx` and `dz` regions away from
@@ -221,14 +270,28 @@ impl LandView {
     }
 
     /// [`StageContext::ground`].
-    pub fn ground(&self, x: i64, z: i64) -> Option<Ground> {
-        let land = self.atlas.land()?;
-        Some(land.ground_from(self.position, x, z))
+    ///
+    /// # Errors
+    ///
+    /// As there.
+    pub fn ground(&self, x: i64, z: i64) -> Result<Option<Ground>, StageError> {
+        let Some(land) = self.atlas.land() else {
+            return Ok(None);
+        };
+        let shape = |chunk| self.atlas.shape(chunk);
+        land.ground_from(self.position, x, z, shape).map(Some)
     }
 
     /// [`StageContext::chunk_ground`].
-    pub fn chunk_ground(&self, cx: i64, cz: i64) -> Option<ChunkGround> {
-        self.atlas.land()?.chunk_ground(self.position, [cx, cz])
+    ///
+    /// # Errors
+    ///
+    /// As there.
+    pub fn chunk_ground(&self, cx: i64, cz: i64) -> Result<Option<ChunkGround>, StageError> {
+        let Some(land) = self.atlas.land() else {
+            return Ok(None);
+        };
+        land.chunk_ground(self.position, [cx, cz], |chunk| self.atlas.shape(chunk))
     }
 
     /// [`StageContext::map`].
@@ -237,7 +300,17 @@ impl LandView {
     ///
     /// As there.
     pub fn map(&self, dx: i32, dz: i32) -> Result<Option<Arc<[u8]>>, StageError> {
-        self.atlas.region(self.stage, self.position, [dx, dz])
+        self.atlas.region(self.stage, self.column(), [dx, dz])
+    }
+
+    /// [`StageContext::shape`].
+    pub(crate) fn shape(&self) -> Shaped {
+        self.atlas.shape(self.column())
+    }
+
+    /// The chunk column of the chunk.
+    fn column(&self) -> [i64; 2] {
+        [self.position.x(), self.position.z()]
     }
 
     fn placed(&self) -> &Placed {
@@ -323,6 +396,126 @@ impl MapLand {
     /// [`MapContext::ground`].
     pub fn ground(&self, x: i64, z: i64) -> Option<Ground> {
         self.0.as_ref().map(|land| land.at(x, z))
+    }
+}
+
+/// What a [`Stage`] is told about the chunk column whose ground it shapes
+/// ([`Stage::shape`]): its ground as the stages before left it, and the stage's
+/// map. No other column and no block.
+pub struct ShapeContext<'a> {
+    /// Answers every question, as the [`LandView`] of a [`StageContext`].
+    land: &'a ShapeLand,
+}
+
+impl fmt::Debug for ShapeContext<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ShapeContext")
+            .field("position", &self.position())
+            .field("stage", &self.land.placed().name)
+            .field("stage_seed", &self.stage_seed())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> ShapeContext<'a> {
+    pub(crate) fn new(land: &'a ShapeLand) -> Self {
+        Self { land }
+    }
+
+    /// The chunk column's x and z, in chunks.
+    pub fn position(&self) -> [i64; 2] {
+        self.land.position
+    }
+
+    /// [`StageContext::stage_seed`]: the same for every column.
+    pub fn stage_seed(&self) -> u64 {
+        self.land.placed().seed
+    }
+
+    /// The ground of the column as the stages before this one left it, or as the
+    /// land has it. Worked out as it is read, each block column once: a stage
+    /// that reads none, or few, costs little.
+    pub fn given(&self) -> ChunkGround {
+        self.land.given()
+    }
+
+    /// The region of this stage's map that is `dx` and `dz` regions away from
+    /// the one the column is in, as [`StageContext::map`] gives it. That of the
+    /// column itself was made before the stage shapes it.
+    ///
+    /// # Errors
+    ///
+    /// As there.
+    pub fn map(&self, dx: i32, dz: i32) -> Result<Option<Arc<[u8]>>, StageError> {
+        self.land.map(dx, dz)
+    }
+
+    /// The ground given and the map as a value of its own, as
+    /// [`StageContext::land`] is.
+    pub fn land(&self) -> ShapeLand {
+        self.land.clone()
+    }
+
+    /// The error of this stage, for the reason `why`.
+    pub fn error(&self, why: impl Into<String>) -> StageError {
+        self.land.placed().error(why)
+    }
+}
+
+/// What a [`ShapeContext`] answers about the ground given and the stage's map,
+/// without its borrows ([`ShapeContext::land`]): what [`LandView`] is for a
+/// stage that runs, and like it not to be held after.
+#[derive(Clone)]
+pub struct ShapeLand {
+    /// The chunk column that is shaped.
+    position: [i64; 2],
+    /// The index of the stage that asks in `atlas`.
+    stage: usize,
+    atlas: Arc<Atlas>,
+    given: ChunkGround,
+}
+
+impl fmt::Debug for ShapeLand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ShapeLand")
+            .field("position", &self.position)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ShapeLand {
+    /// For the stage at index `stage` of `atlas`, which shapes the chunk column
+    /// `position` and is given `given`.
+    pub(crate) fn new(
+        atlas: Arc<Atlas>,
+        position: [i64; 2],
+        stage: usize,
+        given: ChunkGround,
+    ) -> Self {
+        Self {
+            position,
+            stage,
+            atlas,
+            given,
+        }
+    }
+
+    /// [`ShapeContext::given`].
+    pub fn given(&self) -> ChunkGround {
+        self.given.clone()
+    }
+
+    /// [`ShapeContext::map`].
+    ///
+    /// # Errors
+    ///
+    /// As there.
+    pub fn map(&self, dx: i32, dz: i32) -> Result<Option<Arc<[u8]>>, StageError> {
+        self.atlas.region(self.stage, self.position, [dx, dz])
+    }
+
+    fn placed(&self) -> &Placed {
+        &self.atlas.stages()[self.stage]
     }
 }
 
