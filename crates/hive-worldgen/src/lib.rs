@@ -5,8 +5,8 @@
 //! noise and seeds games may use too (ADR 0058). It fills a
 //! [`hive_world::ChunkBlocks`], which its caller hands to
 //! [`hive_world::World::replace_chunk`] (contract 1 of
-//! `docs/ARCHITECTURE.md`). It follows ADRs 0019, 0025, 0049 to 0055. Entry
-//! point: build a [`Generator`] from a [`WorldGenDef`] with [`Generator::new`],
+//! `docs/ARCHITECTURE.md`). It follows ADRs 0019, 0025, 0049 to 0055 and 0059.
+//! Entry point: build a [`Generator`] from a [`WorldGenDef`] with [`Generator::new`],
 //! or with a game's [`Stage`]s among the engine's with
 //! [`Generator::with_game_stages`], and call [`Generator::generate`] for each
 //! chunk. [`GENERATOR_VERSION`] names what the engine's stages give.
@@ -40,14 +40,19 @@
 //!   the land do not read each other's inside (ADR 0055). [`LandView`] asks the
 //!   same for who cannot borrow the context. Outside a stage,
 //!   [`Generator::ground`] says it without making a chunk.
+//! - The map of a stage ([`Stage::map`], ADR 0059), for what one chunk cannot
+//!   decide alone: square regions of bytes that only the stage reads, each
+//!   planned whole over the land ([`MapContext`], [`MapLand`]) when a chunk
+//!   first needs it, and read with [`StageContext::map`].
 //! - It keeps the heights and biomes of the last 1024 chunk columns it worked
 //!   out (about 5 MB a generator), which the chunks stacked over one another
 //!   share, and, with trees, the candidates and trees of up to 2048 chunk
-//!   columns (at most 17 MB), which the chunks near them share.
+//!   columns (at most 17 MB), which the chunks near them share. With maps it
+//!   keeps the last 4096 regions, at most 64 MiB.
 //!   [`Generator::forget_columns`] frees them.
 //! - [`Stage`] and [`StageContext`]: a named step of generation, and what it
-//!   sees: the chunk's position, two seeds of its own and the land's ground. One
-//!   that fails gives a [`StageError`], and the chunk is not made.
+//!   sees: the chunk's position, two seeds of its own, the land's ground and
+//!   its map. One that fails gives a [`StageError`], and the chunk is not made.
 //! - [`GENERATOR_VERSION`]: the version of the engine's stages' output, which
 //!   a save keeps with the terrain its edits were made on.
 //!
@@ -94,7 +99,11 @@
 //! - A chunk's blocks do not depend on what was generated before it, on which
 //!   generator of the same definition made it, or on the thread: what a
 //!   generator keeps changes the time and never the blocks.
+//! - A region of a map follows from the definition and its place alone. Making
+//!   one reads no other region, so threads that wait for one never wait for
+//!   each other.
 
+mod atlas;
 mod biomes;
 mod columns;
 mod generator;
@@ -109,7 +118,7 @@ pub use biomes::{Biome, BiomeLayout, Biomes, HighGround};
 pub use generator::{Generator, Land, WorldGenDef};
 pub use land::{ChunkGround, Ground};
 pub use sea::Sea;
-pub use stage::{LandView, Stage, StageContext, StageError};
+pub use stage::{LandView, MapContext, MapLand, Stage, StageContext, StageError};
 pub use terrain::TerrainDef;
 pub use trees::{Crown, CrownShape, Tree, Trees};
 

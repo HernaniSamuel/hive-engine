@@ -43,7 +43,7 @@ const SEED: u64 = 7;
 /// The level of the sea of [`coasts`].
 const LEVEL: i64 = 66;
 
-fn of_hills() -> WorldGenDef {
+pub(crate) fn of_hills() -> WorldGenDef {
     WorldGenDef {
         seed: SEED,
         land: Land::Hills(hills(20.0, 60.0)),
@@ -52,7 +52,7 @@ fn of_hills() -> WorldGenDef {
 
 /// Two biomes, one with snow on its heights, and a sea small enough for a few
 /// chunks to cross its shores.
-fn coasts() -> WorldGenDef {
+pub(crate) fn coasts() -> WorldGenDef {
     let [_, _, stone, snow, water, floor, beach] = blocks();
     let biome = |name: &str, temperature, land, high| Biome {
         name: name.to_owned(),

@@ -4,10 +4,11 @@ use std::sync::Mutex;
 use hive_world::{BlockProperties, RegistryBuilder, WorldPos};
 
 use super::*;
+use crate::atlas::{Atlas, Placed};
 use crate::biomes::{Biome, BiomeField, BiomeLayout, HighGround, Spot};
 use crate::generator::{Generator, Land, WorldGenDef};
 use crate::land::Survey;
-use crate::stage::Scripted;
+use crate::stage::{LandView, Scripted};
 use crate::terrain::TerrainDef;
 
 const SEED: u64 = 7;
@@ -230,16 +231,29 @@ fn parts(def: &WorldGenDef) -> (BiomeLayout, Biomes, Trees) {
     (*layout, biomes.clone(), trees.clone())
 }
 
-/// What the tree stage of a definition is given: its seed and its ground.
-struct Given {
-    seed: u64,
-    survey: Arc<Survey>,
-}
+/// What the tree stage of a definition is given, its seed and its ground, as
+/// for the chunk (0, 0, 0): the chunk changes no candidate.
+struct Given(LandView);
 
 impl Given {
-    /// As for the chunk (0, 0, 0): the chunk changes no candidate.
+    fn new(seed: u64, survey: Arc<Survey>) -> Self {
+        // In the place of the tree stage, which the test calls itself.
+        let stage = Box::new(Scripted(
+            TreeStage::NAME,
+            |_: &StageContext<'_>, _: &mut _| Ok(()),
+        ));
+        let placed = Placed {
+            name: TreeStage::NAME.to_owned(),
+            seed,
+            side: None,
+            stage,
+        };
+        let atlas = Atlas::new(Some(survey), vec![placed]);
+        Self(LandView::new(Arc::new(atlas), pos(0, 0, 0), 0))
+    }
+
     fn context(&self) -> StageContext<'_> {
-        StageContext::new(pos(0, 0, 0), TreeStage::NAME, self.seed, Some(&self.survey))
+        StageContext::new(&self.0)
     }
 }
 
@@ -259,7 +273,7 @@ fn stage(def: &WorldGenDef) -> (TreeStage, Given) {
         Arc::default(),
     );
     let seed = named_seed(def.seed, "hive:trees");
-    (stage, Given { seed, survey })
+    (stage, Given::new(seed, survey))
 }
 
 fn pos(x: i64, y: i64, z: i64) -> ChunkPos {

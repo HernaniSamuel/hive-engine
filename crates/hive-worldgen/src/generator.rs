@@ -6,12 +6,13 @@ use std::sync::Arc;
 use hive_noise::named_seed;
 use hive_world::{BlockId, ChunkBlocks, ChunkPos, is_valid_name};
 
+use crate::atlas::{Atlas, MAX_SIDE, Placed};
 use crate::biomes::{BiomeField, BiomeLayout, BiomeStage, Biomes};
 #[cfg(test)]
 use crate::columns::Columns;
 use crate::land::{Ground, Survey};
 use crate::sea::Sea;
-use crate::stage::{Stage, StageContext, StageError};
+use crate::stage::{LandView, Stage, StageContext, StageError};
 use crate::terrain::{Hills, Terrain, TerrainDef};
 use crate::trees::{TreeStage, TreeStores, Trees};
 
@@ -181,22 +182,11 @@ pub(crate) fn take<const N: usize>(bytes: &mut &[u8]) -> [u8; N] {
 
 /// Generates chunks by running an ordered list of [`Stage`]s over each one.
 pub struct Generator {
-    /// In running order.
-    stages: Vec<Placed>,
-    /// The ground of the land, with what is kept of it; `None` with
-    /// [`Land::Empty`].
-    land: Option<Arc<Survey>>,
+    /// The stages in running order, the ground of the land and the maps, with
+    /// what is kept of both.
+    atlas: Arc<Atlas>,
     /// What the tree stage keeps; empty, and unused, without one.
     trees: Arc<TreeStores>,
-}
-
-/// A stage in a generator's list.
-struct Placed {
-    /// Read from the stage once, so that the name checked is the name its seed
-    /// comes from and its errors say.
-    name: String,
-    seed: u64,
-    stage: Box<dyn Stage>,
 }
 
 impl Generator {
@@ -217,11 +207,15 @@ impl Generator {
     /// `after_trees`, each list in its order. Where there are no trees, or no
     /// land ([`Land::Empty`]), the two lists still run, one after the other.
     ///
+    /// It also keeps the last 4096 regions of the stages' maps
+    /// ([`Stage::map`]), at most 64 MiB of them.
+    ///
     /// # Panics
     ///
     /// Panics if a stage's name is not `namespace:name` ([`is_valid_name`]) or
-    /// if two stages have the same name, the engine's included: both are
-    /// mistakes in the code that lists them, not input.
+    /// if two stages have the same name, the engine's included, or if a
+    /// [`Stage::map_side`] is not a power of two up to 256: all are mistakes in
+    /// the code that lists them, not input.
     pub fn with_game_stages(
         def: &WorldGenDef,
         before_trees: Vec<Box<dyn Stage>>,
@@ -303,15 +297,20 @@ impl Generator {
                 stages.iter().all(|placed| placed.name != name),
                 "stage name {name:?} is used twice"
             );
+            let side = stage.map_side();
+            assert!(
+                side.is_none_or(|side| side.is_power_of_two() && side <= MAX_SIDE),
+                "the map of {name:?} has regions of {side:?} chunks"
+            );
             stages.push(Placed {
                 seed: named_seed(seed, &name),
                 name,
+                side,
                 stage,
             });
         }
         Self {
-            stages,
-            land: survey,
+            atlas: Arc::new(Atlas::new(survey, stages)),
             trees: stores,
         }
     }
@@ -336,29 +335,36 @@ impl Generator {
     /// the kept columns are neither read nor filled. `None` with
     /// [`Land::Empty`].
     pub fn ground(&self, x: i64, z: i64) -> Option<Ground> {
-        self.land.as_ref().map(|land| land.at(x, z))
+        self.atlas.land().map(|land| land.at(x, z))
     }
 
-    /// Throws away everything kept of chunk columns, their heights and
-    /// their trees, to free the memory: for a
+    /// Throws away everything kept of chunk columns, their heights and their
+    /// trees, and the regions of the stages' maps, to free the memory: for a
     /// generator that stays alive with few chunks left to make. What it
     /// generates does not change.
     pub fn forget_columns(&self) {
-        if let Some(land) = &self.land {
+        if let Some(land) = self.atlas.land() {
             land.columns().clear();
         }
+        self.atlas.clear();
         self.trees.clear();
     }
 
     /// The number of chunk columns whose heights are kept now, at most 1024.
     pub fn kept_columns(&self) -> usize {
-        self.land.as_ref().map_or(0, |land| land.columns().len())
+        self.atlas.land().map_or(0, |land| land.columns().len())
     }
 
     /// The store of them, for tests to look into.
     #[cfg(test)]
     pub(crate) fn columns(&self) -> &Columns {
-        self.land.as_ref().expect("a land").columns()
+        self.atlas.land().expect("a land").columns()
+    }
+
+    /// The number of regions of maps kept, and their bytes.
+    #[cfg(test)]
+    pub(crate) fn kept_regions(&self) -> [usize; 2] {
+        self.atlas.kept()
     }
 
     /// Generates the chunk at `pos` into `out`: clears it to air, then runs the
@@ -368,14 +374,18 @@ impl Generator {
     ///
     /// # Errors
     ///
-    /// The error of the first stage that fails, after which no other runs;
-    /// `out` then holds a chunk half made, not to be used. The engine's stages
-    /// never fail.
+    /// The error of the first stage that fails, on the chunk or on the region of
+    /// its map that holds it, after which no other runs; `out` then holds a
+    /// chunk half made, not to be used. The engine's stages never fail.
     pub fn generate(&self, pos: ChunkPos, out: &mut ChunkBlocks) -> Result<(), StageError> {
         out.fill(BlockId::AIR);
-        for Placed { name, seed, stage } in &self.stages {
-            let context = StageContext::new(pos, name, *seed, self.land.as_ref());
-            stage.run(&context, out)?;
+        let mut land = LandView::new(Arc::clone(&self.atlas), pos, 0);
+        for (index, placed) in self.atlas.stages().iter().enumerate() {
+            let land = land.of_stage(index);
+            // Before the stage runs, also where it will not read it: so a stage
+            // is only asked for a region while it runs if that is another one.
+            land.map(0, 0)?;
+            placed.stage.run(&StageContext::new(land), out)?;
         }
         out.compact();
         Ok(())

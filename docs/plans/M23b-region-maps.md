@@ -248,7 +248,7 @@ Dependencies: none.
     not kept: wasmtime gives each instance 512 KiB of its own.
 
 ## 2. feat(worldgen): maps of regions that stages read
-- Status: todo
+- Status: done
 - Changes: `atlas.rs`, `land.rs`, `generator.rs`, `stage.rs` (one body for the `ground` and
   `chunk_ground` of `StageContext` and `LandView`, of #64); ARCHITECTURE.md ("Where to start
   reading").
@@ -256,6 +256,54 @@ Dependencies: none.
   out again; both limits; an error reaches every chunk that needs the region and names the stage; a
   map sees the land of hills, biomes and a coast, and none over `Land::Empty`; regions at the
   world's ends. The commit body has the `load` benchmarks before and after.
+- Decisions:
+  - The `load` benchmarks, medians in ms, two runs of `Base` and two of this step:
+
+    | `load/` | before | after |
+    |---|---|---|
+    | `hills` | 73.5, 73.4 | 72.5, 72.3 |
+    | `biomes` | 166.5, 166.1 | 164.7, 164.3 |
+    | `trees-none` | 172.7, 172.1 | 170.6, 170.8 |
+    | `trees` | 193.5, 193.0 | 191.2, 191.0 |
+    | `trees-many` | 339.9, 338.2 | 334.4, 334.5 |
+    | `sea-none` | 176.0, 175.3 | 173.5, 172.8 |
+    | `sea-inland` | 220.9, 219.9 | 219.1, 215.5 |
+    | `sea-none-coast` | 177.7, 177.5 | 175.3, 175.1 |
+    | `sea-coast` | 197.5, 196.8 | 199.5, 194.8 |
+
+    No change beyond noise. A third run of `Base`, the last of all, is left out: from `biomes` on
+    the same binary was 5 to 14 % slower than in the other two, so the machine was. The `before` is
+    step 1, whose `hive-worldgen` is that of `Base`.
+  - The one body of `ground`, `chunk_ground` and `map` (#64) is that of `LandView`. `StageContext`
+    only borrows one and asks it. `generate` makes one view a chunk and moves it from stage to
+    stage, so that it counts the `Arc` up once a chunk and not once a stage.
+  - A `LandView` now holds the atlas, and so the stages, and no longer the land alone. Its docs say
+    that a stage must not keep one, or it would hold itself.
+  - The list of stages and its `Placed` moved from `generator.rs` to `atlas.rs`, with the side of
+    the map read once, as the name is.
+  - `Cells` in `atlas.rs` is a type apart from `Store` of `columns.rs`: a cell is there, and waited
+    for, before its value is, and its bytes are counted when it is filled. `Store` lets two threads
+    make one value, and the land's path stays as it was. `Cells` is generic over key and value, as
+    the plan gives the shapes of step 3 the same store; it weighs values by `Store`'s `Weigh`.
+  - A cell can be pushed out while it is filled. Who has it still gets its value, its bytes are then
+    not counted, and a later question makes it again. It changes time alone, and takes 4096 newer
+    regions, or 64 MiB, within the making of one.
+  - A kept error counts as a cell and for no bytes. If the code of a map panics, the next one to ask
+    tries again, and nobody waits forever.
+  - The limit of 1 MiB for a region is checked in the atlas, though the plan names it under
+    `hive-api`: it is one place for linked and hosted games, and without it the 64 MiB, which the
+    newest region may pass, would bound nothing.
+  - A side that is no power of two up to 256 panics in `Generator::with_game_stages`, as a bad name
+    does: `Setup::stage` refuses a game's before (step 4).
+  - The owned value of a `MapContext` is a type of its own, `MapLand`, with `ground` alone: a
+    `LandView` has a chunk, whose column it keeps, and answers for the map.
+  - A map works each column out by itself and does not look among the kept columns.
+  - The region of the chunk is made in `generate`, before each stage that has a map, so a failed
+    region fails all its chunks, also those whose stage would not have read it.
+  - Tests are in `atlas/tests.rs`, through the generator save for three of `Cells` alone, whose
+    cases need small limits or calls inside one another. The definitions of hills and coasts are
+    those of `land/tests.rs`, now `pub(crate)`. The tests of the trees, which call their stage by
+    hand, get their context from an atlas with a stage that does nothing in its place.
 
 ## 3. feat(worldgen): let stages shape the ground
 - Status: todo
