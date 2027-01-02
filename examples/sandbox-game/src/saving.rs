@@ -238,8 +238,10 @@ mod tests {
         Button, Frame, Game, OpenError, PresentInput, Ray, Runner, Setup, SetupError, TickInput,
         TickRate, World, WorldPos,
     };
+    use hive_api::{StageChunk, StageId, StageWorld, Stages};
 
     use super::*;
+    use crate::islands::Islands;
     use crate::terrain::tests::id_of;
     use crate::tests::{VIEW, assert_views, camera_of, fly, viewing};
     use crate::{Blocks, Opening, WorldKind, biomes, trees};
@@ -900,31 +902,60 @@ mod tests {
         assert_eq!(r.world().block(BUILT), BlockId::AIR);
     }
 
-    /// The world of biomes as M21 had it, before the sea, or as M22a did, before
-    /// the islands: its blocks, its biomes and trees, which are those of today,
-    /// and its sliders. It asks for that world around the same player as
+    /// The milestones whose world of biomes an [`OlderBiomes`] game has.
+    #[derive(Clone, Copy, PartialEq, PartialOrd)]
+    enum Age {
+        /// Before the sea.
+        M21,
+        /// With the sea, before the islands.
+        M22a,
+        /// With the islands, before the villages.
+        M23a,
+    }
+
+    /// The world of biomes as an older milestone had it: its blocks, its biomes,
+    /// trees and islands, which are those of today, and its sliders, all at
+    /// their defaults. It asks for that world around the same player as
     /// [`BeforeTrees`], builds its brick and saves the state those did.
-    struct BeforeIslands {
-        /// Whether it is M22a's, with the blocks of the water and the sliders of
-        /// the sea at their defaults.
-        sea: bool,
+    struct OlderBiomes {
+        age: Age,
         brick: BlockId,
         water: BlockId,
         sand: BlockId,
+        /// From M23a on, once declared.
+        islands: Option<Islands>,
     }
 
-    impl BeforeIslands {
-        fn new(sea: bool) -> Self {
+    impl OlderBiomes {
+        fn new(age: Age) -> Self {
             Self {
-                sea,
+                age,
                 brick: BlockId::AIR,
                 water: BlockId::AIR,
                 sand: BlockId::AIR,
+                islands: None,
             }
         }
     }
 
-    impl Game for BeforeIslands {
+    /// The code of M23a's one stage.
+    struct IslandsAlone(Islands);
+
+    impl Stages for IslandsAlone {
+        fn copy(&self) -> Box<dyn Stages> {
+            Box::new(Self(self.0.copy()))
+        }
+
+        fn start(&mut self, world: &StageWorld) {
+            self.0.start(world);
+        }
+
+        fn run(&mut self, _: StageId, chunk: &mut StageChunk<'_>) {
+            self.0.run(chunk);
+        }
+    }
+
+    impl Game for OlderBiomes {
         fn init(&mut self, setup: &mut Setup) -> Result<(), SetupError> {
             let mut block = |name: &str| {
                 setup.block(&hive_api::BlockDef {
@@ -949,7 +980,7 @@ mod tests {
                 needles: block("needles")?,
                 cactus: block("cactus")?,
                 // M21 had no water, and neither its biomes nor its trees ask.
-                water: if self.sea {
+                water: if self.age > Age::M21 {
                     block("water")?
                 } else {
                     BlockId::AIR
@@ -962,13 +993,29 @@ mod tests {
             setup.param("sandbox:biome_size", 256.0..=8192.0, 1024.0)?;
             setup.param("sandbox:biome_blend", 0.01..=0.5, 0.12)?;
             setup.param("sandbox:trees", 0.0..=2.0, 1.0)?;
-            if self.sea {
+            if self.age > Age::M21 {
                 setup.param("sandbox:sea", 0.0..=0.95, 0.4)?;
                 setup.param("sandbox:sea_level", 0.0..=128.0, 62.0)?;
                 setup.param("sandbox:sea_size", 512.0..=8192.0, 3000.0)?;
             }
+            if self.age > Age::M22a {
+                setup.param("sandbox:islands", 0.0..=1.0, 1.0)?;
+                // Written out, since a save has it.
+                let stage = setup.stage(hive_api::StageDef {
+                    name: "sandbox:islands".to_owned(),
+                    version: 1,
+                    values: vec!["amount".to_owned()],
+                    ..hive_api::StageDef::default()
+                })?;
+                self.islands = Some(Islands::new(stage, blocks));
+            }
             setup.param("sandbox:view_distance", 4.0..=16.0, 4.0)?;
             Ok(())
+        }
+
+        fn stages(&self) -> Option<Box<dyn Stages>> {
+            let islands = self.islands.as_ref()?;
+            Some(Box::new(IslandsAlone(islands.copy())))
         }
 
         fn tick(&mut self, _: &TickInput, world: &mut World) {
@@ -978,7 +1025,7 @@ mod tests {
                     size: 1024.0,
                     blend: 0.12,
                     trees: 1.0,
-                    sea: self.sea.then_some(hive_api::SeaDef {
+                    sea: (self.age > Age::M21).then_some(hive_api::SeaDef {
                         level: 62.0,
                         share: 0.4,
                         size: 3000.0,
@@ -990,7 +1037,15 @@ mod tests {
                         beach: self.sand,
                     }),
                 }),
-                stages: Vec::new(),
+                stages: self
+                    .islands
+                    .iter()
+                    .map(|islands| hive_api::StageUse {
+                        stage: islands.id,
+                        place: hive_api::Place::AfterTrees,
+                        values: vec![1.0],
+                    })
+                    .collect(),
             };
             let area = hive_api::StreamArea {
                 center: WorldPos::new(-180, 100, 80),
@@ -1009,11 +1064,11 @@ mod tests {
         }
     }
 
-    /// The save of [`BeforeIslands`] with its brick built, and the sandbox
-    /// opened over it, after a tick, all loaded.
-    fn opened_over_older(sea: bool) -> Runner<Sandbox> {
+    /// The save of the [`OlderBiomes`] game of `age` with its brick built, and the
+    /// sandbox opened over it, after a tick, all loaded.
+    fn opened_over_older(age: Age) -> Runner<Sandbox> {
         let rate = TickRate::new(HZ).unwrap();
-        let mut older = Runner::new(BeforeIslands::new(sea), rate).unwrap();
+        let mut older = Runner::new(OlderBiomes::new(age), rate).unwrap();
         older.step();
         older.finish_loading();
         older.step();
@@ -1037,37 +1092,50 @@ mod tests {
     }
 
     /// A save made before the sea opens: under the sea's default the ground is
-    /// another, so what was built is not there, and with `sandbox:sea` and
-    /// `sandbox:islands` at 0 the world of M21 is back with its brick.
+    /// another, so what was built is not there, and with `sandbox:sea`,
+    /// `sandbox:islands` and `sandbox:villages` at 0 the world of M21 is back with
+    /// its brick.
     #[test]
     fn a_save_from_before_the_sea_has_its_brick_at_sea_zero() {
-        let mut r = opened_over_older(false);
+        let mut r = opened_over_older(Age::M21);
         let brick = r.simulation().game().blocks.unwrap().brick;
         assert_ne!(r.world().block(BUILT), brick);
-        r.input_param(id_of(&r, "sandbox:sea"), 0.0);
-        r.input_param(id_of(&r, "sandbox:islands"), 0.0);
+        for name in ["sandbox:sea", "sandbox:islands", "sandbox:villages"] {
+            r.input_param(id_of(&r, name), 0.0);
+        }
         r.step();
         r.finish_loading();
         assert_eq!(r.world().block(BUILT), brick);
     }
 
-    /// A save of M22a opens with the islands, which are another terrain, so what
-    /// was built is not there; with `sandbox:islands` at 0 the world of M22a is
-    /// back with its brick, which goes and comes again with the slider.
+    /// A save made before a stage opens with what it makes, which is another
+    /// terrain, so what was built is not there; with the stage's slider at 0 the
+    /// older world is back with its brick, which goes and comes again with the
+    /// slider. A save of M22a has neither islands nor villages, and one of M23a
+    /// the islands alone.
     #[test]
-    fn a_save_of_m22a_has_its_brick_at_islands_zero() {
-        let mut r = opened_over_older(true);
-        let brick = r.simulation().game().blocks.unwrap().brick;
-        assert_eq!(
-            r.param_value(id_of(&r, "sandbox:islands")).to_bits(),
-            1.0_f32.to_bits()
-        );
-        assert_ne!(r.world().block(BUILT), brick);
-        for (amount, there) in [(0.0, true), (0.5, false), (0.0, true)] {
-            r.input_param(id_of(&r, "sandbox:islands"), amount);
-            r.step();
-            r.finish_loading();
-            assert_eq!(r.world().block(BUILT) == brick, there, "at {amount}");
+    fn an_older_save_has_its_brick_without_the_stages_made_since() {
+        for (age, without, slider) in [
+            (Age::M22a, Some("sandbox:villages"), "sandbox:islands"),
+            (Age::M23a, None, "sandbox:villages"),
+        ] {
+            let mut r = opened_over_older(age);
+            let brick = r.simulation().game().blocks.unwrap().brick;
+            for name in ["sandbox:islands", "sandbox:villages"] {
+                let value = r.param_value(id_of(&r, name));
+                assert_eq!(value.to_bits(), 1.0_f32.to_bits(), "{name}");
+            }
+            assert_ne!(r.world().block(BUILT), brick);
+            if let Some(name) = without {
+                r.input_param(id_of(&r, name), 0.0);
+            }
+            for (amount, there) in [(0.0, true), (0.5, false), (0.0, true)] {
+                r.input_param(id_of(&r, slider), amount);
+                r.step();
+                r.finish_loading();
+                let found = r.world().block(BUILT) == brick;
+                assert_eq!(found, there, "{slider} at {amount}");
+            }
         }
     }
 

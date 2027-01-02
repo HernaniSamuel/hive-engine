@@ -54,7 +54,12 @@ distance. Low land away from the sea is a lake. Islands float over the land and
 the sea, with the ground of the biome below on top: grass over the plains, white
 frost over the tundra. The game's own code makes them, and `sandbox:islands` (0
 to 1) makes them larger and more; at 0 there are none, and the world is the one
-from before them, with what you built in it.
+from before them, with what you built in it. Villages of a few huts stand on
+clearings of dirt, and dirt roads go from one to the next, round the water and
+the steep slopes. They are the game's own too, and `sandbox:villages` (0 to 1)
+makes them fewer; at 0 there are none, and the world is the one from before
+them. A world saved before the villages opens with them, and so as another
+terrain: with the slider at 0 what you built is back.
 `--world rooms` opens two closed rooms of the same size, one of brick and one of
 dirt, joined by a corridor: you start walking in the brick one. The
 debug panel's `chunk borders` toggle shows or hides the chunks' edges, and
@@ -266,7 +271,8 @@ builds before it opens the window. Save a file of `examples/sandbox-game/`
 the open game has it, with the world, where you stand and the sliders as they
 were: try the speed `FAST_FACTOR` in `src/lib.rs` (E while flying), the
 texture a block declares, or, with `--world biomes`, a number of the islands in
-`src/islands.rs`: they change, and what you built stays. The panel's `game`
+`src/islands.rs` or of the villages in `src/villages.rs`: they change, and what
+you built stays. The panel's `game`
 group says what happened. Code that does not compile leaves the old game
 running, with the compiler's error in red (all of it in the terminal); code that
 panics pauses the game, and nothing is saved until a fixed one arrives. The

@@ -504,7 +504,7 @@ Dependencies: none.
     `decoded_generator`, which is all that a worker does with them; Node runs one terrain at a time.
 
 ## 6. feat(sandbox): villages and the roads between them
-- Status: todo
+- Status: done
 - Changes: `villages.rs`, `terrain.rs`, `lib.rs`, `islands.rs` (by `StageId`), the scene `village`
   (`sandbox`), README.md, the list of scenes in CLAUDE.md, ARCHITECTURE.md (`villages.rs` as the
   model of a map).
@@ -516,3 +516,69 @@ Dependencies: none.
   a road or clearing; the landing is as it was; with the slider at 0 the definition and the save of
   M23a, with its brick; the world linked and hosted. The commit body has the benchmarks of "Done
   when".
+- Decisions:
+  - `cargo run --release -p sandbox -- --benchmark --world biomes`, two runs each, alternated, all
+    with `sandbox:sea=0.2`:
+
+    | | `Base` | `villages=0` | villages |
+    |---|---|---|---|
+    | work, 99th percentile, ms | 0.69, 0.69 | 0.66, 0.67 | 0.68, 0.69 |
+    | `loaded`, s | 1.19, 1.19 | 1.19, 1.19 | 1.19, 1.22 |
+    | `worldgen`, ms a frame | 0.0265, 0.0268 | 0.0267, 0.0268 | 0.0301, 0.0304 |
+
+    The limits with the villages are 1.0 ms and 1.3 times `loaded`. The villages add 13 % to
+    `worldgen` and nothing to a frame that shows.
+  - `node scripts/web-benchmark.mjs benchmark world=biomes`, three runs each, alternated, same sea,
+    4 workers:
+
+    | | `Base` | `villages=0` | villages |
+    |---|---|---|---|
+    | work, 99th percentile, ms | 2.9, 2.9, 2.8 | 2.9, 2.9, 2.8 | 3.0, 2.8, 2.7 |
+    | page, 99th percentile, ms | 5.3, 5.2, 4.9 | 4.8, 5.3, 4.3 | 4.4, 5.4, 4.3 |
+    | `loaded`, s | 0.35, 0.95, 0.99 | 0.96, 0.95, 0.97 | 0.98, 1.00, 1.04 |
+
+    Medians of `loaded`: 0.95, 0.96 and 1.00 s, where 1.5 times that of `villages=0` was the limit.
+    The 0.35 of the first run of all, on `Base`, was not seen again and is not explained. The longest
+    `worldgen` of a frame goes from some 30 to some 77 ms, all in the workers.
+  - `terrain` and `mountains` are byte for byte the files of `Base`, and so are `coast` and `islands`,
+    whose views have no village, and `biomes` with `sandbox:villages=0`. `biomes` shows a village now.
+    `forest` differs in 2467 of 921 600 pixels, in a strip far off between the trunks: no village or
+    road can be made out in it.
+  - The villages are not where the plan says: it names those of the prototype, whose draw it does not
+    give. Those near the start are at (708, 366), (926, 846) and (326, 876), and the tests and the
+    scene take these. Over the same 256 cells there are 152 villages where the prototype had 146. None
+    reaches the landing, so no number was changed.
+  - How a cell draws: numbers from `mix` over the stage's seed, a name and the cell. The first says
+    whether the cell has a village, before any ground is asked for, and each pair after it a place; so
+    the slider leaves villages out and moves none. Huts have draws of their own, by another name.
+  - A road's points are in the middle of their 8×8 blocks and not at a corner, so that the outermost
+    ones it may take are 12 blocks from the border on every side, more than a road's 6.5.
+  - A road is always worked out from its western or northern cell, in numbers counted from there, and
+    moved by whole cells after. Everything in it is exact in an `f64`, so the two are equal to the
+    last bit; the region keeps `f64` for it, 24 bytes a point and some 10 KB for the largest
+    region near the start. An `f32` would round the height of a road on a land far up or down.
+  - A region has no village's bytes but its own: none for a cell without one, which has no roads. Its
+    huts are drawn when it is read, from the cell alone.
+  - Roofs are of the material the walls are not: wood over brick and brick over wood. The plan leaves
+    it open, and in the pictures the huts stand out from the dirt this way. The door of a hut at a
+    corner is in one of the two walls that face the middle, drawn.
+  - A copy keeps 16 regions, what the largest view distance reaches, the oldest leaving first.
+  - The code of both stages is `BiomeStages` in `terrain.rs`, beside the sliders and the ids that it
+    goes by; the same type, over ids, is what the world keeps of their declarations. `Islands` and
+    `Villages` have the methods of `Stages` as their own and no longer the trait, since neither is
+    the game's whole code. The islands stay declared first, so their id is that of M23a.
+  - The tests ask the engine for its shaped ground and for regions far away from inside the stage
+    (`Asking` in `villages.rs`), in the first chunk it runs on: no interface of the engine gives them
+    outside, and the chunks of 64 cells would be too many to load.
+  - Over those 64 cells 7 of 408 337 pairs of neighbouring columns of dirt differ by more than a
+    block, and no ground moved by more than 6. The player's walk is 597 blocks with 3 jumps. That the
+    roads are dry and the huts' blocks are tested too; the slider, the ends of the world and the way
+    round water have tests on lands made for them, which the plan does not name. From the review: so do
+    the limits on uneven ground (a land that climbs 10 blocks over a survey, and one that climbs 11)
+    and on steep roads (level points between villages 200 blocks apart in height), each seen to fail
+    without its rule.
+  - The test of saves from before a stage is now one for M22a and M23a, over an older game that takes
+    its milestone; M23a's declares its stage written out, as the save has it.
+  - The world linked and hosted is compared block by block from the first village to beyond the border
+    of its cell, besides the picture of `village`.
+  - ARCHITECTURE.md has 3305 words, below the 3307 of step 4.

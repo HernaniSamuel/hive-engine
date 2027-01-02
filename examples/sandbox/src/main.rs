@@ -93,6 +93,8 @@
 //! is that world from a little above a beach, the sea on one side and land on
 //! the other, borders off. The scene `islands` is that world from a little below
 //! the tops of two of its floating islands, the land under them, borders off.
+//! The scene `village` is that world from a little above a village, a road
+//! leaving it, borders off.
 //! Every scene leaves out the chunks outside its view, as the window does,
 //! which does not change the picture.
 //! `--screenshot` is desktop only; with `--hosted` after the scene it takes the

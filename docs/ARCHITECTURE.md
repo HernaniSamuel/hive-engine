@@ -342,6 +342,6 @@ Each file opens with `//!` docs: read those first, then its code.
 | the platform: storage, sound devices, file watching | `crates/hive-platform/src/storage.rs`, `audio.rs`, `microphone.rs`, `watch.rs` |
 
 **The sandbox**: the game, and the model for the next ones, is
-`examples/sandbox-game/src/lib.rs` (a stage of generation of its own:
-`islands.rs`); its launcher, with the command line and the screenshot scenes, is
+`examples/sandbox-game/src/lib.rs` (stages of generation of its own:
+`islands.rs`; `villages.rs`, with a map); its launcher, with the command line and the screenshot scenes, is
 `examples/sandbox/src/main.rs`, with `desktop.rs`, `page.rs` and `rebuild.rs`.

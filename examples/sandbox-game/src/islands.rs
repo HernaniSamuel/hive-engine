@@ -1,5 +1,5 @@
-//! The sandbox's floating islands: `sandbox:islands`, the one stage of
-//! generation the game writes itself (ADRs 0055 to 0057). They hang over the
+//! The sandbox's floating islands: `sandbox:islands`, a stage of generation the
+//! game writes itself (ADRs 0055 to 0057). They hang over the
 //! land and the sea of the world of biomes, nearly flat on top and of stone
 //! below, with the surface of the biome they are over: grass over the plains,
 //! white frost over the tundra. `terrain.rs` declares the stage beside the
@@ -29,7 +29,6 @@ use std::collections::{BTreeMap, VecDeque};
 
 use hive_api::{
     BiomeId, BlockId, CHUNK_SIZE, ChunkGround, LocalPos, StageChunk, StageDef, StageId, StageWorld,
-    Stages,
 };
 use hive_noise::{Fractal, named_seed};
 
@@ -231,38 +230,42 @@ fn surface(biome: &str, blocks: Blocks) -> BlockId {
     }
 }
 
-/// The code of the game's stages: the islands.
+/// The code of the stage.
 #[derive(Debug)]
 pub(super) struct Islands {
+    /// The stage it is the code of.
+    pub(super) id: StageId,
     blocks: Blocks,
     /// That of the world this copy was started for.
     shape: Option<Shape>,
 }
 
 impl Islands {
-    /// The code over `blocks`, not yet started.
-    pub(super) fn new(blocks: Blocks) -> Self {
+    /// The code of the stage `id` over `blocks`, not yet started.
+    pub(super) fn new(id: StageId, blocks: Blocks) -> Self {
         Self {
+            id,
             blocks,
             shape: None,
         }
     }
-}
 
-impl Stages for Islands {
-    fn copy(&self) -> Box<dyn Stages> {
-        Box::new(Self::new(self.blocks))
+    /// [`Stages::copy`](hive_api::Stages::copy).
+    pub(super) fn copy(&self) -> Self {
+        Self::new(self.id, self.blocks)
     }
 
-    fn start(&mut self, world: &StageWorld) {
-        // The game declares one stage, so a world that lists any lists it.
-        self.shape = world.stages.first().map(|stage| {
+    /// [`Stages::start`](hive_api::Stages::start).
+    pub(super) fn start(&mut self, world: &StageWorld) {
+        let stage = world.stages.iter().find(|stage| stage.stage == self.id);
+        self.shape = stage.map(|stage| {
             let amount = stage.values.first().copied().unwrap_or(0.0);
             Shape::new(stage.seed, amount.into(), &world.biomes, self.blocks)
         });
     }
 
-    fn run(&mut self, _: StageId, chunk: &mut StageChunk<'_>) {
+    /// [`Stages::run`](hive_api::Stages::run).
+    pub(super) fn run(&mut self, chunk: &mut StageChunk<'_>) {
         let at = chunk.position();
         let first = at.y() * CHUNK;
         if first > HIGHEST || first + CHUNK <= LOWEST {
@@ -403,7 +406,7 @@ mod tests {
     /// The stage started for the default world, with the slider at 1.
     fn started() -> Islands {
         let (blocks, biomes) = declared();
-        let mut stage = Islands::new(blocks);
+        let mut stage = Islands::new(StageId::new(0), blocks);
         stage.start(&StageWorld {
             seed: 7,
             biomes: biomes.into_iter().map(|(name, _)| name).collect(),
@@ -418,14 +421,14 @@ mod tests {
 
     /// What `stage` makes of the chunk at `position`, given as `uniform`.
     fn run(
-        stage: &mut dyn Stages,
+        stage: &mut Islands,
         host: &Strips,
         [x, y, z]: [i64; 3],
         uniform: BlockId,
     ) -> StageReply {
         let position = ChunkPos::new(x, y, z).unwrap();
         let mut chunk = StageChunk::new(host, position, 0, Some(uniform));
-        stage.run(StageId::new(0), &mut chunk);
+        stage.run(&mut chunk);
         chunk.into_reply()
     }
 
