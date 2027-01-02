@@ -301,7 +301,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use hive::{Runner, TickRate, WorldPos};
-    use hive_api::{ChunkPos, Game, Ground, Setup, StageHost, StageReply, StageStart};
+    use hive_api::{ChunkPos, Game, Ground, MapPart, Setup, StageHost, StageReply, StageStart};
 
     use super::*;
     use crate::terrain::tests::id_of;
@@ -395,7 +395,7 @@ mod tests {
             }))
         }
 
-        fn map(&self, _: i32, _: i32) -> Option<Vec<u8>> {
+        fn map(&self, _: i32, _: i32, _: u32) -> Option<MapPart> {
             panic!("the stage has no map");
         }
     }

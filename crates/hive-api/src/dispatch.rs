@@ -1,12 +1,15 @@
 //! The engine's answer to a module's imports (ADR 0033): a request's bytes are
 //! decoded, the operation of [`Host`] runs and its result is encoded. The same
-//! for [`StageHost`], while a stage of generation runs (ADR 0056).
+//! for [`StageHost`], [`MapHost`] and [`ShapeHost`], while a stage of generation
+//! is at work (ADRs 0056, 0059 and 0060).
 
-use crate::stage::CHUNK_BYTES;
+use std::fmt;
+
+use crate::stage::{CHUNK_BYTES, Grounds, MAX_GRID, MAX_PART};
 use crate::wire::{Wire, WireError};
 use crate::{
-    BoxMove, ChunkGround, Fill, Host, Ray, Setting, SoundPlay, StageHost, StreamArea, WorldGenDef,
-    WorldPos,
+    BoxMove, ChunkGround, Fill, Grid, Host, MapHost, Ray, Setting, ShapeHost, SoundPlay, StageHost,
+    StreamArea, WorldGenDef, WorldPos,
 };
 
 /// The operations of [`Host`], one per import of a module.
@@ -94,11 +97,11 @@ impl Op {
     }
 }
 
-/// The operations of [`StageHost`], one per import of a module beside those of
-/// [`Op`].
+/// The operations of [`StageHost`], [`MapHost`] and [`ShapeHost`], one per import
+/// of a module beside those of [`Op`].
 ///
-/// The engine answers them only during `hive_stage`, and those of [`Op`] never
-/// there: a stage has no world (ADR 0056).
+/// The engine answers each only during the exports whose [`StageWork`] has it,
+/// and those of [`Op`] in none of these: a stage has no world (ADR 0056).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StageOp {
     /// [`StageHost::blocks`].
@@ -107,11 +110,24 @@ pub enum StageOp {
     Ground,
     /// [`StageHost::chunk_ground`].
     ChunkGround,
+    /// [`StageHost::map`] and [`ShapeHost::map`].
+    Map,
+    /// [`MapHost::grounds`].
+    Land,
+    /// [`ShapeHost::given`].
+    Given,
 }
 
 impl StageOp {
     /// Every operation, each at the position of its number.
-    pub const ALL: [Self; 3] = [Self::Blocks, Self::Ground, Self::ChunkGround];
+    pub const ALL: [Self; 6] = [
+        Self::Blocks,
+        Self::Ground,
+        Self::ChunkGround,
+        Self::Map,
+        Self::Land,
+        Self::Given,
+    ];
 
     /// The name of the import, in the module `hive`.
     pub const fn name(self) -> &'static str {
@@ -119,6 +135,9 @@ impl StageOp {
             Self::Blocks => "stage_blocks",
             Self::Ground => "stage_ground",
             Self::ChunkGround => "stage_chunk_ground",
+            Self::Map => "stage_map",
+            Self::Land => "stage_land",
+            Self::Given => "stage_given",
         }
     }
 
@@ -129,9 +148,69 @@ impl StageOp {
             // An option of a ground: its height, biome, water and surface.
             Self::Ground => 1 + 8 + 3 + 9 + 2,
             Self::ChunkGround => 1 + ChunkGround::BYTES,
+            // An option of a piece: the region's length and its bytes.
+            Self::Map => 1 + 4 + MAX_PART,
+            Self::Land => 1 + Grounds::MAX_BYTES,
+            Self::Given => ChunkGround::BYTES,
         }
     }
 }
+
+/// What a stage is at work on, whose host answers its imports.
+#[derive(Clone, Copy)]
+pub enum StageWork<'a> {
+    /// It writes a chunk, in `hive_stage`.
+    Chunk(&'a dyn StageHost),
+    /// It plans a region of its map, in `hive_map`.
+    Region(&'a dyn MapHost),
+    /// It shapes the ground of a chunk column, in `hive_shape`.
+    Column(&'a dyn ShapeHost),
+}
+
+impl fmt::Debug for StageWork<'_> {
+    // A host has nothing to show.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Chunk(_) => "Chunk",
+            Self::Region(_) => "Region",
+            Self::Column(_) => "Column",
+        })
+    }
+}
+
+/// Why [`dispatch_stage`] refuses an import.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StageOpError {
+    /// The request is not the arguments of the operation.
+    Request(WireError),
+    /// What the operation asks about is not at hand: no stage is at work, or one
+    /// is on something else.
+    Away(StageOp),
+}
+
+impl From<WireError> for StageOpError {
+    fn from(error: WireError) -> Self {
+        Self::Request(error)
+    }
+}
+
+impl fmt::Display for StageOpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Request(error) => error.fmt(f),
+            Self::Away(op) => f.write_str(match op {
+                StageOp::Blocks | StageOp::Ground | StageOp::ChunkGround => {
+                    "a chunk can only be reached while a stage runs"
+                }
+                StageOp::Map => "a map can only be read while a stage runs or shapes the ground",
+                StageOp::Land => "the land can only be reached while a stage plans its map",
+                StageOp::Given => "the ground given can only be reached while a stage shapes it",
+            }),
+        }
+    }
+}
+
+impl std::error::Error for StageOpError {}
 
 /// The one import that is no [`Op`] and no [`StageOp`]: a module's panic hook sends the panic's
 /// message and place through it, as UTF-8 bytes with no count, before the trap
@@ -172,33 +251,56 @@ pub fn dispatch(
     Ok(())
 }
 
-/// [`dispatch`] for the operations of a stage: runs `op` on `host` with the
-/// arguments in `request`, and writes the result into `reply`, in place of what
-/// it held.
+/// [`dispatch`] for the operations of a stage: runs `op` on the host of `work`
+/// with the arguments in `request`, and writes the result into `reply`, in place
+/// of what it held.
 ///
 /// # Errors
 ///
-/// As [`dispatch`].
+/// A [`StageOpError`] if `request` is not the arguments of `op`, such as a
+/// [`Grid`] of more than 4096 columns, or if `work` has no such operation; no
+/// host is then called and `reply` is empty.
 pub fn dispatch_stage(
     op: StageOp,
     request: &[u8],
-    host: &dyn StageHost,
+    work: StageWork<'_>,
     reply: &mut Vec<u8>,
-) -> Result<(), WireError> {
+) -> Result<(), StageOpError> {
     reply.clear();
-    match op {
-        StageOp::Blocks => {
+    match (op, work) {
+        (StageOp::Blocks, StageWork::Chunk(host)) => {
             <()>::decode(request)?;
             host.blocks(reply);
         }
-        StageOp::Ground => {
+        (StageOp::Ground, StageWork::Chunk(host)) => {
             let (x, z) = <(i64, i64)>::decode(request)?;
             host.ground(x, z).encode(reply);
         }
-        StageOp::ChunkGround => {
+        (StageOp::ChunkGround, StageWork::Chunk(host)) => {
             let (cx, cz) = <(i64, i64)>::decode(request)?;
             host.chunk_ground(cx, cz).encode(reply);
         }
+        (StageOp::Map, StageWork::Chunk(host)) => {
+            let ((dx, dz), from) = <((i32, i32), u32)>::decode(request)?;
+            host.map(dx, dz, from).encode(reply);
+        }
+        (StageOp::Map, StageWork::Column(host)) => {
+            let ((dx, dz), from) = <((i32, i32), u32)>::decode(request)?;
+            host.map(dx, dz, from).encode(reply);
+        }
+        (StageOp::Land, StageWork::Region(host)) => {
+            let grid = Grid::decode(request)?;
+            // Before any of it is worked out: a module could ask for 2^64.
+            if grid.len() > MAX_GRID.into() {
+                return Err(WireError::BadValue.into());
+            }
+            host.grounds(&grid).map(Grounds).encode(reply);
+        }
+        (StageOp::Given, StageWork::Column(host)) => {
+            <()>::decode(request)?;
+            host.given().encode(reply);
+        }
+        _ => return Err(StageOpError::Away(op)),
     }
     Ok(())
 }

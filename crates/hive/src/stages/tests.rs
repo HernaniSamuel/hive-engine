@@ -388,18 +388,28 @@ fn a_stage_that_touches_nothing_leaves_the_land_as_it_was() {
     }
 }
 
-/// The stages of `hive-api`'s fixture, hosted, for jobs of `jobs`.
+/// The ball of `hive-api`'s fixture, hosted, for jobs of `jobs`.
 fn hosted_stages(jobs: &Jobs) -> WorldStages {
-    let mut game = game(&[
+    let options = [
         ("blocks", "fixture:stone,fixture:glass"),
         ("ball", "1"),
         ("ball_block", "fixture:glass"),
-    ]);
+    ];
+    hosted_with(&options, jobs)
+}
+
+/// The stages of `hive-api`'s fixture with these options, hosted, for jobs of
+/// `jobs`.
+fn hosted_with(options: &[(&str, &str)], jobs: &Jobs) -> WorldStages {
+    let mut game = game(options);
     let declared = game
         .start(TickRate::DEFAULT, &KnownNames::default())
         .expect("the fixture starts");
     let code = game.stage_code(&declared).expect("it has stages");
-    WorldStages::new(declared.stages, code.expect("it declared one"), 3, jobs)
+    // `hive:air` is not declared.
+    let blocks = declared.blocks.len() + 1;
+    let code = code.expect("it declared one");
+    WorldStages::new(declared.stages, code, blocks, jobs)
 }
 
 /// `terrain` as a job sent to another copy of the program has it.
@@ -444,17 +454,83 @@ fn a_terrain_of_a_hosted_game_sent_to_a_worker_makes_the_same_chunks() {
 #[test]
 fn the_side_of_a_map_and_the_limit_of_the_ground_are_sent_too() {
     let jobs = Jobs::inline();
-    let mut stages = hosted_stages(&jobs);
-    // As no module may declare them yet.
-    stages.declared[0].map = Some(16);
-    stages.declared[0].ground = Some(6);
-    let listed = terrain(&stages, &empty(vec![used(0, Place::AfterTrees, 40.0)]));
+    let limits = |terrain: &Terrain| {
+        let [stage] = terrain.stages() else {
+            panic!("one stage: {terrain:?}");
+        };
+        (stage.map, stage.ground)
+    };
+    let options = [
+        // As many as the blocks of `registry`, which the land is of.
+        ("blocks", "fixture:a,fixture:b,fixture:c,fixture:brick"),
+        ("trench", "1"),
+        ("trench_row", "1"),
+        ("trench_block", "fixture:brick"),
+    ];
+    let listed = terrain(
+        &hosted_with(&options, &jobs),
+        &woods(vec![used(0, Place::BeforeTrees, 6.0)]),
+    );
     let there = sent(&listed);
     assert_eq!(there, listed);
-    let [stage] = there.stages() else {
-        panic!("one stage: {there:?}");
+    assert_eq!(limits(&there), (Some(16), Some(6)));
+    // What a worker needs them for: its chunks are those of the page.
+    let chunks = [chunk(0, 0, 0), chunk(0, 0, 1), chunk(-3, 0, 16)];
+    let trench = |terrain: &Terrain| {
+        let generator = terrain.generator();
+        let blocks = chunks.map(|pos| made(&generator, pos).expect("made"));
+        let has_brick = |blocks: &ChunkBlocks| {
+            let mut blocks = blocks.blocks();
+            blocks.any(|(_, id)| id.index() == BRICK.index())
+        };
+        (blocks.each_ref().map(has_brick), blocks)
     };
-    assert_eq!((stage.map, stage.ground), (Some(16), Some(6)));
+    let page = trench(&listed);
+    assert_eq!(page.0, [true, false, true]);
+    assert!(page == trench(&there));
+
+    // A reload's module may declare others under the same version: the terrain
+    // that goes over to it takes them, and a worker too.
+    let mut new = hosted_with(&options, &jobs);
+    new.declared[0].map = Some(32);
+    new.declared[0].ground = Some(9);
+    let moved = listed.moved_to(&new).expect("the same stage");
+    assert_eq!(limits(&moved), (Some(32), Some(9)));
+    let there = sent(&moved);
+    assert_eq!(there, moved);
+    assert_eq!(limits(&there), (Some(32), Some(9)));
+}
+
+#[test]
+fn two_terrains_that_alternate_in_a_worker_keep_their_regions() {
+    let jobs = Jobs::inline();
+    let options = [
+        ("blocks", "fixture:stone,fixture:glass"),
+        ("trench", "1"),
+        ("trench_block", "fixture:glass"),
+    ];
+    let stages = hosted_with(&options, &jobs);
+    // Terrains that differ in the depth of the trench, which the map has. Each
+    // job brings its own copy of one.
+    let [a, b, c] = [6.0, 5.0, 4.0]
+        .map(|depth| terrain(&stages, &woods(vec![used(0, Place::BeforeTrees, depth)])));
+    let job = |terrain: &Terrain| {
+        let generator = decoded_generator(&sent(terrain));
+        made(&generator, chunk(0, 0, 0)).expect("made");
+        generator
+    };
+    let [first, second] = [&a, &b].map(job);
+    // A generator holds its regions, so the same one makes none again.
+    for _ in 0..3 {
+        assert!(Arc::ptr_eq(&job(&a), &first));
+        assert!(Arc::ptr_eq(&job(&b), &second));
+    }
+    // A third takes the place of the one used longest ago, which is not the one
+    // made first.
+    job(&a);
+    job(&c);
+    assert!(Arc::ptr_eq(&job(&a), &first));
+    assert!(!Arc::ptr_eq(&job(&b), &second));
 }
 
 #[test]

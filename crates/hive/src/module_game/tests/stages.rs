@@ -1,9 +1,13 @@
-//! The stages of generation of a hosted game (ADR 0056): the fixture's ball,
-//! and small modules that break the rules a built one cannot. What a reload does
-//! to the chunks and the orders is tested in `stages`, with linked code; here,
-//! that a module's stages go through the same.
+//! The stages of generation of a hosted game (ADRs 0056, 0059 and 0060): the
+//! fixture's ball, its trench and its pair, and small modules that break the
+//! rules a built one cannot. What a reload does to the chunks and the orders is
+//! tested in `stages`, with linked code; here, that a module's stages go through
+//! the same.
 
-use hive_api::{Land, Place, StageId, StageOp, StageReply, StageUse, StreamArea, WorldGenDef};
+use hive_api::{
+    Land, Place, StageDef, StageId, StageOp, StageReply, StageUse, StreamArea, TerrainDef,
+    WorldGenDef,
+};
 use hive_world::ChunkBlocks;
 
 use super::*;
@@ -95,24 +99,128 @@ fn stage_fault<P: Program>(runner: &Runner<P>) -> (&str, &str) {
 fn a_hosted_game_and_a_linked_one_make_the_same_world_with_a_stage() {
     // The view and the land of the benchmark `stages`, which has the ground of
     // biomes and a sea under the balls and trees before them.
-    let options = options(&[
+    let view = options(&[
         ("terrain", "1"),
         ("land", "load"),
         ("view", "0:4:0:12"),
         ("calls", "0"),
-        ("ball", "1"),
     ]);
-    let mut linked = linked(&options, Jobs::new());
-    load(&mut linked);
-    // The benchmark is of a stage that has this much to do there.
-    let touched = chunks_with(&linked, ONE);
-    assert!(touched >= 100, "{touched}");
+    let mut worlds = Vec::new();
+    // Its stages, each alone, and then all there are, with what the trench asks
+    // for from afar.
+    for (stages, at_least) in [
+        (&[("ball", "1")][..], 100),
+        (&[("trench", "1")], 30),
+        (
+            &[
+                ("ball", "1"),
+                ("trench", "1"),
+                ("trench_far", "1"),
+                ("pair", ","),
+            ],
+            1000,
+        ),
+    ] {
+        let options = stages.iter().fold(view.clone(), |options, (name, text)| {
+            options.with(name, text)
+        });
+        let mut linked = linked(&options, Jobs::new());
+        load(&mut linked);
+        // The benchmark is of stages that have this much to do there.
+        let touched = chunks_with(&linked, ONE);
+        assert!(touched >= at_least, "{touched} by {stages:?}");
 
-    let mut hosted = hosted(&options, Jobs::new());
+        let mut hosted = hosted(&options, Jobs::new());
+        load(&mut hosted);
+        assert_eq!(hosted.fault(), None);
+        assert!(contents(&hosted) == contents(&linked), "{stages:?}");
+        assert_eq!(files(&mut hosted), files(&mut linked));
+        worlds.push(touched);
+    }
+    assert!(worlds[2] > worlds[0] + worlds[1], "{worlds:?}");
+}
+
+/// The fixture's flat land at y -4 around the origin, with what else `extra`
+/// asks for.
+fn plain(extra: &[(&str, &str)]) -> Options {
+    let options = options(&[
+        ("blocks", "fixture:stone,fixture:glass,fixture:gold"),
+        ("terrain", "fixture:stone"),
+        ("calls", "0"),
+    ]);
+    extra
+        .iter()
+        .fold(options, |options, (name, value)| options.with(name, value))
+}
+
+/// The highest block of the column `(x, z)` between y -32 and 31, and its height.
+fn top<P: Program>(runner: &Runner<P>, x: i64, z: i64) -> (i64, BlockId) {
+    let at = |y| runner.world().block(WorldPos::new(x, y, z));
+    let y = (-32..32).rev().find(|&y| at(y) != BlockId::AIR);
+    y.map(|y| (y, at(y))).expect("some ground")
+}
+
+#[test]
+fn two_stages_shape_one_chunk_column_linked_and_hosted() {
+    let options = plain(&[("pair", "fixture:glass,fixture:gold")]);
+    let mut linked = linked(&options, Jobs::inline());
+    let mut hosted = hosted(&options, Jobs::inline());
+    load(&mut linked);
     load(&mut hosted);
-    assert_eq!(hosted.fault(), None);
+    assert_eq!((linked.fault(), hosted.fault()), (None, None));
     assert!(contents(&hosted) == contents(&linked), "the same blocks");
-    assert_eq!(files(&mut hosted), files(&mut linked));
+    // In two chunk columns, each given alone.
+    for cx in [0, 32] {
+        for (x, expected) in [
+            (0, (-1, GLASS)),
+            (1, (-4, ONE)),
+            (2, (-6, GOLD)),
+            (3, (-4, ONE)),
+            // Heights beyond an `i32`, 5 blocks away at most.
+            (4, (1, ONE)),
+            (5, (-9, ONE)),
+            (31, (4, ONE)),
+        ] {
+            assert_eq!(top(&hosted, cx + x, 1), expected, "{x}");
+            assert_eq!(top(&hosted, cx + x, 2), (-4, ONE), "{x}");
+        }
+    }
+}
+
+#[test]
+fn a_region_of_any_size_up_to_1_mib_comes_back_to_the_stage_whole() {
+    let trench = |bytes| {
+        plain(&[
+            ("trench", "1"),
+            ("trench_row", "1"),
+            ("trench_block", "fixture:gold"),
+            ("trench_bytes", bytes),
+        ])
+    };
+    // The stage checks each byte, in the chunks and in their columns. The second
+    // row of eight blocks is a trench 6 deep, if the region has room to say so.
+    for (bytes, expected) in [
+        ("0", (-4, ONE)),
+        ("2", (-10, GOLD)),
+        ("65537", (-10, GOLD)),
+        ("1048576", (-10, GOLD)),
+    ] {
+        let mut linked = linked(&trench(bytes), Jobs::inline());
+        let mut hosted = hosted(&trench(bytes), Jobs::inline());
+        load(&mut linked);
+        load(&mut hosted);
+        assert_eq!((linked.fault(), hosted.fault()), (None, None), "{bytes}");
+        assert_eq!(top(&hosted, 5, 8), expected, "{bytes}");
+        assert_eq!(top(&hosted, 5, 16), (-4, ONE), "{bytes}");
+        assert!(contents(&hosted) == contents(&linked), "{bytes}");
+    }
+    let mut large = hosted(&trench("1048577"), Jobs::inline());
+    large.step();
+    large.finish_loading();
+    let (stage, why) = stage_fault(&large);
+    assert_eq!(stage, "fixture:trench");
+    assert!(why.contains("1048577 bytes, more than"), "{why}");
+    assert_paused(&mut large);
 }
 
 #[test]
@@ -182,6 +290,23 @@ macro_rules! stages {
     };
 }
 
+/// [`stages`] with the functions `hive_map` and `hive_shape` too. Leaked, as
+/// [`Text`] takes static bodies.
+fn planner(run: &str, map: &str, shape: &str) -> &'static str {
+    let more = format!(
+        r#"(func (export "hive_stages") (param i32) (result i32) (i32.const 0))
+           (func (export "hive_stage") (param i32) (result i32) {run})
+           (func (export "hive_map") (param i32) (result i32) {map})
+           (func (export "hive_shape") (param i32) (result i32) {shape})"#
+    );
+    more.leak()
+}
+
+/// A body of `hive_stage` or `hive_shape` that leaves things as they were.
+const UNTOUCHED: &str = "(i32.store8 (i32.const 1024) (i32.const 0)) (i32.const 1)";
+/// A body of `hive_map` that gives a region of no bytes.
+const NO_BYTES: &str = "(i32.const 0)";
+
 /// A stage that leaves the chunk as it was: [`StageReply::Untouched`].
 const IDLE: &str = stages!(
     "(i32.const 0)",
@@ -190,13 +315,37 @@ const IDLE: &str = stages!(
 
 /// A module of the stage `test:text`, whose ticks ask for a world of that alone.
 fn text_stage(imports: &str, more: &'static str) -> Text {
+    text_stage_of(None, Land::Empty, imports, more)
+}
+
+/// [`text_stage`] with a map of regions of one chunk and a say in the ground,
+/// over flat land.
+fn text_planner(imports: &str, more: &'static str) -> Text {
+    let land = TerrainDef {
+        base_height: 5.0,
+        amplitude: 0.0,
+        wavelength: 64.0,
+        octaves: 1,
+        roughness: 0.5,
+        soil_depth: 1,
+        surface: BlockId::AIR,
+        soil: BlockId::AIR,
+        rock: BlockId::AIR,
+    };
+    text_stage_of(Some(1), Land::Hills(land), imports, more)
+}
+
+/// The module of [`text_stage`] and of [`text_planner`]: with `limit`, the side
+/// of the map and the limit of the ground.
+fn text_stage_of(limit: Option<u16>, land: Land, imports: &str, more: &'static str) -> Text {
     let mut setup = Setup::new(TickRate::DEFAULT);
     let stage = setup
         .stage(StageDef {
             name: "test:text".to_owned(),
             version: 1,
             values: Vec::new(),
-            ..StageDef::default()
+            map: limit,
+            ground: limit,
         })
         .expect("a new name");
     let mut declared = Vec::new();
@@ -204,7 +353,7 @@ fn text_stage(imports: &str, more: &'static str) -> Text {
     let mut request = Vec::new();
     let def = WorldGenDef {
         seed: 1,
-        land: Land::Empty,
+        land,
         stages: vec![StageUse {
             stage,
             place: Place::AfterTrees,
@@ -331,6 +480,119 @@ fn a_chunk_cannot_be_reached_in_a_tick() {
     assert!(message.contains("while a stage runs"), "{message}");
 }
 
+/// The import `name`, and a body that calls it with the `len` bytes at 12 288,
+/// where there are zeros, and room for the largest reply there is.
+fn call(name: &str, len: usize) -> (String, String) {
+    (
+        format!(r#"(import "hive" "{name}" (func $op (param i32 i32 i32 i32) (result i32)))"#),
+        format!(
+            "(drop (memory.grow (i32.const 2)))
+             (drop (call $op (i32.const 12288) (i32.const {len}) (i32.const 65536)
+                 (i32.const 131072)))"
+        ),
+    )
+}
+
+#[test]
+fn a_module_that_plans_or_shapes_against_the_rules_pauses_the_game_with_its_name() {
+    let fault = |imports: &str, more| {
+        let mut runner = run_text(&text_planner(imports, more));
+        if runner.fault().is_none() {
+            assert!(runner.world().is_loaded(WorldPos::new(0, 0, 0)));
+            return None;
+        }
+        let (stage, why) = stage_fault(&runner);
+        assert_eq!(stage, "test:text");
+        let why = why.to_owned();
+        assert_paused(&mut runner);
+        Some(why)
+    };
+    assert_eq!(fault("", planner(UNTOUCHED, NO_BYTES, UNTOUCHED)), None);
+
+    // Each import with the bytes of its arguments, and what it is refused with in
+    // `hive_stage`, `hive_map` and `hive_shape`, where it is.
+    let (chunk, tick) = ("while a stage runs", "only be reached in a tick");
+    for (name, len, refused) in [
+        ("stage_blocks", 0, [None, Some(chunk), Some(chunk)]),
+        ("stage_ground", 16, [None, Some(chunk), Some(chunk)]),
+        ("stage_chunk_ground", 16, [None, Some(chunk), Some(chunk)]),
+        ("stage_map", 12, [None, Some("runs or shapes"), None]),
+        (
+            "stage_land",
+            28,
+            [Some("plans its map"), None, Some("plans its map")],
+        ),
+        (
+            "stage_given",
+            0,
+            [Some("shapes it"), Some("shapes it"), None],
+        ),
+        ("block", 24, [Some(tick); 3]),
+    ] {
+        let (import, body) = call(name, len);
+        for (export, refused) in refused.into_iter().enumerate() {
+            let mut bodies = [UNTOUCHED, NO_BYTES, UNTOUCHED].map(str::to_owned);
+            bodies[export].insert_str(0, &body);
+            let [run, map, shape] = &bodies;
+            let why = fault(&import, planner(run, map, shape));
+            match refused {
+                Some(said) => {
+                    let why = why.expect("a fault");
+                    assert!(why.contains(name) && why.contains(said), "{why}");
+                }
+                None => assert_eq!(why, None, "{name} in {export}"),
+            }
+        }
+    }
+
+    // A grid of 65 536 columns and as many rows.
+    let (import, body) = call("stage_land", 28);
+    let large = format!(
+        "(i32.store (i32.const 12308) (i32.const 65536))
+         (i32.store (i32.const 12312) (i32.const 65536))
+         {body} {NO_BYTES}"
+    );
+    let why = fault(&import, planner(UNTOUCHED, &large, UNTOUCHED)).expect("too large");
+    assert!(why.contains("stage_land") && why.contains("range"), "{why}");
+
+    for (map, shape, said) in [
+        ("(unreachable)", UNTOUCHED, "stopped"),
+        // A region that is not in the module's memory.
+        ("(i32.const 70000)", UNTOUCHED, "outside its memory"),
+        (NO_BYTES, "(unreachable)", "stopped"),
+        // No reply has the tag 9, or no bytes.
+        (
+            NO_BYTES,
+            "(i32.store8 (i32.const 1024) (i32.const 9)) (i32.const 1)",
+            "does not decode",
+        ),
+        (NO_BYTES, "(i32.const 0)", "does not decode"),
+    ] {
+        let why = fault("", planner(UNTOUCHED, map, shape)).expect("a fault");
+        assert!(why.contains(said), "{why}");
+    }
+    // And one built without them.
+    let why = fault("", IDLE).expect("a fault");
+    assert!(why.contains("hive_map"), "{why}");
+}
+
+#[test]
+fn an_error_inside_a_module_s_question_is_reported_and_not_what_it_then_does() {
+    let (import, ask) = call("stage_map", 12);
+    // The region to the east, and then a trap.
+    let run = format!("(i32.store (i32.const 12288) (i32.const 1)) {ask} (unreachable)");
+    // After the stage's byte the request has the region's x. That of 1 is a byte
+    // above 1 MiB, in 17 pages more.
+    let map = "(drop (memory.grow (i32.const 17)))
+        (if (result i32) (i32.load8_u (i32.const 1025))
+            (then (i32.const 1048577))
+            (else (i32.const 0)))";
+    let runner = run_text(&text_planner(&import, planner(&run, map, UNTOUCHED)));
+    let (stage, why) = stage_fault(&runner);
+    assert_eq!(stage, "test:text");
+    assert!(why.contains("1048577 bytes"), "{why}");
+}
+
 #[test]
 fn a_list_of_stages_a_setup_refuses_stops_the_start() {
     let mut setup = Setup::new(TickRate::DEFAULT);
@@ -349,36 +611,6 @@ fn a_list_of_stages_a_setup_refuses_stops_the_start() {
         module.start().expect_err("refused"),
         GameFault::Setup(refused)
     );
-}
-
-#[test]
-fn a_module_that_has_a_map_or_shapes_the_ground_does_not_start_yet() {
-    let whole = ("trench", "1");
-    let game = ModuleGame::new(module(), ball(&[whole])).expect("it instantiates");
-    let fault = Runner::new(game, TickRate::DEFAULT).expect_err("refused");
-    let GameFault::Stage { stage, why } = &fault else {
-        panic!("not of a stage: {fault:?}");
-    };
-    assert_eq!(stage, "fixture:trench");
-    assert!(why.contains("cannot have a map"), "{why}");
-
-    for (map, ground) in [(Some(16), None), (None, Some(6))] {
-        let mut setup = Setup::new(TickRate::DEFAULT);
-        let def = StageDef {
-            map,
-            ground,
-            ..fixture::ball::declaration(1)
-        };
-        setup.stage(def).expect("a good declaration");
-        let mut declared = Vec::new();
-        Ok::<_, SetupError>(setup.into_declarations()).encode(&mut declared);
-        let module = Text {
-            declared,
-            ..Text::default()
-        };
-        let fault = module.start().expect_err("refused");
-        assert!(matches!(fault, GameFault::Stage { .. }), "{fault:?}");
-    }
 }
 
 #[test]
@@ -413,6 +645,38 @@ fn a_reloaded_stage_changes_the_land_and_leaves_the_edits() {
         assert_eq!(reload(&mut runner, ball(&[gold])), Ok(()));
         load(&mut runner);
         assert_eq!(blocks(&runner), [BlockId::AIR, GLASS, GOLD]);
+        assert_eq!(runner.fault(), None);
+    }
+}
+
+#[test]
+fn a_reloaded_stage_makes_its_maps_again_and_leaves_an_edited_chunk() {
+    let trench = |row, extra: &[(&str, &str)]| {
+        let whole = [("trench", "1"), ("trench_row", row), ("chop", "3:-11:9")];
+        plain(&[&whole[..], extra].concat())
+    };
+    for jobs in [Jobs::inline(), Jobs::new()] {
+        let mut runner = hosted(&trench("1", &[]), jobs);
+        load(&mut runner);
+        // The block under the floor at (3, 9) is gone, and that chunk is edited.
+        let edited = WorldPos::new(3, -11, 9);
+        assert_eq!(runner.world().block(edited), BlockId::AIR);
+        let heights = |runner: &Runner<ModuleGame>| {
+            [(5, 9), (5, 25), (37, 9), (37, 25)].map(|(x, z)| top(runner, x, z).0)
+        };
+        assert_eq!(heights(&runner), [-10, -4, -10, -4]);
+
+        // The same version, whose map says another row: the fourth.
+        assert_eq!(reload(&mut runner, trench("3", &[])), Ok(()));
+        load(&mut runner);
+        assert_eq!(heights(&runner), [-10, -4, -4, -10]);
+        assert_eq!(runner.world().block(edited), BlockId::AIR);
+
+        // And another version, which is another terrain.
+        let version = [("trench", "2"), ("chop", "")];
+        assert_eq!(reload(&mut runner, trench("3", &version)), Ok(()));
+        load(&mut runner);
+        assert_eq!(heights(&runner), [-4, -10, -4, -10]);
         assert_eq!(runner.fault(), None);
     }
 }

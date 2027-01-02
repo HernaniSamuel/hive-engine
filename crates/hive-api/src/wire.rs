@@ -15,6 +15,14 @@
 //!   with `i32::MIN` for no water and `u16::MAX` for no biome.
 //! - The blocks of a [`StageReply`] are the 65 536 bytes of a chunk
 //!   ([`StageHost::blocks`](crate::StageHost::blocks)), with no count.
+//! - The ground of the columns of a [`Grid`] is each in the bytes it has in a
+//!   [`ChunkGround`], with no count: whoever asked knows it.
+//! - A [`MapPart`] is the region's length, a `u32`, and then the bytes of the
+//!   piece up to the end, with no count.
+//! - A [`ShapeReply`] is one byte, 0 if it set nothing, or 1 and then, for the
+//!   1024 columns, x fastest, then z: a bit each that it was set and a bit each
+//!   that it names a top block, the lowest of a byte first, the heights, `i32`
+//!   each, and the blocks, `u16` each, with 0 in what a clear bit leaves out.
 //! - A [`ParamChanges`] is its mask and then only the values the mask names.
 //!
 //! The bytes are those of [`ABI`]: a change to them needs another number.
@@ -28,16 +36,16 @@ use std::fmt;
 
 use glam::{Quat, Vec2, Vec3};
 
-use crate::stage::CHUNK_BYTES;
+use crate::stage::{CHUNK_BYTES, Grounds};
 use crate::{
     ActionDef, ActionSet, BiomeDef, BiomeId, BiomeLayout, BlockDef, BlockId, BlockTextures,
     BoxMove, Button, Camera, ChunkGround, ChunkPos, Climate, Color, Crown, CrownShape, Cube,
-    Declarations, EditError, Fill, FillError, Frame, Ground, Growth, HighGround, KnownNames, Land,
-    Look, Loudness, MAX_PARAMS, MoveStart, Moved, Options, Over, ParamChanges, ParamDef, ParamId,
-    Place, PlayError, PresentInput, Ray, RayHit, RestoreError, SeaDef, Setting, SettingError,
-    SetupError, Shape, SoundDef, SoundId, SoundPlay, StageDef, StageId, StageReply, StageStart,
-    StageUse, StageWorld, StreamArea, StreamError, Target, TerrainDef, TextureDef, TextureId, Tick,
-    TickInput, TickRate, TreeDef, WorldGenDef, WorldPos,
+    Declarations, EditError, Fill, FillError, Frame, Grid, Ground, Growth, HighGround, KnownNames,
+    Land, Look, Loudness, MAX_PARAMS, MapPart, MoveStart, Moved, Options, Over, ParamChanges,
+    ParamDef, ParamId, Place, PlayError, PresentInput, Ray, RayHit, RestoreError, SeaDef, Setting,
+    SettingError, SetupError, Shape, ShapeReply, SoundDef, SoundId, SoundPlay, StageDef, StageId,
+    StageReply, StageStart, StageUse, StageWorld, StreamArea, StreamError, Target, TerrainDef,
+    TextureDef, TextureId, Tick, TickInput, TickRate, TreeDef, WorldGenDef, WorldPos,
 };
 
 /// The number of the module's ABI (ADR 0033): the engine refuses a module with
@@ -192,6 +200,11 @@ impl<'a> Reader<'a> {
         self.take(usize::try_from(len).map_err(|_| WireError::Truncated)?)
     }
 
+    /// Every byte left, for a type that ends with the message.
+    fn rest(&mut self) -> &'a [u8] {
+        std::mem::take(&mut self.rest)
+    }
+
     fn value<T: Wire>(&mut self) -> Result<T, WireError> {
         T::read(self)
     }
@@ -267,7 +280,7 @@ macro_rules! number_wire {
     )*};
 }
 
-number_wire!(u8, u16, u32, u64, i64, f32);
+number_wire!(u8, u16, u32, u64, i32, i64, f32);
 
 /// The encoding of a struct of public fields: each field, in the order listed.
 /// A field missing from the list does not compile.
@@ -400,6 +413,13 @@ struct_wire!(Ground {
     biome,
     water,
     surface
+});
+struct_wire!(Grid {
+    x,
+    z,
+    step,
+    columns,
+    rows
 });
 struct_wire!(BiomeLayout {
     size,
@@ -549,6 +569,48 @@ impl Wire for ChunkGround {
 
     fn read(input: &mut Reader<'_>) -> Result<Self, WireError> {
         input.take(Self::BYTES).map(Self::from_bytes)
+    }
+}
+
+impl Wire for Grounds {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.write(out);
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        Self::from_bytes(input.rest()).ok_or(WireError::Truncated)
+    }
+}
+
+impl Wire for MapPart {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.len.encode(out);
+        out.extend_from_slice(&self.bytes);
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        Ok(Self {
+            len: input.value()?,
+            bytes: input.rest().to_vec(),
+        })
+    }
+}
+
+impl Wire for ShapeReply {
+    fn encode(&self, out: &mut Vec<u8>) {
+        let touched = !self.is_untouched();
+        touched.encode(out);
+        if touched {
+            self.write(out);
+        }
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        if input.value()? {
+            Self::from_bytes(input.take(Self::BYTES)?).ok_or(WireError::BadValue)
+        } else {
+            Ok(Self::untouched())
+        }
     }
 }
 

@@ -1,20 +1,24 @@
 //! A game played through the bytes and [`dispatch`] against the same game
-//! linked to its host, and the same of a stage and [`dispatch_stage`].
+//! linked to its host, and the same of a stage, over each of its three hosts,
+//! and [`dispatch_stage`].
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use glam::{Vec2, Vec3};
 
 use super::Remote;
-use crate::wire::Wire;
+use crate::stage::MAX_PART;
+use crate::wire::{Wire, WireError};
 use crate::{
     ActionId, BiomeDef, BiomeLayout, BlockDef, BlockId, BlockTextures, BoxMove, Button,
     ChunkGround, ChunkPos, Climate, Color, Cube, Declarations, EditError, Fill, FillError, Frame,
-    Game, Ground, Host, KnownNames, Land, LocalPos, Look, MoveStart, Moved, Op, Options, Over,
-    ParamId, PlayError, PresentInput, Ray, RayHit, RestoreError, Setting, SettingError, Setup,
-    SetupError, Shape, SoundDef, SoundId, SoundPlay, StageChunk, StageHost, StageOp, StreamArea,
-    StreamError, Target, TerrainDef, TextureDef, Tick, TickInput, TickRate, World, WorldGenDef,
-    WorldPos, dispatch, dispatch_stage,
+    Game, Grid, Ground, Host, KnownNames, Land, LocalPos, Look, MapHost, MapPart, MapRegion,
+    MoveStart, Moved, Op, Options, Over, ParamId, PlayError, PresentInput, Ray, RayHit,
+    RestoreError, Setting, SettingError, Setup, SetupError, Shape, ShapeColumn, ShapeHost,
+    SoundDef, SoundId, SoundPlay, StageChunk, StageHost, StageOp, StageOpError, StageWork,
+    StreamArea, StreamError, Target, TerrainDef, TextureDef, Tick, TickInput, TickRate, World,
+    WorldGenDef, WorldPos, dispatch, dispatch_stage,
 };
 
 /// An engine of a few rules: ground below 0, chunks loaded within 64 blocks of
@@ -649,9 +653,16 @@ fn the_largest_reply_of_each_operation_is_its_maximum() {
     assert_eq!(largest, Op::ALL.map(Op::max_reply));
 }
 
-/// The land under a stage: a slope up to the east with a pool, and ids that say
-/// where a block is.
+/// The land under a stage: a slope up to the east with a pool, ids that say
+/// where a block is, and a map of regions whose length `region` gives.
 struct Hill;
+
+/// The region `(dx, dz)` of [`Hill`]'s map: as many bytes as the first number
+/// says, none to the south, up to what the engine takes.
+fn region(dx: i32, dz: i32) -> Option<Vec<u8>> {
+    let len = [0, 1, MAX_PART, MAX_PART + 1, 1 << 20][usize::try_from(dx).ok()?];
+    (dz == 0).then(|| (0..len).map(|index| (index % 251) as u8).collect())
+}
 
 impl StageHost for Hill {
     fn blocks(&self, out: &mut Vec<u8>) {
@@ -676,9 +687,44 @@ impl StageHost for Hill {
         }))
     }
 
-    fn map(&self, _: i32, _: i32) -> Option<Vec<u8>> {
-        None
+    fn map(&self, dx: i32, dz: i32, from: u32) -> Option<MapPart> {
+        Some(MapPart::new(&region(dx, dz)?, from))
     }
+}
+
+impl MapHost for Hill {
+    fn grounds(&self, grid: &Grid) -> Option<Vec<Ground>> {
+        grid.positions().map(|[x, z]| self.ground(x, z)).collect()
+    }
+}
+
+impl ShapeHost for Hill {
+    fn given(&self) -> ChunkGround {
+        self.chunk_ground(0, 0).expect("past 0")
+    }
+
+    fn map(&self, dx: i32, dz: i32, from: u32) -> Option<MapPart> {
+        StageHost::map(self, dx, dz, from)
+    }
+}
+
+const WORK: [StageWork<'static>; 3] = [
+    StageWork::Chunk(&Hill),
+    StageWork::Region(&Hill),
+    StageWork::Column(&Hill),
+];
+
+/// The module's side of [`Hill`], which is at `work`, and the operations it asked
+/// for so far.
+fn remote(
+    work: StageWork<'_>,
+    asked: &RefCell<Vec<StageOp>>,
+) -> Remote<impl FnMut(StageOp, &[u8], &mut Vec<u8>)> {
+    Remote::new(move |op: StageOp, request: &[u8], reply: &mut Vec<u8>| {
+        asked.borrow_mut().push(op);
+        dispatch_stage(op, request, work, reply).expect("the request decodes");
+        assert!(reply.len() <= op.max_reply(), "{op:?}: {}", reply.len());
+    })
 }
 
 /// What a stage that uses every operation is told, and what it makes.
@@ -708,11 +754,8 @@ fn run_stage(host: &dyn StageHost, uniform: Option<BlockId>) -> (Vec<String>, cr
 #[test]
 fn a_stage_over_the_bytes_matches_the_linked_one() {
     for uniform in [None, Some(BlockId::new(5))] {
-        let remote = Remote::new(|op: StageOp, request: &[u8], reply: &mut Vec<u8>| {
-            dispatch_stage(op, request, &Hill, reply).expect("the request decodes");
-            assert!(reply.len() <= op.max_reply(), "{op:?}: {}", reply.len());
-        });
-        let (answers, reply) = run_stage(&remote, uniform);
+        let asked = RefCell::default();
+        let (answers, reply) = run_stage(&remote(StageWork::Chunk(&Hill), &asked), uniform);
         let linked = run_stage(&Hill, uniform);
         assert_eq!(answers, linked.0);
         assert!(across(&reply) == linked.1, "{uniform:?}");
@@ -724,16 +767,138 @@ fn a_stage_over_the_bytes_matches_the_linked_one() {
 }
 
 #[test]
+fn a_region_crosses_in_as_many_pieces_as_it_needs() {
+    let asked = RefCell::default();
+    let chunk_host = remote(StageWork::Chunk(&Hill), &asked);
+    let column_host = remote(StageWork::Column(&Hill), &asked);
+    let chunk = StageChunk::new(&chunk_host, ChunkPos::new(0, 0, 0).unwrap(), 0, None);
+    let column = ShapeColumn::new(&column_host, [0, 0]);
+    // 0, 1, 65 536, 65 537 and 2^20 bytes, and none at all.
+    for ((dx, dz), calls) in [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (-1, 0), (1, 1)]
+        .into_iter()
+        .zip([1, 1, 1, 2, 16, 1, 1])
+    {
+        for given in [chunk.map(dx, dz), column.map(dx, dz)] {
+            assert!(given == region(dx, dz), "({dx}, {dz})");
+        }
+        assert_eq!(asked.take(), vec![StageOp::Map; 2 * calls], "({dx}, {dz})");
+    }
+}
+
+#[test]
+fn a_map_planned_over_the_bytes_sees_the_same_land() {
+    let asked = RefCell::default();
+    let remote = remote(StageWork::Region(&Hill), &asked);
+    let [hosted, linked] =
+        [&remote as &dyn MapHost, &Hill].map(|host| MapRegion::new(host, [-2, 3], 16));
+    assert_eq!(hosted.ground(-5, 7), Hill.ground(-5, 7));
+    assert_eq!(hosted.ground(-5, -1), None);
+    asked.take();
+    for (columns, rows, calls) in [(64, 64, 1), (64, 65, 2), (5000, 1, 2), (0, 9, 0)] {
+        let [x, z] = linked.origin();
+        let grid = Grid {
+            x,
+            z,
+            step: 8,
+            columns,
+            rows,
+        };
+        let grounds = hosted.grounds(&grid).expect("all past 0");
+        assert_eq!(grounds.len() as u32, columns * rows);
+        assert!(Some(grounds) == linked.grounds(&grid));
+        assert_eq!(asked.take(), vec![StageOp::Land; calls]);
+    }
+}
+
+#[test]
+fn a_column_shaped_over_the_bytes_matches_the_linked_one() {
+    let shape = |host: &dyn ShapeHost| {
+        let mut column = ShapeColumn::new(host, [3, -4]);
+        let given = [(0, 0), (31, 0), (4, 31)].map(|(x, z)| column.given(x, z));
+        // Beyond an `i32` at both ends, and a number whose low bits are small.
+        for (x, height) in (0..).zip([i64::MIN, -(1 << 32), -7, 1 << 32, i64::MAX]) {
+            column.set(x, 2, height, None);
+            column.set(x, 3, given[1].height + height / 2, Some(BlockId::new(600)));
+        }
+        (given, column.into_reply())
+    };
+    let asked = RefCell::default();
+    let (given, reply) = shape(&remote(StageWork::Column(&Hill), &asked));
+    let linked = shape(&Hill);
+    assert_eq!(given, linked.0);
+    assert_eq!(given[1], Hill.ground(31, 0).unwrap());
+    assert_eq!(asked.take(), [StageOp::Given], "once, for all its columns");
+    let reply = across(&reply);
+    assert!(reply == linked.1);
+    let heights: Vec<i32> = reply.set().take(5).map(|(_, height, _)| height).collect();
+    assert_eq!(heights, [i32::MIN, i32::MIN, -7, i32::MAX, i32::MAX]);
+}
+
+#[test]
+fn each_import_of_a_stage_is_answered_for_the_work_it_is_of() {
+    let mut reply = Vec::new();
+    for op in StageOp::ALL {
+        let answered = WORK.map(|work| {
+            reply.push(9);
+            let refused = dispatch_stage(op, &request(op), work, &mut reply).err();
+            assert_eq!(reply.is_empty(), refused.is_some());
+            assert!(refused.is_none_or(|error| error == StageOpError::Away(op)));
+            refused.is_none()
+        });
+        let expected = match op {
+            StageOp::Blocks | StageOp::Ground | StageOp::ChunkGround => [true, false, false],
+            StageOp::Map => [true, false, true],
+            StageOp::Land => [false, true, false],
+            StageOp::Given => [false, false, true],
+        };
+        assert_eq!(answered, expected, "{op:?}");
+    }
+}
+
+/// The arguments of `op` that [`Hill`] has the longest answer to.
+fn request(op: StageOp) -> Vec<u8> {
+    let mut request = Vec::new();
+    match op {
+        StageOp::Blocks | StageOp::Given => {}
+        // A column with a biome and water.
+        StageOp::Ground | StageOp::ChunkGround => (-2_i64, 0_i64).encode(&mut request),
+        StageOp::Map => ((4, 0), 0_u32).encode(&mut request),
+        StageOp::Land => grid(4096, 1).encode(&mut request),
+    }
+    request
+}
+
+fn grid(columns: u32, rows: u32) -> Grid {
+    Grid {
+        x: 0,
+        z: 0,
+        step: 1,
+        columns,
+        rows,
+    }
+}
+
+#[test]
 fn a_stage_s_request_that_is_not_its_arguments_is_refused() {
     let mut reply = vec![9];
-    for op in StageOp::ALL {
-        for request in [&[0x7F][..], &[0xFF; 200]] {
-            assert!(
-                dispatch_stage(op, request, &Hill, &mut reply).is_err(),
-                "{op:?} {request:?}"
-            );
+    let mut refuse = |op, request: &[u8]| {
+        for work in WORK {
+            let refused = dispatch_stage(op, request, work, &mut reply);
+            assert!(refused.is_err(), "{op:?} {request:?}");
             assert!(reply.is_empty());
         }
+    };
+    for op in StageOp::ALL {
+        refuse(op, &[0x7F]);
+        refuse(op, &[0xFF; 200]);
+    }
+    // A grid too large, also where the product does not fit in 32 bits.
+    for (columns, rows) in [(4097, 1), (1, 4097), (65, 64), (1 << 16, 1 << 16)] {
+        let mut request = Vec::new();
+        grid(columns, rows).encode(&mut request);
+        refuse(StageOp::Land, &request);
+        let refused = dispatch_stage(StageOp::Land, &request, WORK[1], &mut Vec::new());
+        assert_eq!(refused, Err(StageOpError::Request(WireError::BadValue)));
     }
 }
 
@@ -742,21 +907,27 @@ fn the_imports_of_a_stage_have_these_names_and_largest_replies() {
     let names = StageOp::ALL.map(StageOp::name);
     assert_eq!(
         names,
-        ["stage_blocks", "stage_ground", "stage_chunk_ground"]
+        [
+            "stage_blocks",
+            "stage_ground",
+            "stage_chunk_ground",
+            "stage_map",
+            "stage_land",
+            "stage_given"
+        ]
     );
     assert!(
         Op::ALL.iter().all(|op| !names.contains(&op.name())),
         "the imports are one list"
     );
     let largest = StageOp::ALL.map(|op| {
-        let mut request = Vec::new();
-        if op != StageOp::Blocks {
-            // A column with a biome and water.
-            (-2_i64, 0_i64).encode(&mut request);
-        }
         let mut reply = Vec::new();
-        dispatch_stage(op, &request, &Hill, &mut reply).expect("the request decodes");
-        reply.len()
+        let answered = WORK
+            .map(|work| dispatch_stage(op, &request(op), work, &mut reply).map(|()| reply.len()));
+        answered
+            .into_iter()
+            .find_map(Result::ok)
+            .expect("one has it")
     });
     assert_eq!(largest, StageOp::ALL.map(StageOp::max_reply));
 }

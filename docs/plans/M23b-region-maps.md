@@ -432,7 +432,7 @@ Dependencies: none.
     small items of #64; the others stay open.
 
 ## 5. feat(module): maps and shaped ground in hosted games
-- Status: todo
+- Status: done
 - Changes: `hive-api` (`wire.rs`, `dispatch.rs`, `remote.rs`, `guest.rs`, `module!`), `hive`
   (`module_game.rs`, `stages.rs`, `streaming.rs`), `benches/stages.rs`, the example `worker_cases`.
 - Tests: the encodings, truncated ones included; the two stages of step 3 linked and hosted; a
@@ -441,6 +441,67 @@ Dependencies: none.
   called in the wrong export are faults; the fixture's world linked, on wasmtime and in a worker in
   Node is one; a reload with the same version makes the regions again and keeps an edited chunk;
   two terrains that alternate in a worker.
+- Decisions:
+  - `cargo bench -p hive --bench stages`, criterion's estimates in ms. `Base` and this step
+    alternated, two runs each:
+
+    | `view/` | `Base` | this step |
+    |---|---|---|
+    | `none/1` | 165.7, 164.6 | 164.4, 164.9 |
+    | `none/4` | 51.1, 49.6 | 49.7, 49.1 |
+    | `linked/1` | 187.6, 188.3 | 187.0, 187.3 |
+    | `linked/4` | 56.1, 55.7 | 55.6, 55.5 |
+    | `hosted/1` | 203.4, 203.5 | 203.3, 203.0 |
+    | `hosted/4` | 60.0, 60.1 | 59.7, 59.8 |
+
+    `linked` and `hosted` are within 1.1 % of `Base`, where 5 % was the limit. The trench, two runs,
+    each against the `none` of its own run (163.4 and 164.4 ms on 1 thread, 49.8 and 49.5 on 4),
+    where hosted may take 1.35 times as long:
+
+    | `view/` | ms | times `none` |
+    |---|---|---|
+    | `linked-trench/1` | 180.1, 180.4 | 1.10, 1.10 |
+    | `linked-trench/4` | 56.0, 56.1 | 1.12, 1.13 |
+    | `hosted-trench/1` | 186.1, 186.6 | 1.14, 1.14 |
+    | `hosted-trench/4` | 57.7, 57.9 | 1.16, 1.17 |
+
+  - The benchmark has the trench linked too, which the plan does not ask for: it tells what the
+    module costs from what shaping costs.
+  - `StageHost::map` and `ShapeHost::map` changed from step 4: they give a `MapPart`, the length of
+    the region and a piece of it, and `StageChunk` and `ShapeColumn` put the pieces together, as
+    `MapRegion` does with the parts of a grid. So linked and hosted ask in the same way, and the
+    engine copies a piece at a time and not a whole region for each piece.
+  - `StageOp` has the three new imports and `dispatch_stage` takes a `StageWork`, the one of the three
+    hosts that is at work. So which export answers which import is one `match`, tested in `hive-api`,
+    and its refusals are `StageOpError`, which says what the import is for.
+  - A grid of more than 4096 columns is a `WireError::BadValue`: a number that the request cannot
+    hold. It is checked in `dispatch_stage`, before the host is called.
+  - The number of bytes of a grid's ground and of a piece is not sent: who asked for the ground knows
+    it, and `MapRegion` checks it; a piece shorter than the rest is followed by another question.
+  - A shape that has anything but 0 where a clear bit leaves it out, or that names a block for a
+    column that is not set, does not decode.
+  - `hive_map` is given no side, as the plan has it: the module keeps the sides it declared
+    (`SIDES` in `guest.rs`).
+  - `i32` has an encoding now, for how many regions away one is.
+  - ABI 6 stays: step 4 raised it for all of this, and nothing was released between.
+  - `Lent` is the chunk, the region or the column that a module's imports reach. `CodeCopy::map` and
+    `shape` take theirs by value, as `run` does, since the imports must own it; the column comes back
+    with the error it kept, and the region does not, having none.
+  - `decoded_generator` keeps the two used last, not the two made last. The price: after a reload a
+    worker keeps the old module's generator and instances until another terrain takes their place.
+    The test that held it to one, `decoded_jobs_of_one_definition_share_a_generator`, now holds it
+    to two.
+  - The fixture has new options: `trench_row`, for another map under the same version; `trench_bytes`,
+    the size of a region, checked byte by byte; `trench_far`, with which three copies run one inside
+    the other; and `pair`, the two stages of step 3, in `pair.rs`. Their heights beyond an `i32` have
+    the low 32 bits of the height given, so that cutting one short would show.
+  - `GameFault::Stage` is what a module that fails as it plans or shapes gives, and the refusal of
+    step 4 is gone with its test.
+  - The tests of threads and orders make the world linked and hosted in one function, with and without
+    `trench_far`. One test the plan does not name: a module whose far region is too large and which
+    then traps is reported with the region's error.
+  - The two terrains that alternate are tested on native, through the bytes of their jobs and
+    `decoded_generator`, which is all that a worker does with them; Node runs one terrain at a time.
 
 ## 6. feat(sandbox): villages and the roads between them
 - Status: todo

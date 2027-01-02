@@ -1,23 +1,29 @@
-//! Maps and shaped ground of a linked game (ADRs 0059 and 0060): what its code
-//! is given and what the engine makes of its answers, for the fixture's trench
-//! and for closures. What the land does with a shape is tested in
+//! Maps and shaped ground of a game (ADRs 0059 and 0060): what its code is given
+//! and what the engine makes of its answers, for the fixture's trench, linked and
+//! hosted, and for closures. What the land does with a shape is tested in
 //! `hive-worldgen`.
 
 use super::*;
 use crate::module_game::tests::{fixture, options};
 
-/// The stages of `hive-api`'s fixture, linked, with its trench alone, whose floor
-/// is of [`BRICK`].
+/// The options of `hive-api`'s fixture for its trench alone, whose floor is of
+/// [`BRICK`]. It has as many blocks as `registry`, with the same ids.
+const TRENCH: [(&str, &str); 3] = [
+    (
+        "blocks",
+        "fixture:grass,fixture:stone,fixture:wood,fixture:brick",
+    ),
+    ("trench", "1"),
+    ("trench_block", "fixture:brick"),
+];
+
+/// The stages of the fixture with the options [`TRENCH`], linked.
 fn trench() -> (Vec<StageDef>, Box<dyn Stages>) {
-    // As many blocks as `registry` has, with the same ids.
-    let mut game = fixture::create(&options(&[
-        (
-            "blocks",
-            "fixture:grass,fixture:stone,fixture:wood,fixture:brick",
-        ),
-        ("trench", "1"),
-        ("trench_block", "fixture:brick"),
-    ]));
+    linked_with(&TRENCH)
+}
+
+fn linked_with(pairs: &[(&str, &str)]) -> (Vec<StageDef>, Box<dyn Stages>) {
+    let mut game = fixture::create(&options(pairs));
     let mut setup = Setup::new(TickRate::DEFAULT);
     game.init(&mut setup).expect("it declares well");
     let declared = setup.into_declarations();
@@ -115,21 +121,7 @@ fn the_trench_goes_where_the_land_of_its_region_is_lowest() {
 
 #[test]
 fn threads_and_the_order_of_the_chunks_do_not_change_a_shaped_world() {
-    let (declared, code) = trench();
-    let stages = stages_of(declared, code);
-    // Trees too, which ask for the ground of the chunks around.
-    let terrain = terrain(&stages, &woods(vec![used(0, Place::BeforeTrees, 6.0)]));
-    // The whole width of two regions, which share a border, where they meet.
-    let chunks: Vec<ChunkPos> = (0..2 * 2 * 16)
-        .map(|i| chunk(i % 2 - 1, i / 2 % 2, i / 4))
-        .collect();
-    let forward: Vec<usize> = (0..chunks.len()).collect();
-    let mixed: Vec<usize> = forward.iter().map(|i| (i * 37 + 11) % 64).collect();
-    let one = made_by(1, &terrain, &chunks, &forward);
-    for (threads, order) in [(1, &mixed), (8, &forward), (8, &mixed)] {
-        let other = made_by(threads, &terrain, &chunks, order);
-        assert!(one == other, "{threads} threads");
-    }
+    let (chunks, one) = the_same_however_made(&TRENCH);
 
     let count = |block: hive_api::BlockId| {
         let of = |blocks: &ChunkBlocks| {
@@ -152,6 +144,67 @@ fn threads_and_the_order_of_the_chunks_do_not_change_a_shaped_world() {
             let above = LocalPos::new(at.x(), 5, at.z()).expect("in a chunk");
             assert_eq!(convert::api_block(blocks.get(above)), AIR);
         }
+    }
+}
+
+#[test]
+fn nor_one_whose_stages_ask_for_what_is_far() {
+    // A map with two bytes more than a piece has, so that one is two questions.
+    let far = [("trench_far", "1"), ("trench_bytes", "65538")];
+    let (_, chunks) = the_same_however_made(&[&TRENCH[..], &far].concat());
+    // The one block that says it, in each chunk.
+    let has_brick = |blocks: &ChunkBlocks| {
+        let mut blocks = blocks.blocks();
+        blocks.any(|(_, id)| id.index() == BRICK.index())
+    };
+    assert!(chunks.iter().all(|(_, blocks)| has_brick(blocks)));
+}
+
+/// The chunks around where two regions meet, each after its index among their
+/// places, in a land of trees with the fixture's stage of these options: as 1 and
+/// 8 threads make them in two orders, linked and hosted, all of which must agree.
+fn the_same_however_made(pairs: &[(&str, &str)]) -> (Vec<ChunkPos>, Vec<(usize, ChunkBlocks)>) {
+    let (declared, code) = linked_with(pairs);
+    let linked = stages_of(declared, code);
+    let hosted = hosted_with(pairs, &Jobs::inline());
+    // Trees too, which ask for the ground of the chunks around.
+    let def = woods(vec![used(0, Place::BeforeTrees, 6.0)]);
+    let [linked, hosted] = [&linked, &hosted].map(|stages| terrain(stages, &def));
+    // The whole width of two regions, which share a border, where they meet.
+    let chunks: Vec<ChunkPos> = (0..2 * 2 * 16)
+        .map(|i| chunk(i % 2 - 1, i / 2 % 2, i / 4))
+        .collect();
+    let forward: Vec<usize> = (0..chunks.len()).collect();
+    let mixed: Vec<usize> = forward.iter().map(|i| (i * 37 + 11) % 64).collect();
+    let one = made_by(1, &linked, &chunks, &forward);
+    for (name, terrain) in [("linked", &linked), ("hosted", &hosted)] {
+        for (threads, order) in [(1, &forward), (1, &mixed), (8, &forward), (8, &mixed)] {
+            let other = made_by(threads, terrain, &chunks, order);
+            assert!(one == other, "{name}, {threads} threads");
+        }
+    }
+    (chunks, one)
+}
+
+#[test]
+fn a_hosted_stage_that_asks_for_what_is_far_runs_in_three_copies() {
+    let pairs = [&TRENCH[..], &[("trench_far", "1")]].concat();
+    let stages = hosted_with(&pairs, &Jobs::inline());
+    let def = woods(vec![used(0, Place::BeforeTrees, 6.0)]);
+    let generator = terrain(&stages, &def).generator();
+    // Ours alone: another test may have run on this thread.
+    let copies = || {
+        COPIES.with_borrow(|copies| {
+            let ours = Arc::as_ptr(&stages.source);
+            let of_ours = copies.iter().filter(|copy| copy.source.as_ptr() == ours);
+            of_ours.count()
+        })
+    };
+    // One writes, one shapes the far column inside its question, and one plans
+    // the region that this one asks for. All stay for the next chunk.
+    for x in [0, 3, 90] {
+        made(&generator, chunk(x, 0, 0)).expect("made");
+        assert_eq!(copies(), 3);
     }
 }
 

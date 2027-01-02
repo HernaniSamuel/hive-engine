@@ -1,7 +1,8 @@
 //! The module's side of the boundary (ADR 0033), built for `wasm32` alone:
 //! what the exports of [`module!`](crate::module) call into, and the imports
-//! that carry [`Host`](crate::Host) and [`StageHost`](crate::StageHost) to the
-//! engine. Only that macro uses it.
+//! that carry [`Host`](crate::Host), [`StageHost`](crate::StageHost),
+//! [`MapHost`](crate::MapHost) and [`ShapeHost`](crate::ShapeHost) to the engine.
+//! Only that macro uses it.
 //!
 //! The requests and replies of the exports share one buffer, which the engine
 //! fills and reads between calls. The calls of the imports have buffers of
@@ -14,8 +15,9 @@ use std::ptr;
 use crate::remote::Remote;
 use crate::wire::Wire;
 use crate::{
-    BlockId, ChunkPos, Frame, Game, KnownNames, Op, Options, PresentInput, Setup, SetupError,
-    StageChunk, StageId, StageOp, StageWorld, Stages, TickInput, TickRate, World,
+    BlockId, ChunkPos, Frame, Game, KnownNames, MapRegion, Op, Options, PresentInput, Setup,
+    SetupError, ShapeColumn, StageChunk, StageId, StageOp, StageWorld, Stages, TickInput, TickRate,
+    World,
 };
 
 /// The engine's imports, under the module `hive`. Each takes the request and
@@ -44,6 +46,9 @@ mod imports {
             reply: *mut u8,
             cap: usize,
         ) -> usize;
+        pub(super) fn stage_map(req: *const u8, len: usize, reply: *mut u8, cap: usize) -> usize;
+        pub(super) fn stage_land(req: *const u8, len: usize, reply: *mut u8, cap: usize) -> usize;
+        pub(super) fn stage_given(req: *const u8, len: usize, reply: *mut u8, cap: usize) -> usize;
         pub(super) fn panic(req: *const u8, len: usize, reply: *mut u8, cap: usize) -> usize;
     }
 }
@@ -74,6 +79,9 @@ fn send_stage(op: StageOp, request: &[u8], reply: &mut Vec<u8>) {
         StageOp::Blocks => imports::stage_blocks,
         StageOp::Ground => imports::stage_ground,
         StageOp::ChunkGround => imports::stage_chunk_ground,
+        StageOp::Map => imports::stage_map,
+        StageOp::Land => imports::stage_land,
+        StageOp::Given => imports::stage_given,
     };
     ask(import, op.max_reply(), request, reply);
 }
@@ -108,6 +116,9 @@ thread_local! {
     static ENGINE: RefCell<Engine> = RefCell::new(Remote::new(send));
     /// The code of the game's stages, from `hive_init` on, if it declared any.
     static STAGES: RefCell<Option<Box<dyn Stages>>> = const { RefCell::new(None) };
+    /// The side of each declared stage's map, from `hive_init` on: the engine does
+    /// not say it again with each region.
+    static SIDES: RefCell<Vec<Option<u16>>> = const { RefCell::new(Vec::new()) };
     static STAGE_ENGINE: StageEngine = Remote::new(send_stage);
 }
 
@@ -165,7 +176,7 @@ pub fn buffer(len: u32) -> u32 {
 /// `hive_init`: makes the game from the options and runs its `init` at the tick
 /// rate, with the names the world already knows (ADR 0036), all in the request;
 /// the reply is what it declared, or its error. Of a game that declared a stage,
-/// the code of its stages is kept for `hive_stage`.
+/// the code of its stages is kept for `hive_stage`, `hive_map` and `hive_shape`.
 ///
 /// # Panics
 ///
@@ -179,6 +190,7 @@ pub fn init(create: fn(&Options) -> Box<dyn Game>, len: u32) -> u32 {
         let declared = setup.into_declarations();
         if !declared.stages.is_empty() {
             STAGES.set(Some(game.stages().ok_or(SetupError::NoStages)?));
+            SIDES.set(declared.stages.iter().map(|stage| stage.map).collect());
         }
         Ok(declared)
     });
@@ -221,6 +233,41 @@ pub fn stage(len: u32) -> u32 {
         let mut chunk = StageChunk::new(engine, position, seed, uniform);
         with_stages(|stages| stages.run(id, &mut chunk));
         chunk.into_reply()
+    });
+    reply(&result)
+}
+
+/// `hive_map`: plans the region in the request of the map of the stage in it; the
+/// region's bytes are the whole reply.
+///
+/// # Panics
+///
+/// As [`stages`], or if the stage declared no map.
+pub fn map(len: u32) -> u32 {
+    let (id, (x, z)): (StageId, (i64, i64)) = request(len);
+    let side = SIDES.with_borrow(|sides| sides[id.index()]);
+    let side = side.expect("the stage declared a map");
+    let bytes = STAGE_ENGINE.with(|engine| {
+        let region = MapRegion::new(engine, [x, z], side);
+        with_stages(|stages| stages.map(id, &region))
+    });
+    let len = bytes.len() as u32;
+    BUFFER.set(bytes);
+    len
+}
+
+/// `hive_shape`: has the stage in the request shape the ground of the chunk column
+/// in it; the reply is what it set.
+///
+/// # Panics
+///
+/// As [`stages`].
+pub fn shape(len: u32) -> u32 {
+    let (id, (x, z)): (StageId, (i64, i64)) = request(len);
+    let result = STAGE_ENGINE.with(|engine| {
+        let mut column = ShapeColumn::new(engine, [x, z]);
+        with_stages(|stages| stages.shape(id, &mut column));
+        column.into_reply()
     });
     reply(&result)
 }

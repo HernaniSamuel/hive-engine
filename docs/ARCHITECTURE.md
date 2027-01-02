@@ -143,8 +143,8 @@ Each is defined (in code, with docs) by the milestone listed.
    A game runs **linked** into the program or **hosted** as a WebAssembly
    module, from the same source (ADR 0035). `World` is a thin type over the
    trait `Host`: `hive` implements it with `WorldState`, and in a module it is
-   the imports, whose bytes `hive_api::wire` defines (ADR 0033); so is
-   `StageChunk` over `StageHost`. A change to those bytes raises `wire::ABI`,
+   the imports, whose bytes `hive_api::wire` defines (ADR 0033); so are the
+   three that a stage is handed over traits of theirs. A change to those bytes raises `wire::ABI`,
    and modules built before it are refused; a new import, or a new `Setting` at
    the end of the list, does not. A module or a stage that fails pauses the game
    and never the engine. `Runner::reload` swaps a module between two ticks and

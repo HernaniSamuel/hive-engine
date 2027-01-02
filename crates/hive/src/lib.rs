@@ -88,8 +88,7 @@
 //!   a [`StageDef::map`] plans it a [`MapRegion`] at a time, over the engine's
 //!   land, and reads it in the chunks; one that declares a [`StageDef::ground`]
 //!   moves the ground of each [`ShapeColumn`] before the land is laid on it, and
-//!   every question about the ground is then answered with that. A hosted game
-//!   that declares either does not start yet.
+//!   every question about the ground is then answered with that.
 //! - **Terrain** (ADR 0025): in a tick a game asks with [`World::stream`] for
 //!   the terrain around the centre of a [`StreamArea`], described by a
 //!   [`WorldGenDef`] (a seed and a [`Land`]: the hills of a [`TerrainDef`],

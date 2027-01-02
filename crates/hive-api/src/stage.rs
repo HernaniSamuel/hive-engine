@@ -19,7 +19,9 @@
 //!
 //! A chunk crosses as its 65 536 bytes: the ids as little-endian `u16`, x
 //! fastest, then z, then y. [`StageChunk`] holds it so, and asks for it only if
-//! the stage looks at a block of a chunk that is not all one.
+//! the stage looks at a block of a chunk that is not all one. What may be large
+//! is asked for in pieces, which the thin types put together: a grid of ground in
+//! [`Grid`]s of at most 4096 columns, and a region in [`MapPart`]s.
 
 use std::cell::OnceCell;
 use std::fmt;
@@ -37,7 +39,11 @@ pub(crate) const COLUMNS: usize = SIDE * SIDE;
 
 /// The most block columns [`MapHost::grounds`] is asked for at once: 48 KB as
 /// they cross (the plan of M23b).
-const MAX_GRID: u32 = 4096;
+pub(crate) const MAX_GRID: u32 = 4096;
+
+/// The most bytes of a [`MapPart`], as many as a chunk's blocks (the plan of
+/// M23b): a module has room for that much anyway, and most regions fit in one.
+pub(crate) const MAX_PART: usize = 65_536;
 
 /// A stage a game declared, as a number assigned at run time.
 ///
@@ -244,6 +250,80 @@ struct Column {
 const NO_WATER: i32 = i32::MIN;
 const NO_BIOME: u16 = u16::MAX;
 
+impl Column {
+    const BYTES: usize = 12;
+
+    /// A height beyond an `i32`, which no ground of the engine has, is brought to
+    /// the nearest, and the biome 65 535, which no world has, reads as none.
+    fn new(ground: &Ground) -> Self {
+        let narrow = |height: i64, lowest: i32| {
+            // In range by the clamp.
+            height.clamp(lowest.into(), i32::MAX.into()) as i32
+        };
+        Self {
+            height: narrow(ground.height, i32::MIN),
+            water: ground
+                .water
+                .map_or(NO_WATER, |water| narrow(water, NO_WATER + 1)),
+            biome: ground.biome.map_or(NO_BIOME, |BiomeId(biome)| biome),
+            // Made from a `u16`, so it fits.
+            surface: ground.surface.index() as u16,
+        }
+    }
+
+    fn ground(self) -> Ground {
+        Ground {
+            height: self.height.into(),
+            biome: (self.biome != NO_BIOME).then_some(BiomeId(self.biome)),
+            water: (self.water != NO_WATER).then_some(self.water.into()),
+            surface: BlockId::new(self.surface),
+        }
+    }
+
+    /// Appends the [`BYTES`](Self::BYTES) of the column to `out`.
+    fn write(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.height.to_le_bytes());
+        out.extend_from_slice(&self.water.to_le_bytes());
+        out.extend_from_slice(&self.biome.to_le_bytes());
+        out.extend_from_slice(&self.surface.to_le_bytes());
+    }
+
+    /// The columns that `bytes` holds; what is left at their end is no column.
+    fn all(bytes: &[u8]) -> impl Iterator<Item = Self> {
+        bytes.as_chunks::<{ Self::BYTES }>().0.iter().map(
+            |&[h0, h1, h2, h3, w0, w1, w2, w3, b0, b1, s0, s1]| Self {
+                height: i32::from_le_bytes([h0, h1, h2, h3]),
+                water: i32::from_le_bytes([w0, w1, w2, w3]),
+                biome: u16::from_le_bytes([b0, b1]),
+                surface: u16::from_le_bytes([s0, s1]),
+            },
+        )
+    }
+}
+
+/// The answer to [`MapHost::grounds`] as it crosses: each in the bytes it has in
+/// a [`ChunkGround`], with no count.
+pub(crate) struct Grounds(pub(crate) Vec<Ground>);
+
+impl Grounds {
+    /// The most bytes of one.
+    pub(crate) const MAX_BYTES: usize = MAX_GRID as usize * Column::BYTES;
+
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
+        out.reserve(self.0.len() * Column::BYTES);
+        for ground in &self.0 {
+            Column::new(ground).write(out);
+        }
+    }
+
+    /// What [`write`](Self::write) appended, given those bytes alone; `None` if
+    /// they are not whole columns.
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let whole = bytes.len().is_multiple_of(Column::BYTES);
+        whole.then(|| Self(Column::all(bytes).map(Column::ground).collect()))
+    }
+}
+
 /// The ground of the 32×32 block columns of a chunk column, which
 /// [`StageChunk::chunk_ground`] and [`ShapeHost::given`] give.
 #[derive(Clone, PartialEq, Eq)]
@@ -260,10 +340,8 @@ impl fmt::Debug for ChunkGround {
 }
 
 impl ChunkGround {
-    /// The bytes of one column.
-    const COLUMN_BYTES: usize = 12;
-    /// The bytes of all of them.
-    pub(crate) const BYTES: usize = COLUMNS * Self::COLUMN_BYTES;
+    /// The bytes of all the columns.
+    pub(crate) const BYTES: usize = COLUMNS * Column::BYTES;
 
     /// The ground whose block column at local `(x, z)` is `column(x, z)`, for
     /// the engine and for tests of a stage.
@@ -272,25 +350,10 @@ impl ChunkGround {
     /// beyond it is brought to the nearest. The biome of index 65 535, which no
     /// world has, would read as none.
     pub fn new(mut column: impl FnMut(u8, u8) -> Ground) -> Self {
-        let narrow = |height: i64, lowest: i32| {
-            // In range by the clamp.
-            height.clamp(lowest.into(), i32::MAX.into()) as i32
-        };
         let side = CHUNK_SIZE as u8;
         let columns = (0..side)
             .flat_map(|z| (0..side).map(move |x| (x, z)))
-            .map(|(x, z)| {
-                let ground = column(x, z);
-                Column {
-                    height: narrow(ground.height, i32::MIN),
-                    water: ground
-                        .water
-                        .map_or(NO_WATER, |water| narrow(water, NO_WATER + 1)),
-                    biome: ground.biome.map_or(NO_BIOME, |BiomeId(biome)| biome),
-                    // Made from a `u16`, so it fits.
-                    surface: ground.surface.index() as u16,
-                }
-            })
+            .map(|(x, z)| Column::new(&column(x, z)))
             .collect();
         Self { columns }
     }
@@ -304,41 +367,79 @@ impl ChunkGround {
         let (x, z) = (usize::from(x), usize::from(z));
         // An `x` too large would read another column.
         assert!(x < SIDE && z < SIDE, "({x}, {z}) is not in a chunk");
-        let column = self.columns[z * SIDE + x];
-        Ground {
-            height: column.height.into(),
-            biome: (column.biome != NO_BIOME).then_some(BiomeId(column.biome)),
-            water: (column.water != NO_WATER).then_some(column.water.into()),
-            surface: BlockId::new(column.surface),
-        }
+        self.columns[z * SIDE + x].ground()
     }
 
     /// Appends the columns to `out`, [`BYTES`](Self::BYTES) in all.
     pub(crate) fn write(&self, out: &mut Vec<u8>) {
         out.reserve(Self::BYTES);
         for column in &self.columns {
-            out.extend_from_slice(&column.height.to_le_bytes());
-            out.extend_from_slice(&column.water.to_le_bytes());
-            out.extend_from_slice(&column.biome.to_le_bytes());
-            out.extend_from_slice(&column.surface.to_le_bytes());
+            column.write(out);
         }
     }
 
     /// What [`write`](Self::write) appended, given those bytes alone.
     pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
         debug_assert_eq!(bytes.len(), Self::BYTES);
-        let columns = bytes
-            .as_chunks::<{ Self::COLUMN_BYTES }>()
-            .0
-            .iter()
-            .map(|&[h0, h1, h2, h3, w0, w1, w2, w3, b0, b1, s0, s1]| Column {
-                height: i32::from_le_bytes([h0, h1, h2, h3]),
-                water: i32::from_le_bytes([w0, w1, w2, w3]),
-                biome: u16::from_le_bytes([b0, b1]),
-                surface: u16::from_le_bytes([s0, s1]),
-            })
-            .collect();
-        Self { columns }
+        Self {
+            columns: Column::all(bytes).collect(),
+        }
+    }
+}
+
+/// A piece of a region of a stage's map, which [`StageHost::map`] and
+/// [`ShapeHost::map`] give: a region may have 1 MiB, and a module has to make
+/// room for an answer before it asks.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MapPart {
+    /// The bytes of the whole region.
+    pub len: u32,
+    /// Those of the piece, at most 65 536.
+    pub bytes: Vec<u8>,
+}
+
+impl fmt::Debug for MapPart {
+    // Not the bytes: there may be 65 536.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MapPart")
+            .field("len", &self.len)
+            .field("part", &self.bytes.len())
+            .finish()
+    }
+}
+
+impl MapPart {
+    /// As many bytes as a piece has, or as there are, of `region` from `from` on:
+    /// none from its end on.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `region` has more than `u32::MAX` bytes: the engine takes none
+    /// above 1 MiB.
+    pub fn new(region: &[u8], from: u32) -> Self {
+        let rest = region.get(from as usize..).unwrap_or_default();
+        Self {
+            len: u32::try_from(region.len()).expect("a region has at most 1 MiB"),
+            bytes: rest[..rest.len().min(MAX_PART)].to_vec(),
+        }
+    }
+
+    /// The whole region whose piece from a byte on is `part` of that byte.
+    ///
+    /// # Panics
+    ///
+    /// If a piece before the end is empty: the engine gives them, so the two
+    /// sides disagree.
+    fn join(part: impl Fn(u32) -> Option<Self>) -> Option<Vec<u8>> {
+        let Self { len, mut bytes } = part(0)?;
+        while bytes.len() < len as usize {
+            // Below `len`, so it fits.
+            let next = part(bytes.len() as u32)?.bytes;
+            assert!(!next.is_empty(), "a region ends before its length");
+            bytes.reserve_exact(len as usize - bytes.len());
+            bytes.extend_from_slice(&next);
+        }
+        Some(bytes)
     }
 }
 
@@ -356,8 +457,8 @@ pub trait StageHost {
     /// [`StageChunk::chunk_ground`].
     fn chunk_ground(&self, cx: i64, cz: i64) -> Option<ChunkGround>;
 
-    /// [`StageChunk::map`].
-    fn map(&self, dx: i32, dz: i32) -> Option<Vec<u8>>;
+    /// The [`MapPart`] from the byte `from` on of what [`StageChunk::map`] gives.
+    fn map(&self, dx: i32, dz: i32, from: u32) -> Option<MapPart>;
 }
 
 /// What a stage made of its chunk: what [`StageChunk::into_reply`] gives and a
@@ -535,7 +636,7 @@ impl<'a> StageChunk<'a> {
     /// [`ground`](Self::ground), the engine then reports that, and the stage
     /// must not panic on it.
     pub fn map(&self, dx: i32, dz: i32) -> Option<Vec<u8>> {
-        self.host.map(dx, dz)
+        MapPart::join(|from| self.host.map(dx, dz, from))
     }
 
     /// What the stage made of the chunk, once [`Stages::run`] has returned.
@@ -598,6 +699,11 @@ fn after(first: i64, step: u32, index: u32) -> i64 {
 }
 
 impl Grid {
+    /// How many columns it has.
+    pub(crate) fn len(self) -> u64 {
+        u64::from(self.columns) * u64::from(self.rows)
+    }
+
     /// The x and z of every column, in the order [`MapRegion::grounds`] gives
     /// their ground: x fastest, then z. One beyond an `i64` is at its end.
     pub fn positions(self) -> impl Iterator<Item = [i64; 2]> {
@@ -705,10 +811,17 @@ impl<'a> MapRegion<'a> {
     /// [`Grid::positions`], as [`ground`](Self::ground) gives it. A grid of no
     /// column gives an empty list. More than 4096 columns take several calls of
     /// the engine, so nothing is gained by asking for less at a time.
+    ///
+    /// # Panics
+    ///
+    /// If the host gives another number of columns than a grid has: it is the
+    /// engine, so the two sides disagree.
     pub fn grounds(&self, grid: &Grid) -> Option<Vec<Ground>> {
         let mut grounds = Vec::new();
         for part in grid.parts() {
-            grounds.append(&mut self.host.grounds(&part)?);
+            let mut given = self.host.grounds(&part)?;
+            assert_eq!(given.len() as u64, part.len(), "the columns of a grid");
+            grounds.append(&mut given);
         }
         Some(grounds)
     }
@@ -720,8 +833,8 @@ pub trait ShapeHost {
     /// The ground of the column as the stages before this one left it.
     fn given(&self) -> ChunkGround;
 
-    /// [`ShapeColumn::map`].
-    fn map(&self, dx: i32, dz: i32) -> Option<Vec<u8>>;
+    /// The [`MapPart`] from the byte `from` on of what [`ShapeColumn::map`] gives.
+    fn map(&self, dx: i32, dz: i32, from: u32) -> Option<MapPart>;
 }
 
 /// The height a stage set for a block column, and the top block it named or
@@ -729,7 +842,7 @@ pub trait ShapeHost {
 type SetColumn = (i32, Option<BlockId>);
 
 /// What a stage made of the ground of a chunk column: what
-/// [`ShapeColumn::into_reply`] gives.
+/// [`ShapeColumn::into_reply`] gives and a module sends back.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ShapeReply {
     /// [`COLUMNS`] of them, x fastest, then z, `None` for one it did not set;
@@ -747,6 +860,69 @@ impl fmt::Debug for ShapeReply {
 }
 
 impl ShapeReply {
+    /// The bytes of a bit for each block column, the lowest of a byte first.
+    const BITS: usize = COLUMNS / 8;
+    /// Where the bits that say which columns name a top block start, and then the
+    /// heights and the blocks, in the bytes of a reply that set something.
+    const NAMED: usize = Self::BITS;
+    const HEIGHTS: usize = Self::NAMED + Self::BITS;
+    const SURFACES: usize = Self::HEIGHTS + 4 * COLUMNS;
+    /// The bytes of a reply that set something, without the tag that says so.
+    pub(crate) const BYTES: usize = Self::SURFACES + 2 * COLUMNS;
+
+    /// Whether the stage set nothing.
+    pub(crate) fn is_untouched(&self) -> bool {
+        self.columns.is_empty()
+    }
+
+    /// The reply of a stage that set nothing.
+    pub(crate) fn untouched() -> Self {
+        Self {
+            columns: Box::default(),
+        }
+    }
+
+    /// Appends the [`BYTES`](Self::BYTES) of one that set something to `out`.
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
+        let first = out.len();
+        out.resize(first + Self::BYTES, 0);
+        let bytes = &mut out[first..];
+        for (index, set) in self.columns.iter().enumerate() {
+            let Some((height, surface)) = *set else {
+                continue;
+            };
+            let bit = 1 << (index % 8);
+            bytes[index / 8] |= bit;
+            bytes[Self::HEIGHTS + 4 * index..][..4].copy_from_slice(&height.to_le_bytes());
+            if let Some(surface) = surface {
+                bytes[Self::NAMED + index / 8] |= bit;
+                bytes[Self::SURFACES + 2 * index..][..2].copy_from_slice(&id_bytes(surface));
+            }
+        }
+    }
+
+    /// What [`write`](Self::write) appended, given [`BYTES`](Self::BYTES) bytes;
+    /// `None` if there is a number, or a top block named, where it left none.
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        debug_assert_eq!(bytes.len(), Self::BYTES);
+        let (heights, _) = bytes[Self::HEIGHTS..Self::SURFACES].as_chunks();
+        let (surfaces, _) = bytes[Self::SURFACES..].as_chunks();
+        let columns: Option<Box<_>> = (0..COLUMNS)
+            .map(|index| {
+                let has = |bits: usize| bytes[bits + index / 8] >> (index % 8) & 1 == 1;
+                let height = i32::from_le_bytes(heights[index]);
+                let surface = u16::from_le_bytes(surfaces[index]);
+                match (has(0), has(Self::NAMED)) {
+                    (true, true) => Some(Some((height, Some(BlockId::new(surface))))),
+                    (true, false) if surface == 0 => Some(Some((height, None))),
+                    (false, false) if height == 0 && surface == 0 => Some(None),
+                    _ => None,
+                }
+            })
+            .collect();
+        Some(Self { columns: columns? })
+    }
+
     /// The block columns it set: the local x and z, the height, and the top
     /// block it named, or `None` for the land's own.
     pub fn set(&self) -> impl Iterator<Item = ([u8; 2], i32, Option<BlockId>)> {
@@ -842,7 +1018,7 @@ impl<'a> ShapeColumn<'a> {
     /// The region of this stage's map `dx` and `dz` regions away from the one
     /// the column is in, as [`StageChunk::map`] gives it, `None` included.
     pub fn map(&self, dx: i32, dz: i32) -> Option<Vec<u8>> {
-        self.host.map(dx, dz)
+        MapPart::join(|from| self.host.map(dx, dz, from))
     }
 
     /// What the stage made of the column, once [`Stages::shape`] has returned.
@@ -879,7 +1055,7 @@ mod tests {
             None
         }
 
-        fn map(&self, _: i32, _: i32) -> Option<Vec<u8>> {
+        fn map(&self, _: i32, _: i32, _: u32) -> Option<MapPart> {
             None
         }
     }
@@ -1131,8 +1307,8 @@ mod tests {
             ChunkGround::new(|x, z| slope(x.into(), z.into()))
         }
 
-        fn map(&self, dx: i32, dz: i32) -> Option<Vec<u8>> {
-            (dx == 0).then(|| vec![dz as u8])
+        fn map(&self, dx: i32, dz: i32, from: u32) -> Option<MapPart> {
+            (dx == 0).then(|| MapPart::new(&[dz as u8], from))
         }
     }
 

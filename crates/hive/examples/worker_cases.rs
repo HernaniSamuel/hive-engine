@@ -22,7 +22,7 @@ mod cases;
 mod worker;
 
 use cases::{for_each_case, for_each_web_case, web};
-use worker::{BALL, FILLED, ball, chunks, text};
+use worker::{BALL, FILLED, TRENCH, ball, chunks, text, trench};
 
 #[wasm_bindgen]
 extern "C" {
@@ -101,8 +101,8 @@ impl PortableJob for Cases {
 }
 
 /// Runs the cases of `hive-module` in a worker, and then the games: of the module
-/// `fixture`, which is `hive-api`'s, with the stage's ball and with its panic,
-/// and of `first`, which `second` replaces while the world loads. Prints what
+/// `fixture`, which is `hive-api`'s, with its ball, with its trench and with the
+/// ball's panic, and of `first`, which `second` replaces while the world loads. Prints what
 /// they made.
 ///
 /// # Panics
@@ -117,8 +117,10 @@ pub async fn run(fixture: Vec<u8>, first: Vec<u8>, second: Vec<u8>) {
 
     let [fixture, first, second] =
         [fixture, first, second].map(|wasm| Module::compile(&wasm).expect("a module"));
-    let whole = stages_run_in_the_workers(&fixture).await;
-    print(&format!("ball: {whole}"));
+    for (name, options, center) in [("ball", ball(false), BALL), ("trench", trench(), TRENCH)] {
+        let whole = stages_run_in_the_workers(&fixture, options, center).await;
+        print(&format!("{name}: {whole}"));
+    }
     let fault = a_panic_in_a_worker_pauses_the_game(&fixture).await;
     print(&format!("panic: {fault}"));
     let whole = a_reload_while_the_workers_run_the_old_module(&first, &second).await;
@@ -144,21 +146,23 @@ async fn module_cases() {
     ));
 }
 
-/// The world of the fixture's ball, all of it made by the workers.
-async fn stages_run_in_the_workers(fixture: &Module) -> String {
+/// The world around the chunk `center` of the fixture with `options`, all of it
+/// made by the workers.
+async fn stages_run_in_the_workers(fixture: &Module, options: Options, center: [i64; 3]) -> String {
+    jobs_sent();
     take_shares();
     let before = instances();
-    let mut runner = play(fixture, ball(false));
-    load(&mut runner, |runner| is_loaded(runner, BALL)).await;
+    let mut runner = play(fixture, options);
+    load(&mut runner, |runner| is_loaded(runner, center)).await;
     assert_eq!(runner.fault(), None);
     // The page has the game's own instance, which never runs a stage, and no
     // other: each chunk's stage ran in a worker.
     assert_eq!(instances(), before + 1);
-    let (sent, wanted) = (jobs_sent(), chunks(BALL).count());
+    let (sent, wanted) = (jobs_sent(), chunks(center).count());
     assert!(sent >= wanted, "{sent} of {wanted}");
     // Each worker got the module and what its `hive_init` is given, once.
     assert_eq!(take_shares().length(), 2 * WORKERS);
-    text(&runner, BALL)
+    text(&runner, center)
 }
 
 /// The fault of the fixture's game, whose stage panics on a chunk.

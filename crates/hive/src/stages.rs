@@ -19,7 +19,8 @@
 //!
 //! A copy writes chunks, plans the regions of a stage's map and shapes the
 //! ground, and what it works on is lent to it: a [`LentChunk`], a [`LentRegion`]
-//! or a [`LentColumn`]. A question to one of them may need what a stage has not
+//! or a [`LentColumn`], which the imports of a module answer from ([`Lent`]). A
+//! question to one of them may need what a stage has not
 //! made yet, such as the ground of a far column. This thread then makes it
 //! inside the question, and since the copy that asks is out of the list, with a
 //! second copy, which stays in the list after. Writing may ask for a shape and
@@ -55,9 +56,9 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use hive_api::wire::Wire;
 use hive_api::{
-    ChunkGround, Grid, Ground, MapHost, MapRegion, Place, ShapeColumn, ShapeHost, ShapeReply,
-    StageChunk, StageDef, StageHost, StageId, StageReply, StageStart, StageUse, StageWorld, Stages,
-    StreamError,
+    ChunkGround, Grid, Ground, MapHost, MapPart, MapRegion, Place, ShapeColumn, ShapeHost,
+    ShapeReply, StageChunk, StageDef, StageHost, StageId, StageReply, StageStart, StageUse,
+    StageWork, StageWorld, Stages, StreamError,
 };
 use hive_jobs::{Jobs, Shared, shared};
 use hive_module::WORKER_SCRIPT;
@@ -153,7 +154,7 @@ type SentLimits = (Option<u16>, Option<u16>);
 
 thread_local! {
     /// The sources made from the bytes of jobs on this thread. Weak: the
-    /// generator kept for the next job holds the one in use
+    /// generators kept for the next jobs hold those in use
     /// (`streaming::decoded_generator`).
     static SENT: RefCell<Vec<Weak<StageSource>>> = const { RefCell::new(Vec::new()) };
 }
@@ -595,33 +596,39 @@ impl CodeCopy {
         }
     }
 
-    /// [`Stages::map`] of `stage` for `region`.
-    fn map(&mut self, stage: StageId, region: &LentRegion) -> Vec<u8> {
+    /// [`Stages::map`] of `stage` for `region`, which is not given back: no
+    /// question to it can fail.
+    ///
+    /// # Errors
+    ///
+    /// As [`start`](Self::start).
+    fn map(&mut self, stage: StageId, region: LentRegion) -> Result<Vec<u8>, GameFault> {
         match self {
             Self::Linked(stages) => {
-                let view = MapRegion::new(region, region.position, region.side);
-                stages.map(stage, &view)
+                let view = MapRegion::new(&region, region.position, region.side);
+                Ok(stages.map(stage, &view))
             }
-            Self::Hosted(_) => unreachable!("{NOT_HOSTED}"),
+            Self::Hosted(instance) => instance.map(stage, region),
         }
     }
 
-    /// [`Stages::shape`] of `stage` on `column`.
-    fn shape(&mut self, stage: StageId, column: &LentColumn) -> ShapeReply {
+    /// [`Stages::shape`] of `stage` on `column`, as [`run`](Self::run) gives it.
+    fn shape(
+        &mut self,
+        stage: StageId,
+        column: LentColumn,
+    ) -> (Result<ShapeReply, GameFault>, LentColumn) {
         match self {
             Self::Linked(stages) => {
-                let mut view = ShapeColumn::new(column, column.position);
+                let mut view = ShapeColumn::new(&column, column.position);
                 stages.shape(stage, &mut view);
-                view.into_reply()
+                let reply = view.into_reply();
+                (Ok(reply), column)
             }
-            Self::Hosted(_) => unreachable!("{NOT_HOSTED}"),
+            Self::Hosted(instance) => instance.shape(stage, column),
         }
     }
 }
-
-/// Why no module is asked for a region or a shape: one that declares a map or a
-/// ground is refused as it starts, until step 5 of the plan of M23b.
-pub(crate) const NOT_HOSTED: &str = "a game module cannot have a map or shape the ground yet";
 
 /// A copy of the code of a game's stages, of one thread.
 struct ThreadCopy {
@@ -748,7 +755,7 @@ impl Stage for GameStage {
             side: self.map.expect("asked only of a stage with a map"),
             land: context.land(),
         };
-        let bytes = copy.code.map(self.id, &region);
+        let bytes = copy.code.map(self.id, region).map_err(failed)?;
         copy.put_back();
         Ok(bytes)
     }
@@ -765,9 +772,10 @@ impl Stage for GameStage {
             land: context.land(),
             failed: Kept::default(),
         };
-        let reply = copy.code.shape(self.id, &column);
+        let (reply, column) = copy.code.shape(self.id, column);
         // As in `run`.
         column.failed.check()?;
+        let reply = reply.map_err(failed)?;
         let shape =
             shaped(&reply, self.source.blocks).map_err(|id| context.error(undeclared(id)))?;
         copy.put_back();
@@ -829,6 +837,25 @@ impl Kept {
     }
 }
 
+/// What a copy works on, as the imports of a module have it: one of the three,
+/// during the one call it is lent for.
+pub(crate) enum Lent {
+    Chunk(LentChunk),
+    Region(LentRegion),
+    Column(LentColumn),
+}
+
+impl Lent {
+    /// The host that answers.
+    pub(crate) fn work(&self) -> StageWork<'_> {
+        match self {
+            Self::Chunk(chunk) => StageWork::Chunk(chunk),
+            Self::Region(region) => StageWork::Region(region),
+            Self::Column(column) => StageWork::Column(column),
+        }
+    }
+}
+
 /// The chunk a stage works on, as the stages before it left it, and the land:
 /// what its [`StageChunk`] asks. Lent whole, as the world is to a hosted tick
 /// (ADR 0033), since the imports of a module must own what they answer with.
@@ -863,16 +890,16 @@ impl StageHost for LentChunk {
         Some(convert::api_chunk_ground(&ground))
     }
 
-    fn map(&self, dx: i32, dz: i32) -> Option<Vec<u8>> {
+    fn map(&self, dx: i32, dz: i32, from: u32) -> Option<MapPart> {
         let region = self.failed.told(self.land.map(dx, dz))?;
-        Some(region.to_vec())
+        Some(MapPart::new(&region, from))
     }
 }
 
 /// The region of its map a stage plans, and the land: what its [`MapRegion`]
 /// asks. Nothing it asks for can fail.
-struct LentRegion {
-    position: [i64; 2],
+pub(crate) struct LentRegion {
+    pub(crate) position: [i64; 2],
     /// In chunks.
     side: u16,
     land: MapLand,
@@ -887,8 +914,8 @@ impl MapHost for LentRegion {
 
 /// The chunk column whose ground a stage shapes, as the stages before it left
 /// it, and the stage's map: what its [`ShapeColumn`] asks.
-struct LentColumn {
-    position: [i64; 2],
+pub(crate) struct LentColumn {
+    pub(crate) position: [i64; 2],
     land: ShapeLand,
     failed: Kept,
 }
@@ -898,9 +925,9 @@ impl ShapeHost for LentColumn {
         convert::api_chunk_ground(&self.land.given())
     }
 
-    fn map(&self, dx: i32, dz: i32) -> Option<Vec<u8>> {
+    fn map(&self, dx: i32, dz: i32, from: u32) -> Option<MapPart> {
         let region = self.failed.told(self.land.map(dx, dz))?;
-        Some(region.to_vec())
+        Some(MapPart::new(&region, from))
     }
 }
 
