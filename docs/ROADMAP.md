@@ -435,9 +435,28 @@ chosen:
   lies still until something disturbs it. Its planner settles the budget of a
   tick, since each change remeshes chunks (ADR 0023), how a level lower than a
   full block is stored, drawn and saved, whether rays stop at a liquid (ADR
-  0022), and what happens where the flow meets a chunk that is not loaded. It
-  draws them plainly; their look is phase 3's. *You see:* swim across a river,
-  then break its bank and watch the water run out
+  0022), what happens where the flow meets a chunk that is not loaded, and how
+  the game learns, in batches, which blocks a liquid reached or left, so that
+  water puts out a fire or washes a mark away by the game's own rule. It draws
+  them plainly; their look is phase 3's. *You see:* swim across a river, then
+  break its bank and watch the water run out
+- Marks on surfaces: a picture laid on the faces of blocks where something
+  touched them, such as blood, soot, a bullet hole, a footprint or paint. The
+  game declares the kinds (picture, color, size, whether they fade) and says
+  where each one goes and when it goes away; the engine draws them, keeps them
+  with their chunk in the save, and drops those of a block that is broken. They
+  live beside the mesh, whose record has no bit left (ADR 0042), so that a mark
+  remeshes nothing. Neither a block state, which would multiply the ids, nor the
+  one picture over a whole block of "Pictures made while the game runs". After
+  block shapes, see-through textures and liquids. Its planner settles the limit
+  of marks a chunk and which go first when it is full, a mark that crosses the
+  edge of a block or of a chunk, what a mark does when the state or the shape of
+  its block changes, how the game adds, finds and removes them in batches (the
+  water that washes blood but not paint), marks on entities, now or later, and
+  how a drop becomes a mark: the short-lived effects of phase 3 tell the game
+  nothing, so a mark that is saved comes from rays cast in the tick, many in one
+  call (ADR 0022). *You see:* splash paint over a wall and a staircase, restart
+  and find it there, then let water run over it and wash it off
 - Caves, ores, plants and structures: the stages of generation after the terrain
   (ADR 0019) and the trees of M21. The engine ships the tools and the game
   declares the content as data (ADR 0012): how caves are carved, which ore lies
@@ -678,8 +697,10 @@ run. It has no number, so that what already says "phase 4" stays right.
   strike). Also what hangs on it: an item in a hand, also the player's own in
   first person, armour, and a name above the head. The engine draws many of them
   at once. Its planner settles the file format, which must be one that artists'
-  tools write, and how a hit finds a part of the body. *You see:* an animal that
-  walks, looks at you and carries something
+  tools write, how a hit finds a part of the body, and how a model says which of
+  its parts can come off (used by the ragdolls below), since that is fixed by
+  the format. *You see:* an animal that walks, looks at you and carries
+  something
 - Physical bodies with joints: bodies that turn, fall, roll and rest on the
   blocks, and joints that tie them together, with limits to how far each bends:
   debris, ropes, a hanging bridge, a door torn off. Today the engine moves only
@@ -703,12 +724,20 @@ run. It has no number, so that what already says "phase 4" stays right.
   The engine gives the bodies, the muscles and the blend with the animation;
   when to fall, how to keep balance, what to grab or protect is the game's, so
   that behaviour like that of Euphoria, the system of GTA IV, can be a mod, with
-  every value open to other mods. After animated models and physical bodies with
-  joints. Its planner settles what a module reads and writes of a skeleton, in
-  batches (poses, contacts, strengths), how a character gets up again into an
-  animation, how many fall at once, and what a server decides when the fall
-  matters to the game. *You see:* knock a character down a staircase, limp; then
-  raise the strength on a slider and watch it try to hold its pose
+  every value open to other mods. A part can also come off: the game names it,
+  and the engine hides it on the character, breaks its joint and makes of it a
+  body of its own, with the same shape and pose, limp or not (a severed arm, a
+  robot's wheel, a broken statue). When that happens and what it does to the
+  character are the game's. After animated models and physical bodies with
+  joints. Its planner settles what closes the cut, a cap made with the model or
+  one the engine works out, and whether a part that came off is only for the eye
+  or belongs to the simulation, can be picked up and is saved. It also settles
+  what a module reads and writes of a skeleton, in batches (poses, contacts,
+  strengths), how a character gets up again into an animation, how many fall at
+  once, and what a server decides when the fall matters to the game. *You see:*
+  knock a character down a staircase, limp; then raise the strength on a slider
+  and watch it try to hold its pose; then cut off an arm and watch it roll down
+  alone
 - Entities placed by generation: a stage says that a villager lives here or a
   car is parked there, and the engine hands it to the game once, not each time
   the chunk loads again. Its planner settles how a save remembers it, and what
