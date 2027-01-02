@@ -39,6 +39,24 @@ ships made of blocks (Valkyrien Skies) and a universe of planets (the example
 below). A planner who adds to the API asks whether it would serve them. An idea
 no building block covers needs a new operation in the engine.
 
+**Intention: the engine stays lean.** What a game or mod can do by itself at an
+acceptable cost stays out of the engine, which supports what they invent on top
+of it. ADR 0055 says so of the geography; this holds for everything. Before a
+feature becomes a milestone, its planner asks whether a module can do it with
+today's Game API:
+
+- *It can:* it is the code of a game or mod, such as the sandbox's, or a library
+  for games, like `hive-noise`, when several would want the same.
+- *It cannot:* the milestone builds the general piece that is missing, not the
+  feature: "a stage may put water above the sea's level", not "rivers".
+- *It can, but slowly:* it is measured first. If the boundary between the module
+  and the engine is what costs, the engine improves the tool or takes over that
+  part, with the numbers in its plan.
+
+Lean does not mean small everywhere: what needs the GPU, the threads or the
+devices, or must be one for all mods at once (drawing, lighting, physics,
+streaming, saves, the network), is the engine's.
+
 **Intention: a base game made of mods.** The sandbox grows into a game of our
 own, made to be modified: the template for other games and the showcase of the
 engine. It is itself a set of mods with no privilege: walking, the terrain, the
