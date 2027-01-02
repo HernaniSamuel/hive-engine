@@ -1,13 +1,12 @@
-# Outside the engine's workspace on purpose: an experiment, not a crate of HIVE.
 [package]
 name = "rivers"
-version = "0.1.0"
+version = "0.0.0"
 edition = "2024"
-publish = false
-
-[workspace]
-
 [dependencies]
 hive-world = { path = "../../crates/hive-world" }
 hive-worldgen = { path = "../../crates/hive-worldgen" }
-png = "0.18.1"
+hive-noise = { path = "../../crates/hive-noise" }
+png = "0.18"
+[profile.release]
+debug = 1
+[workspace]
